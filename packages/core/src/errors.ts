@@ -6,15 +6,25 @@ export type SamErrorCode =
   | 'MIGRATION_INVALID'
   | 'MIGRATION_CHECKSUM_MISMATCH'
   | 'MIGRATION_FAILED'
-  | 'ID_OVERFLOW';
+  | 'ID_OVERFLOW'
+  | 'VALIDATION'
+  | 'NOT_FOUND'
+  | 'CONFLICT';
 
 export class SamError extends Error {
   override readonly name = 'SamError';
   readonly code: SamErrorCode;
+  /** Optional structured detail, e.g. which field failed or which record conflicts. */
+  readonly details: Readonly<Record<string, unknown>> | undefined;
 
-  constructor(code: SamErrorCode, message: string, options?: { cause?: unknown }) {
-    super(message, options);
+  constructor(
+    code: SamErrorCode,
+    message: string,
+    options?: { cause?: unknown; details?: Record<string, unknown> },
+  ) {
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.code = code;
+    this.details = options?.details;
   }
 }
 

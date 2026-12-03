@@ -1,0 +1,175 @@
+import { z } from 'zod';
+import { SamError } from '../errors.js';
+import { timestamp, type Ctx } from './context.js';
+import { applyCustomValues, type CustomValues } from './customFields.js';
+import { normalizeDomain } from './normalize.js';
+import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
+import { likePattern, notFound, parseInput } from './validation.js';
+
+export interface Company {
+  id: string;
+  name: string;
+  domain: string | null;
+  industry: string | null;
+  custom: CustomValues;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt: string | null;
+}
+
+interface CompanyRow {
+  id: string;
+  name: string;
+  domain: string | null;
+  industry: string | null;
+  custom: string;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+}
+
+const text = (max: number) => z.string().trim().min(1).max(max);
+
+const createSchema = z
+  .object({
+    name: text(200),
+    domain: z.string().nullish(),
+    industry: text(100).nullish(),
+    custom: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+
+const updateSchema = createSchema.partial().strict();
+
+export type CompanyInput = z.input<typeof createSchema>;
+export type CompanyPatch = z.input<typeof updateSchema>;
+
+function fromRow(r: CompanyRow): Company {
+  return {
+    id: r.id,
+    name: r.name,
+    domain: r.domain,
+    industry: r.industry,
+    custom: JSON.parse(r.custom) as CustomValues,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    archivedAt: r.archived_at,
+  };
+}
+
+function domainOrThrow(raw: string | null | undefined): string | null {
+  if (raw === undefined || raw === null || raw.trim() === '') return null;
+  const domain = normalizeDomain(raw);
+  if (domain === null) {
+    throw new SamError('VALIDATION', `Invalid domain: ${raw}`, {
+      details: { issues: [{ path: 'domain', message: 'not a valid domain' }] },
+    });
+  }
+  return domain;
+}
+
+function assertDomainFree(ctx: Ctx, domain: string | null, selfId?: string): void {
+  if (domain === null) return;
+  const existing = ctx.db.prepare('SELECT id FROM companies WHERE domain = ?').get(domain) as
+    { id: string } | undefined;
+  if (existing !== undefined && existing.id !== selfId) {
+    throw new SamError('CONFLICT', `A company with domain ${domain} already exists`, {
+      details: { existingId: existing.id, field: 'domain' },
+    });
+  }
+}
+
+export function getCompany(ctx: Ctx, id: string): Company {
+  const row = ctx.db.prepare('SELECT * FROM companies WHERE id = ?').get(id) as
+    CompanyRow | undefined;
+  if (row === undefined) throw notFound('Company', id);
+  return fromRow(row);
+}
+
+export function findCompanyByDomain(ctx: Ctx, rawDomain: string): Company | null {
+  const domain = normalizeDomain(rawDomain);
+  if (domain === null) return null;
+  const row = ctx.db.prepare('SELECT * FROM companies WHERE domain = ?').get(domain) as
+    CompanyRow | undefined;
+  return row === undefined ? null : fromRow(row);
+}
+
+export function createCompany(ctx: Ctx, input: CompanyInput): Company {
+  const v = parseInput(createSchema, input, 'company');
+  const domain = domainOrThrow(v.domain);
+  assertDomainFree(ctx, domain);
+  const custom = applyCustomValues(ctx, 'company', {}, v.custom);
+  const at = timestamp(ctx);
+  const row: CompanyRow = {
+    id: ctx.newId(),
+    name: v.name,
+    domain,
+    industry: v.industry ?? null,
+    custom: JSON.stringify(custom),
+    created_at: at,
+    updated_at: at,
+    archived_at: null,
+  };
+  ctx.db
+    .prepare(
+      `INSERT INTO companies (id, name, domain, industry, custom, created_at, updated_at, archived_at)
+       VALUES (@id, @name, @domain, @industry, @custom, @created_at, @updated_at, @archived_at)`,
+    )
+    .run(row);
+  return fromRow(row);
+}
+
+export function updateCompany(ctx: Ctx, id: string, patch: CompanyPatch): Company {
+  const v = parseInput(updateSchema, patch, 'company update');
+  const current = getCompany(ctx, id);
+  const domain = v.domain === undefined ? current.domain : domainOrThrow(v.domain);
+  assertDomainFree(ctx, domain, id);
+  const next = {
+    id,
+    name: v.name ?? current.name,
+    domain,
+    industry: v.industry === undefined ? current.industry : v.industry,
+    custom: JSON.stringify(applyCustomValues(ctx, 'company', current.custom, v.custom)),
+    updated_at: timestamp(ctx),
+  };
+  ctx.db
+    .prepare(
+      `UPDATE companies SET name = @name, domain = @domain, industry = @industry, custom = @custom,
+       updated_at = @updated_at WHERE id = @id`,
+    )
+    .run(next);
+  return getCompany(ctx, id);
+}
+
+export function setCompanyArchived(ctx: Ctx, id: string, archived: boolean): Company {
+  getCompany(ctx, id);
+  const at = timestamp(ctx);
+  ctx.db
+    .prepare('UPDATE companies SET archived_at = ?, updated_at = ? WHERE id = ?')
+    .run(archived ? at : null, at, id);
+  return getCompany(ctx, id);
+}
+
+const listSchema = z.object({ ...pageInput, search: z.string().trim().min(1).optional() }).strict();
+export type CompanyListOptions = z.input<typeof listSchema>;
+
+export function listCompanies(ctx: Ctx, options: CompanyListOptions = {}): Page<Company> {
+  const v = parseInput(listSchema, options, 'company list options');
+  const limit = v.limit ?? DEFAULT_PAGE_SIZE;
+  const where: string[] = [];
+  const params: unknown[] = [];
+  if (v.includeArchived !== true) where.push('archived_at IS NULL');
+  if (v.after !== undefined) {
+    where.push('id > ?');
+    params.push(v.after);
+  }
+  if (v.search !== undefined) {
+    where.push("(name LIKE ? ESCAPE '\\' OR domain LIKE ? ESCAPE '\\')");
+    const p = likePattern(v.search);
+    params.push(p, p);
+  }
+  const sql = `SELECT * FROM companies ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
+    ORDER BY id LIMIT ?`;
+  const rows = ctx.db.prepare(sql).all(...params, limit + 1) as CompanyRow[];
+  return toPage(rows, limit, fromRow);
+}

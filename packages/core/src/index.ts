@@ -22,3 +22,11 @@ export {
   type Workspace,
   type WorkspaceManifest,
 } from './config/workspace.js';
+export { createCtx, type Ctx } from './crm/context.js';
+export * from './crm/normalize.js';
+export * from './crm/customFields.js';
+export * from './crm/companies.js';
+export * from './crm/contacts.js';
+export type { Page } from './crm/pagination.js';
+export * from './crm/pipelines.js';
+export * from './crm/deals.js';

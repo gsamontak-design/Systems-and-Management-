@@ -1,6 +1,10 @@
 import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
-
+import { openDatabase } from '../src/db/database.js';
+import { migrateUp } from '../src/db/migrate.js';
+import { migrations } from '../src/db/migrations/index.js';
+import { createCtx, type Ctx } from '../src/crm/context.js';
+import { createIdGenerator } from '../src/util/ids.js';
 /**
  * A fresh scratch folder under the repo's .test-data folder. The name deliberately contains
  * spaces and ends with a space, like Sam's SSD volume ("Samsung 990 1TB "), so path quoting
@@ -12,4 +16,26 @@ export function tempDir(label = 'case'): string {
     throw new Error('SAM_TEST_DATA_DIR is not set; run tests through vitest');
   }
   return mkdtempSync(join(base, `${label} with spaces `));
+}
+
+export interface TestCtx extends Ctx {
+  /** Moves the fixed test clock forward. */
+  advance: (ms: number) => void;
+}
+
+/** A fully migrated in-memory database with a controllable clock. */
+export function makeCtx(): TestCtx {
+  const db = openDatabase(':memory:');
+  migrateUp(db, migrations);
+  let ms = Date.parse('2026-12-03T00:00:00.000Z');
+  const ctx = createCtx(db, {
+    now: () => new Date(ms),
+    newId: createIdGenerator({ now: () => ms }),
+  });
+  return {
+    ...ctx,
+    advance: (delta: number) => {
+      ms += delta;
+    },
+  };
 }
