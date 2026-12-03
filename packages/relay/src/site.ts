@@ -1,5 +1,5 @@
 import { fromBase64Url, hmacSha256Hex, randomToken, safeEqual, seal, sha256Hex } from './crypto.js';
-import { MAX_CHAT_MESSAGES, type SiteConfig, type SiteStore } from './store.js';
+import { MAX_CHAT_MESSAGES, type HelpArticle, type SiteConfig, type SiteStore } from './store.js';
 import { chatWidgetScript } from './widget.js';
 
 /**
@@ -78,6 +78,57 @@ function page(status: number, title: string, inner: string): Response {
     },
   });
 }
+
+const HELP_STYLE =
+  `<style>body{font:17px/1.6 system-ui,sans-serif;max-width:46rem;margin:6vh auto;padding:0 16px;color:#222}` +
+  `a{color:#1d4ed8}h1{line-height:1.25}ul.k{list-style:none;padding:0}ul.k li{margin:.4em 0}` +
+  `input[type=search]{font:inherit;width:100%;max-width:28rem;padding:.5em;border:1px solid #bbb;border-radius:8px}` +
+  `button{font:inherit;padding:.4em 1.1em;margin-right:.4em;border-radius:8px;border:1px solid #222;background:#fff;cursor:pointer}` +
+  `.m{color:#666;font-size:14px}</style>`;
+
+/**
+ * Help centre pages. The article HTML comes from the client's app; these pages may run no
+ * scripts at all and are sandboxed, so even a tampered article can't harm visitors.
+ */
+function helpPage(status: number, title: string, inner: string): Response {
+  const html =
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>` +
+    `${HELP_STYLE}</head><body>${inner}</body></html>`;
+  return new Response(html, {
+    status,
+    headers: {
+      ...BASE_HEADERS,
+      'Cache-Control': 'public, max-age=60',
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy':
+        "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; form-action 'self'; frame-ancestors 'none'; sandbox allow-forms",
+    },
+  });
+}
+
+/** Simple word matching over the published articles, best first. */
+function searchHelp(articles: HelpArticle[], query: string): HelpArticle[] {
+  const words = (query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 12);
+  if (words.length === 0) return [];
+  return articles
+    .map((a) => {
+      const title = a.title.toLowerCase();
+      const text = a.text.toLowerCase();
+      const score = words.reduce(
+        (sum, w) => sum + (title.includes(w) ? 3 : 0) + (text.includes(w) ? 1 : 0),
+        0,
+      );
+      return { a, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((x, y) => y.score - x.score)
+    .slice(0, 20)
+    .map((x) => x.a);
+}
+
+const MAX_HELP_BYTES = 3 * 1024 * 1024;
+const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 const BAD_SURVEY =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to the email instead.</p>';
@@ -495,6 +546,96 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       );
     },
   },
+  {
+    method: 'GET',
+    pattern: /^\/help$/,
+    run: ({ request, store }) => {
+      const title = store.helpTitle();
+      if (title === null) return Promise.resolve(fail(404, 'Not found'));
+      const q = new URL(request.url).searchParams.get('q')?.slice(0, 200) ?? '';
+      const all = store.helpArticles();
+      const link = (a: HelpArticle) =>
+        `<li><a href="help/${escapeHtml(a.slug)}">${escapeHtml(a.title)}</a></li>`;
+      let body: string;
+      if (q.trim() !== '') {
+        const found = searchHelp(all, q);
+        body =
+          `<h2>Results for “${escapeHtml(q)}”</h2>` +
+          (found.length === 0
+            ? '<p>Nothing found. Try other words, or contact us.</p>'
+            : `<ul class="k">${found.map(link).join('')}</ul>`);
+      } else {
+        const groups = new Map<string, HelpArticle[]>();
+        for (const a of all) {
+          const key = a.category ?? 'General';
+          groups.set(key, [...(groups.get(key) ?? []), a]);
+        }
+        body = [...groups.entries()]
+          .map(
+            ([cat, list]) =>
+              `<h2>${escapeHtml(cat)}</h2><ul class="k">${list.map(link).join('')}</ul>`,
+          )
+          .join('');
+      }
+      return Promise.resolve(
+        helpPage(
+          200,
+          title,
+          `<h1>${escapeHtml(title)}</h1><form method="get" action="help" role="search">` +
+            `<input type="search" name="q" value="${escapeHtml(q)}" placeholder="Search for answers" aria-label="Search">` +
+            ` <button type="submit">Search</button></form>${body}`,
+        ),
+      );
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/help\/([a-z0-9-]{1,100})$/,
+    run: ({ store }, _config, slug) => {
+      const title = store.helpTitle();
+      const a = store.helpArticles().find((x) => x.slug === slug);
+      if (title === null || a === undefined) {
+        return Promise.resolve(
+          helpPage(
+            404,
+            'Not found',
+            '<h1>This article isn’t here</h1><p><a href="../help">See all articles</a></p>',
+          ),
+        );
+      }
+      return Promise.resolve(
+        helpPage(
+          200,
+          a.title,
+          `<p class="m"><a href="../help">${escapeHtml(title)}</a>${a.category === null ? '' : ` › ${escapeHtml(a.category)}`}</p>` +
+            `<h1>${escapeHtml(a.title)}</h1>${a.html}` +
+            `<form method="post" action="${escapeHtml(slug)}/vote"><p>Was this helpful? ` +
+            `<button name="helpful" value="yes">Yes</button><button name="helpful" value="no">No</button></p></form>`,
+        ),
+      );
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/help\/([a-z0-9-]{1,100})\/vote$/,
+    run: async ({ request, store, now }, _config, slug) => {
+      const raw = await readLimited(request, 1024);
+      const fields =
+        raw === null ? null : parseFormFields(request.headers.get('content-type') ?? '', raw);
+      const helpful = fields?.helpful;
+      if (
+        (helpful === 'yes' || helpful === 'no') &&
+        store.helpArticles().some((a) => a.slug === slug)
+      ) {
+        store.push('kb', JSON.stringify({ slug, helpful: helpful === 'yes' }), now().toISOString());
+      }
+      return helpPage(
+        200,
+        'Thank you',
+        `<h1>Thanks for letting us know</h1><p><a href="../../help">Back to all articles</a></p>`,
+      );
+    },
+  },
 ];
 
 async function ownerRoute(
@@ -534,6 +675,41 @@ async function ownerRoute(
     if (known === null) return fail(404, 'The visitor has left this chat');
     if (known.messages >= MAX_CHAT_MESSAGES) return fail(429, 'This chat is full');
     return json(201, { id: store.addReply(chat, text, now().toISOString()) });
+  }
+  if (request.method === 'PUT' && path === '/help') {
+    const raw = await readLimited(request, MAX_HELP_BYTES);
+    if (raw === null) return fail(413, 'The help centre is too big (3 MB at most)');
+    const body = (() => {
+      try {
+        return JSON.parse(raw) as { title?: unknown; articles?: unknown };
+      } catch {
+        return null;
+      }
+    })();
+    const articles = Array.isArray(body?.articles) ? (body.articles as unknown[]) : null;
+    const title = body?.title;
+    const valid =
+      typeof title === 'string' &&
+      title.trim() !== '' &&
+      title.length <= 200 &&
+      articles !== null &&
+      articles.length <= 500 &&
+      articles.every((a) => {
+        const x = a as Record<string, unknown>;
+        return (
+          typeof x.slug === 'string' &&
+          SLUG.test(x.slug) &&
+          x.slug.length <= 100 &&
+          typeof x.title === 'string' &&
+          typeof x.html === 'string' &&
+          typeof x.text === 'string' &&
+          typeof x.updatedAt === 'string' &&
+          (x.category === null || typeof x.category === 'string')
+        );
+      });
+    if (!valid) return fail(400, 'Needs a title and up to 500 articles');
+    store.replaceHelp(title.trim(), articles as HelpArticle[]);
+    return json(200, { ok: true, articles: articles.length });
   }
   if (request.method === 'PATCH' && path === '/config') {
     const body: unknown = await request.json().catch(() => null);

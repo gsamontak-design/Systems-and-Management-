@@ -21,6 +21,10 @@ import {
   pushChatReplies,
   chatWidgetSnippet,
   sendSurvey,
+  createArticle,
+  setArticlePublished,
+  publishHelpCentre,
+  getArticle,
   surveyResults,
   twilioSignature,
   subscribe,
@@ -605,6 +609,78 @@ describe('surveys through the relay', () => {
     expect((await pullRelay(ctx, fetchImpl)).saved).toBe(2);
     // The second answer changed the score; the comment stays.
     expect(surveyResults(ctx, 'csat')).toMatchObject({ responses: 1, average: 5 });
+  });
+});
+
+describe('the help centre on the relay', () => {
+  it('shows published articles, searches them and counts votes', async () => {
+    const { ctx, env, base, fetchImpl, siteId, pullKey } = await connected();
+    const path = base.slice(RELAY.length);
+    expect((await call(env, `${path}/help`)).status).toBe(404);
+    const refunds = createArticle(ctx, {
+      title: 'How do I get a refund?',
+      body: 'We refund within **30 days**.',
+      category: 'Orders',
+    });
+    const care = createArticle(ctx, { title: 'Rose care', body: 'Change the <water> daily.' });
+    createArticle(ctx, { title: 'Secret draft', body: 'Not yet' });
+    setArticlePublished(ctx, refunds.id, true);
+    setArticlePublished(ctx, care.id, true);
+    expect(await publishHelpCentre(ctx, fetchImpl)).toEqual({ articles: 2 });
+
+    const index = await call(env, `${path}/help`);
+    expect(index.headers.get('content-security-policy')).toContain('sandbox allow-forms');
+    const html = await index.text();
+    expect(html).toContain('Bloom &lt;Florist&gt; help centre');
+    expect(html).toContain('<h2>General</h2>');
+    expect(html).toContain('<h2>Orders</h2>');
+    expect(html).toContain('href="help/how-do-i-get-a-refund"');
+    expect(html).not.toContain('Secret draft');
+    const search = await (await call(env, `${path}/help?q=refunds+days`)).text();
+    expect(search).toContain('How do I get a refund?');
+    expect(search).not.toContain('Rose care');
+    expect(await (await call(env, `${path}/help?q=zebra`)).text()).toContain('Nothing found');
+    expect(await (await call(env, `${path}/help?q=%3F%3F`)).text()).toContain('Nothing found');
+
+    const article = await (await call(env, `${path}/help/rose-care`)).text();
+    expect(article).toContain('Change the &lt;water&gt; daily.');
+    expect(article).toContain('action="rose-care/vote"');
+    expect((await call(env, `${path}/help/nope`)).status).toBe(404);
+
+    const vote = (slug: string, body: string) =>
+      call(env, `${path}/help/${slug}/vote`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body,
+      });
+    expect(await (await vote('rose-care', 'helpful=yes')).text()).toContain('Thanks');
+    await vote('rose-care', 'helpful=no');
+    await vote('rose-care', 'helpful=maybe');
+    await vote('nope', 'helpful=yes');
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(2);
+    expect(getArticle(ctx, care.id)).toMatchObject({ helpfulYes: 1, helpfulNo: 1 });
+
+    // The app's upload is checked.
+    const put = (body: string, headers: Record<string, string> = {}) =>
+      call(env, `/v1/sites/${siteId}/help`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${pullKey}`,
+          'content-type': 'application/json',
+          ...headers,
+        },
+        body,
+      });
+    expect((await put('{bad')).status).toBe(400);
+    expect(
+      (await put(JSON.stringify({ title: 'x', articles: [{ slug: 'Bad Slug' }] }))).status,
+    ).toBe(400);
+    expect((await put(JSON.stringify({ title: '', articles: [] }))).status).toBe(400);
+    expect((await put('x'.repeat(10), { 'content-length': String(4 * 1024 * 1024) })).status).toBe(
+      413,
+    );
+    expect((await put(JSON.stringify({ title: 'Help', articles: [] }))).status).toBe(200);
+    expect(await (await call(env, `${path}/help`)).text()).not.toContain('Rose care');
   });
 });
 

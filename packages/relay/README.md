@@ -13,12 +13,14 @@ What it keeps, and for how long:
 - Incoming texts (Twilio) and visitors' chat messages: sealed the same way.
 - The business's chat replies: kept so the visitor's browser can show them, and deleted with
   the chat after 30 days without messages.
+- Published help articles: kept until the app publishes again (drafts never leave the app).
 - Everything else is deleted as soon as the client's app has collected it.
 
 Each client's two public addresses to paste:
 
 - Chat bubble on their website: `<script src="https://<relay>/s/<site>/chat.js" async></script>`
 - Twilio "A message comes in" webhook (HTTP POST): `https://<relay>/s/<site>/sms`
+- Help centre (published knowledge base articles): `https://<relay>/s/<site>/help`
 
 ## Deploy (once, by Sam)
 

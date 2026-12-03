@@ -60,6 +60,7 @@ export * from './service/hours.js';
 export * from './service/tickets.js';
 export * from './service/ticketChannels.js';
 export * from './service/surveys.js';
+export * from './service/knowledge.js';
 export * from './channels/actions.js';
 export * from './forms/forms.js';
 export * from './inbound/inbound.js';

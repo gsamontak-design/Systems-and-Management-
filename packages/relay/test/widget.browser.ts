@@ -5,7 +5,11 @@ import Database from 'better-sqlite3';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   chatMessages,
+  createArticle,
   findContactByEmail,
+  getArticle,
+  publishHelpCentre,
+  setArticlePublished,
   listChats,
   pullRelay,
   pushChatReplies,
@@ -31,6 +35,9 @@ interface Locator {
 }
 interface Page {
   goto: (url: string) => Promise<unknown>;
+  url: () => string;
+  content: () => Promise<string>;
+  waitForURL: (pattern: RegExp) => Promise<void>;
   reload: () => Promise<unknown>;
   locator: (selector: string) => Locator & { nth: (i: number) => Locator; last: () => Locator };
   evaluate: <T>(fn: () => T) => Promise<T>;
@@ -231,5 +238,32 @@ describe('the chat bubble in a real browser', () => {
     await page.locator('[data-sam-chat] .b.u').waitFor({ timeout: 40_000 });
     await page.locator('[data-sam-chat] .b').click();
     expect(await page.locator('[data-sam-chat] .m.them').textContent()).toBe('Hi there');
+  });
+
+  it('lets visitors search the help centre and vote, with no scripts allowed', async () => {
+    const a = createArticle(ctx, {
+      title: 'How do I get a refund?',
+      body: '## Refunds\n\nWithin **30 days**.',
+      category: 'Orders',
+    });
+    setArticlePublished(ctx, a.id, true);
+    await publishHelpCentre(ctx, fetchImpl);
+    const page = await browser.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    const help = `${snippet.replace(/^<script src="|\/chat\.js" async><\/script>$/g, '')}/help`;
+    await page.goto(help);
+    await page.locator('input[type=search]').fill('refund');
+    await page.locator('button[type=submit]').click();
+    await page.waitForURL(/\?q=refund/);
+    await page.locator('a[href="help/how-do-i-get-a-refund"]').click();
+    await page.waitForURL(/\/help\/how-do-i-get-a-refund$/);
+    expect(await page.locator('h2').textContent()).toBe('Refunds');
+    await page.locator('button[value=yes]').click();
+    await page.waitForURL(/\/vote$/);
+    expect(await page.content()).toContain('Thanks for letting us know');
+    await pullRelay(ctx, fetchImpl);
+    expect(getArticle(ctx, a.id).helpfulYes).toBe(1);
+    expect(errors).toEqual([]);
   });
 });

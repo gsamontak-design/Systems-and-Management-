@@ -9,7 +9,7 @@ import { SiteStore, type SqlLike } from './store.js';
  * what arrived and keeps it on the client's own computer; the relay then forgets it.
  *
  *   /s/<site>/...                     public (see site.ts)
- *   /v1/sites/<site>/inbox|ack|config|chat  the client's app, with its pull key
+ *   /v1/sites/<site>/inbox|ack|config|chat|help  the client's app, with its pull key
  *   POST /v1/sites                    Sam only, with the admin token: add a client
  */
 export interface DurableObjectStubLike {
@@ -25,12 +25,15 @@ export interface Env {
 }
 
 const MAX_BODY = 128 * 1024;
+const MAX_HELP_BODY = 3 * 1024 * 1024;
 const SCOPE_HEADER = 'x-sam-relay-scope';
 const URL_HEADER = 'x-sam-relay-url';
 
 async function forward(env: Env, siteId: string, scope: Scope, path: string, request: Request) {
   const declared = Number(request.headers.get('content-length') ?? '0');
-  if (declared > MAX_BODY) return json(413, { error: { message: 'Too big' } });
+  // Only the app's help centre upload may be big; the site checks it again.
+  const max = scope === 'owner' && path === '/help' ? MAX_HELP_BODY : MAX_BODY;
+  if (declared > max) return json(413, { error: { message: 'Too big' } });
   const headers = new Headers(request.headers);
   headers.set(SCOPE_HEADER, scope); // set here, so callers can never choose their own scope
   headers.set(URL_HEADER, request.url); // the public address, which Twilio's signature covers
@@ -47,7 +50,7 @@ async function forward(env: Env, siteId: string, scope: Scope, path: string, req
 
 const SITE = '([A-Za-z0-9_-]{16,64})';
 const PUBLIC = new RegExp(`^/s/${SITE}(/.*)$`);
-const OWNER = new RegExp(`^/v1/sites/${SITE}(/(?:inbox|ack|config|chat))$`);
+const OWNER = new RegExp(`^/v1/sites/${SITE}(/(?:inbox|ack|config|chat|help))$`);
 
 export async function handleRequest(request: Request, env: Env): Promise<Response> {
   const path = new URL(request.url).pathname;

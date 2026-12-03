@@ -17,6 +17,7 @@ import { receiveFormSubmission, receiveWebhook, recordTrackingHit } from '../inb
 import { receiveTwilioSms } from '../channels/smsAccount.js';
 import { receiveChatMessage } from '../channels/chat.js';
 import { recordSurveyAnswer } from '../service/surveys.js';
+import { recordArticleFeedback } from '../service/knowledge.js';
 
 /**
  * The relay is a small free service on the internet (Cloudflare Workers) that receives email
@@ -135,7 +136,7 @@ function parseJson(text: string): unknown {
 export interface RelayItem {
   id: number;
   at: string;
-  kind: 'open' | 'click' | 'unsubscribe' | 'form' | 'hook' | 'sms' | 'chat' | 'survey';
+  kind: 'open' | 'click' | 'unsubscribe' | 'form' | 'hook' | 'sms' | 'chat' | 'survey' | 'kb';
   data: string;
 }
 
@@ -206,6 +207,14 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
         comment: string | null;
       };
       recordSurveyAnswer(ctx, answer.token, { score: answer.score, comment: answer.comment, at });
+      return;
+    }
+    case 'kb': {
+      const vote = parseJson(item.data) as { slug?: unknown; helpful?: unknown };
+      if (typeof vote.slug !== 'string' || typeof vote.helpful !== 'boolean') {
+        throw new SamError('VALIDATION', 'Not a help centre vote');
+      }
+      recordArticleFeedback(ctx, vote.slug, { helpful: vote.helpful });
       return;
     }
   }

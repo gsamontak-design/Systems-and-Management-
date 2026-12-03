@@ -30,6 +30,7 @@ export const ITEM_KINDS = [
   'sms',
   'chat',
   'survey',
+  'kb',
 ] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
@@ -48,6 +49,15 @@ export const MAX_CHATS = 5_000;
 export const CHAT_DAYS = 30;
 export const MAX_CHAT_MESSAGES = 200;
 
+export interface HelpArticle {
+  slug: string;
+  title: string;
+  category: string | null;
+  html: string;
+  text: string;
+  updatedAt: string;
+}
+
 export interface ChatReply {
   id: number;
   at: string;
@@ -64,8 +74,52 @@ export class SiteStore {
       `CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, created_at TEXT NOT NULL, last_at TEXT NOT NULL, messages INTEGER NOT NULL DEFAULT 0)`,
     );
     sql.exec(
+      `CREATE TABLE IF NOT EXISTS help (slug TEXT PRIMARY KEY, title TEXT NOT NULL, category TEXT, html TEXT NOT NULL, text TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+    );
+    sql.exec(
       `CREATE TABLE IF NOT EXISTS chat_out (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, at TEXT NOT NULL, text TEXT NOT NULL)`,
     );
+  }
+
+  /** Replaces the whole help centre with what the app published. */
+  replaceHelp(title: string, articles: HelpArticle[]): void {
+    this.sql.exec('DELETE FROM help');
+    for (const a of articles) {
+      this.sql.exec(
+        'INSERT INTO help (slug, title, category, html, text, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        a.slug,
+        a.title,
+        a.category,
+        a.html,
+        a.text,
+        a.updatedAt,
+      );
+    }
+    this.sql.exec(
+      `INSERT INTO config (k, v) VALUES ('help_title', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
+      title,
+    );
+  }
+
+  helpTitle(): string | null {
+    const row = this.sql.exec(`SELECT v FROM config WHERE k = 'help_title'`).toArray()[0];
+    return row === undefined ? null : String(row.v);
+  }
+
+  helpArticles(): HelpArticle[] {
+    return this.sql
+      .exec(
+        "SELECT slug, title, category, html, text, updated_at FROM help ORDER BY coalesce(category, ''), title",
+      )
+      .toArray()
+      .map((r) => ({
+        slug: String(r.slug),
+        title: String(r.title),
+        category: r.category === null ? null : String(r.category),
+        html: String(r.html),
+        text: String(r.text),
+        updatedAt: String(r.updated_at),
+      }));
   }
 
   /** Starts a chat, after forgetting chats nobody has used for a month. False when full. */

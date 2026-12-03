@@ -247,12 +247,24 @@ export function renderBody(
   const html = blocks
     .map((block) => {
       const lines = block.split('\n');
+      const heading = /^(#{2,3}) (.+)$/.exec(block);
+      if (lines.length === 1 && heading !== null) {
+        const tag = heading[1] === '##' ? 'h2' : 'h3';
+        return `<${tag}>${inline(heading[2] ?? '')}</${tag}>`;
+      }
       if (lines.every((l) => l.startsWith('- '))) {
         return `<ul>${lines.map((l) => `<li>${inline(l.slice(2))}</li>`).join('')}</ul>`;
+      }
+      if (lines.every((l) => /^\d{1,3}\. /.test(l))) {
+        return `<ol>${lines.map((l) => `<li>${inline(l.replace(/^\d{1,3}\. /, ''))}</li>`).join('')}</ol>`;
       }
       return `<p>${lines.map(inline).join('<br>')}</p>`;
     })
     .join('\n');
-  const text = blocks.join('\n\n').replace(LINK, '$1 ($2)').replace(BOLD, '$1');
+  const text = blocks
+    .join('\n\n')
+    .replace(/^#{2,3} /gm, '')
+    .replace(LINK, '$1 ($2)')
+    .replace(BOLD, '$1');
   return { text, html, links };
 }

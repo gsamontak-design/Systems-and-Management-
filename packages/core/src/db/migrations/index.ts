@@ -539,4 +539,48 @@ export const migrations: readonly Migration[] = [
       DROP TABLE survey_responses;
     `,
   },
+  {
+    version: 15,
+    name: 'knowledge_base',
+    up: `
+      CREATE TABLE kb_articles (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+        body TEXT NOT NULL,
+        category TEXT,
+        tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags)),
+        status TEXT NOT NULL CHECK (status IN ('draft', 'published')),
+        helpful_yes INTEGER NOT NULL DEFAULT 0,
+        helpful_no INTEGER NOT NULL DEFAULT 0,
+        views INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        published_at TEXT
+      ) STRICT;
+      CREATE INDEX kb_articles_status ON kb_articles(status, category);
+
+      -- Full-text search over titles and bodies (stemmed, so "refunds" finds "refund").
+      CREATE VIRTUAL TABLE kb_fts USING fts5(
+        title, body, content='kb_articles', content_rowid='rowid', tokenize='porter unicode61'
+      );
+      CREATE TRIGGER kb_ai AFTER INSERT ON kb_articles BEGIN
+        INSERT INTO kb_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);
+      END;
+      CREATE TRIGGER kb_ad AFTER DELETE ON kb_articles BEGIN
+        INSERT INTO kb_fts(kb_fts, rowid, title, body) VALUES ('delete', old.rowid, old.title, old.body);
+      END;
+      CREATE TRIGGER kb_au AFTER UPDATE OF title, body ON kb_articles BEGIN
+        INSERT INTO kb_fts(kb_fts, rowid, title, body) VALUES ('delete', old.rowid, old.title, old.body);
+        INSERT INTO kb_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);
+      END;
+    `,
+    down: `
+      DROP TRIGGER kb_au;
+      DROP TRIGGER kb_ad;
+      DROP TRIGGER kb_ai;
+      DROP TABLE kb_fts;
+      DROP TABLE kb_articles;
+    `,
+  },
 ];
