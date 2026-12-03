@@ -51,3 +51,5 @@ export * from './channels/consent.js';
 export * from './channels/templates.js';
 export * from './channels/email.js';
 export * from './channels/actions.js';
+export * from './inbound/inbound.js';
+export * from './relay/relay.js';

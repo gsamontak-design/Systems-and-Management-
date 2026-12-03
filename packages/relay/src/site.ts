@@ -1,0 +1,364 @@
+import { fromBase64Url, hmacSha256Hex, randomToken, safeEqual, seal, sha256Hex } from './crypto.js';
+import type { SiteConfig, SiteStore } from './store.js';
+
+/**
+ * Everything one client's site does on the relay. The Worker in front decides who is
+ * asking (`scope`) and only then hands the request here:
+ *   public  anyone on the internet: email opens and clicks, unsubscribe, forms, webhooks
+ *   owner   the client's own app, with its pull key: collect and clear the inbox
+ *   admin   Sam, with the admin token: set a new site up
+ */
+export type Scope = 'public' | 'owner' | 'admin';
+
+export interface SiteRequest {
+  request: Request;
+  scope: Scope;
+  /** The path inside the site, e.g. "/t/o/abc". */
+  path: string;
+  store: SiteStore;
+  now: () => Date;
+}
+
+const BASE_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Cache-Control': 'no-store',
+  'Referrer-Policy': 'no-referrer',
+};
+const PIXEL = Uint8Array.from(
+  atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'),
+  (c) => c.charCodeAt(0),
+);
+const MAX_FORM_BYTES = 32 * 1024;
+const MAX_HOOK_BYTES = 64 * 1024;
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Max-Age': '86400',
+};
+
+export function json(status: number, body: unknown, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...BASE_HEADERS, 'Content-Type': 'application/json; charset=utf-8', ...extra },
+  });
+}
+
+const fail = (status: number, message: string, extra: Record<string, string> = {}) =>
+  json(status, { error: { message } }, extra);
+
+const escapeHtml = (text: string) =>
+  text.replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c,
+  );
+
+function page(status: number, title: string, inner: string): Response {
+  const html =
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>` +
+    `<style>body{font:17px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 16px;color:#222}` +
+    `button{font:inherit;padding:.6em 1.4em;border-radius:8px;border:0;background:#222;color:#fff;cursor:pointer}</style>` +
+    `</head><body>${inner}</body></html>`;
+  return new Response(html, {
+    status,
+    headers: {
+      ...BASE_HEADERS,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy':
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+    },
+  });
+}
+
+const BAD_LINK =
+  '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. To stop emails, reply to any email with “unsubscribe”.</p>';
+
+export type TokenPayload =
+  | { kind: 'open'; contactId: string; messageId: string }
+  | { kind: 'click'; contactId: string; messageId: string; url: string }
+  | { kind: 'unsubscribe'; contactId: string; messageId: string };
+
+const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+
+/** Checks a tracking code made by the client's app (same format as SAM's core). */
+export async function verifyToken(
+  trackingKey: string,
+  token: string,
+): Promise<TokenPayload | null> {
+  const dot = token.indexOf('.');
+  if (dot <= 0 || token.length > 4096) return null;
+  const body = token.slice(0, dot);
+  if (!safeEqual(token.slice(dot + 1), await hmacSha256Hex(trackingKey, body))) return null;
+  const bytes = fromBase64Url(body);
+  if (bytes === null) return null;
+  let p: unknown;
+  try {
+    p = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    return null;
+  }
+  if (typeof p !== 'object' || p === null) return null;
+  const o = p as Record<string, unknown>;
+  if (!isText(o.contactId) || !isText(o.messageId)) return null;
+  const base = { contactId: o.contactId, messageId: o.messageId };
+  if (o.kind === 'open' || o.kind === 'unsubscribe') return { kind: o.kind, ...base };
+  if (o.kind === 'click' && isText(o.url)) {
+    try {
+      const u = new URL(o.url);
+      if (u.protocol === 'https:' || u.protocol === 'http:')
+        return { kind: 'click', ...base, url: o.url };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Reads a body up to a size limit, or returns null if it's bigger. */
+async function readLimited(request: Request, max: number): Promise<string | null> {
+  const declared = Number(request.headers.get('content-length') ?? '0');
+  if (declared > max) return null;
+  const buf = await request.arrayBuffer();
+  return buf.byteLength > max ? null : new TextDecoder().decode(buf);
+}
+
+/** Form fields from a urlencoded or JSON body: plain text only, sensible sizes. */
+function parseFormFields(contentType: string, raw: string): Record<string, string> | null {
+  let entries: [string, unknown][];
+  if (contentType.includes('application/json')) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+      entries = Object.entries(parsed);
+    } catch {
+      return null;
+    }
+  } else if (contentType.includes('application/x-www-form-urlencoded')) {
+    entries = [...new URLSearchParams(raw).entries()];
+  } else {
+    return null;
+  }
+  if (entries.length > 50) return null;
+  const fields: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    if (k.length > 100) return null;
+    if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') return null;
+    const s = String(v);
+    if (s.length > 5000) return null;
+    fields[k] = s;
+  }
+  return fields;
+}
+
+const wantsJson = (r: Request) => (r.headers.get('accept') ?? '').includes('application/json');
+
+type Route = (req: SiteRequest, config: SiteConfig, param: string) => Promise<Response>;
+
+const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
+  {
+    method: 'GET',
+    pattern: /^\/t\/o\/([A-Za-z0-9_.-]+)$/,
+    run: async ({ store, now }, config, token) => {
+      if ((await verifyToken(config.trackingKey, token))?.kind === 'open') {
+        store.push('open', token, now().toISOString());
+      }
+      // Always the pixel, so a bad code reveals nothing.
+      return new Response(PIXEL, {
+        status: 200,
+        headers: { ...BASE_HEADERS, 'Content-Type': 'image/gif' },
+      });
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/t\/c\/([A-Za-z0-9_.-]+)$/,
+    run: async ({ store, now }, config, token) => {
+      const payload = await verifyToken(config.trackingKey, token);
+      if (payload?.kind !== 'click')
+        return page(400, 'Link not valid', '<h1>This link doesn’t work</h1>');
+      store.push('click', token, now().toISOString());
+      return new Response(null, {
+        status: 302,
+        headers: { ...BASE_HEADERS, Location: payload.url },
+      });
+    },
+  },
+  {
+    // Shows a button first: email security scanners open every link in an email.
+    method: 'GET',
+    pattern: /^\/u\/([A-Za-z0-9_.-]+)$/,
+    run: async (_req, config, token) => {
+      if ((await verifyToken(config.trackingKey, token))?.kind !== 'unsubscribe') {
+        return page(400, 'Link not valid', BAD_LINK);
+      }
+      return page(
+        200,
+        'Unsubscribe',
+        `<h1>Unsubscribe?</h1><p>You will stop getting marketing emails from ${escapeHtml(config.businessName)}.</p>` +
+          `<form method="post"><button type="submit">Unsubscribe</button></form>`,
+      );
+    },
+  },
+  {
+    // The button above, and one-click unsubscribe from the inbox (RFC 8058).
+    method: 'POST',
+    pattern: /^\/u\/([A-Za-z0-9_.-]+)$/,
+    run: async ({ store, now }, config, token) => {
+      if ((await verifyToken(config.trackingKey, token))?.kind !== 'unsubscribe') {
+        return page(400, 'Link not valid', BAD_LINK);
+      }
+      if (!store.push('unsubscribe', token, now().toISOString())) {
+        return page(
+          503,
+          'Try again',
+          '<h1>Please try again later</h1><p>Or reply to the email with “unsubscribe”.</p>',
+        );
+      }
+      return page(
+        200,
+        'Unsubscribed',
+        `<h1>You’re unsubscribed</h1><p>You won’t get marketing emails from ${escapeHtml(config.businessName)} any more.</p>`,
+      );
+    },
+  },
+  {
+    method: 'OPTIONS',
+    pattern: /^\/f\/([a-z0-9][a-z0-9_-]{0,63})$/,
+    run: () =>
+      Promise.resolve(new Response(null, { status: 204, headers: { ...BASE_HEADERS, ...CORS } })),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/f\/([a-z0-9][a-z0-9_-]{0,63})$/,
+    run: async ({ request, store, now }, config, formId) => {
+      const raw = await readLimited(request, MAX_FORM_BYTES);
+      if (raw === null) return fail(413, 'The form is too big', CORS);
+      const fields = parseFormFields(request.headers.get('content-type') ?? '', raw);
+      if (fields === null) return fail(400, 'The form could not be read', CORS);
+      // A hidden field real people never fill in; bots do. Pretend it worked.
+      const trap = fields._hp;
+      delete fields._hp;
+      if (trap === undefined || trap === '') {
+        const sealed = await seal(config.publicKey, JSON.stringify({ formId, fields }));
+        if (!store.push('form', JSON.stringify(sealed), now().toISOString())) {
+          return fail(503, 'Please try again later', CORS);
+        }
+      }
+      return wantsJson(request)
+        ? json(202, { ok: true }, CORS)
+        : page(200, 'Thank you', '<h1>Thank you!</h1><p>We got your details.</p>');
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/hooks\/([A-Za-z0-9]{1,64})$/,
+    run: async ({ request, store, now }, config, hookId) => {
+      const body = await readLimited(request, MAX_HOOK_BYTES);
+      if (body === null) return fail(413, 'Too big');
+      const sealed = await seal(
+        config.publicKey,
+        JSON.stringify({
+          hookId,
+          body,
+          signature: request.headers.get('x-sam-signature'),
+          delivery: request.headers.get('x-sam-delivery'),
+        }),
+      );
+      // The client's app checks the signature when it collects this.
+      if (!store.push('hook', JSON.stringify(sealed), now().toISOString())) {
+        return fail(503, 'Please try again later');
+      }
+      return json(202, { ok: true });
+    },
+  },
+];
+
+async function ownerRoute(
+  { request, path, store }: SiteRequest,
+  config: SiteConfig,
+): Promise<Response> {
+  const auth = /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
+  if (auth === undefined || !safeEqual(await sha256Hex(auth), config.pullKeyHash)) {
+    return fail(401, 'Unknown site or wrong key');
+  }
+  if (request.method === 'GET' && path === '/inbox') {
+    const url = new URL(request.url);
+    const after = Math.max(0, Number.parseInt(url.searchParams.get('after') ?? '0', 10) || 0);
+    const limit = Math.min(
+      500,
+      Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '200', 10) || 200),
+    );
+    const items = store.list(after, limit + 1);
+    return json(200, { items: items.slice(0, limit), more: items.length > limit });
+  }
+  if (request.method === 'POST' && path === '/ack') {
+    const body: unknown = await request.json().catch(() => null);
+    const upTo = (body as { upTo?: unknown } | null)?.upTo;
+    if (typeof upTo !== 'number' || !Number.isInteger(upTo) || upTo < 0)
+      return fail(400, 'upTo must be a whole number');
+    store.ack(upTo);
+    return json(200, { ok: true, waiting: store.count() });
+  }
+  if (request.method === 'PATCH' && path === '/config') {
+    const body: unknown = await request.json().catch(() => null);
+    const name = (body as { businessName?: unknown } | null)?.businessName;
+    if (typeof name !== 'string' || name.trim() === '' || name.length > 200) {
+      return fail(400, 'businessName must be 1 to 200 characters');
+    }
+    store.setConfig({ ...config, businessName: name.trim() });
+    return json(200, { ok: true });
+  }
+  return fail(404, 'Not found');
+}
+
+const isKey = (v: unknown): v is { x: string; y: string } =>
+  typeof v === 'object' &&
+  v !== null &&
+  /^[A-Za-z0-9_-]{43}$/.test(String((v as { x?: unknown }).x)) &&
+  /^[A-Za-z0-9_-]{43}$/.test(String((v as { y?: unknown }).y));
+
+/** Sets up a new site; answers with the pull key, which is shown only this once. */
+async function adminSetup({ request, path, store, now }: SiteRequest): Promise<Response> {
+  const siteId = /^\/setup\/([A-Za-z0-9_-]{16,64})$/.exec(path)?.[1];
+  if (request.method !== 'PUT' || siteId === undefined) return fail(404, 'Not found');
+  if (store.getConfig() !== null) return fail(409, 'This site is already set up');
+  const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+  const businessName = body?.businessName;
+  const trackingKey = body?.trackingKey;
+  if (
+    typeof businessName !== 'string' ||
+    businessName.trim() === '' ||
+    businessName.length > 200 ||
+    typeof trackingKey !== 'string' ||
+    trackingKey.length < 32 ||
+    trackingKey.length > 200 ||
+    !isKey(body?.publicKey)
+  ) {
+    return fail(400, 'Needs businessName, trackingKey (32+ characters) and publicKey {x, y}');
+  }
+  const pullKey = `samr_${randomToken()}`;
+  store.setConfig({
+    siteId,
+    businessName: businessName.trim(),
+    trackingKey,
+    pullKeyHash: await sha256Hex(pullKey),
+    publicKey: { x: body.publicKey.x, y: body.publicKey.y },
+    createdAt: now().toISOString(),
+  });
+  return json(201, { siteId, pullKey });
+}
+
+export async function handleSite(req: SiteRequest): Promise<Response> {
+  if (req.scope === 'admin') return adminSetup(req);
+  const config = req.store.getConfig();
+  if (config === null) return fail(404, 'Not found');
+  if (req.scope === 'owner') return ownerRoute(req, config);
+  const matches = publicRoutes.filter((r) => r.pattern.test(req.path));
+  if (matches.length === 0) return fail(404, 'Not found');
+  const route = matches.find((r) => r.method === req.request.method);
+  if (route === undefined) {
+    return fail(405, 'Method not allowed', { Allow: matches.map((r) => r.method).join(', ') });
+  }
+  return route.run(req, config, route.pattern.exec(req.path)?.[1] ?? '');
+}

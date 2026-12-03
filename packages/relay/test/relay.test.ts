@@ -1,0 +1,505 @@
+import Database from 'better-sqlite3';
+import { describe, expect, it } from 'vitest';
+import {
+  contactTimeline,
+  createContact,
+  createInboundWebhook,
+  getRelayConnection,
+  getSubscription,
+  isSamError,
+  pullRelay,
+  relayPublicBaseUrl,
+  relaySetupRequest,
+  saveRelayConnection,
+  saveSettings,
+  signTrackingToken,
+  signWebhookBody,
+  subscribe,
+  findContactByEmail,
+  openSealed,
+} from '@sam/core';
+import { fromBase64Url, hmacSha256Hex, seal, toBase64Url } from '../src/crypto.js';
+import { handleSite, verifyToken } from '../src/site.js';
+import { MAX_TRACKING_ITEMS, SiteStore, type SqlLike, type SqlValue } from '../src/store.js';
+import worker, { RelaySite, type Env } from '../src/worker.js';
+import { makeCtx, type TestCtx } from '../../core/test/helpers.js';
+
+const ADMIN = 'admin-token-that-is-long-enough-1234567890';
+const RELAY = 'https://relay.example';
+
+/** Cloudflare's SQL storage, played by an in-memory SQLite database. */
+function memorySql(): SqlLike {
+  const db = new Database(':memory:');
+  return {
+    exec: (query: string, ...bindings: SqlValue[]) => {
+      const st = db.prepare(query);
+      if (st.reader) {
+        const rows = st.all(...bindings) as Record<string, SqlValue>[];
+        return { toArray: () => rows };
+      }
+      st.run(...bindings);
+      return { toArray: () => [] };
+    },
+  };
+}
+
+/** A fake Durable Object namespace: one RelaySite per name, like Cloudflare. */
+function fakeEnv(adminToken: string | null = ADMIN): Env & { sites: Map<string, RelaySite> } {
+  const sites = new Map<string, RelaySite>();
+  return {
+    sites,
+    ...(adminToken === null ? {} : { ADMIN_TOKEN: adminToken }),
+    SITES: {
+      idFromName: (name: string) => name,
+      get: (id: never) => {
+        const name = id as string;
+        let site = sites.get(name);
+        if (site === undefined) {
+          site = new RelaySite({ storage: { sql: memorySql() } });
+          sites.set(name, site);
+        }
+        return { fetch: (r: Request) => site.fetch(r) };
+      },
+    },
+  };
+}
+
+const call = (env: Env, path: string, init?: RequestInit) =>
+  worker.fetch(new Request(`${RELAY}${path}`, init), env);
+
+/** Sets up a SAM workspace and connects it to a relay, like the app's setup will. */
+async function connected() {
+  const ctx = makeCtx();
+  saveSettings(ctx, {
+    businessName: 'Bloom <Florist>',
+    fromName: 'Bloom',
+    fromEmail: 'hi@bloom.example',
+    postalAddress: '1 Market St, Springfield',
+  });
+  const env = fakeEnv();
+  const res = await call(env, '/v1/sites', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${ADMIN}` },
+    body: JSON.stringify(relaySetupRequest(ctx)),
+  });
+  expect(res.status).toBe(201);
+  const { siteId, pullKey } = (await res.json()) as { siteId: string; pullKey: string };
+  const conn = saveRelayConnection(ctx, { url: `${RELAY}/`, siteId, pullKey });
+  const fetchImpl = ((input: string | URL | Request, init?: RequestInit) =>
+    worker.fetch(new Request(input, init), env)) as typeof fetch;
+  return { ctx, env, siteId, pullKey, base: relayPublicBaseUrl(conn), fetchImpl };
+}
+
+function contactWithConsent(ctx: TestCtx) {
+  const c = createContact(ctx, { email: 'ann@mail.example' });
+  subscribe(ctx, c.id, { channel: 'email', basis: 'consent', source: 'form' });
+  return c;
+}
+
+const types = (ctx: TestCtx, contactId: string) =>
+  contactTimeline(ctx, contactId).items.map((e) => e.type);
+
+describe('relay crypto', () => {
+  it('round-trips base64url and rejects junk', () => {
+    const bytes = new Uint8Array([0, 1, 250, 255, 62, 63]);
+    expect(fromBase64Url(toBase64Url(bytes))).toEqual(bytes);
+    expect(fromBase64Url('not base64!')).toBeNull();
+    expect(fromBase64Url('a')).toBeNull();
+  });
+
+  it('checks tokens exactly like SAM signs them', async () => {
+    const ctx = makeCtx();
+    const key = relaySetupRequest(
+      (saveSettings(ctx, {
+        businessName: 'B',
+        fromName: 'B',
+        fromEmail: 'b@b.example',
+        postalAddress: '1 Main St',
+      }),
+      ctx),
+    ).trackingKey;
+    const click = {
+      kind: 'click' as const,
+      contactId: 'c',
+      messageId: 'm',
+      url: 'https://x.example/',
+    };
+    const token = signTrackingToken(ctx, click);
+    expect(await verifyToken(key, token)).toEqual(click);
+    expect(await verifyToken('other-key', token)).toBeNull();
+    expect(await verifyToken(key, 'nodot')).toBeNull();
+    expect(await verifyToken(key, `${token}x`)).toBeNull();
+    // Correctly signed but not a valid payload.
+    const signed = async (body: string) => `${body}.${await hmacSha256Hex(key, body)}`;
+    const b64 = (o: unknown) => toBase64Url(new TextEncoder().encode(JSON.stringify(o)));
+    expect(await verifyToken(key, await signed('!!'))).toBeNull();
+    expect(
+      await verifyToken(key, await signed(toBase64Url(new TextEncoder().encode('{bad')))),
+    ).toBeNull();
+    expect(await verifyToken(key, await signed(b64('text')))).toBeNull();
+    expect(await verifyToken(key, await signed(b64({ kind: 'open', contactId: 'c' })))).toBeNull();
+    expect(
+      await verifyToken(key, await signed(b64({ ...click, url: 'javascript:alert(1)' }))),
+    ).toBeNull();
+    expect(await verifyToken(key, await signed(b64({ ...click, url: 'not a url' })))).toBeNull();
+    expect(await verifyToken(key, await signed(b64({ ...click, kind: 'other' })))).toBeNull();
+  });
+
+  it('seals so only the app can open it, and detects tampering', async () => {
+    const ctx = makeCtx();
+    saveSettings(ctx, {
+      businessName: 'B',
+      fromName: 'B',
+      fromEmail: 'b@b.example',
+      postalAddress: '1 Main St',
+    });
+    const { publicKey } = relaySetupRequest(ctx);
+    const sealed = await seal(publicKey, 'hello');
+    expect(openSealed(ctx, sealed)).toBe('hello');
+    const flipped = fromBase64Url(sealed.ct) ?? new Uint8Array();
+    flipped[0] = (flipped[0] ?? 0) ^ 1;
+    const err = (() => {
+      try {
+        openSealed(ctx, { ...sealed, ct: toBase64Url(flipped) });
+      } catch (e) {
+        return e;
+      }
+      return null;
+    })();
+    expect(isSamError(err, 'VALIDATION')).toBe(true);
+    expect(() => openSealed(ctx, { v: 2 })).toThrow('Not a sealed relay item');
+    expect(() => openSealed(makeCtx(), sealed)).toThrow('could not be opened');
+  });
+});
+
+describe('setting a site up', () => {
+  it('needs the admin token and valid details', async () => {
+    const env = fakeEnv();
+    const post = (auth: string | undefined, body: unknown) =>
+      call(env, '/v1/sites', {
+        method: 'POST',
+        headers: auth === undefined ? {} : { Authorization: `Bearer ${auth}` },
+        body: JSON.stringify(body),
+      });
+    expect((await post(undefined, {})).status).toBe(401);
+    expect((await post('wrong', {})).status).toBe(401);
+    expect((await post(ADMIN, { businessName: 'x' })).status).toBe(400);
+    expect((await post(ADMIN, null)).status).toBe(400);
+    expect(
+      (
+        await post(ADMIN, {
+          businessName: 'x',
+          trackingKey: 'k'.repeat(40),
+          publicKey: { x: 'short', y: 'short' },
+        })
+      ).status,
+    ).toBe(400);
+    // No admin token configured, or one that's too short: nobody can add sites.
+    for (const e of [fakeEnv(null), fakeEnv('short')]) {
+      const r = await call(e, '/v1/sites', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer short' },
+        body: '{}',
+      });
+      expect(r.status).toBe(401);
+    }
+  });
+
+  it('refuses to overwrite a site, and the app needs a business before connecting', async () => {
+    const store = new SiteStore(memorySql());
+    const setup = (body: unknown) =>
+      handleSite({
+        request: new Request('https://site/setup/abcdefghijklmnop', {
+          method: 'PUT',
+          body: JSON.stringify(body),
+        }),
+        scope: 'admin',
+        path: '/setup/abcdefghijklmnop',
+        store,
+        now: () => new Date(),
+      });
+    const key = { x: 'a'.repeat(43), y: 'b'.repeat(43) };
+    expect(
+      (await setup({ businessName: 'B', trackingKey: 'k'.repeat(40), publicKey: key })).status,
+    ).toBe(201);
+    expect(
+      (await setup({ businessName: 'B', trackingKey: 'k'.repeat(40), publicKey: key })).status,
+    ).toBe(409);
+    const wrong = await handleSite({
+      request: new Request('https://site/setup/x', { method: 'GET' }),
+      scope: 'admin',
+      path: '/setup/x',
+      store,
+      now: () => new Date(),
+    });
+    expect(wrong.status).toBe(404);
+    expect(() => relaySetupRequest(makeCtx())).toThrow('business details');
+  });
+
+  it('answers health, unknown paths, and requests that skip the Worker', async () => {
+    const env = fakeEnv();
+    expect((await call(env, '/health')).status).toBe(200);
+    expect((await call(env, '/nope')).status).toBe(404);
+    expect((await call(env, '/s/abcdefghijklmnop/t/o/x')).status).toBe(404); // no such site
+    const site = new RelaySite({ storage: { sql: memorySql() } });
+    expect((await site.fetch(new Request('https://site/inbox'))).status).toBe(400);
+    const tooBig = await call(env, '/s/abcdefghijklmnop/f/contact', {
+      method: 'POST',
+      headers: { 'content-length': String(10 * 1024 * 1024) },
+    });
+    expect(tooBig.status).toBe(413);
+  });
+});
+
+describe('opens, clicks and unsubscribes through the relay', () => {
+  it('queues genuine ones, and the app saves them on its timeline', async () => {
+    const { ctx, env, base, fetchImpl } = await connected();
+    const c = contactWithConsent(ctx);
+    const open = signTrackingToken(ctx, { kind: 'open', contactId: c.id, messageId: 'm1' });
+    const click = signTrackingToken(ctx, {
+      kind: 'click',
+      contactId: c.id,
+      messageId: 'm1',
+      url: 'https://bloom.example/shop',
+    });
+    const unsub = signTrackingToken(ctx, { kind: 'unsubscribe', contactId: c.id, messageId: 'm1' });
+    const path = (u: string) => u.slice(RELAY.length);
+
+    const pixel = await call(env, path(`${base}/t/o/${open}`));
+    expect(pixel.status).toBe(200);
+    expect(pixel.headers.get('content-type')).toBe('image/gif');
+    expect((await call(env, path(`${base}/t/o/forged.token`))).status).toBe(200);
+
+    const redirect = await call(env, path(`${base}/t/c/${click}`));
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.get('location')).toBe('https://bloom.example/shop');
+    expect((await call(env, path(`${base}/t/c/${open}`))).status).toBe(400);
+
+    const ask = await call(env, path(`${base}/u/${unsub}`));
+    expect(ask.status).toBe(200);
+    expect(ask.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(await ask.text()).toContain('Bloom &lt;Florist&gt;');
+    expect((await call(env, path(`${base}/u/${open}`))).status).toBe(400);
+    expect((await call(env, path(`${base}/u/${open}`), { method: 'POST' })).status).toBe(400);
+    expect((await call(env, path(`${base}/u/${unsub}`), { method: 'DELETE' })).status).toBe(405);
+    const done = await call(env, path(`${base}/u/${unsub}`), {
+      method: 'POST',
+      body: 'List-Unsubscribe=One-Click',
+    });
+    expect(done.status).toBe(200);
+
+    // Nothing reaches SAM until the app collects it.
+    expect(types(ctx, c.id)).not.toContain('email.opened');
+    const result = await pullRelay(ctx, fetchImpl);
+    expect(result).toEqual({ saved: 3, rejected: [] });
+    expect(types(ctx, c.id)).toEqual(
+      expect.arrayContaining(['email.opened', 'email.clicked', 'email.unsubscribed']),
+    );
+    expect(getSubscription(ctx, c.id, 'email')?.status).toBe('unsubscribed');
+    // The relay forgot them, so a second pull saves nothing.
+    expect(await pullRelay(ctx, fetchImpl)).toEqual({ saved: 0, rejected: [] });
+  });
+
+  it('stops queueing opens when the app hasn’t collected for a long time', () => {
+    const store = new SiteStore(memorySql());
+    for (let i = 0; i < MAX_TRACKING_ITEMS; i++) store.push('open', 't', 'at');
+    expect(store.push('open', 't', 'at')).toBe(false);
+    expect(store.push('unsubscribe', 't', 'at')).toBe(true);
+  });
+});
+
+describe('forms and webhooks through the relay', () => {
+  it('seals form entries, and the app turns them into contacts', async () => {
+    const { ctx, env, siteId, fetchImpl, base } = await connected();
+    const form = (body: string, headers: Record<string, string>) =>
+      call(env, `${base.slice(RELAY.length)}/f/newsletter`, { method: 'POST', headers, body });
+    const html = await form('email=Zed%40Mail.example&first_name=Zed&phone=bad&plan=gold', {
+      'content-type': 'application/x-www-form-urlencoded',
+    });
+    expect(html.status).toBe(200);
+    expect(await html.text()).toContain('Thank you');
+    const jsonRes = await form(JSON.stringify({ message: 'no email here', n: 3 }), {
+      'content-type': 'application/json',
+      accept: 'application/json',
+    });
+    expect(jsonRes.status).toBe(202);
+    expect(jsonRes.headers.get('access-control-allow-origin')).toBe('*');
+    // Bots fill the hidden field; they are told it worked but nothing is kept.
+    expect(
+      (
+        await form('email=bot%40spam.example&_hp=1', {
+          'content-type': 'application/x-www-form-urlencoded',
+        })
+      ).status,
+    ).toBe(200);
+    expect((await form('x', { 'content-type': 'text/plain' })).status).toBe(400);
+    expect((await form('{bad', { 'content-type': 'application/json' })).status).toBe(400);
+    expect((await form('[1]', { 'content-type': 'application/json' })).status).toBe(400);
+    expect(
+      (await form(JSON.stringify({ a: { nested: true } }), { 'content-type': 'application/json' }))
+        .status,
+    ).toBe(400);
+    expect(
+      (
+        await form(JSON.stringify({ ['k'.repeat(101)]: 'v' }), {
+          'content-type': 'application/json',
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await form(JSON.stringify({ a: 'v'.repeat(5001) }), { 'content-type': 'application/json' }))
+        .status,
+    ).toBe(400);
+    const many = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`f${String(i)}`, 'v']));
+    expect((await form(JSON.stringify(many), { 'content-type': 'application/json' })).status).toBe(
+      400,
+    );
+    expect((await form('x'.repeat(33 * 1024), { 'content-type': 'application/json' })).status).toBe(
+      413,
+    );
+    const pre = await call(env, `${base.slice(RELAY.length)}/f/newsletter`, { method: 'OPTIONS' });
+    expect(pre.status).toBe(204);
+
+    // The relay only holds sealed data: no email address in its storage.
+    const inbox = await call(env, `/v1/sites/${siteId}/inbox`, {
+      headers: { Authorization: `Bearer ${getRelayConnection(ctx)?.pullKey ?? ''}` },
+    });
+    expect(await inbox.text()).not.toContain('Mail.example');
+
+    expect(await pullRelay(ctx, fetchImpl)).toEqual({ saved: 2, rejected: [] });
+    const zed = findContactByEmail(ctx, 'zed@mail.example');
+    expect(zed).toMatchObject({ firstName: null, source: 'form:newsletter' });
+    expect(contactTimeline(ctx, zed?.id ?? '').items[0]).toMatchObject({
+      type: 'form.submitted',
+      properties: { form: 'newsletter', answers: { plan: 'gold' } },
+    });
+    expect(findContactByEmail(ctx, 'bot@spam.example')).toBeNull();
+  });
+
+  it('passes signed webhooks to the app, which checks the signature', async () => {
+    const { ctx, env, fetchImpl, base } = await connected();
+    const hook = createInboundWebhook(ctx, { name: 'Shop', eventType: 'shop.order_placed' });
+    const body = JSON.stringify({ email: 'buyer@mail.example', total: 42 });
+    const send = (signature: string, extra: Record<string, string> = {}, raw = body) =>
+      call(env, `${base.slice(RELAY.length)}/hooks/${hook.id}`, {
+        method: 'POST',
+        headers: { 'x-sam-signature': signature, ...extra },
+        body: raw,
+      });
+    expect(
+      (await send(signWebhookBody(hook.secret, body), { 'x-sam-delivery': 'd1' })).status,
+    ).toBe(202);
+    expect(
+      (await send(signWebhookBody(hook.secret, body), { 'x-sam-delivery': 'd1' })).status,
+    ).toBe(202);
+    expect((await send('sha256=forged')).status).toBe(202);
+    expect((await send('x', {}, 'y'.repeat(65 * 1024))).status).toBe(413);
+    const result = await pullRelay(ctx, fetchImpl);
+    expect(result.saved).toBe(2);
+    expect(result.rejected).toEqual([
+      { id: 3, kind: 'hook', reason: 'Unknown webhook or bad signature' },
+    ]);
+    const buyer = findContactByEmail(ctx, 'buyer@mail.example');
+    expect(
+      contactTimeline(ctx, buyer?.id ?? '').items.filter((e) => e.type === 'shop.order_placed'),
+    ).toHaveLength(1);
+  });
+});
+
+describe('the app collecting its inbox', () => {
+  it('needs the right key, and checks ack and config requests', async () => {
+    const { env, siteId, pullKey } = await connected();
+    const own = (path: string, init: RequestInit = {}, key = pullKey) =>
+      call(env, `/v1/sites/${siteId}${path}`, {
+        ...init,
+        headers: { Authorization: `Bearer ${key}`, ...(init.headers as Record<string, string>) },
+      });
+    expect((await own('/inbox', {}, 'wrong')).status).toBe(401);
+    expect((await call(env, `/v1/sites/${siteId}/inbox`)).status).toBe(401);
+    expect((await own('/inbox', { method: 'DELETE' })).status).toBe(404);
+    expect((await own('/ack', { method: 'POST', body: '{"upTo":-1}' })).status).toBe(400);
+    expect((await own('/ack', { method: 'POST', body: 'nope' })).status).toBe(400);
+    expect((await own('/config', { method: 'PATCH', body: '{"businessName":""}' })).status).toBe(
+      400,
+    );
+    expect((await own('/config', { method: 'PATCH', body: 'nope' })).status).toBe(400);
+    expect(
+      (await own('/config', { method: 'PATCH', body: '{"businessName":" New Name "}' })).status,
+    ).toBe(200);
+    const page = await own('/inbox?after=abc&limit=99999');
+    expect(await page.json()).toEqual({ items: [], more: false });
+  });
+
+  it('collects in pages and drops items it cannot use', async () => {
+    const { ctx, env, base, fetchImpl, siteId } = await connected();
+    const c = contactWithConsent(ctx);
+    for (let i = 0; i < 205; i++) {
+      const t = signTrackingToken(ctx, {
+        kind: 'open',
+        contactId: c.id,
+        messageId: `m${String(i)}`,
+      });
+      await call(env, `${base.slice(RELAY.length)}/t/o/${t}`);
+    }
+    // Items a misbehaving relay might hold: a bad tracking code and broken sealed data.
+    const store = (env.sites.get(siteId) as unknown as { store: SiteStore }).store;
+    store.push('open', 'bad.code', new Date().toISOString());
+    store.push('form', '{not json', new Date().toISOString());
+    store.push('hook', JSON.stringify({ v: 1 }), new Date().toISOString());
+    const result = await pullRelay(ctx, fetchImpl);
+    expect(result.saved).toBe(205);
+    expect(result.rejected.map((r) => r.reason)).toEqual([
+      'The tracking code is not genuine',
+      'A relay item is not valid JSON',
+      'Not a sealed relay item',
+    ]);
+    const opened = ctx.db
+      .prepare("SELECT count(*) AS n FROM events WHERE type = 'email.opened' AND contact_id = ?")
+      .get(c.id) as { n: number };
+    expect(opened.n).toBe(205);
+  });
+
+  it('stops without forgetting anything when the relay or SAM has a problem', async () => {
+    const { ctx, env, base, fetchImpl } = await connected();
+    const c = contactWithConsent(ctx);
+    await call(
+      env,
+      `${base.slice(RELAY.length)}/t/o/${signTrackingToken(ctx, { kind: 'open', contactId: c.id, messageId: 'm' })}`,
+    );
+    const down = (() => Promise.resolve(new Response('', { status: 503 }))) as typeof fetch;
+    await expect(pullRelay(ctx, down)).rejects.toThrow('The relay answered 503');
+    const ackFails = ((input: string, init?: RequestInit) =>
+      input.endsWith('/ack')
+        ? Promise.resolve(new Response('', { status: 500 }))
+        : fetchImpl(input, init)) as typeof fetch;
+    await expect(pullRelay(ctx, ackFails)).rejects.toThrow('The relay answered 500');
+    // Saved once even though it was collected twice.
+    await pullRelay(ctx, fetchImpl);
+    expect(types(ctx, c.id).filter((t) => t === 'email.opened')).toHaveLength(1);
+    // An unexpected error inside SAM stops the pull before the relay forgets anything.
+    await call(
+      env,
+      `${base.slice(RELAY.length)}/t/o/${signTrackingToken(ctx, { kind: 'open', contactId: c.id, messageId: 'm2' })}`,
+    );
+    ctx.db.exec(
+      "DROP TRIGGER IF EXISTS never_exists; CREATE TEMP TRIGGER boom BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    );
+    await expect(pullRelay(ctx, fetchImpl)).rejects.toThrow('disk full');
+    ctx.db.exec('DROP TRIGGER boom');
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(1);
+    expect(() =>
+      saveRelayConnection(ctx, { url: 'ftp://x', siteId: 'short', pullKey: 'k' }),
+    ).toThrow();
+    await expect(pullRelay(makeCtx())).rejects.toThrow('not connected');
+  });
+});
+
+describe('worker errors', () => {
+  it('hides unexpected errors', async () => {
+    const env = fakeEnv();
+    env.SITES.get = () => ({ fetch: () => Promise.reject(new Error('boom')) });
+    const res = await call(env, '/s/abcdefghijklmnop/t/o/x');
+    expect(res.status).toBe(500);
+    expect(await res.text()).not.toContain('boom');
+  });
+});

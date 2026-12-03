@@ -1,0 +1,226 @@
+import {
+  createDecipheriv,
+  createPrivateKey,
+  createPublicKey,
+  diffieHellman,
+  generateKeyPairSync,
+  hkdfSync,
+  type JsonWebKey,
+} from 'node:crypto';
+import { z } from 'zod';
+import { SamError, isSamError } from '../errors.js';
+import type { Ctx } from '../crm/context.js';
+import { parseInput } from '../crm/validation.js';
+import { getSettings } from '../settings/settings.js';
+import { workspaceSecret } from '../security/secrets.js';
+import { receiveFormSubmission, receiveWebhook, recordTrackingHit } from '../inbound/inbound.js';
+
+/**
+ * The relay is a small free service on the internet (Cloudflare Workers) that receives email
+ * opens and clicks, unsubscribes, form entries and webhooks while the client's computer may
+ * be off. This app collects them from the relay and saves them here; the relay then deletes
+ * them. Form entries and webhooks are sealed to this app's key, so the relay can't read them.
+ */
+const PRIVATE_KEY = 'relay_private_key';
+const CONNECTION_KEY = 'relay_connection';
+/** Must match the relay (packages/relay/src/crypto.ts). */
+const SEAL_INFO = 'sam-relay-seal-v1';
+
+function privateKeyJwk(ctx: Ctx): JsonWebKey {
+  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(PRIVATE_KEY) as
+    { value: string } | undefined;
+  if (row !== undefined) return JSON.parse(row.value) as JsonWebKey;
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const jwk = privateKey.export({ format: 'jwk' });
+  ctx.db
+    .prepare('INSERT INTO workspace_meta (key, value) VALUES (?, ?)')
+    .run(PRIVATE_KEY, JSON.stringify(jwk));
+  return jwk;
+}
+
+/** What the relay needs to set this business up. Nothing in it is secret except the tracking key. */
+export function relaySetupRequest(ctx: Ctx): {
+  businessName: string;
+  trackingKey: string;
+  publicKey: { x: string; y: string };
+} {
+  const settings = getSettings(ctx);
+  if (settings === null) {
+    throw new SamError('VALIDATION', 'Add your business details before connecting the relay');
+  }
+  const jwk = privateKeyJwk(ctx);
+  return {
+    businessName: settings.businessName,
+    trackingKey: workspaceSecret(ctx, 'tracking_secret'),
+    publicKey: { x: jwk.x ?? '', y: jwk.y ?? '' },
+  };
+}
+
+const sealedSchema = z
+  .object({
+    v: z.literal(1),
+    epk: z.object({ x: z.string(), y: z.string() }).strict(),
+    iv: z.string(),
+    ct: z.string(),
+  })
+  .strict();
+
+/** Opens something the relay sealed to this app. Throws if it was altered. */
+export function openSealed(ctx: Ctx, sealed: unknown): string {
+  const box = sealedSchema.safeParse(sealed);
+  if (!box.success) throw new SamError('VALIDATION', 'Not a sealed relay item');
+  const privateKey = createPrivateKey({ key: privateKeyJwk(ctx), format: 'jwk' });
+  try {
+    const publicKey = createPublicKey({
+      key: { kty: 'EC', crv: 'P-256', x: box.data.epk.x, y: box.data.epk.y },
+      format: 'jwk',
+    });
+    const shared = diffieHellman({ privateKey, publicKey });
+    const key = Buffer.from(hkdfSync('sha256', shared, Buffer.alloc(0), SEAL_INFO, 32));
+    const data = Buffer.from(box.data.ct, 'base64url');
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(box.data.iv, 'base64url'));
+    decipher.setAuthTag(data.subarray(data.length - 16));
+    return Buffer.concat([
+      decipher.update(data.subarray(0, data.length - 16)),
+      decipher.final(),
+    ]).toString('utf8');
+  } catch (error) {
+    throw new SamError('VALIDATION', 'A relay item could not be opened', { cause: error });
+  }
+}
+
+const connectionSchema = z
+  .object({
+    url: z.url({ protocol: /^https?$/ }),
+    siteId: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/),
+    pullKey: z.string().min(20).max(200),
+  })
+  .strict();
+export type RelayConnection = z.infer<typeof connectionSchema>;
+
+export function saveRelayConnection(ctx: Ctx, input: RelayConnection): RelayConnection {
+  const v = parseInput(connectionSchema, input, 'relay connection');
+  const clean = { ...v, url: v.url.replace(/\/+$/, '') };
+  ctx.db
+    .prepare(
+      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    )
+    .run(CONNECTION_KEY, JSON.stringify(clean));
+  return clean;
+}
+
+export function getRelayConnection(ctx: Ctx): RelayConnection | null {
+  const row = ctx.db
+    .prepare('SELECT value FROM workspace_meta WHERE key = ?')
+    .get(CONNECTION_KEY) as { value: string } | undefined;
+  return row === undefined ? null : connectionSchema.parse(JSON.parse(row.value));
+}
+
+/** The public address emails should use for tracking and unsubscribe links. */
+export function relayPublicBaseUrl(connection: RelayConnection): string {
+  return `${connection.url}/s/${connection.siteId}`;
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new SamError('VALIDATION', 'A relay item is not valid JSON', { cause: error });
+  }
+}
+
+export interface RelayItem {
+  id: number;
+  at: string;
+  kind: 'open' | 'click' | 'unsubscribe' | 'form' | 'hook';
+  data: string;
+}
+
+/** Saves one item from the relay. Safe to repeat: each item is saved once. */
+export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void {
+  // The relay's clock may be ahead of this computer's; never record things in the future.
+  const reported = new Date(item.at);
+  const now = ctx.now();
+  const at = Number.isNaN(reported.getTime()) || reported > now ? now : reported;
+  const key = `relay:${siteId}:${String(item.id)}`;
+  switch (item.kind) {
+    case 'open':
+    case 'click':
+    case 'unsubscribe':
+      if (recordTrackingHit(ctx, item.data, at) === null) {
+        throw new SamError('VALIDATION', 'The tracking code is not genuine');
+      }
+      return;
+    case 'form': {
+      const { formId, fields } = parseJson(openSealed(ctx, parseJson(item.data))) as {
+        formId: string;
+        fields: Record<string, string>;
+      };
+      receiveFormSubmission(ctx, { formId, fields, at, key });
+      return;
+    }
+    case 'hook': {
+      const hook = parseJson(openSealed(ctx, parseJson(item.data))) as {
+        hookId: string;
+        body: string;
+        signature: string | null;
+        delivery: string | null;
+      };
+      receiveWebhook(ctx, {
+        hookId: hook.hookId,
+        body: hook.body,
+        signature: hook.signature ?? undefined,
+        delivery: hook.delivery ?? undefined,
+        at,
+        fallbackKey: key,
+      });
+      return;
+    }
+  }
+}
+
+const REJECTABLE = new Set(['VALIDATION', 'NOT_FOUND', 'UNAUTHORIZED', 'CONFLICT']);
+
+export interface PullResult {
+  saved: number;
+  /** Items that could not be used (forged, for a deleted webhook...); they are dropped. */
+  rejected: { id: number; kind: string; reason: string }[];
+}
+
+/**
+ * Collects everything waiting on the relay, saves it here, then tells the relay to forget
+ * it. If anything goes wrong halfway, the next pull picks up where it stopped without
+ * saving anything twice.
+ */
+export async function pullRelay(ctx: Ctx, fetchImpl: typeof fetch = fetch): Promise<PullResult> {
+  const conn = getRelayConnection(ctx);
+  if (conn === null) throw new SamError('VALIDATION', 'The relay is not connected yet');
+  const base = `${conn.url}/v1/sites/${conn.siteId}`;
+  const headers = { Authorization: `Bearer ${conn.pullKey}` };
+  const result: PullResult = { saved: 0, rejected: [] };
+  for (let round = 0; round < 100; round++) {
+    const res = await fetchImpl(`${base}/inbox?limit=200`, { headers });
+    if (!res.ok) throw new SamError('CONFLICT', `The relay answered ${String(res.status)}`);
+    const page = (await res.json()) as { items: RelayItem[]; more: boolean };
+    if (page.items.length === 0) break;
+    for (const item of page.items) {
+      try {
+        applyRelayItem(ctx, conn.siteId, item);
+        result.saved++;
+      } catch (error) {
+        // Bad items are dropped; anything unexpected stops before telling the relay to forget.
+        if (!isSamError(error) || !REJECTABLE.has(error.code)) throw error;
+        result.rejected.push({ id: item.id, kind: item.kind, reason: error.message });
+      }
+    }
+    const last = page.items[page.items.length - 1]?.id ?? 0;
+    const ack = await fetchImpl(`${base}/ack`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ upTo: last }),
+    });
+    if (!ack.ok) throw new SamError('CONFLICT', `The relay answered ${String(ack.status)}`);
+    if (!page.more) break;
+  }
+  return result;
+}

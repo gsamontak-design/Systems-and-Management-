@@ -1,0 +1,181 @@
+import { SamError, isSamError } from '../errors.js';
+import { createContact, findContactByEmail, type Contact } from '../crm/contacts.js';
+import type { Ctx } from '../crm/context.js';
+import { normalizeEmail } from '../crm/normalize.js';
+import { unsubscribe } from '../channels/consent.js';
+import { recordEvent, type SamEvent } from '../events/events.js';
+import { verifyInboundWebhook } from '../security/inboundWebhooks.js';
+import { verifyTrackingToken, type TrackingPayload } from '../security/tracking.js';
+
+/**
+ * Things that arrive from outside (email opens and clicks, unsubscribes, website forms and
+ * webhooks), whether straight to this computer or collected from the relay. Both paths use
+ * these functions, so the result is the same either way.
+ */
+
+export interface ContactTraits {
+  firstName?: string | undefined;
+  lastName?: string | undefined;
+  phone?: string | undefined;
+}
+
+/** Finds the contact for an email, creating one if it's new (like any CRM's "identify"). */
+export function contactForEmail(
+  ctx: Ctx,
+  email: string,
+  traits: ContactTraits = {},
+  source = 'api',
+): Contact {
+  const existing = findContactByEmail(ctx, email);
+  if (existing !== null) return existing;
+  const clean = Object.fromEntries(
+    Object.entries(traits).filter(([, v]) => typeof v === 'string' && v.trim() !== ''),
+  );
+  return createContact(ctx, { email, source, ...clean });
+}
+
+const minute = (d: Date) => d.toISOString().slice(0, 16);
+
+/**
+ * Records an open, click or unsubscribe from a signed tracking code. Opens and clicks in
+ * the same minute count once. Codes for contacts that were deleted are ignored.
+ * Returns the checked payload, or null if the code is not genuine.
+ */
+export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingPayload | null {
+  const payload = verifyTrackingToken(ctx, token);
+  if (payload === null) return null;
+  const when = at ?? ctx.now();
+  try {
+    if (payload.kind === 'open') {
+      recordEvent(ctx, {
+        type: 'email.opened',
+        contactId: payload.contactId,
+        source: 'tracking',
+        occurredAt: when.toISOString(),
+        properties: { messageId: payload.messageId },
+        idempotencyKey: `open:${payload.messageId}:${payload.contactId}:${minute(when)}`,
+      });
+    } else if (payload.kind === 'click') {
+      recordEvent(ctx, {
+        type: 'email.clicked',
+        contactId: payload.contactId,
+        source: 'tracking',
+        occurredAt: when.toISOString(),
+        properties: { messageId: payload.messageId, url: payload.url },
+        idempotencyKey: `click:${payload.messageId}:${payload.contactId}:${payload.url}:${minute(when)}`,
+      });
+    } else {
+      unsubscribe(
+        ctx,
+        payload.contactId,
+        'email',
+        `unsubscribe link (message ${payload.messageId})`,
+      );
+    }
+  } catch (error) {
+    // A deleted contact gets no more email anyway.
+    if (!isSamError(error, 'NOT_FOUND')) throw error;
+  }
+  return payload;
+}
+
+/**
+ * Records a signed webhook delivery as an event. The payload needs an "email" or a
+ * "contactId"; everything else becomes the event's properties.
+ */
+export function receiveWebhook(
+  ctx: Ctx,
+  input: {
+    hookId: string;
+    body: string | Buffer;
+    signature: string | undefined;
+    delivery?: string | undefined;
+    at?: Date | undefined;
+    /** Used when the sender gave no delivery id, so a retry is still recorded once. */
+    fallbackKey?: string | undefined;
+  },
+): SamEvent {
+  const hook = verifyInboundWebhook(ctx, input.hookId, input.body, input.signature);
+  let payload: unknown;
+  try {
+    payload = JSON.parse(input.body.toString());
+  } catch {
+    payload = null;
+  }
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    throw new SamError('VALIDATION', 'The webhook body must be a JSON object');
+  }
+  const { email, contactId, ...properties } = payload as Record<string, unknown>;
+  if (typeof email !== 'string' && typeof contactId !== 'string') {
+    throw new SamError('VALIDATION', 'The payload needs an "email" or "contactId"');
+  }
+  const key =
+    input.delivery !== undefined && input.delivery !== ''
+      ? `hook:${hook.id}:${input.delivery}`
+      : input.fallbackKey;
+  return ctx.db.transaction(() =>
+    recordEvent(ctx, {
+      type: hook.eventType,
+      contactId:
+        typeof contactId === 'string' ? contactId : contactForEmail(ctx, email as string).id,
+      source: 'api',
+      properties: { ...properties, webhookId: hook.id },
+      ...(input.at === undefined ? {} : { occurredAt: input.at.toISOString() }),
+      ...(key === undefined ? {} : { idempotencyKey: key }),
+    }),
+  )();
+}
+
+/** Field names forms commonly use for the contact's own details. */
+const FIELD_ALIASES: Record<string, keyof ContactTraits | 'email'> = {
+  email: 'email',
+  email_address: 'email',
+  firstname: 'firstName',
+  first_name: 'firstName',
+  lastname: 'lastName',
+  last_name: 'lastName',
+  phone: 'phone',
+  phone_number: 'phone',
+  mobile: 'phone',
+};
+
+/**
+ * Records a website form entry: finds or creates the contact from the email field and adds
+ * "form.submitted" to their timeline with the other answers. Entries without a valid email
+ * are kept on an anonymous visitor so nothing is lost.
+ */
+export function receiveFormSubmission(
+  ctx: Ctx,
+  input: { formId: string; fields: Record<string, string>; at?: Date; key: string },
+): SamEvent {
+  const traits: ContactTraits = {};
+  let email: string | null = null;
+  const answers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(input.fields)) {
+    const alias = FIELD_ALIASES[name.toLowerCase().replace(/[\s-]/g, '_')];
+    if (alias === 'email') email = normalizeEmail(value);
+    else if (alias !== undefined) traits[alias] = value.trim();
+    else answers[name] = value;
+  }
+  return ctx.db.transaction(() => {
+    const source = `form:${input.formId}`;
+    let contact: Contact | null = null;
+    if (email !== null) {
+      try {
+        contact = contactForEmail(ctx, email, traits, source);
+      } catch (error) {
+        // A badly typed phone number shouldn't lose the whole entry.
+        if (!isSamError(error, 'VALIDATION')) throw error;
+        contact = contactForEmail(ctx, email, {}, source);
+      }
+    }
+    return recordEvent(ctx, {
+      type: 'form.submitted',
+      ...(contact === null ? { anonymousId: `form:${input.key}` } : { contactId: contact.id }),
+      source: 'api',
+      properties: { form: input.formId, answers },
+      ...(input.at === undefined ? {} : { occurredAt: input.at.toISOString() }),
+      idempotencyKey: `form:${input.key}`,
+    });
+  })();
+}

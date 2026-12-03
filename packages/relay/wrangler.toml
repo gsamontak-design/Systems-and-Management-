@@ -1,0 +1,13 @@
+# Deploy with: npx wrangler deploy   (then: npx wrangler secret put ADMIN_TOKEN)
+name = "sam-relay"
+main = "src/worker.ts"
+compatibility_date = "2026-11-01"
+
+[[durable_objects.bindings]]
+name = "SITES"
+class_name = "RelaySite"
+
+# SQLite-backed Durable Objects are the kind available on the Workers Free plan.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelaySite"]

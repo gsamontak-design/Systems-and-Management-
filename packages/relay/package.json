@@ -1,0 +1,12 @@
+{
+  "name": "@sam/relay",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The free Cloudflare Worker that receives opens, clicks, unsubscribes, forms and webhooks for SAM installs",
+  "main": "dist/worker.js",
+  "types": "dist/worker.d.ts",
+  "devDependencies": {
+    "better-sqlite3": "13.2.0"
+  }
+}

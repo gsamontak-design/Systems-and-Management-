@@ -1,0 +1,108 @@
+import { randomToken, safeEqual } from './crypto.js';
+import { handleSite, json, type Scope } from './site.js';
+import { SiteStore, type SqlLike } from './store.js';
+
+/**
+ * SAM relay: a tiny Cloudflare Worker (free plan) that gives each client's SAM a public
+ * address for email opens and clicks, unsubscribe links, website forms and webhooks. Each
+ * client gets its own Durable Object with its own SQLite storage. The client's app collects
+ * what arrived and keeps it on the client's own computer; the relay then forgets it.
+ *
+ *   /s/<site>/...                     public (see site.ts)
+ *   /v1/sites/<site>/inbox|ack|config the client's app, with its pull key
+ *   POST /v1/sites                    Sam only, with the admin token: add a client
+ */
+export interface DurableObjectStubLike {
+  fetch: (request: Request) => Promise<Response>;
+}
+export interface DurableObjectNamespaceLike {
+  idFromName: (name: string) => unknown;
+  get: (id: never) => DurableObjectStubLike;
+}
+export interface Env {
+  SITES: DurableObjectNamespaceLike;
+  ADMIN_TOKEN?: string;
+}
+
+const MAX_BODY = 128 * 1024;
+const SCOPE_HEADER = 'x-sam-relay-scope';
+
+async function forward(env: Env, siteId: string, scope: Scope, path: string, request: Request) {
+  const declared = Number(request.headers.get('content-length') ?? '0');
+  if (declared > MAX_BODY) return json(413, { error: { message: 'Too big' } });
+  const headers = new Headers(request.headers);
+  headers.set(SCOPE_HEADER, scope); // set here, so callers can never choose their own scope
+  const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+  const url = new URL(request.url);
+  const inner = new Request(`https://site${path}${url.search}`, {
+    method: request.method,
+    headers,
+    ...(hasBody ? { body: await request.arrayBuffer() } : {}),
+  });
+  const stub = env.SITES.get(env.SITES.idFromName(siteId) as never);
+  return stub.fetch(inner);
+}
+
+const SITE = '([A-Za-z0-9_-]{16,64})';
+const PUBLIC = new RegExp(`^/s/${SITE}(/.*)$`);
+const OWNER = new RegExp(`^/v1/sites/${SITE}(/(?:inbox|ack|config))$`);
+
+export async function handleRequest(request: Request, env: Env): Promise<Response> {
+  const path = new URL(request.url).pathname;
+  if (path === '/health') return json(200, { ok: true });
+  const pub = PUBLIC.exec(path);
+  if (pub !== null) return forward(env, pub[1] ?? '', 'public', pub[2] ?? '/', request);
+  const own = OWNER.exec(path);
+  if (own !== null) return forward(env, own[1] ?? '', 'owner', own[2] ?? '/', request);
+  if (path === '/v1/sites' && request.method === 'POST') {
+    const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
+    const admin = env.ADMIN_TOKEN;
+    if (
+      admin === undefined ||
+      admin.length < 32 ||
+      token === undefined ||
+      !safeEqual(token, admin)
+    ) {
+      return json(401, { error: { message: 'Not allowed' } });
+    }
+    const siteId = randomToken(16);
+    const setup = new Request(request.url, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: await request.arrayBuffer(),
+    });
+    return forward(env, siteId, 'admin', `/setup/${siteId}`, setup);
+  }
+  return json(404, { error: { message: 'Not found' } });
+}
+
+/** One client's site: its settings and inbox, in its own SQLite database. */
+export class RelaySite {
+  private readonly store: SiteStore;
+
+  /** Cloudflare also passes `env`, which a site doesn't need. */
+  constructor(state: { storage: { sql: SqlLike } }) {
+    this.store = new SiteStore(state.storage.sql);
+  }
+
+  fetch(request: Request): Promise<Response> {
+    const scope = request.headers.get(SCOPE_HEADER);
+    if (scope !== 'public' && scope !== 'owner' && scope !== 'admin') {
+      return Promise.resolve(json(400, { error: { message: 'Bad request' } }));
+    }
+    return handleSite({
+      request,
+      scope,
+      path: new URL(request.url).pathname,
+      store: this.store,
+      now: () => new Date(),
+    });
+  }
+}
+
+export default {
+  fetch: (request: Request, env: Env) =>
+    handleRequest(request, env).catch(() =>
+      json(500, { error: { message: 'Something went wrong' } }),
+    ),
+};

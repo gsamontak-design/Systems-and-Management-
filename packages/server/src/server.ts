@@ -2,16 +2,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { z } from 'zod';
 import {
   authenticateApiKey,
-  createContact,
+  contactForEmail,
   escapeHtml,
-  findContactByEmail,
   getContact,
   getSettings,
   identify,
-  isSamError,
+  receiveWebhook,
   recordEvent,
-  unsubscribe,
-  verifyInboundWebhook,
+  recordTrackingHit,
   verifyTrackingToken,
   type Ctx,
 } from '@sam/core';
@@ -72,34 +70,6 @@ function parse<S extends z.ZodType>(schema: S, value: unknown): z.output<S> {
   return result.data;
 }
 
-/** Finds the contact for an email, creating one if it's new (like any CRM's "identify"). */
-function contactForEmail(
-  ctx: Ctx,
-  email: string,
-  traits: {
-    firstName?: string | undefined;
-    lastName?: string | undefined;
-    phone?: string | undefined;
-  } = {},
-): string {
-  const existing = findContactByEmail(ctx, email);
-  if (existing !== null) return existing.id;
-  return createContact(ctx, { email, source: 'api', ...traits }).id;
-}
-
-function minuteBucket(ctx: Ctx): string {
-  return ctx.now().toISOString().slice(0, 16);
-}
-
-/** Records tracking events, ignoring ones for contacts that have since been deleted. */
-function recordTracking(ctx: Ctx, input: Parameters<typeof recordEvent>[1]): void {
-  try {
-    recordEvent(ctx, input);
-  } catch (error) {
-    if (!isSamError(error, 'NOT_FOUND')) throw error;
-  }
-}
-
 /** A small, self-contained page (no scripts, no outside files). */
 function sendPage(res: ServerResponse, status: number, title: string, inner: string): void {
   const html =
@@ -157,7 +127,7 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
       const v = parse(eventBody, parseJsonObject(body));
       const event = ctx.db.transaction(() => {
         const contactId =
-          v.contactId ?? (v.email === undefined ? undefined : contactForEmail(ctx, v.email));
+          v.contactId ?? (v.email === undefined ? undefined : contactForEmail(ctx, v.email).id);
         return recordEvent(ctx, {
           type: v.type,
           source: 'api',
@@ -178,7 +148,7 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
       authenticateApiKey(ctx, bearerToken(req));
       const v = parse(identifyBody, parseJsonObject(body));
       const result = ctx.db.transaction(() => {
-        const contactId = contactForEmail(ctx, v.email, v.traits ?? {});
+        const contactId = contactForEmail(ctx, v.email, v.traits ?? {}).id;
         const linked = identify(ctx, v.anonymousId, contactId);
         return { contact: getContact(ctx, contactId), linkedEvents: linked };
       })();
@@ -189,16 +159,7 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
     method: 'GET',
     pattern: /^\/t\/o\/([A-Za-z0-9_.-]+)$/,
     handler: (ctx, _req, res, token) => {
-      const payload = verifyTrackingToken(ctx, token);
-      if (payload?.kind === 'open') {
-        recordTracking(ctx, {
-          type: 'email.opened',
-          contactId: payload.contactId,
-          source: 'tracking',
-          properties: { messageId: payload.messageId },
-          idempotencyKey: `open:${payload.messageId}:${payload.contactId}:${minuteBucket(ctx)}`,
-        });
-      }
+      if (verifyTrackingToken(ctx, token)?.kind === 'open') recordTrackingHit(ctx, token);
       // Always answer with the pixel so a bad token reveals nothing.
       sendRaw(res, 200, { 'Content-Type': 'image/gif', 'Content-Length': PIXEL.length }, PIXEL);
     },
@@ -209,13 +170,7 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
     handler: (ctx, _req, res, token) => {
       const payload = verifyTrackingToken(ctx, token);
       if (payload?.kind !== 'click') throw new HttpError(400, 'This link is not valid');
-      recordTracking(ctx, {
-        type: 'email.clicked',
-        contactId: payload.contactId,
-        source: 'tracking',
-        properties: { messageId: payload.messageId, url: payload.url },
-        idempotencyKey: `click:${payload.messageId}:${payload.contactId}:${payload.url}:${minuteBucket(ctx)}`,
-      });
+      recordTrackingHit(ctx, token);
       sendRaw(res, 302, { Location: payload.url });
     },
   },
@@ -249,17 +204,7 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
         sendPage(res, 400, 'Link not valid', BAD_LINK);
         return;
       }
-      try {
-        unsubscribe(
-          ctx,
-          payload.contactId,
-          'email',
-          `unsubscribe link (message ${payload.messageId})`,
-        );
-      } catch (error) {
-        // A deleted contact gets no more email anyway.
-        if (!isSamError(error, 'NOT_FOUND')) throw error;
-      }
+      recordTrackingHit(ctx, token);
       sendPage(
         res,
         200,
@@ -273,30 +218,13 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
     pattern: /^\/hooks\/([A-Za-z0-9]+)$/,
     handler: (ctx, req, res, hookId, body) => {
       const signature = req.headers['x-sam-signature'];
-      const hook = verifyInboundWebhook(
-        ctx,
+      const delivery = req.headers['x-sam-delivery'];
+      const event = receiveWebhook(ctx, {
         hookId,
         body,
-        typeof signature === 'string' ? signature : undefined,
-      );
-      const payload = parseJsonObject(body);
-      const { email, contactId, ...properties } = payload;
-      if (typeof email !== 'string' && typeof contactId !== 'string') {
-        throw new HttpError(400, 'The payload needs an "email" or "contactId"');
-      }
-      const delivery = req.headers['x-sam-delivery'];
-      const event = ctx.db.transaction(() =>
-        recordEvent(ctx, {
-          type: hook.eventType,
-          contactId:
-            typeof contactId === 'string' ? contactId : contactForEmail(ctx, email as string),
-          source: 'api',
-          properties: { ...properties, webhookId: hook.id },
-          ...(typeof delivery === 'string' && delivery !== ''
-            ? { idempotencyKey: `hook:${hook.id}:${delivery}` }
-            : {}),
-        }),
-      )();
+        signature: typeof signature === 'string' ? signature : undefined,
+        delivery: typeof delivery === 'string' ? delivery : undefined,
+      });
       sendJson(res, 202, { eventId: event.id });
     },
   },
