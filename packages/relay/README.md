@@ -1,7 +1,7 @@
 # SAM relay
 
 A tiny Cloudflare Worker that gives every client's SAM a public address for email opens and
-clicks, unsubscribe links, website forms and webhooks, even while the client's computer is off.
+clicks, unsubscribe links, website forms, webhooks, incoming texts and the website chat bubble, even while the client's computer is off.
 Runs on the **Workers Free plan**: 100,000 requests a day across all clients, never billed.
 If a day goes over the limit, extra requests fail until midnight UTC (emails still carry a
 reply-to-unsubscribe fallback).
@@ -10,7 +10,15 @@ What it keeps, and for how long:
 
 - Opens, clicks and unsubscribes: the signed code only (no names or email addresses).
 - Form entries and webhooks: sealed to the client's own key, so the relay can't read them.
-- Everything is deleted as soon as the client's app has collected it.
+- Incoming texts (Twilio) and visitors' chat messages: sealed the same way.
+- The business's chat replies: kept so the visitor's browser can show them, and deleted with
+  the chat after 30 days without messages.
+- Everything else is deleted as soon as the client's app has collected it.
+
+Each client's two public addresses to paste:
+
+- Chat bubble on their website: `<script src="https://<relay>/s/<site>/chat.js" async></script>`
+- Twilio "A message comes in" webhook (HTTP POST): `https://<relay>/s/<site>/sms`
 
 ## Deploy (once, by Sam)
 

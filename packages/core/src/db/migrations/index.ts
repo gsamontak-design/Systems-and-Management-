@@ -432,4 +432,40 @@ export const migrations: readonly Migration[] = [
       DROP TABLE forms;
     `,
   },
+  {
+    version: 12,
+    name: 'website_chat',
+    up: `
+      CREATE TABLE chats (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        visitor_email TEXT,
+        visitor_name TEXT,
+        page TEXT,
+        status TEXT NOT NULL CHECK (status IN ('open', 'closed')),
+        unread INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        last_message_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX chats_status_last ON chats(status, last_message_at);
+      CREATE INDEX chats_contact ON chats(contact_id);
+
+      CREATE TABLE chat_messages (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+        text TEXT NOT NULL CHECK (length(trim(text)) > 0),
+        status TEXT NOT NULL CHECK (status IN ('received', 'pending', 'sent', 'failed')),
+        status_reason TEXT,
+        idempotency_key TEXT UNIQUE,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX chat_messages_chat ON chat_messages(chat_id, created_at, id);
+      CREATE INDEX chat_messages_pending ON chat_messages(status) WHERE status = 'pending';
+    `,
+    down: `
+      DROP TABLE chat_messages;
+      DROP TABLE chats;
+    `,
+  },
 ];

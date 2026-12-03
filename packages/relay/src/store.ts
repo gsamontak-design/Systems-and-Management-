@@ -21,7 +21,7 @@ export interface SiteConfig {
   createdAt: string;
 }
 
-export const ITEM_KINDS = ['open', 'click', 'unsubscribe', 'form', 'hook', 'sms'] as const;
+export const ITEM_KINDS = ['open', 'click', 'unsubscribe', 'form', 'hook', 'sms', 'chat'] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
 export interface InboxItem {
@@ -34,6 +34,16 @@ export interface InboxItem {
 /** Most items one site may have waiting. Opens and clicks stop being queued earlier. */
 export const MAX_ITEMS = 50_000;
 export const MAX_TRACKING_ITEMS = 40_000;
+/** Website chats: how many may be open at once, how long they last and their size. */
+export const MAX_CHATS = 5_000;
+export const CHAT_DAYS = 30;
+export const MAX_CHAT_MESSAGES = 200;
+
+export interface ChatReply {
+  id: number;
+  at: string;
+  text: string;
+}
 
 export class SiteStore {
   constructor(private readonly sql: SqlLike) {
@@ -41,6 +51,63 @@ export class SiteStore {
     sql.exec(
       `CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL)`,
     );
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, created_at TEXT NOT NULL, last_at TEXT NOT NULL, messages INTEGER NOT NULL DEFAULT 0)`,
+    );
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS chat_out (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, at TEXT NOT NULL, text TEXT NOT NULL)`,
+    );
+  }
+
+  /** Starts a chat, after forgetting chats nobody has used for a month. False when full. */
+  createChat(id: string, secretHash: string, at: string): boolean {
+    const cutoff = new Date(Date.parse(at) - CHAT_DAYS * 86_400_000).toISOString();
+    this.sql.exec(
+      'DELETE FROM chat_out WHERE chat_id IN (SELECT id FROM chats WHERE last_at < ?)',
+      cutoff,
+    );
+    this.sql.exec('DELETE FROM chats WHERE last_at < ?', cutoff);
+    const n = Number(this.sql.exec('SELECT count(*) AS n FROM chats').toArray()[0]?.n ?? 0);
+    if (n >= MAX_CHATS) return false;
+    this.sql.exec(
+      'INSERT INTO chats (id, secret_hash, created_at, last_at) VALUES (?, ?, ?, ?)',
+      id,
+      secretHash,
+      at,
+      at,
+    );
+    return true;
+  }
+
+  getChat(id: string): { secretHash: string; messages: number } | null {
+    const row = this.sql
+      .exec('SELECT secret_hash, messages FROM chats WHERE id = ?', id)
+      .toArray()[0];
+    return row === undefined
+      ? null
+      : { secretHash: String(row.secret_hash), messages: Number(row.messages) };
+  }
+
+  /** Counts a message in the chat (either way) and keeps the chat alive. */
+  touchChat(id: string, at: string): void {
+    this.sql.exec('UPDATE chats SET last_at = ?, messages = messages + 1 WHERE id = ?', at, id);
+  }
+
+  addReply(chatId: string, text: string, at: string): number {
+    this.sql.exec('INSERT INTO chat_out (chat_id, at, text) VALUES (?, ?, ?)', chatId, at, text);
+    this.touchChat(chatId, at);
+    return Number(this.sql.exec('SELECT last_insert_rowid() AS id').toArray()[0]?.id ?? 0);
+  }
+
+  replies(chatId: string, after: number): ChatReply[] {
+    return this.sql
+      .exec(
+        'SELECT id, at, text FROM chat_out WHERE chat_id = ? AND id > ? ORDER BY id LIMIT 100',
+        chatId,
+        after,
+      )
+      .toArray()
+      .map((r) => ({ id: Number(r.id), at: String(r.at), text: String(r.text) }));
   }
 
   getConfig(): SiteConfig | null {

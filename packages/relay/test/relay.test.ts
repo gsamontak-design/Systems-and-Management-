@@ -15,6 +15,11 @@ import {
   signTrackingToken,
   signWebhookBody,
   saveSmsAccount,
+  listChats,
+  chatMessages,
+  replyToChat,
+  pushChatReplies,
+  chatWidgetSnippet,
   twilioSignature,
   subscribe,
   findContactByEmail,
@@ -22,7 +27,15 @@ import {
 } from '@sam/core';
 import { fromBase64Url, hmacSha256Hex, seal, toBase64Url } from '../src/crypto.js';
 import { handleSite, verifyToken } from '../src/site.js';
-import { MAX_TRACKING_ITEMS, SiteStore, type SqlLike, type SqlValue } from '../src/store.js';
+import {
+  CHAT_DAYS,
+  MAX_CHATS,
+  MAX_CHAT_MESSAGES,
+  MAX_TRACKING_ITEMS,
+  SiteStore,
+  type SqlLike,
+  type SqlValue,
+} from '../src/store.js';
 import worker, { RelaySite, type Env } from '../src/worker.js';
 import { makeCtx, type TestCtx } from '../../core/test/helpers.js';
 
@@ -448,6 +461,106 @@ describe('forms and webhooks through the relay', () => {
     ]);
     expect(getSubscription(ctx, ann.id, 'sms')?.status).toBe('unsubscribed');
     expect(types(ctx, ann.id)).toContain('whatsapp.received');
+  });
+});
+
+describe('website chat through the relay', () => {
+  it('serves the chat bubble with the business name made safe', async () => {
+    const { ctx, env, base } = await connected();
+    expect(chatWidgetSnippet(ctx)).toBe(`<script src="${base}/chat.js" async></script>`);
+    const res = await call(env, `${base.slice(RELAY.length)}/chat.js`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('javascript');
+    const js = await res.text();
+    expect(js).toContain('var NAME = "Bloom \\u003cFlorist>";');
+    expect(js).not.toContain('__NAME__');
+    const pre = await call(env, `${base.slice(RELAY.length)}/chat/abc`, { method: 'OPTIONS' });
+    expect(pre.status).toBe(204);
+    expect(pre.headers.get('access-control-allow-headers')).toContain('x-chat-secret');
+  });
+
+  it('carries messages both ways and links visitors to contacts', async () => {
+    const { ctx, env, base, fetchImpl, siteId, pullKey } = await connected();
+    const path = `${base.slice(RELAY.length)}/chat`;
+    const post = (body: unknown, raw?: string) =>
+      call(env, path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: raw ?? JSON.stringify(body),
+      });
+    const first = await post({
+      text: ' Do you deliver? ',
+      email: 'Vis@Mail.example',
+      name: 'Vi',
+      page: 'https://bloom.example/roses',
+    });
+    expect(first.status).toBe(202);
+    const { chat, secret } = (await first.json()) as { chat: string; secret: string };
+    expect(secret.length).toBeGreaterThan(20);
+    const again = await post({ chat, secret, text: 'On Sunday?' });
+    expect(await again.json()).toEqual({ chat });
+    expect((await post({ chat, secret: 'wrong', text: 'x' })).status).toBe(404);
+    expect((await post({ chat: 'nope', secret, text: 'x' })).status).toBe(404);
+    expect((await post({ chat, text: 'x' })).status).toBe(404);
+    expect((await post(null, '{bad')).status).toBe(400);
+    expect((await post([1])).status).toBe(400);
+    expect((await post({ text: '   ' })).status).toBe(400);
+    expect((await post({ text: 5 })).status).toBe(400);
+    expect((await post({ text: 'x'.repeat(2001) })).status).toBe(400);
+    expect((await post(null, 'x'.repeat(9000))).status).toBe(413);
+
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(2);
+    const vis = findContactByEmail(ctx, 'vis@mail.example');
+    expect(vis).toMatchObject({ firstName: 'Vi', source: 'website_chat' });
+    expect(listChats(ctx)).toMatchObject([
+      { id: chat, contactId: vis?.id, page: 'https://bloom.example/roses', unread: 2 },
+    ]);
+    expect(chatMessages(ctx, chat).map((m) => m.text)).toEqual(['Do you deliver?', 'On Sunday?']);
+    expect(types(ctx, vis?.id ?? '')).toContain('chat.received');
+
+    replyToChat(ctx, chat, 'Yes, every day!');
+    expect(await pushChatReplies(ctx, fetchImpl)).toEqual({ sent: 1, failed: 0 });
+    const read = (s: string | null, after = 0) =>
+      call(env, `${path}/${chat}?after=${String(after)}`, {
+        headers: s === null ? {} : { 'x-chat-secret': s },
+      });
+    const replies = (await (await read(secret)).json()) as {
+      replies: { id: number; text: string }[];
+    };
+    expect(replies.replies).toMatchObject([{ id: 1, text: 'Yes, every day!' }]);
+    expect(await (await read(secret, 1)).json()).toEqual({ replies: [] });
+    expect((await read('wrong')).status).toBe(404);
+    expect((await read(null)).status).toBe(404);
+
+    // The app's own route checks what it is sent.
+    const own = (body: unknown) =>
+      call(env, `/v1/sites/${siteId}/chat`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${pullKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    expect((await own({ chat })).status).toBe(400);
+    expect((await own({ chat: 'gone', text: 'Hi' })).status).toBe(404);
+
+    // A chat holds at most MAX_CHAT_MESSAGES messages, both ways together.
+    for (let i = 3; i < MAX_CHAT_MESSAGES; i++) await post({ chat, secret, text: `m${String(i)}` });
+    expect((await post({ chat, secret, text: 'one more' })).status).toBe(429);
+    expect((await own({ chat, text: 'Hi' })).status).toBe(429);
+    replyToChat(ctx, chat, 'Too late');
+    expect(await pushChatReplies(ctx, fetchImpl)).toEqual({ sent: 0, failed: 1 });
+  });
+
+  it('forgets chats after a month and limits how many are open', () => {
+    const store = new SiteStore(memorySql());
+    const t0 = '2026-12-01T00:00:00.000Z';
+    expect(store.createChat('old', 'h', t0)).toBe(true);
+    store.addReply('old', 'hello', t0);
+    const later = new Date(Date.parse(t0) + (CHAT_DAYS + 1) * 86_400_000).toISOString();
+    expect(store.createChat('new', 'h', later)).toBe(true);
+    expect(store.getChat('old')).toBeNull();
+    expect(store.replies('old', 0)).toEqual([]);
+    for (let i = 1; i < MAX_CHATS; i++) store.createChat(`c${String(i)}`, 'h', later);
+    expect(store.createChat('full', 'h', later)).toBe(false);
   });
 });
 

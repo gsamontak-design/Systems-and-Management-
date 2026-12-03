@@ -1,5 +1,6 @@
 import { fromBase64Url, hmacSha256Hex, randomToken, safeEqual, seal, sha256Hex } from './crypto.js';
-import type { SiteConfig, SiteStore } from './store.js';
+import { MAX_CHAT_MESSAGES, type SiteConfig, type SiteStore } from './store.js';
+import { chatWidgetScript } from './widget.js';
 
 /**
  * Everything one client's site does on the relay. The Worker in front decides who is
@@ -30,6 +31,13 @@ const PIXEL = Uint8Array.from(
 );
 const MAX_FORM_BYTES = 32 * 1024;
 const MAX_HOOK_BYTES = 64 * 1024;
+const MAX_CHAT_TEXT = 2000;
+const CHAT_CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, x-chat-secret',
+  'Access-Control-Max-Age': '86400',
+};
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
@@ -298,10 +306,118 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       });
     },
   },
+  {
+    method: 'GET',
+    pattern: /^\/chat\.js$/,
+    run: (_req, config) =>
+      Promise.resolve(
+        new Response(chatWidgetScript(config.businessName), {
+          status: 200,
+          headers: {
+            ...BASE_HEADERS,
+            'Content-Type': 'text/javascript; charset=utf-8',
+            'Cache-Control': 'public, max-age=300',
+            'Access-Control-Allow-Origin': '*',
+          },
+        }),
+      ),
+  },
+  {
+    method: 'OPTIONS',
+    pattern: /^\/chat(?:\/[A-Za-z0-9_-]{1,64})?$/,
+    run: () =>
+      Promise.resolve(
+        new Response(null, { status: 204, headers: { ...BASE_HEADERS, ...CHAT_CORS } }),
+      ),
+  },
+  {
+    // A visitor's chat message. The first one starts a chat and gets a secret back, which
+    // the visitor's browser keeps to read the replies.
+    method: 'POST',
+    pattern: /^\/chat$/,
+    run: async ({ request, store, now }, config) => {
+      const raw = await readLimited(request, 8 * 1024);
+      if (raw === null) return fail(413, 'The message is too long', CHAT_CORS);
+      let body: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
+          throw new Error('not an object');
+        body = parsed as Record<string, unknown>;
+      } catch {
+        return fail(400, 'The message could not be read', CHAT_CORS);
+      }
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (text === '' || text.length > MAX_CHAT_TEXT) {
+        return fail(400, `Messages are 1 to ${String(MAX_CHAT_TEXT)} characters`, CHAT_CORS);
+      }
+      const short = (v: unknown, max: number) =>
+        typeof v === 'string' && v.trim() !== '' ? v.trim().slice(0, max) : null;
+      const at = now().toISOString();
+      let chat: string;
+      let secret: string | undefined;
+      if (typeof body.chat === 'string') {
+        chat = body.chat;
+        const known = store.getChat(chat);
+        if (
+          known === null ||
+          typeof body.secret !== 'string' ||
+          !safeEqual(await sha256Hex(body.secret), known.secretHash)
+        ) {
+          return fail(404, 'This chat has ended. Please start a new one.', CHAT_CORS);
+        }
+        if (known.messages >= MAX_CHAT_MESSAGES) {
+          return fail(429, 'This chat is full. Please email us instead.', CHAT_CORS);
+        }
+      } else {
+        chat = randomToken(18);
+        secret = randomToken();
+        if (!store.createChat(chat, await sha256Hex(secret), at)) {
+          return fail(503, 'Chat is busy. Please try again later.', CHAT_CORS);
+        }
+      }
+      const sealed = await seal(
+        config.publicKey,
+        JSON.stringify({
+          chat,
+          text,
+          email: short(body.email, 320),
+          name: short(body.name, 100),
+          page: short(body.page, 500),
+        }),
+      );
+      if (!store.push('chat', JSON.stringify(sealed), at)) {
+        return fail(503, 'Chat is busy. Please try again later.', CHAT_CORS);
+      }
+      store.touchChat(chat, at);
+      return json(202, secret === undefined ? { chat } : { chat, secret }, CHAT_CORS);
+    },
+  },
+  {
+    // The business's replies, for the visitor's browser (it proves who it is with the secret).
+    method: 'GET',
+    pattern: /^\/chat\/([A-Za-z0-9_-]{1,64})$/,
+    run: async ({ request, store }, _config, chat) => {
+      const known = store.getChat(chat);
+      const secret = request.headers.get('x-chat-secret');
+      if (
+        known === null ||
+        secret === null ||
+        !safeEqual(await sha256Hex(secret), known.secretHash)
+      ) {
+        return fail(404, 'This chat has ended', CHAT_CORS);
+      }
+      const after = Math.max(
+        0,
+        Number.parseInt(new URL(request.url).searchParams.get('after') ?? '0', 10) || 0,
+      );
+      return json(200, { replies: store.replies(chat, after) }, CHAT_CORS);
+    },
+  },
 ];
 
 async function ownerRoute(
-  { request, path, store }: SiteRequest,
+  { request, path, store, now }: SiteRequest,
   config: SiteConfig,
 ): Promise<Response> {
   const auth = /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
@@ -325,6 +441,18 @@ async function ownerRoute(
       return fail(400, 'upTo must be a whole number');
     store.ack(upTo);
     return json(200, { ok: true, waiting: store.count() });
+  }
+  if (request.method === 'POST' && path === '/chat') {
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const chat = body?.chat;
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (typeof chat !== 'string' || text === '' || text.length > MAX_CHAT_TEXT) {
+      return fail(400, `Needs chat and text (1 to ${String(MAX_CHAT_TEXT)} characters)`);
+    }
+    const known = store.getChat(chat);
+    if (known === null) return fail(404, 'The visitor has left this chat');
+    if (known.messages >= MAX_CHAT_MESSAGES) return fail(429, 'This chat is full');
+    return json(201, { id: store.addReply(chat, text, now().toISOString()) });
   }
   if (request.method === 'PATCH' && path === '/config') {
     const body: unknown = await request.json().catch(() => null);
