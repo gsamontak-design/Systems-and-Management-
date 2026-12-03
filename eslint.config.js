@@ -4,7 +4,15 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['**/dist/**', '**/coverage/**', '.test-data/**', '**/*.config.*', 'eslint.config.js'],
+    ignores: [
+      '**/dist/**',
+      'dist-app/**',
+      'dist-mac/**',
+      '**/coverage/**',
+      '.test-data/**',
+      '**/*.config.*',
+      'eslint.config.js',
+    ],
   },
   eslint.configs.recommended,
   ...tseslint.configs.strictTypeChecked,

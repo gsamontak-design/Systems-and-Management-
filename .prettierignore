@@ -3,3 +3,5 @@ dist
 coverage
 .test-data
 package-lock.json
+dist-app
+dist-mac
