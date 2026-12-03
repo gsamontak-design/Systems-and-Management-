@@ -1,0 +1,464 @@
+import { z } from 'zod';
+import {
+  checkMailbox as realCheckMailbox,
+  createSmtpTransport,
+  createTwilioTransport,
+  IMAP_PRESETS,
+  SMTP_PRESETS,
+  type ImapConfig,
+  type SmtpConfig,
+  type SmtpPreset,
+} from '@sam/channels';
+import {
+  billRecurringInvoices,
+  builtInActions,
+  checkOverdueInvoices,
+  getRelayConnection,
+  getSmsAccount,
+  ollamaStatus,
+  parseInput,
+  pullModel,
+  pullRelay,
+  pushChatReplies,
+  recomputeScores,
+  registerEmailActions,
+  registerSmsActions,
+  registerWebRequestAction,
+  saveSmsAccount,
+  saveStripeAccount,
+  SamError,
+  stripeStatus,
+  syncStripePayments,
+  tick,
+  type ActionRegistry,
+  type Ctx,
+  type EmailTransport,
+  type OllamaStatus,
+  type SmsAccount,
+  type SmsTransport,
+  type StripeAccount,
+} from '@sam/core';
+
+/**
+ * The business's own accounts (mailbox, Twilio, Stripe), the local AI's setup, and the work
+ * SAM does in the background while it is open. Passwords and keys are kept in the
+ * workspace database and never sent back to the screens.
+ */
+
+const MAILBOX_KEY = 'mailbox_account';
+
+const PRESETS = Object.keys(SMTP_PRESETS) as [SmtpPreset, ...SmtpPreset[]];
+
+/** What the Settings screen sends: one provider, one address and one app password. */
+const mailboxInput = z
+  .object({
+    preset: z.enum(PRESETS).optional(),
+    smtpHost: z.string().trim().min(1).max(253).optional(),
+    smtpPort: z.number().int().min(1).max(65_535).optional(),
+    imapHost: z.string().trim().min(1).max(253).optional(),
+    imapPort: z.number().int().min(1).max(65_535).optional(),
+    user: z.string().trim().min(3).max(320),
+    password: z.string().min(1).max(1000),
+    /** Read the mailbox for replies, unsubscribes and bounces. Default on. */
+    readReplies: z.boolean().optional(),
+    /** New emails (not replies) become support tickets. */
+    newMailTickets: z.boolean().optional(),
+  })
+  .strict()
+  .refine((m) => m.preset !== undefined || m.smtpHost !== undefined, {
+    error: 'pick your email provider or enter the outgoing mail server',
+    path: ['smtpHost'],
+  })
+  .refine(
+    (m) =>
+      m.preset !== undefined ||
+      m.readReplies === false ||
+      m.imapHost !== undefined ||
+      m.newMailTickets === true,
+    { error: 'enter the incoming mail server, or turn off reading replies', path: ['imapHost'] },
+  );
+export type MailboxInput = z.input<typeof mailboxInput>;
+
+interface StoredMailbox {
+  smtp: SmtpConfig;
+  imap: ImapConfig | null;
+  newMailTickets: boolean;
+}
+
+export function mailboxFromInput(input: MailboxInput): StoredMailbox {
+  const m = parseInput(mailboxInput, input, 'mailbox');
+  const auth = { type: 'password' as const, password: m.password };
+  const smtp: SmtpConfig = {
+    ...(m.preset === undefined ? {} : { preset: m.preset }),
+    ...(m.smtpHost === undefined ? {} : { host: m.smtpHost }),
+    ...(m.smtpPort === undefined ? {} : { port: m.smtpPort }),
+    user: m.user,
+    auth,
+  };
+  const reads = m.readReplies !== false || m.newMailTickets === true;
+  const imapHost = m.imapHost ?? (m.preset === undefined ? undefined : IMAP_PRESETS[m.preset].host);
+  const imap: ImapConfig | null =
+    reads && imapHost !== undefined
+      ? {
+          host: imapHost,
+          ...(m.imapPort === undefined ? {} : { port: m.imapPort }),
+          user: m.user,
+          auth,
+        }
+      : null;
+  return { smtp, imap, newMailTickets: m.newMailTickets === true };
+}
+
+function readMailbox(ctx: Ctx): StoredMailbox | null {
+  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(MAILBOX_KEY) as
+    { value: string } | undefined;
+  return row === undefined ? null : (JSON.parse(row.value) as StoredMailbox);
+}
+
+function writeMailbox(ctx: Ctx, value: StoredMailbox | null): void {
+  if (value === null) {
+    ctx.db.prepare('DELETE FROM workspace_meta WHERE key = ?').run(MAILBOX_KEY);
+    return;
+  }
+  ctx.db
+    .prepare(
+      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    )
+    .run(MAILBOX_KEY, JSON.stringify(value));
+}
+
+export interface JobState {
+  name: string;
+  label: string;
+  /** False while the account it needs is not connected. */
+  active: boolean;
+  lastRun: string | null;
+  lastError: string | null;
+}
+
+export interface AiState extends OllamaStatus {
+  /** The model SAM uses, or null when the AI is turned off. */
+  model: string | null;
+  /** The model is downloaded and Ollama is running. */
+  ready: boolean;
+  download: { model: string; status: string; percent: number | null; error: string | null } | null;
+  ollamaDownloadUrl: string;
+}
+
+export interface ConnectionStatus {
+  mailbox:
+    | { connected: false }
+    | {
+        connected: true;
+        email: string;
+        server: string;
+        readsReplies: boolean;
+        newMailTickets: boolean;
+      };
+  texts: { connected: false } | { connected: true; from: string; whatsapp: boolean };
+  stripe: { connected: false } | { connected: true; live: boolean };
+  relay: { connected: boolean };
+  jobs: JobState[];
+}
+
+/** What the app API needs from the running app to set up accounts and the AI. */
+export interface Connections {
+  status: (ctx: Ctx) => ConnectionStatus;
+  saveMailbox: (ctx: Ctx, input: unknown) => Promise<{ email: string }>;
+  removeMailbox: (ctx: Ctx) => void;
+  saveTexts: (ctx: Ctx, input: unknown) => { from: string };
+  saveStripe: (ctx: Ctx, input: unknown) => { live: boolean };
+  aiStatus: () => Promise<AiState>;
+  aiDownload: () => Promise<AiState>;
+}
+
+export interface ConnectionDeps {
+  /** For tests: how mail servers and Twilio are reached. */
+  makeSmtp?: typeof createSmtpTransport;
+  checkMailbox?: typeof realCheckMailbox;
+  makeSms?: (account: SmsAccount) => SmsTransport;
+  /** Where Ollama listens, and how to reach it (tests). */
+  ollama?: { baseUrl?: string; fetch?: typeof fetch };
+  /** How Stripe, the relay and web requests are reached (tests). */
+  fetch?: typeof fetch;
+}
+
+export interface Background {
+  registry: ActionRegistry;
+  email: EmailTransport;
+  sms: SmsTransport;
+  connections: Connections;
+  /** Starts the background work; each job first runs after `firstRunMs`. */
+  start: (options?: { firstRunMs?: number; everyMs?: Partial<Record<JobName, number>> }) => void;
+  /** Runs one job now (used by tests and the "check now" button). */
+  runJob: (name: JobName) => Promise<void>;
+  stop: () => void;
+}
+
+const JOBS = {
+  automations: { label: 'Automations', everyMs: 15_000 },
+  mailbox: { label: 'Reading your mailbox', everyMs: 120_000 },
+  relay: { label: 'Website visits, forms and chat', everyMs: 60_000 },
+  stripe: { label: 'Card payments from Stripe', everyMs: 300_000 },
+  invoices: { label: 'Repeat invoices and overdue checks', everyMs: 3_600_000 },
+  scores: { label: 'Lead scores', everyMs: 3_600_000 },
+} as const;
+export type JobName = keyof typeof JOBS;
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Builds everything SAM does beyond answering the screens: the full set of automation
+ * steps (with email and texts sent through the business's own accounts, read fresh each
+ * time so a new password works at once), and the background jobs.
+ */
+export function createBackground(
+  ctx: Ctx,
+  options: {
+    model: string | null;
+    onError?: (job: JobName, error: unknown) => void;
+    deps?: ConnectionDeps;
+  },
+): Background {
+  const deps = options.deps ?? {};
+  const makeSmtp = deps.makeSmtp ?? createSmtpTransport;
+  const check = deps.checkMailbox ?? realCheckMailbox;
+  const makeSms =
+    deps.makeSms ??
+    ((account: SmsAccount) =>
+      createTwilioTransport({
+        account,
+        ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+      }));
+  const fetchImpl = deps.fetch ?? fetch;
+
+  let smtp: { key: string; transport: ReturnType<typeof createSmtpTransport> } | null = null;
+  const email: EmailTransport = {
+    send: async (outgoing) => {
+      const mailbox = readMailbox(ctx);
+      if (mailbox === null) {
+        throw new Error('Connect your mailbox in Settings > Connections to send email.');
+      }
+      const key = JSON.stringify(mailbox.smtp);
+      if (smtp?.key !== key) {
+        smtp?.transport.close();
+        smtp = { key, transport: makeSmtp(mailbox.smtp) };
+      }
+      return smtp.transport.send(outgoing);
+    },
+  };
+  const sms: SmsTransport = {
+    send: async (outgoing) => {
+      const account = getSmsAccount(ctx);
+      if (account === null) {
+        throw new Error('Connect your Twilio account in Settings > Connections to send texts.');
+      }
+      return makeSms(account).send(outgoing);
+    },
+  };
+
+  const registry = builtInActions();
+  registerWebRequestAction(registry, deps.fetch === undefined ? {} : { fetch: deps.fetch });
+  registerEmailActions(registry, email);
+  registerSmsActions(registry, sms);
+
+  const state = new Map<
+    JobName,
+    { lastRun: string | null; lastError: string | null; busy: boolean }
+  >(
+    (Object.keys(JOBS) as JobName[]).map((n) => [
+      n,
+      { lastRun: null, lastError: null, busy: false },
+    ]),
+  );
+
+  const active: Record<JobName, () => boolean> = {
+    automations: () => true,
+    mailbox: () => readMailbox(ctx)?.imap != null,
+    relay: () => getRelayConnection(ctx) !== null,
+    stripe: () => stripeStatus(ctx).connected,
+    invoices: () => true,
+    scores: () => true,
+  };
+
+  const work: Record<JobName, () => Promise<unknown>> = {
+    automations: () => tick(ctx, registry),
+    mailbox: async () => {
+      const mailbox = readMailbox(ctx);
+      if (mailbox?.imap == null) return;
+      await check(ctx, mailbox.imap, { newMailTickets: mailbox.newMailTickets });
+    },
+    relay: async () => {
+      await pullRelay(ctx, fetchImpl);
+      await pushChatReplies(ctx, fetchImpl);
+    },
+    stripe: () => syncStripePayments(ctx, fetchImpl),
+    invoices: async () => {
+      await billRecurringInvoices(ctx, readMailbox(ctx) === null ? null : email);
+      checkOverdueInvoices(ctx);
+    },
+    scores: () => Promise.resolve(recomputeScores(ctx)),
+  };
+
+  const report =
+    options.onError ??
+    ((job: JobName, error: unknown) => {
+      process.stderr.write(`${JOBS[job].label}: ${message(error)}\n`);
+    });
+
+  async function runJob(name: JobName): Promise<void> {
+    const s = state.get(name);
+    if (s === undefined || s.busy || !active[name]()) return;
+    s.busy = true;
+    try {
+      await work[name]();
+      s.lastError = null;
+    } catch (error) {
+      s.lastError = message(error);
+      report(name, error);
+    } finally {
+      s.lastRun = new Date().toISOString();
+      s.busy = false;
+    }
+  }
+
+  const timers: NodeJS.Timeout[] = [];
+
+  // ---- The local AI ----
+  const ollama = deps.ollama ?? {};
+  let download: AiState['download'] = null;
+  async function aiStatus(): Promise<AiState> {
+    const status = await ollamaStatus(ollama);
+    return {
+      ...status,
+      model: options.model,
+      ready:
+        status.running &&
+        options.model !== null &&
+        status.models.some((m) => m === options.model || m === `${options.model ?? ''}:latest`),
+      download,
+      ollamaDownloadUrl: 'https://ollama.com/download',
+    };
+  }
+
+  const connections: Connections = {
+    status: (c) => {
+      const mailbox = readMailbox(c);
+      const account = getSmsAccount(c);
+      const server =
+        mailbox === null
+          ? ''
+          : (mailbox.smtp.host ??
+            (mailbox.smtp.preset === undefined ? '' : SMTP_PRESETS[mailbox.smtp.preset].label));
+      return {
+        mailbox:
+          mailbox === null
+            ? { connected: false }
+            : {
+                connected: true,
+                email: mailbox.smtp.user,
+                server,
+                readsReplies: mailbox.imap !== null,
+                newMailTickets: mailbox.newMailTickets,
+              },
+        texts:
+          account === null
+            ? { connected: false }
+            : { connected: true, from: account.from, whatsapp: account.whatsappFrom !== undefined },
+        stripe: stripeStatus(c),
+        relay: { connected: getRelayConnection(c) !== null },
+        jobs: (Object.keys(JOBS) as JobName[]).map((name) => {
+          const s = state.get(name);
+          return {
+            name,
+            label: JOBS[name].label,
+            active: active[name](),
+            lastRun: s?.lastRun ?? null,
+            lastError: s?.lastError ?? null,
+          };
+        }),
+      };
+    },
+    saveMailbox: async (c, input) => {
+      const mailbox = mailboxFromInput(input as MailboxInput);
+      // Sign in first, so a wrong password is caught now and not at the first send.
+      const transport = makeSmtp(mailbox.smtp);
+      try {
+        await transport.verify();
+      } catch (error) {
+        throw new SamError('VALIDATION', message(error), { cause: error });
+      } finally {
+        transport.close();
+      }
+      writeMailbox(c, mailbox);
+      return { email: mailbox.smtp.user };
+    },
+    removeMailbox: (c) => {
+      writeMailbox(c, null);
+      smtp?.transport.close();
+      smtp = null;
+    },
+    saveTexts: (c, input) => ({ from: saveSmsAccount(c, input as SmsAccount).from }),
+    saveStripe: (c, input) => saveStripeAccount(c, input as StripeAccount),
+    aiStatus,
+    aiDownload: async () => {
+      const model = options.model;
+      if (model === null) throw new SamError('CONFLICT', 'The local AI is turned off');
+      const status = await ollamaStatus(ollama);
+      if (!status.running) {
+        throw new SamError('CONFLICT', 'Ollama is not running. Install or open Ollama first.');
+      }
+      if (download !== null && download.error === null && download.percent !== 100) {
+        return aiStatus();
+      }
+      download = { model, status: 'starting', percent: 0, error: null };
+      const current = download;
+      void pullModel(
+        model,
+        (p) => {
+          current.status = p.status;
+          if (p.percent !== null) current.percent = p.percent;
+        },
+        ollama,
+      )
+        .then(() => {
+          current.status = 'done';
+          current.percent = 100;
+        })
+        .catch((error: unknown) => {
+          current.error = message(error);
+        });
+      return aiStatus();
+    },
+  };
+
+  return {
+    registry,
+    email,
+    sms,
+    connections,
+    runJob,
+    start: (startOptions = {}) => {
+      for (const name of Object.keys(JOBS) as JobName[]) {
+        const every = startOptions.everyMs?.[name] ?? JOBS[name].everyMs;
+        timers.push(
+          setTimeout(
+            () => {
+              void runJob(name);
+              timers.push(setInterval(() => void runJob(name), every));
+            },
+            startOptions.firstRunMs ?? Math.min(every, 5_000),
+          ),
+        );
+      }
+    },
+    stop: () => {
+      for (const t of timers) clearTimeout(t);
+      timers.length = 0;
+      smtp?.transport.close();
+      smtp = null;
+    },
+  };
+}

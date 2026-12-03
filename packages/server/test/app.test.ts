@@ -94,6 +94,20 @@ describe('the sam-app command', () => {
     await expect(startApp({ workspace: tempDir('ws3'), port, model: null })).rejects.toThrow(
       /EADDRINUSE/,
     );
+    // The app itself moves to the next free port, and reports background problems.
+    const problems2: unknown[] = [];
+    const second = await startApp({
+      workspace: tempDir('ws4'),
+      port,
+      model: null,
+      portTries: 10,
+      firstRunMs: 1,
+      onError: (e) => problems2.push(e),
+      deps: { fetch: () => Promise.resolve(new Response('x', { status: 500 })) },
+    });
+    expect(Number(new URL(second.url).port)).toBeGreaterThan(port);
+    expect(second.background.connections.status).toBeTypeOf('function');
+    await second.stop();
     await first.stop();
   });
 });

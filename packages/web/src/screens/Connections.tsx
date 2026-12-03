@@ -1,0 +1,520 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { call, when } from '../api.js';
+import { Badge, Card, ErrorNote, Field, useAction, useLoad } from '../ui.js';
+
+interface Job {
+  name: string;
+  label: string;
+  active: boolean;
+  lastRun: string | null;
+  lastError: string | null;
+}
+
+interface Status {
+  mailbox:
+    | { connected: false }
+    | {
+        connected: true;
+        email: string;
+        server: string;
+        readsReplies: boolean;
+        newMailTickets: boolean;
+      };
+  texts: { connected: false } | { connected: true; from: string; whatsapp: boolean };
+  stripe: { connected: false } | { connected: true; live: boolean };
+  relay: { connected: boolean };
+  jobs: Job[];
+}
+
+interface AiState {
+  running: boolean;
+  version: string | null;
+  models: string[];
+  model: string | null;
+  ready: boolean;
+  download: { model: string; status: string; percent: number | null; error: string | null } | null;
+  ollamaDownloadUrl: string;
+}
+
+const PROVIDERS: { value: string; label: string; help: string }[] = [
+  {
+    value: 'gmail',
+    label: 'Gmail / Google Workspace',
+    help: 'Use an app password: Google Account > Security > 2-Step Verification > App passwords.',
+  },
+  {
+    value: 'outlook',
+    label: 'Outlook.com / Hotmail',
+    help: 'Use an app password from account.microsoft.com > Security.',
+  },
+  {
+    value: 'microsoft365',
+    label: 'Microsoft 365 (work email)',
+    help: 'Your IT admin may need to allow "SMTP AUTH" for this mailbox.',
+  },
+  {
+    value: 'icloud',
+    label: 'iCloud Mail',
+    help: 'Use an app-specific password from account.apple.com > Sign-In and Security.',
+  },
+  {
+    value: 'yahoo',
+    label: 'Yahoo Mail',
+    help: 'Use an app password from Yahoo Account Security.',
+  },
+  { value: 'zoho', label: 'Zoho Mail', help: 'Use an app password if two-factor sign-in is on.' },
+  { value: 'other', label: 'Other (your web host)', help: 'Your host lists these server names.' },
+];
+
+function MailboxForm({ onSaved }: { onSaved: () => void }) {
+  const [provider, setProvider] = useState('gmail');
+  const [user, setUser] = useState('');
+  const [password, setPassword] = useState('');
+  const [smtpHost, setSmtpHost] = useState('');
+  const [smtpPort, setSmtpPort] = useState('587');
+  const [imapHost, setImapHost] = useState('');
+  const [readReplies, setReadReplies] = useState(true);
+  const [newMailTickets, setNewMailTickets] = useState(false);
+  const { busy, error, run } = useAction();
+  const other = provider === 'other';
+  const help = PROVIDERS.find((p) => p.value === provider)?.help ?? '';
+  return (
+    <form
+      className="form-grid"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const mailbox: Record<string, unknown> = { user, password, readReplies, newMailTickets };
+        if (other) {
+          mailbox.smtpHost = smtpHost;
+          mailbox.smtpPort = Number(smtpPort);
+          if (imapHost !== '') mailbox.imapHost = imapHost;
+        } else {
+          mailbox.preset = provider;
+        }
+        void run(() => call('saveMailbox', { mailbox })).then((ok) => {
+          if (ok) {
+            setPassword('');
+            onSaved();
+          }
+        });
+      }}
+    >
+      <Field label="Email provider">
+        <select
+          value={provider}
+          onChange={(e) => {
+            setProvider(e.target.value);
+          }}
+        >
+          {PROVIDERS.map((p) => (
+            <option key={p.value} value={p.value}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field label="Email address">
+        <input
+          type="email"
+          required
+          value={user}
+          onChange={(e) => {
+            setUser(e.target.value);
+          }}
+        />
+      </Field>
+      <Field label="App password">
+        <input
+          type="password"
+          required
+          autoComplete="new-password"
+          value={password}
+          onChange={(e) => {
+            setPassword(e.target.value);
+          }}
+        />
+      </Field>
+      {other ? (
+        <>
+          <Field label="Outgoing mail server (SMTP)">
+            <input
+              required
+              placeholder="mail.yourdomain.com"
+              value={smtpHost}
+              onChange={(e) => {
+                setSmtpHost(e.target.value);
+              }}
+            />
+          </Field>
+          <Field label="Outgoing port">
+            <input
+              type="number"
+              value={smtpPort}
+              onChange={(e) => {
+                setSmtpPort(e.target.value);
+              }}
+            />
+          </Field>
+          <Field label="Incoming mail server (IMAP)">
+            <input
+              placeholder="mail.yourdomain.com"
+              value={imapHost}
+              onChange={(e) => {
+                setImapHost(e.target.value);
+              }}
+            />
+          </Field>
+        </>
+      ) : null}
+      <p className="muted">{help} SAM signs in to check before saving.</p>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={readReplies}
+          onChange={(e) => {
+            setReadReplies(e.target.checked);
+          }}
+        />
+        Read replies, unsubscribes and bounces (read-only, nothing is moved or deleted)
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={newMailTickets}
+          onChange={(e) => {
+            setNewMailTickets(e.target.checked);
+          }}
+        />
+        Turn new emails into support tickets
+      </label>
+      <ErrorNote error={error} />
+      <div className="row">
+        <button type="submit" className="primary" disabled={busy}>
+          {busy ? 'Checking…' : 'Connect mailbox'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function TextsForm({ onSaved }: { onSaved: () => void }) {
+  const [account, setAccount] = useState({ accountSid: '', authToken: '', from: '', whatsapp: '' });
+  const { busy, error, run } = useAction();
+  const set = (key: keyof typeof account) => (e: { target: { value: string } }) => {
+    setAccount({ ...account, [key]: e.target.value.trim() });
+  };
+  return (
+    <form
+      className="form-grid"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const { whatsapp, ...rest } = account;
+        void run(() =>
+          call('saveTexts', {
+            account: {
+              provider: 'twilio',
+              ...rest,
+              ...(whatsapp === '' ? {} : { whatsappFrom: whatsapp }),
+            },
+          }),
+        ).then((ok) => {
+          if (ok) onSaved();
+        });
+      }}
+    >
+      <Field label="Twilio Account SID">
+        <input required placeholder="AC…" value={account.accountSid} onChange={set('accountSid')} />
+      </Field>
+      <Field label="Twilio Auth Token">
+        <input
+          required
+          type="password"
+          autoComplete="new-password"
+          value={account.authToken}
+          onChange={set('authToken')}
+        />
+      </Field>
+      <Field label="Send texts from">
+        <input required placeholder="+447700900000" value={account.from} onChange={set('from')} />
+      </Field>
+      <Field label="WhatsApp number (optional)">
+        <input placeholder="+447700900000" value={account.whatsapp} onChange={set('whatsapp')} />
+      </Field>
+      <ErrorNote error={error} />
+      <div className="row">
+        <button type="submit" className="primary" disabled={busy}>
+          Connect Twilio
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function StripeForm({ onSaved }: { onSaved: () => void }) {
+  const [secretKey, setKey] = useState('');
+  const { busy, error, run } = useAction();
+  return (
+    <form
+      className="form-grid"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(() => call('saveStripe', { account: { secretKey } })).then((ok) => {
+          if (ok) {
+            setKey('');
+            onSaved();
+          }
+        });
+      }}
+    >
+      <Field label="Stripe restricted key">
+        <input
+          required
+          type="password"
+          autoComplete="new-password"
+          placeholder="rk_live_…"
+          value={secretKey}
+          onChange={(e) => {
+            setKey(e.target.value);
+          }}
+        />
+      </Field>
+      <p className="muted">
+        In Stripe, make a restricted key that can write Payment Links and read Checkout Sessions.
+      </p>
+      <ErrorNote error={error} />
+      <div className="row">
+        <button type="submit" className="primary" disabled={busy}>
+          Connect Stripe
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function Connection({
+  title,
+  connected,
+  summary,
+  children,
+}: {
+  title: string;
+  connected: boolean;
+  summary: string;
+  children: (done: () => void) => ReactNode;
+}) {
+  const [editing, setEditing] = useState(false);
+  return (
+    <div className="connection">
+      <div className="row spread">
+        <strong>{title}</strong>
+        <Badge tone={connected ? 'good' : 'plain'}>
+          {connected ? 'Connected' : 'Not connected'}
+        </Badge>
+      </div>
+      <p className="muted">{summary}</p>
+      {editing ? (
+        children(() => {
+          setEditing(false);
+        })
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            setEditing(true);
+          }}
+        >
+          {connected ? 'Change' : 'Connect'} {title.toLowerCase()}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function Connections() {
+  const status = useLoad<Status>('connections');
+  const remove = useAction();
+  if (status.error !== null) return <ErrorNote error={status.error} />;
+  const s = status.data;
+  if (s === null) return null;
+  const reload = status.reload;
+  return (
+    <>
+      <Card title="Connections">
+        <p className="muted">
+          SAM sends from your own accounts, so each business pays its own providers and the
+          passwords stay on this computer.
+        </p>
+        <Connection
+          title="Mailbox"
+          connected={s.mailbox.connected}
+          summary={
+            s.mailbox.connected
+              ? `Sending as ${s.mailbox.email} through ${s.mailbox.server}.${s.mailbox.readsReplies ? ' Reading replies.' : ''}${s.mailbox.newMailTickets ? ' New emails become tickets.' : ''}`
+              : 'Connect your mailbox so automations, surveys, invoices and ticket answers can be emailed.'
+          }
+        >
+          {(done) => (
+            <MailboxForm
+              onSaved={() => {
+                done();
+                reload();
+              }}
+            />
+          )}
+        </Connection>
+        {s.mailbox.connected ? (
+          <div className="row">
+            <button
+              type="button"
+              disabled={remove.busy}
+              onClick={() => {
+                void remove.run(() => call('removeMailbox')).then(reload);
+              }}
+            >
+              Disconnect mailbox
+            </button>
+          </div>
+        ) : null}
+        <Connection
+          title="Text messages"
+          connected={s.texts.connected}
+          summary={
+            s.texts.connected
+              ? `Texting from ${s.texts.from}${s.texts.whatsapp ? ', with WhatsApp' : ''} (Twilio).`
+              : 'Connect your Twilio account to send texts and WhatsApp messages.'
+          }
+        >
+          {(done) => (
+            <TextsForm
+              onSaved={() => {
+                done();
+                reload();
+              }}
+            />
+          )}
+        </Connection>
+        <Connection
+          title="Card payments"
+          connected={s.stripe.connected}
+          summary={
+            s.stripe.connected
+              ? `Stripe is connected in ${s.stripe.live ? 'live' : 'test'} mode. Invoices get a pay-by-card link.`
+              : 'Connect Stripe so invoices carry a pay-by-card link and payments are recorded.'
+          }
+        >
+          {(done) => (
+            <StripeForm
+              onSaved={() => {
+                done();
+                reload();
+              }}
+            />
+          )}
+        </Connection>
+        <ErrorNote error={remove.error} />
+      </Card>
+      <Card title="Background work">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Job</th>
+              <th>Last run</th>
+              <th>State</th>
+            </tr>
+          </thead>
+          <tbody>
+            {s.jobs.map((j) => (
+              <tr key={j.name}>
+                <td>{j.label}</td>
+                <td>{j.lastRun === null ? '—' : when(j.lastRun)}</td>
+                <td>
+                  {!j.active ? (
+                    <span className="muted">Waiting for a connection</span>
+                  ) : j.lastRun === null ? (
+                    <span className="muted">Starting soon</span>
+                  ) : j.lastError === null ? (
+                    <Badge tone="good">OK</Badge>
+                  ) : (
+                    <span className="error">{j.lastError}</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="row">
+          <button type="button" onClick={reload}>
+            Refresh
+          </button>
+        </div>
+      </Card>
+    </>
+  );
+}
+
+export function LocalAi() {
+  const ai = useLoad<AiState>('aiStatus');
+  const download = useAction();
+  const reload = ai.reload;
+  const pending = ai.data?.download ?? null;
+  const downloading = pending?.error === null && pending.status !== 'done';
+  useEffect(() => {
+    if (!downloading) return;
+    const timer = setInterval(reload, 1500);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [downloading, reload]);
+  if (ai.error !== null) return <ErrorNote error={ai.error} />;
+  const a = ai.data;
+  if (a === null) return null;
+  return (
+    <Card title="Local AI">
+      <div className="row spread">
+        <span>
+          {a.model === null
+            ? 'The local AI is turned off.'
+            : `Model: ${a.model} (runs on this computer)`}
+        </span>
+        <Badge tone={a.ready ? 'good' : 'warn'}>{a.ready ? 'Ready' : 'Not ready'}</Badge>
+      </div>
+      {!a.running ? (
+        <p>
+          Ollama is not running. Install it free from{' '}
+          <a href={a.ollamaDownloadUrl} target="_blank" rel="noreferrer">
+            ollama.com/download
+          </a>
+          , open it, then check again.
+        </p>
+      ) : (
+        <p className="muted">Ollama {a.version ?? ''} is running.</p>
+      )}
+      {a.download !== null ? (
+        <p role="status">
+          {a.download.error ??
+            (a.download.status === 'done'
+              ? `${a.download.model} is downloaded.`
+              : `Downloading ${a.download.model}: ${a.download.status}${a.download.percent === null ? '' : ` ${String(a.download.percent)}%`}`)}
+        </p>
+      ) : null}
+      <ErrorNote error={download.error} />
+      <div className="row">
+        {a.running && !a.ready && a.model !== null && !downloading ? (
+          <button
+            type="button"
+            className="primary"
+            disabled={download.busy}
+            onClick={() => {
+              void download.run(() => call('aiDownload')).then(reload);
+            }}
+          >
+            Download the AI model
+          </button>
+        ) : null}
+        <button type="button" onClick={reload}>
+          Check again
+        </button>
+      </div>
+    </Card>
+  );
+}

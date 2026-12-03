@@ -15,6 +15,7 @@
     }
   },
   "dependencies": {
+    "@sam/channels": "0.0.0",
     "@sam/core": "0.0.0",
     "zod": "4.6.7"
   }

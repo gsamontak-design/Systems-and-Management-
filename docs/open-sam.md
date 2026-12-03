@@ -1,5 +1,27 @@
 # Opening SAM
 
+## The Mac app (one click)
+
+```sh
+npm install
+npm run package:mac
+```
+
+This makes `dist-mac/SAM.app` and `dist-mac/SAM.dmg` (Apple silicon Macs, macOS 13 or later).
+Open the disk image and drag SAM to Applications. SAM.app carries its own Node, so the
+business's computer needs nothing else installed; the local AI needs the free Ollama app,
+and Settings > Local AI downloads the model with one button.
+
+- The data lives in `~/Library/Application Support/SAM`; logs in `~/Library/Logs/SAM`.
+- Quitting SAM stops everything it runs. Only one SAM opens at a time.
+- The app is signed "ad hoc", which is free. On another Mac, the first open needs
+  right-click > Open (or System Settings > Privacy & Security > Open Anyway). Apple's
+  notarization, which removes that step, costs $99 a year.
+- For Claude or Codex, the MCP connector is inside the app:
+  `/Applications/SAM.app/Contents/Resources/node /Applications/SAM.app/Contents/Resources/app/mcp.mjs`.
+
+## From the source code
+
 SAM runs on your own computer. Its screens open in your web browser, but nothing is sent
 over the internet: the address is `http://127.0.0.1:4100`, which only this computer can reach.
 
@@ -23,22 +45,22 @@ Options (after `npm start --`):
 
 ## What is where
 
-| Screen      | What you do there                                                          |
-| ----------- | -------------------------------------------------------------------------- |
-| Home        | This period's numbers, your to-dos, hottest leads, money owed              |
-| Ask SAM     | Ask the local AI anything; it prepares changes and waits for **Do it**     |
-| Contacts    | People, their notes, tasks, deals, tickets, invoices, records and timeline |
-| Deals       | The pipeline as a board: drag a deal to another stage                      |
-| Tasks       | To-dos with priorities and due dates                                       |
-| Support     | Tickets, answers (sent back the way the customer wrote), AI drafts         |
-| Money       | Invoices, payments, quotes and what is owed                                |
-| Reports     | Build and save reports, dashboards, sales forecast, what brings in money   |
-| Automations | Draw automations on a canvas, or describe them and let the AI draw them    |
-| Approvals   | Changes asked for by Claude or Codex, and automations waiting for a yes    |
-| Records     | Your own kinds of record, like pets, cars or properties                    |
-| Team        | People, roles and passwords                                                |
-| Settings    | Business details used in emails and invoices                               |
-| Activity    | Everything that changed, who did it, and when                              |
+| Screen      | What you do there                                                            |
+| ----------- | ---------------------------------------------------------------------------- |
+| Home        | This period's numbers, your to-dos, hottest leads, money owed                |
+| Ask SAM     | Ask the local AI anything; it prepares changes and waits for **Do it**       |
+| Contacts    | People, their notes, tasks, deals, tickets, invoices, records and timeline   |
+| Deals       | The pipeline as a board: drag a deal to another stage                        |
+| Tasks       | To-dos with priorities and due dates                                         |
+| Support     | Tickets, answers (sent back the way the customer wrote), AI drafts           |
+| Money       | Invoices, payments, quotes and what is owed                                  |
+| Reports     | Build and save reports, dashboards, sales forecast, what brings in money     |
+| Automations | Draw automations on a canvas, or describe them and let the AI draw them      |
+| Approvals   | Changes asked for by Claude or Codex, and automations waiting for a yes      |
+| Records     | Your own kinds of record, like pets, cars or properties                      |
+| Team        | People, roles and passwords                                                  |
+| Settings    | Business details, your mailbox, texts, Stripe, the local AI, background jobs |
+| Activity    | Everything that changed, who did it, and when                                |
 
 Each person only sees the screens and buttons their role allows (owner, admin, staff, viewer).
 

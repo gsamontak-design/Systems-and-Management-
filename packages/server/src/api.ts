@@ -105,6 +105,7 @@ import {
   type Permission,
   type User,
 } from '@sam/core';
+import type { Connections } from './connections.js';
 import { HttpError, parseJsonObject, sendJson } from './http.js';
 
 /**
@@ -122,6 +123,8 @@ export interface AppOptions {
   registry?: ActionRegistry;
   /** How answers reach customers by email and text (the business's own mailbox and Twilio). */
   channels?: AnswerDeps;
+  /** The business's accounts and the local AI's setup (only in the running app). */
+  connections?: Connections;
 }
 
 type Args = Record<string, unknown>;
@@ -266,6 +269,13 @@ function model(options: AppOptions): ChatModel {
     throw new SamError('CONFLICT', 'The local AI is not set up yet');
   }
   return options.model;
+}
+
+function connections(options: AppOptions): Connections {
+  if (options.connections === undefined) {
+    throw new SamError('CONFLICT', 'Connections can only be set up in the SAM app');
+  }
+  return options.connections;
 }
 
 const OPERATIONS: Record<string, Operation> = {
@@ -632,6 +642,40 @@ const OPERATIONS: Record<string, Operation> = {
       return null;
     },
   },
+  // ---- Connections and the local AI ----
+  connections: {
+    permission: 'configure',
+    reads: true,
+    run: (c, _a, { options }) => connections(options).status(c),
+  },
+  saveMailbox: {
+    permission: 'configure',
+    run: (c, a, { options }) => connections(options).saveMailbox(c, obj(a, 'mailbox')),
+  },
+  removeMailbox: {
+    permission: 'configure',
+    run: (c, _a, { options }) => {
+      connections(options).removeMailbox(c);
+    },
+  },
+  saveTexts: {
+    permission: 'configure',
+    run: (c, a, { options }) => connections(options).saveTexts(c, obj(a, 'account')),
+  },
+  saveStripe: {
+    permission: 'configure',
+    run: (c, a, { options }) => connections(options).saveStripe(c, obj(a, 'account')),
+  },
+  aiStatus: {
+    permission: 'read',
+    reads: true,
+    run: (_c, _a, { options }) => connections(options).aiStatus(),
+  },
+  aiDownload: {
+    permission: 'configure',
+    run: (_c, _a, { options }) => connections(options).aiDownload(),
+  },
+
   activity: { permission: 'configure', reads: true, run: (c, a) => listAudit(c, as(a)) },
 };
 

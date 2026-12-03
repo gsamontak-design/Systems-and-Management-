@@ -1,17 +1,16 @@
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
-  builtInActions,
   createCtx,
   createOllamaModel,
   initWorkspace,
   openWorkspaceDatabase,
   resolveWorkspaceRoot,
   SamError,
-  tick,
   type ActionRegistry,
   type ChatModel,
 } from '@sam/core';
+import { createBackground, type Background, type ConnectionDeps } from './connections.js';
 import { createSamServer } from './server.js';
 
 /**
@@ -58,57 +57,95 @@ export function parseAppArgs(
 export interface RunningApp {
   url: string;
   server: Server;
-  /** Stops the server and the automation loop, and closes the database. */
+  background: Background;
+  /** Stops the server and the background work, and closes the database. */
   stop: () => Promise<void>;
 }
 
-/** Starts SAM: the screens, the app API and the automation loop. Listens on 127.0.0.1 only. */
+function listen(server: Server, port: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const fail = (error: Error) => {
+      reject(error);
+    };
+    server.once('error', fail);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', fail);
+      resolve();
+    });
+  });
+}
+
+/**
+ * Starts SAM: the screens, the app API, the automations and the background work (mailbox,
+ * relay, Stripe, invoices, scores). Listens on 127.0.0.1 only.
+ */
 export async function startApp(
   options: AppCliOptions & {
     webDir?: string;
+    /** For tests: replaces the automation steps (no background work then). */
     registry?: ActionRegistry;
     chatModel?: ChatModel;
     /** How often automations move on. Default 15 seconds. */
     tickMs?: number;
+    /** If the port is busy, try up to this many next ports. Default 0. */
+    portTries?: number;
     /** Where background problems are reported. Default: standard error. */
     onError?: (error: unknown) => void;
+    /** For tests: how outside services are reached. */
+    deps?: ConnectionDeps;
+    /** When background jobs first run. Default within 5 seconds. */
+    firstRunMs?: number;
   },
 ): Promise<RunningApp> {
   const workspace = initWorkspace(options.workspace, { name: 'SAM' });
   const db = openWorkspaceDatabase(workspace);
   const ctx = createCtx(db);
-  const registry = options.registry ?? builtInActions();
+  const background = createBackground(ctx, {
+    model: options.model,
+    ...(options.onError === undefined ? {} : { onError: (_job, e) => options.onError?.(e) }),
+    ...(options.deps === undefined ? {} : { deps: options.deps }),
+  });
+  const registry = options.registry ?? background.registry;
   const model =
     options.chatModel ??
     (options.model === null ? null : createOllamaModel({ model: options.model }));
   const server = createSamServer({
     ctx,
-    app: { model, registry },
+    app: {
+      model,
+      registry,
+      channels: { email: background.email, sms: background.sms },
+      connections: background.connections,
+    },
     ...(options.webDir === undefined ? {} : { webDir: options.webDir }),
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(options.port, '127.0.0.1', resolve);
-  });
-  let busy = false;
-  const timer = setInterval(() => {
-    if (busy) return;
-    busy = true;
-    tick(ctx, registry)
-      .catch(
-        options.onError ?? ((e: unknown) => process.stderr.write(`Automations: ${String(e)}\n`)),
-      )
-      .finally(() => {
-        busy = false;
-      });
-  }, options.tickMs ?? 15_000);
+  const tries = options.portTries ?? 0;
+  for (let i = 0; ; i += 1) {
+    try {
+      await listen(server, options.port === 0 ? 0 : options.port + i);
+      break;
+    } catch (error) {
+      const busy = (error as { code?: unknown }).code === 'EADDRINUSE';
+      if (!busy || i >= tries) {
+        db.close();
+        throw error;
+      }
+    }
+  }
+  if (options.registry === undefined) {
+    background.start({
+      everyMs: { automations: options.tickMs ?? 15_000 },
+      ...(options.firstRunMs === undefined ? {} : { firstRunMs: options.firstRunMs }),
+    });
+  }
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${String(port)}`,
     server,
+    background,
     stop: () =>
       new Promise<void>((resolve) => {
-        clearInterval(timer);
+        background.stop();
         server.closeAllConnections();
         server.close(() => {
           db.close();

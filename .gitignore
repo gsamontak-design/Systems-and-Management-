@@ -9,3 +9,5 @@ workspace/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+dist-app/
+dist-mac/

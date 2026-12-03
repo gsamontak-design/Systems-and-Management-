@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { call } from '../api.js';
+import { Connections, LocalAi } from './Connections.js';
 import { Card, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 
 interface SettingsData {
@@ -88,6 +89,8 @@ export function Settings() {
           </div>
         </form>
       </Card>
+      <Connections />
+      <LocalAi />
     </>
   );
 }

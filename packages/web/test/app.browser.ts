@@ -113,6 +113,19 @@ beforeAll(async () => {
     chatModel: model,
     webDir: `${web}dist`,
     tickMs: 200,
+    deps: {
+      // The mailbox check signs in to a pretend mail server; Ollama is "not installed".
+      makeSmtp: ((config: { auth: { password?: string } }) => ({
+        send: () => Promise.resolve({ providerMessageId: 'p1' }),
+        verify: () =>
+          config.auth.password === 'right-app-password'
+            ? Promise.resolve()
+            : Promise.reject(new Error('The mailbox refused the sign-in.')),
+        close: () => undefined,
+      })) as never,
+      checkMailbox: (() => Promise.resolve({ checked: 0, counts: {} })) as never,
+      ollama: { fetch: () => Promise.reject(new Error('ECONNREFUSED')) },
+    },
   });
   browser = await chromium.launch();
   page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
@@ -171,6 +184,20 @@ describe('SAM in a real browser', () => {
     await page.getByRole('button', { name: 'Save settings' }).click();
     await see('Saved.');
 
+    // Connections: a wrong app password is caught before saving.
+    await page.getByRole('button', { name: 'Connect mailbox' }).click();
+    await page.getByLabel('Email provider').selectOption('icloud');
+    await page.getByLabel('Email address').fill('hi@bloom.example');
+    await page.getByLabel('App password').fill('wrong');
+    await page.getByRole('button', { name: 'Connect mailbox' }).click();
+    await see('The mailbox refused the sign-in.');
+    await page.getByLabel('App password').fill('right-app-password');
+    await page.getByRole('button', { name: 'Connect mailbox' }).click();
+    await see('Sending as hi@bloom.example through iCloud Mail. Reading replies.');
+    await see('Ollama is not running');
+    await see('Reading your mailbox');
+    await shot('connections');
+
     // Contacts.
     await nav('Contacts');
     await page.getByRole('button', { name: 'New contact' }).click();
@@ -219,7 +246,7 @@ describe('SAM in a real browser', () => {
     await page.getByRole('link', { name: 'Wilted roses' }).click();
     await page.getByLabel('Answer').fill('Sorry! New ones are on the way.');
     await page.getByRole('button', { name: 'Send answer' }).click();
-    await see(/Saved \(no way to reach the customer/);
+    await see(/Sent by email/); // through the mailbox connected in Settings
     await see('Sorry! New ones are on the way.');
 
     // Ask SAM: it plans, and nothing changes until "Do it".

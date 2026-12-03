@@ -5,6 +5,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@sam/core': fileURLToPath(new URL('./packages/core/src/index.ts', import.meta.url)),
+      '@sam/channels': fileURLToPath(new URL('./packages/channels/src/index.ts', import.meta.url)),
     },
   },
   test: {

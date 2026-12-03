@@ -767,3 +767,22 @@ ol.list {
   flex: 1;
   min-width: 8rem;
 }
+
+.row.spread {
+  justify-content: space-between;
+}
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  grid-column: 1 / -1;
+}
+.form-grid > .muted,
+.form-grid > .error,
+.form-grid > .row {
+  grid-column: 1 / -1;
+}
+.connection {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
