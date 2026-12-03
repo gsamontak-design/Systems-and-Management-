@@ -495,6 +495,27 @@ describe('the assistant', () => {
     expect(getContact(ctx, ids.bo ?? '').lifecycleStage).toBe('customer');
   });
 
+  it('lets a later change use an earlier one in the same request', async () => {
+    const { ctx } = workspace();
+    const { model } = scripted(
+      call('create_contact', { firstName: 'Lily', email: 'lily@ray.example' }, 'a'),
+      call('create_task', { title: 'Call Lily', contact: 'lily@ray.example', dueInDays: 1 }, 'b'),
+      say('Prepared both.'),
+    );
+    const answer = await askAssistant(ctx, model, 'Add Lily and remind me to call her');
+    expect(answer.changes.map((c) => c.summary)).toEqual([
+      'Add contact Lily, lily@ray.example',
+      'Create task “Call Lily” for Lily (lily@ray.example), due in 1 day',
+    ]);
+    // Planning left nothing behind.
+    expect(findContactByEmail(ctx, 'lily@ray.example')).toBeNull();
+    applyChanges(ctx, answer.changes);
+    const lily = findContactByEmail(ctx, 'lily@ray.example');
+    expect(listTasks(ctx, { contactId: lily?.id ?? '' }).items.map((t) => t.title)).toEqual([
+      'Call Lily',
+    ]);
+  });
+
   it('applies all changes or none', () => {
     const { ctx } = workspace();
     expect(() =>
