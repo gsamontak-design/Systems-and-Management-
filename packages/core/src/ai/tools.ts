@@ -24,8 +24,11 @@ import { parseInput } from '../crm/validation.js';
 import { contactTimeline } from '../events/events.js';
 import { searchArticles } from '../service/knowledge.js';
 import { createTicket, listTickets, TICKET_PRIORITIES } from '../service/tickets.js';
-import { listInvoices, receivables, invoiceLabel } from '../revenue/invoices.js';
-import { formatMoney } from '../revenue/money.js';
+import { createInvoice, listInvoices, receivables, invoiceLabel } from '../revenue/invoices.js';
+import { defaultCurrency, formatMoney } from '../revenue/money.js';
+import { createProduct, listProducts, type Product } from '../revenue/products.js';
+import { createQuote } from '../revenue/quotes.js';
+import { createSegment } from '../crm/segments.js';
 import { listRecurringInvoices, recurringRevenue } from '../revenue/recurring.js';
 import {
   contactRecords,
@@ -45,7 +48,8 @@ import { nextBestActions } from './helpers.js';
  * What the local AI may do. Every tool is a small, checked door into SAM:
  *   read   runs at once and shows the AI some data (never secrets or keys);
  *   write  is only planned: the person sees exactly what will change and presses OK.
- * Nothing here sends anything outside (no email, texts or web requests), so a trick hidden
+ * Nothing here sends anything outside (no email, texts or web requests; quotes and invoices
+ * are only drafted), so a trick hidden
  * in a customer's message can at worst suggest a change that the person then declines.
  */
 export interface AiTool<P extends z.ZodType = z.ZodType> {
@@ -160,6 +164,46 @@ function findObject(ctx: Ctx, ref: string) {
   );
   if (hit !== undefined) return hit;
   return getObject(ctx, ref);
+}
+
+/** A product by code or name: an exact match wins, else the one product whose name has the words. */
+function findProduct(ctx: Ctx, ref: string): Product | null {
+  const r = ref.trim().toLowerCase();
+  const all = listProducts(ctx);
+  const exact = all.filter((p) => p.sku?.toLowerCase() === r || p.name.toLowerCase() === r);
+  if (exact.length === 1 && exact[0] !== undefined) return exact[0];
+  const hits = all.filter((p) => p.name.toLowerCase().includes(r));
+  return hits.length === 1 && hits[0] !== undefined ? hits[0] : null;
+}
+
+const lineParams = {
+  item: z.string().trim().min(1).max(200).describe('What is being sold: a product name, or words'),
+  quantity: z.number().positive().max(100_000).optional(),
+  price: z.number().nonnegative().max(1e9).optional().describe('Price for one, if not a product'),
+};
+
+/** One line for a quote or invoice, filled in from a product when the item names one. */
+function oneLine(
+  ctx: Ctx,
+  p: { item: string; quantity?: number | undefined; price?: number | undefined },
+) {
+  const product = findProduct(ctx, p.item);
+  if (product === null && p.price === undefined) {
+    throw new SamError('VALIDATION', `"${p.item}" isn't a product; say its price`);
+  }
+  const quantity = p.quantity ?? 1;
+  const unitCents =
+    p.price === undefined ? (product?.unitPriceCents ?? 0) : Math.round(p.price * 100);
+  const currency = product?.currency ?? defaultCurrency(ctx);
+  return {
+    line: {
+      ...(product === null ? { name: p.item } : { productId: product.id }),
+      quantity,
+      ...(p.price === undefined ? {} : { unitPrice: p.price }),
+    },
+    currency,
+    words: `${quantity === 1 ? '' : `${String(quantity)} × `}${product?.name ?? p.item} at ${formatMoney(unitCents, currency)}`,
+  };
 }
 
 const contactView = (c: Contact) => ({
@@ -754,6 +798,101 @@ export function aiTools(): AiTool[] {
             }).id,
         };
       },
+    }),
+    define({
+      name: 'create_product',
+      description:
+        'Add something the business sells, with its price, so quotes and invoices can use it.',
+      kind: 'write',
+      params: z
+        .object({
+          name: z.string().trim().min(1).max(200),
+          price: z.number().nonnegative().max(1e9),
+          taxPercent: z.number().min(0).max(100).optional(),
+        })
+        .strict(),
+      run: (ctx, p): PreparedWrite => ({
+        summary:
+          `Add product “${p.name}” at ${formatMoney(Math.round(p.price * 100), defaultCurrency(ctx))}` +
+          (p.taxPercent === undefined ? '' : ` plus ${String(p.taxPercent)}% tax`),
+        apply: (x) =>
+          createProduct(x, {
+            name: p.name,
+            unitPrice: p.price,
+            ...(p.taxPercent === undefined ? {} : { taxPercent: p.taxPercent }),
+          }).id,
+      }),
+    }),
+    define({
+      name: 'create_quote',
+      description:
+        'Write a draft quote (estimate) for a contact. It is not sent; the user sends it from the Quotes screen.',
+      kind: 'write',
+      params: z
+        .object({
+          contact: contactRef,
+          title: z.string().trim().min(1).max(200).optional(),
+          ...lineParams,
+        })
+        .strict(),
+      run: (ctx, p): PreparedWrite => {
+        const c = resolveContact(ctx, p.contact);
+        const l = oneLine(ctx, p);
+        const title = p.title ?? p.item;
+        return {
+          summary: `Draft quote “${title}” for ${label(c)}: ${l.words}`,
+          apply: (x) =>
+            createQuote(x, { title, contactId: c.id, currency: l.currency, lines: [l.line] }).id,
+        };
+      },
+    }),
+    define({
+      name: 'create_invoice',
+      description:
+        'Write a draft invoice for a contact. It is not sent; the user issues and sends it from the Money screen.',
+      kind: 'write',
+      params: z
+        .object({
+          contact: contactRef,
+          ...lineParams,
+          dueInDays: z.number().int().min(0).max(365).optional(),
+        })
+        .strict(),
+      run: (ctx, p): PreparedWrite => {
+        const c = resolveContact(ctx, p.contact);
+        const l = oneLine(ctx, p);
+        return {
+          summary:
+            `Draft invoice for ${label(c)}: ${l.words}` +
+            (p.dueInDays === undefined
+              ? ''
+              : `, due ${String(p.dueInDays)} days after it is issued`),
+          apply: (x) =>
+            createInvoice(x, {
+              contactId: c.id,
+              currency: l.currency,
+              lines: [l.line],
+              ...(p.dueInDays === undefined ? {} : { dueDays: p.dueInDays }),
+            }).id,
+        };
+      },
+    }),
+    define({
+      name: 'create_list',
+      description:
+        'Save a list of contacts at one lifecycle stage (e.g. all customers), for emails and automations.',
+      kind: 'write',
+      params: z
+        .object({ name: z.string().trim().min(1).max(100), stage: z.enum(LIFECYCLE_STAGES) })
+        .strict(),
+      run: (_ctx, p): PreparedWrite => ({
+        summary: `Save list “${p.name}”: everyone at stage ${p.stage}`,
+        apply: (x) =>
+          createSegment(x, {
+            name: p.name,
+            filter: { all: [{ field: 'lifecycleStage', op: 'eq', value: p.stage }] },
+          }).id,
+      }),
     }),
   ];
 }

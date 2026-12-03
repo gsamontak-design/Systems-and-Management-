@@ -27,6 +27,10 @@ import { actionGuide, describeRecipe, KNOWN_EVENTS, recipeToWorkflow } from '../
 import { ollamaStatus, pullModel, recommendedModel } from '../src/ai/setup.js';
 import { aiTools, resolveContact, toolSpecs } from '../src/ai/tools.js';
 import { makeCtx } from './helpers.js';
+import { createProduct, listProducts } from '../src/revenue/products.js';
+import { getQuote } from '../src/revenue/quotes.js';
+import { getInvoice } from '../src/revenue/invoices.js';
+import { getSegment } from '../src/crm/segments.js';
 
 /** A pretend model that answers from a script, and remembers what it was sent. */
 function scripted(...replies: (ChatReply | ((messages: AiMessage[]) => ChatReply))[]) {
@@ -750,6 +754,58 @@ describe('the assistant', () => {
     expect(done).toHaveLength(9);
     expect(findContactByEmail(ctx, 'priya@shah.example')?.source).toBe('assistant');
     expect(getContact(ctx, ids.ann ?? '').firstName).toBe('Anne');
+  });
+
+  it('drafts products, quotes, invoices and lists, never sending them', () => {
+    const { ctx } = workspace();
+    const planOf = (tool: string, args: Record<string, unknown>) => {
+      const t = aiTools().find((x) => x.name === tool);
+      return (t?.run(ctx, args) as { summary: string }).summary;
+    };
+    expect(planOf('create_product', { name: 'Bouquet', price: 45, taxPercent: 20 })).toBe(
+      'Add product “Bouquet” at £45.00 plus 20% tax',
+    );
+    expect(planOf('create_product', { name: 'Vase', price: 12 })).toBe(
+      'Add product “Vase” at £12.00',
+    );
+    createProduct(ctx, { name: 'Wedding bouquet', sku: 'WB', unitPrice: 120 });
+    createProduct(ctx, { name: 'Small bouquet', unitPrice: 30 });
+    expect(planOf('create_quote', { contact: 'Ann Lee', item: 'wedding', quantity: 2 })).toBe(
+      'Draft quote “wedding” for Ann Lee (ann@lee.example): 2 × Wedding bouquet at £120.00',
+    );
+    expect(
+      planOf('create_quote', { contact: 'bo', item: 'WB', title: 'Big day', price: 100 }),
+    ).toBe('Draft quote “Big day” for Bo Chen (bo@chen.example): Wedding bouquet at £100.00');
+    // "bouquet" names two products, so it needs a price like any typed line.
+    expect(() => planOf('create_quote', { contact: 'bo', item: 'bouquet' })).toThrow(
+      '"bouquet" isn\'t a product; say its price',
+    );
+    expect(
+      planOf('create_invoice', { contact: 'bo', item: 'Delivery', price: 10, dueInDays: 7 }),
+    ).toBe(
+      'Draft invoice for Bo Chen (bo@chen.example): Delivery at £10.00, due 7 days after it is issued',
+    );
+    expect(planOf('create_invoice', { contact: 'bo', item: 'small bouquet' })).toBe(
+      'Draft invoice for Bo Chen (bo@chen.example): Small bouquet at £30.00',
+    );
+    expect(planOf('create_list', { name: 'Customers', stage: 'customer' })).toBe(
+      'Save list “Customers”: everyone at stage customer',
+    );
+    const [product, quote, invoice, invoice2, list] = applyChanges(ctx, [
+      { tool: 'create_product', args: { name: 'Vase', price: 12, taxPercent: 20 } },
+      { tool: 'create_quote', args: { contact: 'Ann Lee', item: 'WB', quantity: 2 } },
+      {
+        tool: 'create_invoice',
+        args: { contact: 'bo', item: 'Delivery', price: 10, dueInDays: 7 },
+      },
+      { tool: 'create_invoice', args: { contact: 'bo', item: 'Vase' } },
+      { tool: 'create_list', args: { name: 'Leads', stage: 'lead' } },
+    ]).map((d) => d.id as string);
+    expect(listProducts(ctx).find((x) => x.id === product)?.taxRateBp).toBe(2000);
+    expect(getQuote(ctx, quote ?? '')).toMatchObject({ status: 'draft', subtotalCents: 24_000 });
+    expect(getInvoice(ctx, invoice ?? '')).toMatchObject({ status: 'draft', dueDays: 7 });
+    expect(getInvoice(ctx, invoice2 ?? '').totalCents).toBe(1440);
+    expect(getSegment(ctx, list ?? '').name).toBe('Leads');
   });
 });
 

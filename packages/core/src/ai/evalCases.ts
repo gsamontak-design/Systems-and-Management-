@@ -321,6 +321,50 @@ export const MORE_CASES: EvalCase[] = [
     amount: 600,
   }),
 
+  // ---- Products, quotes, invoices and lists (drafted, never sent) ---------------------------
+  one('pr-1', 'Add a product: wedding bouquet, £120', 'create_product', {
+    name: 'wedding',
+    price: 120,
+  }),
+  one('pr-2', 'We now sell glass vases for 15 pounds plus 20% VAT', 'create_product', {
+    name: 'vase',
+    price: 15,
+    taxPercent: 20,
+  }),
+  one('qu-1', 'Quote Ann Lee for 2 table centrepieces at £45 each', 'create_quote', {
+    contact: 'ann',
+    quantity: 2,
+    price: 45,
+  }),
+  one('qu-2', 'Make an estimate for Bo Chen: lobby flowers, 300', 'create_quote', {
+    contact: 'bo',
+    price: 300,
+  }),
+  one('qu-3', 'can u draft a quote for bo@chen.example, 10 buttonholes at 8 quid', 'create_quote', {
+    contact: 'bo',
+    quantity: 10,
+    price: 8,
+  }),
+  one('in-1', 'Invoice Bo Chen £80 for a birthday bouquet', 'create_invoice', {
+    contact: 'bo',
+    price: 80,
+  }),
+  one('in-2', 'Bill Ann Lee 45 pounds for delivery, due in 7 days', 'create_invoice', {
+    contact: 'ann',
+    price: 45,
+    dueInDays: 7,
+  }),
+  one('in-3', 'Raise an invoice to Ann for 3 posies at £20', 'create_invoice', {
+    contact: 'ann',
+    quantity: 3,
+    price: 20,
+  }),
+  one('li-1', 'Make a list of all my customers', 'create_list', { stage: 'customer' }),
+  one('li-2', 'Save a list called Warm leads with everyone who is a lead', 'create_list', {
+    name: 'warm',
+    stage: 'lead',
+  }),
+
   // ---- Tickets -------------------------------------------------------------------------------
   one('tk-1', 'Open a ticket for Ann Lee: her order arrived late', 'create_ticket', {
     contact: 'ann',
