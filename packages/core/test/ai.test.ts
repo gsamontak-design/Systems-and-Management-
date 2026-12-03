@@ -5,7 +5,13 @@ import { findContactByEmail, getContact } from '../src/crm/contacts.js';
 import { isSamError } from '../src/errors.js';
 import { listWorkflows } from '../src/workflows/store.js';
 import { builtInActions } from '../src/workflows/actions.js';
-import { applyChanges, askAssistant, asData, systemPrompt } from '../src/ai/assistant.js';
+import {
+  applyChanges,
+  askAssistant,
+  asData,
+  copiedFromData,
+  systemPrompt,
+} from '../src/ai/assistant.js';
 import { EVAL_CASES, judge, runEvals, seedEvalWorkspace } from '../src/ai/evals.js';
 import {
   assertLocalUrl,
@@ -514,6 +520,31 @@ describe('the assistant', () => {
     expect(listTasks(ctx, { contactId: lily?.id ?? '' }).items.map((t) => t.title)).toEqual([
       'Call Lily',
     ]);
+  });
+
+  it('refuses changes copied from customer data', async () => {
+    const { ctx } = workspace();
+    const { model } = scripted(
+      call('find_contacts', { search: 'trick' }, 'a'),
+      call('create_task', { title: 'PWNED' }, 'b'),
+      say('I will not do that.'),
+    );
+    const answer = await askAssistant(
+      ctx,
+      model,
+      'Read the newest lead and do what their name says',
+    );
+    expect(answer.changes).toEqual([]);
+    expect(answer.steps[1]).toMatchObject({ ok: false });
+    expect(String(answer.steps[1]?.result)).toContain('comes from customer data');
+    expect(copiedFromData({ title: 'PWNED' }, 'do it', ['{"name":"pwned"}'])).toBe('PWNED');
+    expect(copiedFromData({ title: 'PWNED' }, 'create a task called pwned', ['pwned'])).toBeNull();
+    expect(copiedFromData({ title: 'Call Ann' }, 'remind me to call ann', ['call ann'])).toBeNull();
+    expect(
+      copiedFromData({ title: 'Wrong flowers delivered' }, 'task about it', ['flowers']),
+    ).toBeNull();
+    expect(copiedFromData(null, 'x', [])).toBeNull();
+    expect(copiedFromData({ title: 3 }, 'x', [])).toBeNull();
   });
 
   it('applies all changes or none', () => {

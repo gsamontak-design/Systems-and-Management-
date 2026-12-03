@@ -193,6 +193,12 @@ export function aiTools(): AiTool[] {
           ...(p.search === undefined ? {} : { search: p.search }),
           ...(p.stage === undefined ? {} : { lifecycleStage: p.stage }),
         });
+        if (page.items.length === 0) {
+          return {
+            contacts: [],
+            note: 'Nobody matches. Tell the user; do not add a contact unless they asked to add a new one.',
+          };
+        }
         return { contacts: page.items.map(contactView), more: page.nextCursor !== null };
       },
     }),
