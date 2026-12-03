@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { seedEvalWorkspace } from '../src/ai/evals.js';
 import { recipeToWorkflow } from '../src/ai/recipes.js';
-import { aiTools, type PreparedWrite } from '../src/ai/tools.js';
+import { aiTools, checkToolArgs, type PreparedWrite } from '../src/ai/tools.js';
 import { defineObject, listRecords } from '../src/crm/customObjects.js';
 import { isSamError } from '../src/errors.js';
 import { recordEvent } from '../src/events/events.js';
@@ -152,5 +152,27 @@ describe('AI tools for numbers, leads, forecasts and custom records', () => {
         ),
       ),
     ).toBe('VALIDATION');
+  });
+
+  it('shows notes, records and who sent tickets, and ignores placeholder arguments', () => {
+    const { ctx, run } = setup();
+    const contact = run('get_contact', { contact: 'Ann Lee' }) as {
+      notes: string[];
+      records: unknown[];
+    };
+    expect(contact.notes.join(' ')).toContain('white roses');
+    expect(contact.records).toEqual([]);
+    expect(run('list_tickets', {})).toMatchObject({
+      tickets: [{ from: 'Bo Chen (bo@chen.example)' }],
+    });
+    const tool = aiTools().find((t) => t.name === 'list_tasks');
+    if (tool === undefined) throw new Error('no list_tasks');
+    expect(checkToolArgs(tool, { contact: 'None', status: ' ' })).toEqual({});
+    expect(checkToolArgs(tool, { contact: 'Ann', overdue: true })).toEqual({
+      contact: 'Ann',
+      overdue: true,
+    });
+    expect(code(() => checkToolArgs(tool, ['x']))).toBe('VALIDATION');
+    expect(ctx.db.prepare('SELECT 1').get()).toBeDefined();
   });
 });

@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import { SamError } from '../errors.js';
-import { addNote, createTask, listTasks, setTaskDone, TASK_PRIORITIES } from '../crm/activities.js';
+import {
+  addNote,
+  createTask,
+  listNotes,
+  listTasks,
+  setTaskDone,
+  TASK_PRIORITIES,
+} from '../crm/activities.js';
 import {
   createContact,
   findContactByEmail,
@@ -191,13 +198,20 @@ export function aiTools(): AiTool[] {
     }),
     define({
       name: 'get_contact',
-      description: 'Everything about one contact: details, open tasks, deals and recent activity.',
+      description:
+        'Everything about one contact: details, notes, open tasks, deals, records and recent activity.',
       kind: 'read',
       params: z.object({ contact: contactRef }).strict(),
       run: (ctx, p) => {
         const c = resolveContact(ctx, p.contact);
         return {
           ...contactView(c),
+          notes: listNotes(ctx, { contactId: c.id })
+            .slice(0, 5)
+            .map((n) => n.body.slice(0, 300)),
+          records: contactRecords(ctx, c.id)
+            .slice(0, 10)
+            .map((r) => ({ kind: r.object, name: r.name, ...r.values })),
           openTasks: listTasks(ctx, { contactId: c.id, status: 'open', limit: 10 }).items.map(
             (t) => ({ title: t.title, due: t.dueAt?.slice(0, 10) ?? null }),
           ),
@@ -243,7 +257,7 @@ export function aiTools(): AiTool[] {
     }),
     define({
       name: 'list_tickets',
-      description: 'Support tickets that are waiting, most urgent first.',
+      description: 'Support tickets that are waiting, most urgent first, with who sent them.',
       kind: 'read',
       params: z.object({ priority: z.enum(TICKET_PRIORITIES).optional() }).strict(),
       run: (ctx, p) => ({
@@ -256,6 +270,7 @@ export function aiTools(): AiTool[] {
           subject: t.subject,
           status: t.status,
           priority: t.priority,
+          from: t.contactId === null ? null : label(getContact(ctx, t.contactId)),
           due: t.resolutionDueAt,
         })),
       }),
@@ -297,7 +312,7 @@ export function aiTools(): AiTool[] {
     define({
       name: 'next_steps',
       description:
-        'What to do next for one contact: overdue to-dos, waiting tickets, unpaid invoices, unanswered quotes.',
+        'What to do next for one contact the user named: overdue to-dos, waiting tickets, unpaid invoices, unanswered quotes.',
       kind: 'read',
       params: z.object({ contact: contactRef }).strict(),
       run: (ctx, p) => {
@@ -570,7 +585,8 @@ export function aiTools(): AiTool[] {
     }),
     define({
       name: 'create_task',
-      description: 'Add a to-do, optionally for a contact and due in some days.',
+      description:
+        "Add a to-do or reminder. Most are the business's own jobs (e.g. fix the till) and have no contact; give contact only when the user names a customer.",
       kind: 'write',
       params: z
         .object({
@@ -699,8 +715,24 @@ export function aiTools(): AiTool[] {
 }
 
 /** Checks a tool's arguments; errors read well enough for the AI to fix its request. */
+/** Placeholder values small models put in fields they should have left out. */
+const BLANKS = new Set(['', 'none', 'null', 'n/a', 'undefined']);
+
+/**
+ * Checks a model's arguments against the tool. Fields left blank or filled with a
+ * placeholder ("None", "") are treated as left out, so they can't fail a search or name
+ * a contact called "None".
+ */
 export function checkToolArgs(tool: AiTool, args: unknown): unknown {
-  return parseInput(tool.params, args, `${tool.name} request`);
+  const cleaned =
+    typeof args === 'object' && args !== null && !Array.isArray(args)
+      ? Object.fromEntries(
+          Object.entries(args).filter(
+            ([, v]) => !(typeof v === 'string' && BLANKS.has(v.trim().toLowerCase())),
+          ),
+        )
+      : args;
+  return parseInput(tool.params, cleaned, `${tool.name} request`);
 }
 
 /** The tools in the format AI models read (JSON Schema). */
