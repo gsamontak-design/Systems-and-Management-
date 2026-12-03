@@ -369,4 +369,67 @@ export const migrations: readonly Migration[] = [
       DROP TABLE subscriptions;
     `,
   },
+  {
+    version: 10,
+    name: 'tasks_and_notes',
+    up: `
+      CREATE TABLE tasks (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+        details TEXT,
+        status TEXT NOT NULL CHECK (status IN ('open', 'done')),
+        priority TEXT NOT NULL CHECK (priority IN ('low', 'normal', 'high')),
+        due_at TEXT,
+        remind_at TEXT,
+        reminded_at TEXT,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        company_id TEXT REFERENCES companies(id) ON DELETE CASCADE,
+        deal_id TEXT REFERENCES deals(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        completed_at TEXT
+      ) STRICT;
+      CREATE INDEX tasks_open_due ON tasks(status, due_at);
+      CREATE INDEX tasks_remind ON tasks(remind_at) WHERE reminded_at IS NULL AND status = 'open';
+      CREATE INDEX tasks_contact ON tasks(contact_id);
+      CREATE INDEX tasks_company ON tasks(company_id);
+      CREATE INDEX tasks_deal ON tasks(deal_id);
+
+      CREATE TABLE notes (
+        id TEXT PRIMARY KEY,
+        body TEXT NOT NULL CHECK (length(trim(body)) > 0),
+        pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        company_id TEXT REFERENCES companies(id) ON DELETE CASCADE,
+        deal_id TEXT REFERENCES deals(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK (contact_id IS NOT NULL OR company_id IS NOT NULL OR deal_id IS NOT NULL)
+      ) STRICT;
+      CREATE INDEX notes_contact ON notes(contact_id, id);
+      CREATE INDEX notes_company ON notes(company_id, id);
+      CREATE INDEX notes_deal ON notes(deal_id, id);
+    `,
+    down: `
+      DROP TABLE notes;
+      DROP TABLE tasks;
+    `,
+  },
+  {
+    version: 11,
+    name: 'forms',
+    up: `
+      CREATE TABLE forms (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        definition TEXT NOT NULL CHECK (json_valid(definition)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        archived_at TEXT
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE forms;
+    `,
+  },
 ];

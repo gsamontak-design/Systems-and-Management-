@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createTask, TASK_PRIORITIES } from '../crm/activities.js';
 import { createDeal } from '../crm/deals.js';
 import { LIFECYCLE_STAGES, updateContact } from '../crm/contacts.js';
 import type { Ctx } from '../crm/context.js';
@@ -123,6 +124,31 @@ export function builtInActions(): ActionRegistry {
           idempotencyKey: `wf:${stepKey}`,
         });
         return { eventId: event.id };
+      },
+    })
+    .register({
+      name: 'create_task',
+      label: 'Create a task',
+      description: 'Add a to-do on the contact, e.g. "Call to follow up", due in a few days.',
+      params: z
+        .object({
+          title: z.string().trim().min(1).max(200),
+          dueInDays: z.number().int().min(0).max(365).optional(),
+          priority: z.enum(TASK_PRIORITIES).optional(),
+        })
+        .strict(),
+      run: ({ ctx, contactId }, params) => {
+        const due =
+          params.dueInDays === undefined
+            ? null
+            : new Date(ctx.now().getTime() + params.dueInDays * 86_400_000).toISOString();
+        const task = createTask(ctx, {
+          title: params.title,
+          contactId,
+          ...(due === null ? {} : { dueAt: due, remindAt: due }),
+          ...(params.priority === undefined ? {} : { priority: params.priority }),
+        });
+        return { taskId: task.id };
       },
     })
     .register({

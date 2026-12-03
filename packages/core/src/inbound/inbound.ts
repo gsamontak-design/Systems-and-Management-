@@ -4,6 +4,7 @@ import type { Ctx } from '../crm/context.js';
 import { normalizeEmail } from '../crm/normalize.js';
 import { unsubscribe } from '../channels/consent.js';
 import { recordEvent, type SamEvent } from '../events/events.js';
+import { findForm, submitForm } from '../forms/forms.js';
 import { verifyInboundWebhook } from '../security/inboundWebhooks.js';
 import { verifyTrackingToken, type TrackingPayload } from '../security/tracking.js';
 
@@ -140,7 +141,8 @@ const FIELD_ALIASES: Record<string, keyof ContactTraits | 'email'> = {
 };
 
 /**
- * Records a website form entry: finds or creates the contact from the email field and adds
+ * Records a website form entry. Forms built in SAM go through submitForm. Any other form
+ * (one the business wrote itself): finds or creates the contact from the email field and adds
  * "form.submitted" to their timeline with the other answers. Entries without a valid email
  * are kept on an anonymous visitor so nothing is lost.
  */
@@ -148,6 +150,13 @@ export function receiveFormSubmission(
   ctx: Ctx,
   input: { formId: string; fields: Record<string, string>; at?: Date; key: string },
 ): SamEvent {
+  // A form built in SAM: checked against its fields, with consent and contact details.
+  if (findForm(ctx, input.formId) !== null) {
+    return submitForm(ctx, input.formId, input.fields, {
+      key: input.key,
+      ...(input.at === undefined ? {} : { at: input.at }),
+    });
+  }
   const traits: ContactTraits = {};
   let email: string | null = null;
   const answers: Record<string, string> = {};
