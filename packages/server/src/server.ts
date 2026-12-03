@@ -3,11 +3,14 @@ import { z } from 'zod';
 import {
   authenticateApiKey,
   createContact,
+  escapeHtml,
   findContactByEmail,
   getContact,
+  getSettings,
   identify,
   isSamError,
   recordEvent,
+  unsubscribe,
   verifyInboundWebhook,
   verifyTrackingToken,
   type Ctx,
@@ -97,6 +100,39 @@ function recordTracking(ctx: Ctx, input: Parameters<typeof recordEvent>[1]): voi
   }
 }
 
+/** A small, self-contained page (no scripts, no outside files). */
+function sendPage(res: ServerResponse, status: number, title: string, inner: string): void {
+  const html =
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>` +
+    `<style>body{font:17px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 16px;color:#222}` +
+    `button{font:inherit;padding:.6em 1.4em;border-radius:8px;border:0;background:#222;color:#fff;cursor:pointer}</style>` +
+    `</head><body>${inner}</body></html>`;
+  sendRaw(
+    res,
+    status,
+    {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': Buffer.byteLength(html),
+      'Content-Security-Policy':
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+    },
+    html,
+  );
+}
+
+function businessName(ctx: Ctx): string {
+  return getSettings(ctx)?.businessName ?? 'this sender';
+}
+
+function unsubscribeToken(ctx: Ctx, token: string) {
+  const payload = verifyTrackingToken(ctx, token);
+  return payload?.kind === 'unsubscribe' ? payload : null;
+}
+
+const BAD_LINK =
+  '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. To stop emails, reply to any email with “unsubscribe”.</p>';
+
 type Handler = (
   ctx: Ctx,
   req: IncomingMessage,
@@ -184,6 +220,55 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
     },
   },
   {
+    // Shows a button rather than unsubscribing straight away, because email security
+    // scanners open every link in an email.
+    method: 'GET',
+    pattern: /^\/u\/([A-Za-z0-9_.-]+)$/,
+    handler: (ctx, _req, res, token) => {
+      if (unsubscribeToken(ctx, token) === null) {
+        sendPage(res, 400, 'Link not valid', BAD_LINK);
+        return;
+      }
+      const name = escapeHtml(businessName(ctx));
+      sendPage(
+        res,
+        200,
+        'Unsubscribe',
+        `<h1>Unsubscribe?</h1><p>You will stop getting marketing emails from ${name}.</p>` +
+          `<form method="post"><button type="submit">Unsubscribe</button></form>`,
+      );
+    },
+  },
+  {
+    // The button above, and one-click unsubscribe from the inbox (RFC 8058).
+    method: 'POST',
+    pattern: /^\/u\/([A-Za-z0-9_.-]+)$/,
+    handler: (ctx, _req, res, token) => {
+      const payload = unsubscribeToken(ctx, token);
+      if (payload === null) {
+        sendPage(res, 400, 'Link not valid', BAD_LINK);
+        return;
+      }
+      try {
+        unsubscribe(
+          ctx,
+          payload.contactId,
+          'email',
+          `unsubscribe link (message ${payload.messageId})`,
+        );
+      } catch (error) {
+        // A deleted contact gets no more email anyway.
+        if (!isSamError(error, 'NOT_FOUND')) throw error;
+      }
+      sendPage(
+        res,
+        200,
+        'Unsubscribed',
+        `<h1>You’re unsubscribed</h1><p>You won’t get marketing emails from ${escapeHtml(businessName(ctx))} any more.</p>`,
+      );
+    },
+  },
+  {
     method: 'POST',
     pattern: /^\/hooks\/([A-Za-z0-9]+)$/,
     handler: (ctx, req, res, hookId, body) => {
@@ -218,8 +303,8 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
 ];
 
 /**
- * SAM's local HTTP server: the events API for websites and apps, email open/click tracking
- * and inbound webhooks. No framework, no outside services.
+ * SAM's local HTTP server: the events API for websites and apps, email open/click tracking,
+ * unsubscribe pages and inbound webhooks. No framework, no outside services.
  */
 export function createSamServer(options: SamServerOptions): Server {
   const maxBody = options.maxBodyBytes ?? 64 * 1024;

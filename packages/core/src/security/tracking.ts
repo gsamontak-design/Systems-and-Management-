@@ -8,7 +8,8 @@ import { hmacSha256, safeEqual, workspaceSecret } from './secrets.js';
  */
 export type TrackingPayload =
   | { kind: 'open'; contactId: string; messageId: string }
-  | { kind: 'click'; contactId: string; messageId: string; url: string };
+  | { kind: 'click'; contactId: string; messageId: string; url: string }
+  | { kind: 'unsubscribe'; contactId: string; messageId: string };
 
 const payloadSchema = z.union([
   z
@@ -20,6 +21,13 @@ const payloadSchema = z.union([
       contactId: z.string().min(1),
       messageId: z.string().min(1),
       url: z.url({ protocol: /^https?$/ }),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('unsubscribe'),
+      contactId: z.string().min(1),
+      messageId: z.string().min(1),
     })
     .strict(),
 ]);

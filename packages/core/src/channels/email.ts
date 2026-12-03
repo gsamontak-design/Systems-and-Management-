@@ -1,0 +1,236 @@
+import { SamError } from '../errors.js';
+import { getContact } from '../crm/contacts.js';
+import { timestamp, type Ctx } from '../crm/context.js';
+import { recordEvent } from '../events/events.js';
+import { getSettings, type Settings } from '../settings/settings.js';
+import { signTrackingToken } from '../security/tracking.js';
+import { sendBlocker } from './consent.js';
+import { escapeHtml, fieldValues, fillFields, getTemplate, renderBody } from './templates.js';
+
+/** One email ready to hand to a provider. */
+export interface OutgoingEmail {
+  from: { name: string; address: string };
+  replyTo?: string;
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+  headers: Record<string, string>;
+  /** SAM's own id for this message; providers echo it back in bounce reports. */
+  messageId: string;
+}
+
+/** Anything that can deliver email: SMTP, an email API, or a fake one in tests. */
+export interface EmailTransport {
+  send: (email: OutgoingEmail) => Promise<{ providerMessageId: string }>;
+}
+
+export interface Message {
+  id: string;
+  channel: 'email' | 'sms';
+  contactId: string | null;
+  templateId: string | null;
+  toAddress: string;
+  subject: string | null;
+  status: 'sending' | 'sent' | 'failed' | 'suppressed';
+  statusReason: string | null;
+  providerMessageId: string | null;
+  createdAt: string;
+  sentAt: string | null;
+}
+
+interface MessageRow {
+  id: string;
+  channel: 'email' | 'sms';
+  contact_id: string | null;
+  template_id: string | null;
+  to_address: string;
+  subject: string | null;
+  status: Message['status'];
+  status_reason: string | null;
+  provider_message_id: string | null;
+  idempotency_key: string | null;
+  created_at: string;
+  sent_at: string | null;
+}
+
+const fromRow = (r: MessageRow): Message => ({
+  id: r.id,
+  channel: r.channel,
+  contactId: r.contact_id,
+  templateId: r.template_id,
+  toAddress: r.to_address,
+  subject: r.subject,
+  status: r.status,
+  statusReason: r.status_reason,
+  providerMessageId: r.provider_message_id,
+  createdAt: r.created_at,
+  sentAt: r.sent_at,
+});
+
+export function getMessage(ctx: Ctx, id: string): Message {
+  const row = ctx.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as
+    MessageRow | undefined;
+  if (row === undefined) throw new SamError('NOT_FOUND', `Message ${id} was not found`);
+  return fromRow(row);
+}
+
+export function listMessages(ctx: Ctx, contactId: string): Message[] {
+  return (
+    ctx.db
+      .prepare('SELECT * FROM messages WHERE contact_id = ? ORDER BY id DESC')
+      .all(contactId) as MessageRow[]
+  ).map(fromRow);
+}
+
+function requireSettings(ctx: Ctx): Settings {
+  const settings = getSettings(ctx);
+  if (settings === null) {
+    throw new SamError(
+      'VALIDATION',
+      'Add your business details (name, sender email, postal address) before sending email',
+    );
+  }
+  return settings;
+}
+
+const oneLine = (s: string) => s.replace(/[\r\n]+/g, ' ').trim();
+
+/**
+ * Builds the email for one contact: personal fields, a legal footer and unsubscribe for
+ * marketing, and (when SAM has a public address) tracked links and an open pixel.
+ */
+export function composeEmail(
+  ctx: Ctx,
+  templateId: string,
+  contactId: string,
+  messageId: string,
+): OutgoingEmail {
+  const settings = requireSettings(ctx);
+  const template = getTemplate(ctx, templateId);
+  const contact = getContact(ctx, contactId);
+  if (contact.email === null) throw new SamError('VALIDATION', 'The contact has no email address');
+  const values = fieldValues(ctx, contact, settings.businessName);
+  const base = settings.publicBaseUrl?.replace(/\/+$/, '');
+  const marketing = template.kind === 'marketing';
+  const track = (url: string) =>
+    base === undefined
+      ? url
+      : `${base}/t/c/${signTrackingToken(ctx, { kind: 'click', contactId, messageId, url })}`;
+  const body = renderBody(fillFields(template.body, values), track);
+  const headers: Record<string, string> = { 'X-SAM-Message-Id': messageId };
+  let text = body.text;
+  let html = body.html;
+  if (marketing) {
+    const mailto = `mailto:${settings.replyTo ?? settings.fromEmail}?subject=unsubscribe`;
+    const unsubscribeUrl =
+      base === undefined
+        ? null
+        : `${base}/u/${signTrackingToken(ctx, { kind: 'unsubscribe', contactId, messageId })}`;
+    headers['List-Unsubscribe'] =
+      unsubscribeUrl === null ? `<${mailto}>` : `<${unsubscribeUrl}>, <${mailto}>`;
+    if (unsubscribeUrl !== null) headers['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
+    const how =
+      unsubscribeUrl ?? `reply with "unsubscribe" to ${settings.replyTo ?? settings.fromEmail}`;
+    text += `\n\n--\n${settings.businessName}, ${settings.postalAddress}\nUnsubscribe: ${how}`;
+    html +=
+      `\n<p style="font-size:12px;color:#666">${escapeHtml(settings.businessName)}, ${escapeHtml(settings.postalAddress)}<br>` +
+      (unsubscribeUrl === null
+        ? `To unsubscribe, ${escapeHtml(how)}.`
+        : `<a href="${escapeHtml(unsubscribeUrl)}">Unsubscribe</a>`) +
+      '</p>';
+  }
+  if (base !== undefined) {
+    const pixel = `${base}/t/o/${signTrackingToken(ctx, { kind: 'open', contactId, messageId })}`;
+    html += `\n<img src="${escapeHtml(pixel)}" width="1" height="1" alt="" style="display:none">`;
+  }
+  return {
+    from: { name: oneLine(settings.fromName), address: settings.fromEmail },
+    ...(settings.replyTo === undefined ? {} : { replyTo: settings.replyTo }),
+    to: contact.email,
+    subject: oneLine(fillFields(template.subject, values)),
+    text,
+    html: `<!doctype html><html><body>\n${html}\n</body></html>`,
+    headers,
+    messageId,
+  };
+}
+
+/**
+ * Sends a template to a contact, after checking consent and the do-not-send list.
+ * A blocked send is recorded as "suppressed" (not an error), so workflows carry on.
+ * With an idempotency key, a message that was already sent is never sent again.
+ */
+export async function sendEmail(
+  ctx: Ctx,
+  transport: EmailTransport,
+  input: { contactId: string; templateId: string; idempotencyKey?: string },
+): Promise<Message> {
+  if (input.idempotencyKey !== undefined) {
+    const existing = ctx.db
+      .prepare('SELECT * FROM messages WHERE idempotency_key = ?')
+      .get(input.idempotencyKey) as MessageRow | undefined;
+    if (existing !== undefined && existing.status !== 'failed') return fromRow(existing);
+    if (existing !== undefined)
+      ctx.db.prepare('DELETE FROM messages WHERE id = ?').run(existing.id);
+  }
+  const template = getTemplate(ctx, input.templateId);
+  const contact = getContact(ctx, input.contactId);
+  const id = ctx.newId();
+  const blocker = sendBlocker(ctx, contact.id, 'email', template.kind);
+  const insert = (status: Message['status'], reason: string | null, subject: string | null) => {
+    ctx.db
+      .prepare(
+        `INSERT INTO messages (id, channel, contact_id, template_id, to_address, subject, status, status_reason, idempotency_key, created_at)
+         VALUES (?, 'email', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        contact.id,
+        template.id,
+        contact.email ?? '',
+        subject,
+        status,
+        reason,
+        input.idempotencyKey ?? null,
+        timestamp(ctx),
+      );
+  };
+  if (blocker !== null) {
+    ctx.db.transaction(() => {
+      insert('suppressed', blocker, null);
+      recordEvent(ctx, {
+        type: 'email.suppressed',
+        contactId: contact.id,
+        source: 'system',
+        properties: { messageId: id, templateId: template.id, reason: blocker },
+      });
+    })();
+    return getMessage(ctx, id);
+  }
+  const email = composeEmail(ctx, template.id, contact.id, id);
+  insert('sending', null, email.subject);
+  try {
+    const { providerMessageId } = await transport.send(email);
+    ctx.db.transaction(() => {
+      ctx.db
+        .prepare(
+          "UPDATE messages SET status = 'sent', provider_message_id = ?, sent_at = ? WHERE id = ?",
+        )
+        .run(providerMessageId, timestamp(ctx), id);
+      recordEvent(ctx, {
+        type: 'email.sent',
+        contactId: contact.id,
+        source: 'system',
+        properties: { messageId: id, templateId: template.id, subject: email.subject },
+      });
+    })();
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    ctx.db
+      .prepare("UPDATE messages SET status = 'failed', status_reason = ? WHERE id = ?")
+      .run(reason.slice(0, 500), id);
+    throw new SamError('CONFLICT', `Email could not be sent: ${reason}`, { cause: error });
+  }
+  return getMessage(ctx, id);
+}

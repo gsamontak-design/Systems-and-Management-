@@ -7,8 +7,12 @@ import {
   createContact,
   createInboundWebhook,
   findContactByEmail,
+  getSubscription,
   recordEvent,
+  saveSettings,
   signTrackingToken,
+  subscribe,
+  suppressionReason,
   signWebhookBody,
 } from '@sam/core';
 import { createSamServer } from '../src/server.js';
@@ -256,6 +260,63 @@ describe('email tracking', () => {
     ctx.db.prepare('DELETE FROM contacts WHERE id = ?').run(c.id);
     const res = await fetch(`${base}/t/c/${token}`, { redirect: 'manual' });
     expect(res.status).toBe(302);
+  });
+});
+
+describe('unsubscribe', () => {
+  it('asks first on GET, then unsubscribes on POST (button or one-click)', async () => {
+    const { ctx } = setup();
+    saveSettings(ctx, {
+      businessName: 'Bloom <Florist>',
+      fromName: 'Bloom',
+      fromEmail: 'hi@bloom.example',
+      postalAddress: '1 Market St',
+    });
+    const c = createContact(ctx, { email: 'a@b.co' });
+    subscribe(ctx, c.id, { channel: 'email', basis: 'consent', source: 'form' });
+    const base = await start(ctx);
+    const token = signTrackingToken(ctx, { kind: 'unsubscribe', contactId: c.id, messageId: 'm1' });
+
+    const page = await fetch(`${base}/u/${token}`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(page.headers.get('content-security-policy')).toContain("default-src 'none'");
+    const html = await page.text();
+    expect(html).toContain('Bloom &lt;Florist&gt;');
+    expect(html).toContain('<form method="post">');
+    expect(getSubscription(ctx, c.id, 'email')?.status).toBe('subscribed');
+
+    const done = await fetch(`${base}/u/${token}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'List-Unsubscribe=One-Click',
+    });
+    expect(done.status).toBe(200);
+    expect(await done.text()).toContain('unsubscribed');
+    expect(getSubscription(ctx, c.id, 'email')).toMatchObject({
+      status: 'unsubscribed',
+      source: 'unsubscribe link (message m1)',
+    });
+    expect(suppressionReason(ctx, 'email', 'a@b.co')).toBe('unsubscribed');
+    // Doing it twice is fine.
+    expect((await fetch(`${base}/u/${token}`, { method: 'POST' })).status).toBe(200);
+  });
+
+  it('refuses bad or wrong-kind tokens and copes with deleted contacts', async () => {
+    const { ctx } = setup();
+    const c = createContact(ctx, { email: 'a@b.co' });
+    const base = await start(ctx);
+    const open = signTrackingToken(ctx, { kind: 'open', contactId: c.id, messageId: 'm1' });
+    for (const t of ['abc.def', open]) {
+      const get = await fetch(`${base}/u/${t}`);
+      expect(get.status).toBe(400);
+      expect(await get.text()).toContain('doesn’t work');
+      expect((await fetch(`${base}/u/${t}`, { method: 'POST' })).status).toBe(400);
+    }
+    const token = signTrackingToken(ctx, { kind: 'unsubscribe', contactId: c.id, messageId: 'm' });
+    expect(await (await fetch(`${base}/u/${token}`)).text()).toContain('this sender');
+    ctx.db.prepare('DELETE FROM contacts WHERE id = ?').run(c.id);
+    expect((await fetch(`${base}/u/${token}`, { method: 'POST' })).status).toBe(200);
   });
 });
 

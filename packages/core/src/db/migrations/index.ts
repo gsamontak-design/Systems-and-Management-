@@ -313,4 +313,60 @@ export const migrations: readonly Migration[] = [
       DROP TABLE workflows;
     `,
   },
+  {
+    version: 9,
+    name: 'email_channel_and_consent',
+    up: `
+      CREATE TABLE subscriptions (
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        channel TEXT NOT NULL CHECK (channel IN ('email', 'sms')),
+        status TEXT NOT NULL CHECK (status IN ('subscribed', 'unsubscribed')),
+        basis TEXT NOT NULL CHECK (basis IN ('consent', 'legitimate_interest', 'contract', 'withdrawn')),
+        source TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (contact_id, channel)
+      ) STRICT;
+
+      -- Kept by address (not contact) so it survives deleting or re-importing the contact.
+      CREATE TABLE suppressions (
+        channel TEXT NOT NULL CHECK (channel IN ('email', 'sms')),
+        address TEXT NOT NULL,
+        reason TEXT NOT NULL CHECK (reason IN ('unsubscribed', 'hard_bounce', 'complaint', 'manual')),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (channel, address)
+      ) STRICT;
+
+      CREATE TABLE email_templates (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+        subject TEXT NOT NULL,
+        body TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('marketing', 'transactional')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        channel TEXT NOT NULL CHECK (channel IN ('email', 'sms')),
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        template_id TEXT REFERENCES email_templates(id) ON DELETE SET NULL,
+        to_address TEXT NOT NULL,
+        subject TEXT,
+        status TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'failed', 'suppressed')),
+        status_reason TEXT,
+        provider_message_id TEXT,
+        idempotency_key TEXT UNIQUE,
+        created_at TEXT NOT NULL,
+        sent_at TEXT
+      ) STRICT;
+      CREATE INDEX messages_contact ON messages(contact_id, id);
+    `,
+    down: `
+      DROP TABLE messages;
+      DROP TABLE email_templates;
+      DROP TABLE suppressions;
+      DROP TABLE subscriptions;
+    `,
+  },
 ];

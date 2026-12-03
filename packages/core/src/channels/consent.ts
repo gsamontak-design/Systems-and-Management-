@@ -1,0 +1,198 @@
+import { z } from 'zod';
+import { getContact } from '../crm/contacts.js';
+import { timestamp, type Ctx } from '../crm/context.js';
+import { normalizeEmail, normalizePhone } from '../crm/normalize.js';
+import { parseInput } from '../crm/validation.js';
+import { recordEvent } from '../events/events.js';
+
+/**
+ * Who may be messaged. Two layers:
+ *  - a subscription per contact and channel (opted in, or unsubscribed), with the legal basis;
+ *  - a suppression list by address (unsubscribes, hard bounces, spam complaints), which
+ *    always wins, even if the contact is deleted and imported again.
+ */
+export const CHANNELS = ['email', 'sms'] as const;
+export type Channel = (typeof CHANNELS)[number];
+export const BASES = ['consent', 'legitimate_interest', 'contract', 'withdrawn'] as const;
+export type LegalBasis = (typeof BASES)[number];
+export const SUPPRESSION_REASONS = ['unsubscribed', 'hard_bounce', 'complaint', 'manual'] as const;
+export type SuppressionReason = (typeof SUPPRESSION_REASONS)[number];
+
+export interface Subscription {
+  contactId: string;
+  channel: Channel;
+  status: 'subscribed' | 'unsubscribed';
+  basis: LegalBasis;
+  source: string;
+  updatedAt: string;
+}
+
+function normalizeAddress(channel: Channel, address: string): string {
+  return (
+    (channel === 'email' ? normalizeEmail(address) : normalizePhone(address)) ??
+    address.trim().toLowerCase()
+  );
+}
+
+export function getSubscription(
+  ctx: Ctx,
+  contactId: string,
+  channel: Channel,
+): Subscription | null {
+  const row = ctx.db
+    .prepare('SELECT * FROM subscriptions WHERE contact_id = ? AND channel = ?')
+    .get(contactId, channel) as
+    | {
+        contact_id: string;
+        channel: Channel;
+        status: Subscription['status'];
+        basis: LegalBasis;
+        source: string;
+        updated_at: string;
+      }
+    | undefined;
+  return row === undefined
+    ? null
+    : {
+        contactId: row.contact_id,
+        channel: row.channel,
+        status: row.status,
+        basis: row.basis,
+        source: row.source,
+        updatedAt: row.updated_at,
+      };
+}
+
+/** Reads back a subscription that was just written. */
+function savedSubscription(ctx: Ctx, contactId: string, channel: Channel): Subscription {
+  const sub = getSubscription(ctx, contactId, channel);
+  /* v8 ignore next -- only reached right after the row was written */
+  if (sub === null) throw new Error('subscription was not saved');
+  return sub;
+}
+
+const subscribeInput = z
+  .object({
+    channel: z.enum(CHANNELS),
+    basis: z.enum(['consent', 'legitimate_interest', 'contract']),
+    source: z.string().trim().min(1).max(200),
+  })
+  .strict();
+
+/** Records that a contact agreed to (or may lawfully get) marketing on a channel. */
+export function subscribe(
+  ctx: Ctx,
+  contactId: string,
+  input: z.input<typeof subscribeInput>,
+): Subscription {
+  const v = parseInput(subscribeInput, input, 'subscription');
+  getContact(ctx, contactId);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        `INSERT INTO subscriptions (contact_id, channel, status, basis, source, updated_at) VALUES (?, ?, 'subscribed', ?, ?, ?)
+         ON CONFLICT(contact_id, channel) DO UPDATE SET status = 'subscribed', basis = excluded.basis,
+           source = excluded.source, updated_at = excluded.updated_at`,
+      )
+      .run(contactId, v.channel, v.basis, v.source, timestamp(ctx));
+    recordEvent(ctx, {
+      type: `${v.channel}.subscribed`,
+      contactId,
+      source: 'system',
+      properties: { basis: v.basis, source: v.source },
+    });
+  })();
+  return savedSubscription(ctx, contactId, v.channel);
+}
+
+/**
+ * Unsubscribes a contact from marketing on a channel and suppresses their address, so it
+ * stays unsubscribed even if the contact is re-imported.
+ */
+export function unsubscribe(
+  ctx: Ctx,
+  contactId: string,
+  channel: Channel,
+  source: string,
+): Subscription {
+  const contact = getContact(ctx, contactId);
+  const address = channel === 'email' ? contact.email : contact.phone;
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        `INSERT INTO subscriptions (contact_id, channel, status, basis, source, updated_at) VALUES (?, ?, 'unsubscribed', 'withdrawn', ?, ?)
+         ON CONFLICT(contact_id, channel) DO UPDATE SET status = 'unsubscribed', basis = 'withdrawn',
+           source = excluded.source, updated_at = excluded.updated_at`,
+      )
+      .run(contactId, channel, source, timestamp(ctx));
+    if (address !== null) suppress(ctx, channel, address, 'unsubscribed');
+    recordEvent(ctx, {
+      type: `${channel}.unsubscribed`,
+      contactId,
+      source: 'system',
+      properties: { source },
+    });
+  })();
+  return savedSubscription(ctx, contactId, channel);
+}
+
+export function suppress(
+  ctx: Ctx,
+  channel: Channel,
+  address: string,
+  reason: SuppressionReason,
+): void {
+  ctx.db
+    .prepare(
+      'INSERT INTO suppressions (channel, address, reason, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+    )
+    .run(channel, normalizeAddress(channel, address), reason, timestamp(ctx));
+}
+
+export function unsuppress(ctx: Ctx, channel: Channel, address: string): boolean {
+  return (
+    ctx.db
+      .prepare('DELETE FROM suppressions WHERE channel = ? AND address = ?')
+      .run(channel, normalizeAddress(channel, address)).changes > 0
+  );
+}
+
+export function suppressionReason(
+  ctx: Ctx,
+  channel: Channel,
+  address: string,
+): SuppressionReason | null {
+  const row = ctx.db
+    .prepare('SELECT reason FROM suppressions WHERE channel = ? AND address = ?')
+    .get(channel, normalizeAddress(channel, address)) as { reason: SuppressionReason } | undefined;
+  return row?.reason ?? null;
+}
+
+export type SendKind = 'marketing' | 'transactional';
+
+/**
+ * Decides whether a message may go out, and if not, why (in plain words).
+ * Transactional messages (receipts, password resets) skip the marketing opt-in, but never
+ * go to addresses that bounced or complained.
+ */
+export function sendBlocker(
+  ctx: Ctx,
+  contactId: string,
+  channel: Channel,
+  kind: SendKind,
+): string | null {
+  const contact = getContact(ctx, contactId);
+  if (contact.archivedAt !== null) return 'the contact is archived';
+  const address = channel === 'email' ? contact.email : contact.phone;
+  if (address === null)
+    return `the contact has no ${channel === 'email' ? 'email address' : 'phone number'}`;
+  const suppressed = suppressionReason(ctx, channel, address);
+  if (suppressed !== null && (kind === 'marketing' || suppressed !== 'unsubscribed')) {
+    return `the address is on the do-not-send list (${suppressed.replace('_', ' ')})`;
+  }
+  if (kind === 'marketing') {
+    const sub = getSubscription(ctx, contactId, channel);
+    if (sub?.status !== 'subscribed') return `the contact hasn't agreed to ${channel} marketing`;
+  }
+  return null;
+}

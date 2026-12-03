@@ -45,3 +45,8 @@ export * from './workflows/actions.js';
 export * from './workflows/store.js';
 export * from './workflows/engine.js';
 export * from './workflows/preview.js';
+export * from './settings/settings.js';
+export * from './channels/consent.js';
+export * from './channels/templates.js';
+export * from './channels/email.js';
+export * from './channels/actions.js';
