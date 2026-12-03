@@ -802,7 +802,7 @@ export function aiTools(): AiTool[] {
     define({
       name: 'create_product',
       description:
-        'Add something the business sells, with its price, so quotes and invoices can use it.',
+        'Add an item to the price list (only when the user says they sell a new item or asks to add a product). A sale, deal or opportunity is create_deal, not a product.',
       kind: 'write',
       params: z
         .object({
