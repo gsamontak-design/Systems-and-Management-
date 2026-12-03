@@ -4,7 +4,7 @@ import type { Ctx } from '../crm/context.js';
 import { compileFilter } from '../crm/filters.js';
 import { notFound } from '../crm/validation.js';
 import { eventsAfter, recordEvent, type SamEvent } from '../events/events.js';
-import type { ActionRegistry } from './actions.js';
+import { RetryLater, type ActionRegistry } from './actions.js';
 import {
   durationMinutes,
   eventMatches,
@@ -89,6 +89,9 @@ const RETRY_MINUTES = [1, 10];
 /** A safety limit on steps per contact per tick (graphs have no loops, so it's never hit normally). */
 const MAX_STEPS_PER_RUN = 250;
 const CURSOR_KEY = 'workflow_event_cursor';
+/** Marks an enrollment waiting for a person's yes or no (never matches an event type). */
+const APPROVAL = '@approval';
+const DEFAULT_APPROVAL_MINUTES = 7 * 1440;
 
 const iso = (d: Date) => d.toISOString();
 const addMinutes = (d: Date, m: number) => new Date(d.getTime() + m * 60_000);
@@ -377,6 +380,38 @@ async function advance(ctx: Ctx, registry: ActionRegistry, enrollmentId: string)
         })();
         break;
       }
+      case 'approval': {
+        if (e.waiting_for !== APPROVAL) {
+          const deadline = addMinutes(
+            now,
+            node.within === undefined ? DEFAULT_APPROVAL_MINUTES : durationMinutes(node.within),
+          );
+          ctx.db.transaction(() => {
+            moveTo(ctx, e, node.id, deadline, { waitingFor: APPROVAL, waitSince: iso(now) });
+            logStep(ctx, e.id, node.id, 'awaiting_approval', {
+              question: node.question,
+              until: iso(deadline),
+            });
+            recordEvent(ctx, {
+              type: 'workflow.approval_requested',
+              contactId: e.contact_id,
+              source: 'workflow',
+              properties: {
+                workflowId: e.workflow_id,
+                enrollmentId: e.id,
+                question: node.question,
+              },
+            });
+          })();
+          return;
+        }
+        // Nobody answered in time: play safe and take the "no" path.
+        ctx.db.transaction(() => {
+          moveTo(ctx, e, node.rejected, now);
+          logStep(ctx, e.id, node.id, 'approval_timed_out');
+        })();
+        break;
+      }
       case 'action': {
         const action = registry.get(node.action);
         const parsed = action?.params.safeParse(node.params ?? {});
@@ -412,6 +447,21 @@ async function advance(ctx: Ctx, registry: ActionRegistry, enrollmentId: string)
             logStep(ctx, e.id, node.id, 'done', { action: node.action, ...(result ?? {}) });
           })();
         } catch (error) {
+          if (error instanceof RetryLater) {
+            // Not a failure (e.g. the hourly sending limit): try again later, no attempt used.
+            const retryAt = error.retryAt > now ? error.retryAt : addMinutes(now, 1);
+            ctx.db.transaction(() => {
+              ctx.db
+                .prepare('UPDATE enrollments SET wake_at = ?, updated_at = ? WHERE id = ?')
+                .run(iso(retryAt), iso(now), e.id);
+              logStep(ctx, e.id, node.id, 'postponed', {
+                action: node.action,
+                reason: error.message,
+                retryAt: iso(retryAt),
+              });
+            })();
+            return;
+          }
           const message = error instanceof Error ? error.message : String(error);
           const attempts = e.attempts + 1;
           ctx.db.transaction(() => {
@@ -555,4 +605,109 @@ export async function drain(
     if (r.eventsRead === 0 && r.advanced === 0) break;
   }
   return total;
+}
+
+export interface PendingApproval {
+  enrollmentId: string;
+  workflowId: string;
+  workflowName: string;
+  contactId: string;
+  nodeId: string;
+  question: string;
+  askedAt: string;
+  /** If nobody answers by then, the "no" path is taken. */
+  deadline: string;
+}
+
+/** Everything waiting for someone to say yes or no, oldest first. */
+export function listPendingApprovals(ctx: Ctx): PendingApproval[] {
+  const rows = ctx.db
+    .prepare(
+      `SELECT e.*, w.name AS workflow_name FROM enrollments e JOIN workflows w ON w.id = e.workflow_id
+       WHERE e.status = 'active' AND e.waiting_for = ? ORDER BY e.wait_since, e.id`,
+    )
+    .all(APPROVAL) as (Row & { workflow_name: string })[];
+  return rows.flatMap((r) => {
+    const node = nodeMap(getWorkflowVersion(ctx, r.workflow_id, r.version)).get(r.node_id ?? '');
+    /* v8 ignore next -- an approval wait always sits on an approval step */
+    if (node?.type !== 'approval') return [];
+    return [
+      {
+        enrollmentId: r.id,
+        workflowId: r.workflow_id,
+        workflowName: r.workflow_name,
+        contactId: r.contact_id,
+        nodeId: node.id,
+        question: node.question,
+        askedAt: r.wait_since ?? r.updated_at,
+        deadline: r.wake_at ?? r.updated_at,
+      },
+    ];
+  });
+}
+
+/** A person's answer to an approval step. The contact carries on at the next tick. */
+export function decideApproval(
+  ctx: Ctx,
+  enrollmentId: string,
+  approved: boolean,
+  note?: string,
+): Enrollment {
+  return ctx.db.transaction(() => {
+    const e = ctx.db.prepare('SELECT * FROM enrollments WHERE id = ?').get(enrollmentId) as
+      Row | undefined;
+    if (e === undefined) throw notFound('Enrollment', enrollmentId);
+    const node = nodeMap(getWorkflowVersion(ctx, e.workflow_id, e.version)).get(e.node_id ?? '');
+    if (e.status !== 'active' || e.waiting_for !== APPROVAL || node?.type !== 'approval') {
+      throw new SamError('CONFLICT', 'This is not waiting for an answer any more');
+    }
+    moveTo(ctx, e, approved ? node.approved : node.rejected, ctx.now());
+    logStep(
+      ctx,
+      e.id,
+      node.id,
+      approved ? 'approved' : 'rejected',
+      note === undefined ? {} : { note },
+    );
+    return getEnrollment(ctx, e.id);
+  })();
+}
+
+/**
+ * Tries a failed enrollment again from the step that failed (after fixing what was wrong,
+ * e.g. the email password). Steps that already ran are not repeated.
+ */
+export function retryEnrollment(ctx: Ctx, enrollmentId: string): Enrollment {
+  return ctx.db.transaction(() => {
+    const e = getEnrollment(ctx, enrollmentId);
+    if (e.status !== 'failed') throw new SamError('CONFLICT', 'Only failed runs can be retried');
+    const failedAt = ctx.db
+      .prepare(
+        `SELECT node_id FROM enrollment_steps WHERE enrollment_id = ? AND outcome = 'failed'
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(enrollmentId) as { node_id: string | null } | undefined;
+    const nodeId = failedAt?.node_id ?? null;
+    const def = getWorkflowVersion(ctx, e.workflowId, e.version);
+    if (nodeId === null || !nodeMap(def).has(nodeId)) {
+      throw new SamError('CONFLICT', 'There is no step to retry from');
+    }
+    const busy = ctx.db
+      .prepare(
+        "SELECT 1 FROM enrollments WHERE workflow_id = ? AND contact_id = ? AND status = 'active'",
+      )
+      .get(e.workflowId, e.contactId);
+    if (busy !== undefined) {
+      throw new SamError('CONFLICT', 'This contact is already going through the workflow again');
+    }
+    const at = iso(ctx.now());
+    ctx.db
+      .prepare(
+        `UPDATE enrollments SET status = 'active', node_id = ?, wake_at = ?, attempts = 0,
+           finished_at = NULL, updated_at = ? WHERE id = ?`,
+      )
+      .run(nodeId, at, at, enrollmentId);
+    logStep(ctx, enrollmentId, nodeId, 'retried');
+    return getEnrollment(ctx, enrollmentId);
+  })();
 }

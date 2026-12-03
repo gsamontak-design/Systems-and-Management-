@@ -4,6 +4,7 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { recordEvent } from '../events/events.js';
 import { getSettings, type Settings } from '../settings/settings.js';
 import { signTrackingToken } from '../security/tracking.js';
+import { RetryLater } from '../workflows/actions.js';
 import { sendBlocker } from './consent.js';
 import { escapeHtml, fieldValues, fillFields, getTemplate, renderBody } from './templates.js';
 
@@ -156,10 +157,37 @@ export function composeEmail(
   };
 }
 
+const HOUR_MS = 3_600_000;
+
+/**
+ * Keeps marketing email under the business's hourly limit, which protects their mailbox
+ * from being flagged as spam (Gmail and Outlook cap sending too). Over the limit, throws
+ * RetryLater with the time the next email may go; workflows simply wait until then.
+ */
+function checkHourlyLimit(ctx: Ctx): void {
+  const limit = getSettings(ctx)?.emailsPerHour;
+  if (limit === undefined) return;
+  const since = new Date(ctx.now().getTime() - HOUR_MS).toISOString();
+  const sent = ctx.db
+    .prepare(
+      `SELECT m.sent_at FROM messages m JOIN email_templates t ON t.id = m.template_id
+       WHERE m.channel = 'email' AND m.status = 'sent' AND t.kind = 'marketing' AND m.sent_at > ?
+       ORDER BY m.sent_at`,
+    )
+    .all(since) as { sent_at: string }[];
+  if (sent.length < limit) return;
+  const oldest = sent[sent.length - limit]?.sent_at ?? since;
+  throw new RetryLater(
+    `The limit of ${String(limit)} marketing emails an hour is reached`,
+    new Date(new Date(oldest).getTime() + HOUR_MS),
+  );
+}
+
 /**
  * Sends a template to a contact, after checking consent and the do-not-send list.
  * A blocked send is recorded as "suppressed" (not an error), so workflows carry on.
  * With an idempotency key, a message that was already sent is never sent again.
+ * Marketing email over the hourly limit throws RetryLater and records nothing.
  */
 export async function sendEmail(
   ctx: Ctx,
@@ -208,6 +236,7 @@ export async function sendEmail(
     })();
     return getMessage(ctx, id);
   }
+  if (template.kind === 'marketing') checkHourlyLimit(ctx);
   const email = composeEmail(ctx, template.id, contact.id, id);
   insert('sending', null, email.subject);
   try {

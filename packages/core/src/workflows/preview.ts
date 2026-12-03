@@ -33,13 +33,14 @@ function describeMinutes(total: number): string {
  * exactly which path they'd take before turning it on. Conditions use the contact as they
  * are now. For "wait until they..." steps, list the events to pretend happened in
  * `assumeEvents` (e.g. ["email.opened"]); otherwise the wait is assumed to time out.
+ * Approval steps are assumed approved unless `assumeRejected` is set.
  */
 export function previewWorkflow(
   ctx: Ctx,
   registry: ActionRegistry,
   definition: unknown,
   contactId: string,
-  options: { assumeEvents?: string[]; splitBranch?: number } = {},
+  options: { assumeEvents?: string[]; splitBranch?: number; assumeRejected?: boolean } = {},
 ): PreviewResult {
   const def = validateDefinition(ctx, definition, registry);
   getContact(ctx, contactId);
@@ -110,6 +111,16 @@ export function previewWorkflow(
           says: `A/B split: path ${i + 1} (${String(branch?.weight)}%)`,
         });
         id = branch?.next ?? null;
+        break;
+      }
+      case 'approval': {
+        const yes = options.assumeRejected !== true;
+        steps.push({
+          nodeId: node.id,
+          type: node.type,
+          says: `Asks you: "${node.question}", and you say ${yes ? 'yes' : 'no'}`,
+        });
+        id = yes ? node.approved : node.rejected;
         break;
       }
     }

@@ -15,6 +15,7 @@ import type { ActionRegistry } from './actions.js';
  *   condition       "if / otherwise", using the same filters as segments
  *   wait_for_event  wait until they do something (open, click, buy), or give up after a while
  *   split           A/B test: send people down different paths by percentage
+ *   approval        wait for a person to say yes or no (e.g. before a big discount goes out)
  */
 const MAX_NODES = 200;
 const MAX_WAIT_MINUTES = 365 * 24 * 60;
@@ -115,7 +116,29 @@ const splitNode = z
     path: ['branches'],
   });
 
-const nodeSchema = z.union([actionNode, waitNode, conditionNode, waitForEventNode, splitNode]);
+const approvalNode = z
+  .object({
+    id: nodeId,
+    type: z.literal('approval'),
+    /** What the person is asked, e.g. "Send Ann the 20% offer?" */
+    question: z.string().trim().min(1).max(300),
+    /** If nobody answers in time, the "rejected" path is taken. Default 7 days. */
+    within: durationSchema.optional(),
+    approved: nextId,
+    rejected: nextId,
+    label,
+    ui,
+  })
+  .strict();
+
+const nodeSchema = z.union([
+  actionNode,
+  waitNode,
+  conditionNode,
+  waitForEventNode,
+  splitNode,
+  approvalNode,
+]);
 
 const triggerSchema = z.union([
   z
@@ -157,6 +180,8 @@ export function successors(node: WorkflowNode): (string | null)[] {
       return [node.happened, node.timeout];
     case 'split':
       return node.branches.map((b) => b.next);
+    case 'approval':
+      return [node.approved, node.rejected];
   }
 }
 

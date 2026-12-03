@@ -5,6 +5,20 @@ import { LIFECYCLE_STAGES, updateContact } from '../crm/contacts.js';
 import type { Ctx } from '../crm/context.js';
 import { EVENT_TYPE_PATTERN, recordEvent } from '../events/events.js';
 
+/**
+ * Thrown by an action that can't run yet but isn't broken (e.g. the hourly sending limit
+ * is reached). The workflow waits until `retryAt` and tries again, without using up a retry.
+ */
+export class RetryLater extends Error {
+  constructor(
+    message: string,
+    readonly retryAt: Date,
+  ) {
+    super(message);
+    this.name = 'RetryLater';
+  }
+}
+
 /** What an action receives when it runs for one contact. */
 export interface ActionContext {
   /** Changes made through this ctx are recorded as the workflow's. */
