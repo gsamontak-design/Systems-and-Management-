@@ -34,7 +34,14 @@ import {
 } from './screens/Marketing.js';
 import { Tasks } from './screens/Tasks.js';
 import { Tickets, TicketPage } from './screens/Tickets.js';
-import { Money } from './screens/Money.js';
+import {
+  InvoicePage,
+  Money,
+  Products,
+  QuotePage,
+  Quotes,
+  RepeatInvoices,
+} from './screens/Money.js';
 import { Reports } from './screens/Reports.js';
 import { Automations, AutomationEditor } from './screens/Automations.js';
 import { Approvals } from './screens/Approvals.js';
@@ -70,6 +77,9 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'bookings', label: 'Bookings', needs: 'bookingPages', hidden: true, group: 'tickets' },
   { path: 'targets', label: 'Targets', needs: 'servicePolicy', hidden: true, group: 'tickets' },
   { path: 'money', label: 'Money', needs: 'invoices' },
+  { path: 'quotes', label: 'Quotes', needs: 'quotes', hidden: true, group: 'money' },
+  { path: 'repeat', label: 'Repeat', needs: 'recurringInvoices', hidden: true, group: 'money' },
+  { path: 'products', label: 'Products', needs: 'products', hidden: true, group: 'money' },
   { path: 'reports', label: 'Reports', needs: 'report' },
   { path: 'automations', label: 'Automations', needs: 'workflows' },
   { path: 'approvals', label: 'Approvals', needs: 'pendingChanges' },
@@ -181,7 +191,16 @@ export function App() {
       page = <Targets can={can} />;
       break;
     case 'money':
-      page = <Money can={can} />;
+      page = id === undefined ? <Money can={can} /> : <InvoicePage id={id} can={can} />;
+      break;
+    case 'quotes':
+      page = id === undefined ? <Quotes can={can} /> : <QuotePage id={id} can={can} />;
+      break;
+    case 'repeat':
+      page = <RepeatInvoices can={can} />;
+      break;
+    case 'products':
+      page = <Products can={can} />;
       break;
     case 'reports':
       page = <Reports can={can} />;

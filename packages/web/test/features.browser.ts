@@ -395,6 +395,119 @@ describe('service area', () => {
   });
 });
 
+describe('money area', () => {
+  const pickAnn = async () => {
+    await h.page.getByLabel('Find customer').fill('Ann');
+    await h.page
+      .getByLabel('Customer', { exact: true })
+      .selectOption({ label: 'Ann Lee <ann@bloom.example>' });
+  };
+
+  it('products: add, change the price, retire and bring back', async () => {
+    const { page, go, see } = h;
+    await go('products', 'Products');
+    await page.getByRole('button', { name: 'New product' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('Bouquet');
+    await page.getByLabel('Code (SKU)').fill('BQ-1');
+    await page.getByLabel('Price', { exact: true }).fill('45');
+    await page.getByLabel('Tax %').fill('20');
+    await page.getByRole('button', { name: 'Save product' }).click();
+    await page.getByRole('cell', { name: 'BQ-1' }).waitFor();
+    await page.getByRole('button', { name: 'Edit Bouquet' }).click();
+    await page.getByLabel('Price', { exact: true }).fill('50');
+    await page.getByRole('button', { name: 'Save product' }).click();
+    await see(/50\.00/);
+    await page.getByRole('button', { name: 'Retire' }).click();
+    await page.getByRole('cell', { name: 'BQ-1' }).waitFor({ state: 'hidden' });
+    await page.getByLabel('Show retired').check();
+    await page.getByRole('button', { name: 'Bring back' }).click();
+    await page.getByRole('button', { name: 'Retire' }).waitFor();
+    await h.shot('products');
+  });
+
+  it('quotes: write from a product, send, accept, make the invoice', async () => {
+    const { page, go, see } = h;
+    await go('quotes', 'Quotes');
+    await page.getByRole('button', { name: 'New quote' }).click();
+    await pickAnn();
+    await page.getByLabel('Title').fill('Wedding flowers');
+    await page.getByLabel('Line 1 product').selectOption({ label: 'Bouquet' });
+    await page.getByLabel('Line 1 quantity').fill('2');
+    await page.getByRole('button', { name: 'Add line' }).click();
+    await page.getByLabel('Line 2 item').fill('Delivery');
+    await page.getByLabel('Line 2 price').fill('10');
+    await page.getByRole('button', { name: 'Save quote' }).click();
+    await page.locator('h1').filter({ hasText: /^Q-\d+ Wedding flowers/ }).waitFor();
+    await see('Delivery');
+    await see(/130\.00/);
+    await page.getByRole('button', { name: 'Send by email' }).click();
+    await see('Sent to the customer, with a link to accept it.');
+    await see("Customer's accept link");
+    await page.getByRole('button', { name: 'Mark accepted' }).click();
+    await see('Marked accepted.');
+    await h.shot('quote');
+    await page.getByRole('button', { name: 'Make invoice' }).click();
+    await page.locator('h1').filter({ hasText: /^INV-\d+$/ }).waitFor();
+    await see('From quote');
+  });
+
+  it('invoices: issue, send, remind, card link needs Stripe, record payment', async () => {
+    const { page, see } = h;
+    await page.getByRole('button', { name: 'Issue' }).click();
+    await see(/^Issued/);
+    await page.getByRole('button', { name: 'Send by email' }).click();
+    await see('Sent to the customer.');
+    await page.getByRole('button', { name: 'Send reminder' }).click();
+    await see('Reminder sent.');
+    await page.getByRole('button', { name: 'Card payment link' }).click();
+    await see(/Connect Stripe/);
+    await page.getByRole('button', { name: 'Record payment' }).click();
+    await page.getByRole('button', { name: 'Save payment' }).click();
+    await see(/by bank transfer on/);
+    await page.locator('.badge').filter({ hasText: 'paid' }).first().waitFor();
+    await h.shot('invoice');
+  });
+
+  it('invoices: a typed-in draft can be changed and deleted', async () => {
+    const { page, go, see } = h;
+    await go('money', 'Money');
+    await page.getByRole('button', { name: 'New invoice' }).click();
+    await pickAnn();
+    await page.getByLabel('Line 1 item').fill('Vase');
+    await page.getByLabel('Line 1 price').fill('12');
+    await page.getByRole('button', { name: 'Save invoice' }).click();
+    await page.locator('h1').filter({ hasText: /^INV-\d+$/ }).waitFor();
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await page.getByLabel('Line 1 quantity').fill('3');
+    await page.getByRole('button', { name: 'Save invoice' }).click();
+    await see(/36\.00/);
+    await page.getByRole('button', { name: 'Delete' }).click();
+    await page.locator('h1').filter({ hasText: /^Money$/ }).waitFor();
+    await page.getByLabel('Invoices to show').selectOption('paid');
+    await page.getByRole('link', { name: /^INV-/ }).first().waitFor();
+  });
+
+  it('repeat invoices: start, pause, resume, stop', async () => {
+    const { page, go, see } = h;
+    await go('repeat', 'Repeat invoices');
+    await page.getByRole('button', { name: 'New repeat invoice' }).click();
+    await pickAnn();
+    await page.getByLabel('Name', { exact: true }).fill('Office flowers');
+    await page.getByLabel('Period').selectOption('week');
+    await page.getByLabel('First bill on').fill('2031-01-06');
+    await page.getByLabel('Line 1 item').fill('Desk flowers');
+    await page.getByLabel('Line 1 price').fill('25');
+    await page.getByRole('button', { name: 'Start billing' }).click();
+    await see('Office flowers');
+    await see(/Repeat income per month/);
+    await page.getByRole('button', { name: 'Pause' }).click();
+    await page.getByRole('button', { name: 'Resume' }).click();
+    await page.getByRole('button', { name: 'Stop' }).click();
+    await page.locator('.badge').filter({ hasText: 'cancelled' }).waitFor();
+    await h.shot('repeat');
+  });
+});
+
 describe('no problems', () => {
   it('had no errors in the page', () => {
     expect(h.errors).toEqual([]);

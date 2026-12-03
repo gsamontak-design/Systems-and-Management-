@@ -38,7 +38,6 @@ import {
   getCompany,
   getContact,
   getDeal,
-  getInvoice,
   getScore,
   getSettings,
   getTicket,
@@ -52,11 +51,9 @@ import {
   listInvoices,
   listNotes,
   listObjects,
-  listPayments,
   listPendingApprovals,
   listPendingChanges,
   listPipelines,
-  listQuotes,
   listRecords,
   listReports,
   listScoreRules,
@@ -71,10 +68,8 @@ import {
   nextBestActions,
   overview,
   previewWorkflow,
-  receivables,
   recipeToWorkflow,
   recomputeScores,
-  recordPayment,
   answerTicket,
   reportFields,
   runDashboard,
@@ -109,6 +104,7 @@ import type { Connections } from './connections.js';
 import { as, bool, checked, obj, optStr, str, type Operation } from './opkit.js';
 import { crmOps } from './ops/crm.js';
 import { marketingOps } from './ops/marketing.js';
+import { moneyOps } from './ops/money.js';
 import { serviceOps } from './ops/service.js';
 import { HttpError, parseJsonObject, sendJson } from './http.js';
 
@@ -129,6 +125,8 @@ export interface AppOptions {
   channels?: AnswerDeps;
   /** The business's accounts and the local AI's setup (only in the running app). */
   connections?: Connections;
+  /** How Stripe is reached (tests swap it). */
+  fetch?: typeof fetch;
 }
 
 const COOKIE = 'sam_session';
@@ -142,20 +140,6 @@ const replySchema = z
   .strict();
 
 const id = z.string().min(1).max(100);
-const invoiceFilter = z
-  .object({
-    status: z.enum(['draft', 'open', 'paid', 'void']).optional(),
-    contactId: id.optional(),
-    overdue: z.boolean().optional(),
-  })
-  .strict();
-const quoteFilter = z
-  .object({
-    status: z.enum(['draft', 'sent', 'accepted', 'declined', 'expired']).optional(),
-    contactId: id.optional(),
-    dealId: id.optional(),
-  })
-  .strict();
 const recordFilter = z
   .object({
     contactId: id.optional(),
@@ -228,6 +212,7 @@ const OPERATIONS: Record<string, Operation> = {
   ...crmOps,
   ...marketingOps,
   ...serviceOps,
+  ...moneyOps,
   // ---- You and the business ----
   me: { permission: 'read', reads: true, run: (_c, _a, { user }) => user },
   overview: {
@@ -331,31 +316,6 @@ const OPERATIONS: Record<string, Operation> = {
         options.channels ?? {},
       );
     },
-  },
-
-  // ---- Money ----
-  invoices: {
-    permission: 'read',
-    reads: true,
-    run: (c, a) => listInvoices(c, as(checked(invoiceFilter, a, 'invoice filter'))),
-  },
-  invoice: {
-    permission: 'read',
-    reads: true,
-    run: (c, a) => {
-      const inv = getInvoice(c, str(a, 'id'));
-      return { invoice: inv, payments: listPayments(c, inv.id) };
-    },
-  },
-  receivables: { permission: 'read', reads: true, run: (c) => receivables(c) },
-  quotes: {
-    permission: 'read',
-    reads: true,
-    run: (c, a) => listQuotes(c, as(checked(quoteFilter, a, 'quote filter'))),
-  },
-  recordPayment: {
-    permission: 'write',
-    run: (c, a) => recordPayment(c, str(a, 'id'), as(obj(a, 'payment'))),
   },
 
   // ---- Insights ----

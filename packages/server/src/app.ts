@@ -119,6 +119,7 @@ export async function startApp(
       registry,
       channels: { email: background.email, sms: background.sms },
       connections: background.connections,
+      ...(options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch }),
     },
     ...(options.webDir === undefined ? {} : { webDir: options.webDir }),
   });

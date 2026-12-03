@@ -146,7 +146,7 @@ export function Emails({ can }: { can: Can }) {
   );
 }
 
-function ContactPicker({
+export function ContactPicker({
   value,
   onChange,
   label = 'Person',

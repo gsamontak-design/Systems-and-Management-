@@ -872,3 +872,9 @@ ol.chat li.out {
   gap: 6px;
   margin-bottom: 12px;
 }
+
+.table.lines input,
+.table.lines select {
+  width: 100%;
+  min-width: 4rem;
+}

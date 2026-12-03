@@ -1,0 +1,219 @@
+import { z } from 'zod';
+import {
+  cancelRecurringInvoice,
+  createInvoice,
+  createPaymentLink,
+  createProduct,
+  createQuote,
+  createRecurringInvoice,
+  decideQuote,
+  deleteInvoice,
+  deleteQuote,
+  getInvoice,
+  getQuote,
+  getRecurringInvoice,
+  invoiceFromQuote,
+  issueInvoice,
+  listInvoices,
+  listPayments,
+  listProducts,
+  listQuotes,
+  listRecurringInvoices,
+  pauseRecurringInvoice,
+  quoteLink,
+  receivables,
+  recordPayment,
+  recurringRevenue,
+  resumeRecurringInvoice,
+  SamError,
+  sendInvoice,
+  sendPaymentReminder,
+  sendQuote,
+  updateInvoice,
+  updateProduct,
+  updateQuote,
+  updateRecurringInvoice,
+  voidInvoice,
+  type EmailTransport,
+} from '@sam/core';
+import type { AppOptions } from '../api.js';
+import { as, checked, obj, optStr, str, type Operation } from '../opkit.js';
+
+const id = z.string().min(1).max(100);
+const invoiceFilter = z
+  .object({
+    status: z.enum(['draft', 'open', 'paid', 'void']).optional(),
+    contactId: id.optional(),
+    overdue: z.boolean().optional(),
+  })
+  .strict();
+const quoteFilter = z
+  .object({
+    status: z.enum(['draft', 'sent', 'accepted', 'declined', 'expired']).optional(),
+    contactId: id.optional(),
+    dealId: id.optional(),
+  })
+  .strict();
+const decision = z.enum(['accepted', 'declined']);
+const repeatStatus = z.enum(['active', 'paused', 'cancelled', 'ended']);
+
+function mailbox(options: AppOptions): EmailTransport {
+  const email = options.channels?.email;
+  if (email === undefined) {
+    throw new SamError('CONFLICT', 'Connect your mailbox in Settings > Connections first');
+  }
+  return email;
+}
+
+/** Products, quotes, invoices, payments, card payment links and repeat invoices. */
+export const moneyOps: Record<string, Operation> = {
+  // ---- Products ----
+  products: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) =>
+      listProducts(c, {
+        includeInactive: a.includeInactive === true,
+        ...(typeof a.search === 'string' ? { search: a.search } : {}),
+      }),
+  },
+  createProduct: { permission: 'write', run: (c, a) => createProduct(c, as(obj(a, 'product'))) },
+  updateProduct: {
+    permission: 'write',
+    run: (c, a) => updateProduct(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+
+  // ---- Quotes ----
+  quotes: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => listQuotes(c, as(checked(quoteFilter, a, 'quote filter'))),
+  },
+  quote: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const quote = getQuote(c, str(a, 'id'));
+      return { quote, link: quoteLink(c, quote) };
+    },
+  },
+  createQuote: { permission: 'write', run: (c, a) => createQuote(c, as(obj(a, 'quote'))) },
+  updateQuote: {
+    permission: 'write',
+    run: (c, a) => updateQuote(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  deleteQuote: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteQuote(c, str(a, 'id'));
+    },
+  },
+  sendQuote: {
+    permission: 'write',
+    run: (c, a, { options }) => sendQuote(c, mailbox(options), str(a, 'id')),
+  },
+  decideQuote: {
+    permission: 'write',
+    run: (c, a, { user }) => {
+      const note = optStr(a, 'note');
+      return decideQuote(c, str(a, 'id'), {
+        decision: checked(decision, a.decision, 'decision'),
+        by: user.name,
+        ...(note === undefined || note.trim() === '' ? {} : { note }),
+      });
+    },
+  },
+  invoiceFromQuote: { permission: 'write', run: (c, a) => invoiceFromQuote(c, str(a, 'id')) },
+
+  // ---- Invoices ----
+  invoices: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => listInvoices(c, as(checked(invoiceFilter, a, 'invoice filter'))),
+  },
+  invoice: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const inv = getInvoice(c, str(a, 'id'));
+      return { invoice: inv, payments: listPayments(c, inv.id) };
+    },
+  },
+  receivables: { permission: 'read', reads: true, run: (c) => receivables(c) },
+  createInvoice: { permission: 'write', run: (c, a) => createInvoice(c, as(obj(a, 'invoice'))) },
+  updateInvoice: {
+    permission: 'write',
+    run: (c, a) => updateInvoice(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  issueInvoice: { permission: 'write', run: (c, a) => issueInvoice(c, str(a, 'id')) },
+  sendInvoice: {
+    permission: 'write',
+    run: (c, a, { options }) => sendInvoice(c, mailbox(options), str(a, 'id')),
+  },
+  sendPaymentReminder: {
+    permission: 'write',
+    run: (c, a, { options }) => sendPaymentReminder(c, mailbox(options), str(a, 'id')),
+  },
+  voidInvoice: { permission: 'write', run: (c, a) => voidInvoice(c, str(a, 'id')) },
+  deleteInvoice: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteInvoice(c, str(a, 'id'));
+    },
+  },
+  recordPayment: {
+    permission: 'write',
+    run: (c, a) => recordPayment(c, str(a, 'id'), as(obj(a, 'payment'))),
+  },
+  createPaymentLink: {
+    permission: 'write',
+    run: (c, a, { options }) =>
+      createPaymentLink(c, str(a, 'id'), options.fetch ?? globalThis.fetch),
+  },
+
+  // ---- Repeat invoices ----
+  recurringInvoices: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => ({
+      items: listRecurringInvoices(
+        c,
+        a.status === undefined ? {} : { status: checked(repeatStatus, a.status, 'status') },
+      ),
+      revenue: recurringRevenue(c),
+    }),
+  },
+  recurringInvoice: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const sub = getRecurringInvoice(c, str(a, 'id'));
+      return {
+        recurring: sub,
+        invoices: listInvoices(c, { contactId: sub.contactId }).filter(
+          (i) => i.subscriptionId === sub.id,
+        ),
+      };
+    },
+  },
+  createRecurringInvoice: {
+    permission: 'write',
+    run: (c, a) => createRecurringInvoice(c, as(obj(a, 'recurring'))),
+  },
+  updateRecurringInvoice: {
+    permission: 'write',
+    run: (c, a) => updateRecurringInvoice(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  pauseRecurringInvoice: {
+    permission: 'write',
+    run: (c, a) => pauseRecurringInvoice(c, str(a, 'id')),
+  },
+  resumeRecurringInvoice: {
+    permission: 'write',
+    run: (c, a) => resumeRecurringInvoice(c, str(a, 'id')),
+  },
+  cancelRecurringInvoice: {
+    permission: 'write',
+    run: (c, a) => cancelRecurringInvoice(c, str(a, 'id')),
+  },
+};

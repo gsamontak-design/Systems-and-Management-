@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { call, day, money, type Invoice, type Quote } from '../api.js';
+import { ActionButton, CopyBox, SpecForm, Tabs, type FieldSpec } from '../kit.js';
 import {
   Badge,
   Card,
@@ -8,11 +9,411 @@ import {
   Field,
   Header,
   Loading,
+  go,
   useAction,
   useLoad,
 } from '../ui.js';
+import { ContactPicker } from './Marketing.js';
 
-export function Money({ can }: { can: (op: string) => boolean }) {
+type Can = (op: string) => boolean;
+
+export function MoneyTabs({ current, can }: { current: string; can: Can }) {
+  return (
+    <Tabs
+      current={current}
+      tabs={[
+        { path: 'money', label: 'Invoices' },
+        { path: 'quotes', label: 'Quotes', show: can('quotes') },
+        { path: 'repeat', label: 'Repeat invoices', show: can('recurringInvoices') },
+        { path: 'products', label: 'Products', show: can('products') },
+      ]}
+    />
+  );
+}
+
+interface Line {
+  id: string;
+  name: string;
+  quantity: number;
+  unitPriceCents: number;
+  discountBp: number;
+  taxRateBp: number;
+  netCents: number;
+  taxCents: number;
+}
+
+interface Totals {
+  currency: string;
+  subtotalCents: number;
+  discountCents: number;
+  taxCents: number;
+  totalCents: number;
+  lines: Line[];
+  notes: string | null;
+}
+
+interface FullInvoice extends Invoice, Totals {
+  issueDate: string | null;
+  dueDays: number;
+  paymentLinkUrl: string | null;
+  quoteId: string | null;
+  sentAt: string | null;
+}
+
+interface FullQuote extends Quote, Totals {
+  contactId: string | null;
+  validUntil: string | null;
+  sentAt: string | null;
+  decidedBy: string | null;
+  decisionNote: string | null;
+}
+
+interface Product {
+  id: string;
+  sku: string | null;
+  name: string;
+  description: string | null;
+  unitPriceCents: number;
+  currency: string;
+  taxRateBp: number;
+  active: boolean;
+}
+
+interface Payment {
+  id: string;
+  amountCents: number;
+  method: string;
+  reference: string | null;
+  paidAt: string;
+}
+
+interface Repeat {
+  id: string;
+  name: string;
+  status: string;
+  contactId: string;
+  currency: string;
+  nextDate: string | null;
+  description: string;
+  autoSend: boolean;
+}
+
+const tone = (status: string, overdue = false) =>
+  overdue || status === 'declined' || status === 'void' || status === 'cancelled'
+    ? 'bad'
+    : status === 'paid' || status === 'accepted' || status === 'active'
+      ? 'good'
+      : 'plain';
+
+// ---------------------------------------------------------------- Lines
+
+interface LineDraft {
+  productId: string;
+  name: string;
+  quantity: string;
+  unitPrice: string;
+  taxPercent: string;
+}
+
+const blankLine = (): LineDraft => ({
+  productId: '',
+  name: '',
+  quantity: '1',
+  unitPrice: '',
+  taxPercent: '',
+});
+
+function toLines(drafts: LineDraft[]) {
+  return drafts
+    .filter((d) => d.name.trim() !== '' || d.productId !== '')
+    .map((d) => ({
+      ...(d.productId === '' ? {} : { productId: d.productId }),
+      ...(d.name.trim() === '' ? {} : { name: d.name.trim() }),
+      quantity: Number(d.quantity),
+      ...(d.unitPrice === '' ? {} : { unitPrice: Number(d.unitPrice) }),
+      ...(d.taxPercent === '' ? {} : { taxPercent: Number(d.taxPercent) }),
+    }));
+}
+
+const fromLine = (l: Line): LineDraft => ({
+  productId: '',
+  name: l.name,
+  quantity: String(l.quantity),
+  unitPrice: (l.unitPriceCents / 100).toFixed(2),
+  taxPercent: l.taxRateBp === 0 ? '' : String(l.taxRateBp / 100),
+});
+
+/** What is being sold: pick a product or type a line, with quantity, price and tax. */
+function LinesEditor({
+  lines,
+  onChange,
+}: {
+  lines: LineDraft[];
+  onChange: (lines: LineDraft[]) => void;
+}) {
+  const products = useLoad<Product[]>('products');
+  const set = (i: number, patch: Partial<LineDraft>) => {
+    onChange(lines.map((l, k) => (k === i ? { ...l, ...patch } : l)));
+  };
+  return (
+    <div className="wide">
+      <table className="table lines">
+        <thead>
+          <tr>
+            <th>Product</th>
+            <th>Item</th>
+            <th>Qty</th>
+            <th>Price each</th>
+            <th>Tax %</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {lines.map((l, i) => {
+            const n = String(i + 1);
+            return (
+              <tr key={i}>
+                <td>
+                  <select
+                    aria-label={`Line ${n} product`}
+                    value={l.productId}
+                    onChange={(e) => {
+                      const p = products.data?.find((x) => x.id === e.target.value);
+                      set(
+                        i,
+                        p === undefined
+                          ? { productId: '' }
+                          : {
+                              productId: p.id,
+                              name: p.name,
+                              unitPrice: (p.unitPriceCents / 100).toFixed(2),
+                              taxPercent: p.taxRateBp === 0 ? '' : String(p.taxRateBp / 100),
+                            },
+                      );
+                    }}
+                  >
+                    <option value="">Typed in</option>
+                    {products.data?.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td>
+                  <input
+                    aria-label={`Line ${n} item`}
+                    value={l.name}
+                    onChange={(e) => {
+                      set(i, { name: e.target.value });
+                    }}
+                  />
+                </td>
+                <td>
+                  <input
+                    aria-label={`Line ${n} quantity`}
+                    type="number"
+                    min="0.001"
+                    step="any"
+                    value={l.quantity}
+                    onChange={(e) => {
+                      set(i, { quantity: e.target.value });
+                    }}
+                  />
+                </td>
+                <td>
+                  <input
+                    aria-label={`Line ${n} price`}
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={l.unitPrice}
+                    onChange={(e) => {
+                      set(i, { unitPrice: e.target.value });
+                    }}
+                  />
+                </td>
+                <td>
+                  <input
+                    aria-label={`Line ${n} tax`}
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="any"
+                    value={l.taxPercent}
+                    onChange={(e) => {
+                      set(i, { taxPercent: e.target.value });
+                    }}
+                  />
+                </td>
+                <td>
+                  {lines.length > 1 ? (
+                    <button
+                      type="button"
+                      className="small"
+                      aria-label={`Remove line ${n}`}
+                      onClick={() => {
+                        onChange(lines.filter((_, k) => k !== i));
+                      }}
+                    >
+                      ✕
+                    </button>
+                  ) : null}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <button
+        type="button"
+        className="small"
+        onClick={() => {
+          onChange([...lines, blankLine()]);
+        }}
+      >
+        Add line
+      </button>
+    </div>
+  );
+}
+
+function LinesTable({ doc }: { doc: Totals }) {
+  return (
+    <table className="table">
+      <thead>
+        <tr>
+          <th>Item</th>
+          <th>Qty</th>
+          <th>Price each</th>
+          <th>Tax</th>
+          <th>Amount</th>
+        </tr>
+      </thead>
+      <tbody>
+        {doc.lines.map((l) => (
+          <tr key={l.id}>
+            <td>{l.name}</td>
+            <td>{l.quantity}</td>
+            <td>{money(l.unitPriceCents, doc.currency)}</td>
+            <td>{l.taxRateBp === 0 ? '—' : `${String(l.taxRateBp / 100)}%`}</td>
+            <td>{money(l.netCents, doc.currency)}</td>
+          </tr>
+        ))}
+      </tbody>
+      <tfoot>
+        {doc.discountCents > 0 ? (
+          <tr>
+            <td colSpan={4}>Discount</td>
+            <td>−{money(doc.discountCents, doc.currency)}</td>
+          </tr>
+        ) : null}
+        <tr>
+          <td colSpan={4}>Tax</td>
+          <td>{money(doc.taxCents, doc.currency)}</td>
+        </tr>
+        <tr>
+          <th colSpan={4}>Total</th>
+          <th>{money(doc.totalCents, doc.currency)}</th>
+        </tr>
+      </tfoot>
+    </table>
+  );
+}
+
+/** The form for a new or changed quote or invoice. */
+function DocForm({
+  kind,
+  initial,
+  onSave,
+  onCancel,
+}: {
+  kind: 'quote' | 'invoice';
+  initial?: { contactId: string; title: string; days: string; notes: string; lines: LineDraft[] };
+  onSave: (doc: Record<string, unknown>) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [contactId, setContactId] = useState(initial?.contactId ?? '');
+  const [title, setTitle] = useState(initial?.title ?? '');
+  const [days, setDays] = useState(initial?.days ?? (kind === 'quote' ? '30' : '14'));
+  const [notes, setNotes] = useState(initial?.notes ?? '');
+  const [lines, setLines] = useState<LineDraft[]>(initial?.lines ?? [blankLine()]);
+  const { busy, error, run } = useAction();
+  return (
+    <form
+      className="form-grid"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(() =>
+          onSave({
+            ...(contactId === '' ? {} : { contactId }),
+            ...(kind === 'quote' ? { title: title.trim() } : {}),
+            ...(kind === 'invoice' ? { dueDays: Number(days) } : {}),
+            ...(kind === 'quote' && initial === undefined ? { validDays: Number(days) } : {}),
+            notes: notes.trim() === '' ? null : notes.trim(),
+            lines: toLines(lines),
+          }),
+        );
+      }}
+    >
+      <div className="wide">
+        <div className="field">
+          <span>Customer</span>
+          <ContactPicker value={contactId} onChange={setContactId} label="Customer" />
+        </div>
+      </div>
+      {kind === 'quote' ? (
+        <Field label="Title">
+          <input
+            required
+            value={title}
+            onChange={(e) => {
+              setTitle(e.target.value);
+            }}
+          />
+        </Field>
+      ) : null}
+      {kind === 'invoice' || initial === undefined ? (
+        <Field label={kind === 'quote' ? 'Days to accept (0 = no limit)' : 'Days to pay'}>
+          <input
+            type="number"
+            min="0"
+            max="365"
+            value={days}
+            onChange={(e) => {
+              setDays(e.target.value);
+            }}
+          />
+        </Field>
+      ) : null}
+      <LinesEditor lines={lines} onChange={setLines} />
+      <div className="wide">
+        <Field label="Notes for the customer">
+          <textarea
+            rows={3}
+            value={notes}
+            onChange={(e) => {
+              setNotes(e.target.value);
+            }}
+          />
+        </Field>
+      </div>
+      <ErrorNote error={error} />
+      <div className="row">
+        <button type="submit" className="primary" disabled={busy}>
+          Save {kind}
+        </button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+// ---------------------------------------------------------------- Invoices
+
+export function Money({ can }: { can: Can }) {
   const [status, setStatus] = useState('');
   const invoices = useLoad<Invoice[]>(
     'invoices',
@@ -20,8 +421,7 @@ export function Money({ can }: { can: (op: string) => boolean }) {
   );
   const owed =
     useLoad<{ currency: string; openCents: number; overdueCents: number }[]>('receivables');
-  const quotes = useLoad<Quote[]>('quotes');
-  const [paying, setPaying] = useState<Invoice | null>(null);
+  const [adding, setAdding] = useState(false);
   return (
     <>
       <Header title="Money">
@@ -39,7 +439,19 @@ export function Money({ can }: { can: (op: string) => boolean }) {
           <option value="draft">Drafts</option>
           <option value="void">Void</option>
         </select>
+        {can('createInvoice') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New invoice
+          </button>
+        ) : null}
       </Header>
+      <MoneyTabs current="money" can={can} />
       <div className="kpis">
         {owed.data?.map((r) => (
           <div className="kpi" key={r.currency}>
@@ -51,16 +463,20 @@ export function Money({ can }: { can: (op: string) => boolean }) {
           </div>
         ))}
       </div>
-      {paying === null ? null : (
-        <RecordPayment
-          invoice={paying}
-          onDone={() => {
-            setPaying(null);
-            invoices.reload();
-            owed.reload();
-          }}
-        />
-      )}
+      {adding ? (
+        <Card title="New invoice">
+          <DocForm
+            kind="invoice"
+            onCancel={() => {
+              setAdding(false);
+            }}
+            onSave={async (invoice) => {
+              const inv = await call<Invoice>('createInvoice', { invoice });
+              go(`/money/${inv.id}`);
+            }}
+          />
+        </Card>
+      ) : null}
       <Card title="Invoices">
         <ErrorNote error={invoices.error} />
         {invoices.data === null ? (
@@ -79,13 +495,14 @@ export function Money({ can }: { can: (op: string) => boolean }) {
                 <th>Still owed</th>
                 <th>Due</th>
                 <th>Status</th>
-                <th />
               </tr>
             </thead>
             <tbody>
               {invoices.data.map((i) => (
                 <tr key={i.id}>
-                  <td>INV-{i.number}</td>
+                  <td>
+                    <a href={`#/money/${i.id}`}>INV-{i.number}</a>
+                  </td>
                   <td>
                     {i.contactId === null ? '—' : <a href={`#/contacts/${i.contactId}`}>view</a>}
                   </td>
@@ -93,22 +510,9 @@ export function Money({ can }: { can: (op: string) => boolean }) {
                   <td>{money(i.balanceCents, i.currency)}</td>
                   <td>{day(i.dueDate)}</td>
                   <td>
-                    <Badge tone={i.overdue ? 'bad' : i.status === 'paid' ? 'good' : 'plain'}>
+                    <Badge tone={tone(i.status, i.overdue)}>
                       {i.overdue ? 'overdue' : i.status}
                     </Badge>
-                  </td>
-                  <td>
-                    {i.status === 'open' && can('recordPayment') ? (
-                      <button
-                        type="button"
-                        className="small"
-                        onClick={() => {
-                          setPaying(i);
-                        }}
-                      >
-                        Record payment
-                      </button>
-                    ) : null}
                   </td>
                 </tr>
               ))}
@@ -116,27 +520,182 @@ export function Money({ can }: { can: (op: string) => boolean }) {
           </table>
         )}
       </Card>
-      <Card title="Quotes">
-        {quotes.data?.length === 0 ? <Empty>No quotes yet.</Empty> : null}
-        <ul className="list">
-          {quotes.data?.map((q) => (
-            <li key={q.id} className="row between">
-              <span>
-                Q-{q.number} {q.title}
-              </span>
-              <span className="row">
-                {money(q.totalCents, q.currency)}{' '}
-                <Badge
-                  tone={
-                    q.status === 'accepted' ? 'good' : q.status === 'declined' ? 'bad' : 'plain'
-                  }
-                >
-                  {q.status}
-                </Badge>
-              </span>
-            </li>
-          ))}
-        </ul>
+    </>
+  );
+}
+
+export function InvoicePage({ id, can }: { id: string; can: Can }) {
+  const one = useLoad<{ invoice: FullInvoice; payments: Payment[] }>('invoice', { id });
+  const [editing, setEditing] = useState(false);
+  const [paying, setPaying] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  if (one.error !== null) return <ErrorNote error={one.error} />;
+  if (one.data === null) return <Loading what="invoice" />;
+  const inv = one.data.invoice;
+  const label = `INV-${String(inv.number)}`;
+  const reload = (text: string) => () => {
+    setNote(text);
+    one.reload();
+  };
+  return (
+    <>
+      <Header title={label}>
+        <Badge tone={tone(inv.status, inv.overdue)}>{inv.overdue ? 'overdue' : inv.status}</Badge>
+      </Header>
+      <MoneyTabs current="money" can={can} />
+      <p>
+        <a href="#/money">← All invoices</a>
+        {inv.contactId === null ? null : (
+          <>
+            {' · '}
+            <a href={`#/contacts/${inv.contactId}`}>Customer</a>
+          </>
+        )}
+        {inv.quoteId === null ? null : (
+          <>
+            {' · '}
+            <a href={`#/quotes/${inv.quoteId}`}>From quote</a>
+          </>
+        )}
+      </p>
+      {note === null ? null : <p className="good">{note}</p>}
+      <div className="row">
+        {inv.status === 'draft' && can('updateInvoice') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(!editing);
+            }}
+          >
+            Edit
+          </button>
+        ) : null}
+        {inv.status === 'draft' && can('issueInvoice') ? (
+          <ActionButton
+            label="Issue"
+            primary
+            run={() => call('issueInvoice', { id })}
+            done={reload('Issued: it has a number and due date now and can no longer change.')}
+          />
+        ) : null}
+        {(inv.status === 'draft' || inv.status === 'open') && can('sendInvoice') ? (
+          <ActionButton
+            label="Send by email"
+            run={() => call('sendInvoice', { id })}
+            done={reload('Sent to the customer.')}
+          />
+        ) : null}
+        {inv.status === 'open' && can('sendPaymentReminder') ? (
+          <ActionButton
+            label="Send reminder"
+            run={() => call('sendPaymentReminder', { id })}
+            done={reload('Reminder sent.')}
+          />
+        ) : null}
+        {(inv.status === 'draft' || inv.status === 'open') && can('createPaymentLink') ? (
+          <ActionButton
+            label="Card payment link"
+            run={() => call('createPaymentLink', { id })}
+            done={reload('Card payment link ready.')}
+          />
+        ) : null}
+        {inv.status === 'open' && can('recordPayment') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setPaying(true);
+            }}
+          >
+            Record payment
+          </button>
+        ) : null}
+        {inv.status === 'open' && inv.paidCents === 0 && can('voidInvoice') ? (
+          <ActionButton
+            label="Void"
+            confirm={`Void ${label}? It stays on record but nobody owes it.`}
+            run={() => call('voidInvoice', { id })}
+            done={reload('Voided.')}
+          />
+        ) : null}
+        {inv.status === 'draft' && can('deleteInvoice') ? (
+          <ActionButton
+            label="Delete"
+            confirm={`Delete the draft ${label}?`}
+            run={() => call('deleteInvoice', { id })}
+            done={() => {
+              go('/money');
+            }}
+          />
+        ) : null}
+      </div>
+      {paying ? (
+        <RecordPayment
+          invoice={inv}
+          onDone={() => {
+            setPaying(false);
+            one.reload();
+          }}
+        />
+      ) : null}
+      {editing ? (
+        <Card title={`Edit ${label}`}>
+          <DocForm
+            kind="invoice"
+            initial={{
+              contactId: inv.contactId ?? '',
+              title: '',
+              days: String(inv.dueDays),
+              notes: inv.notes ?? '',
+              lines: inv.lines.map(fromLine),
+            }}
+            onCancel={() => {
+              setEditing(false);
+            }}
+            onSave={async (patch) => {
+              await call('updateInvoice', { id, patch });
+              setEditing(false);
+              one.reload();
+            }}
+          />
+        </Card>
+      ) : null}
+      <div className="kpis">
+        <div className="kpi">
+          <span className="kpi-label">Total</span>
+          <strong className="kpi-value">{money(inv.totalCents, inv.currency)}</strong>
+        </div>
+        <div className="kpi">
+          <span className="kpi-label">Still owed</span>
+          <strong className="kpi-value">{money(inv.balanceCents, inv.currency)}</strong>
+        </div>
+        <div className="kpi">
+          <span className="kpi-label">Issued · due</span>
+          <strong className="kpi-value">
+            {day(inv.issueDate)} · {day(inv.dueDate)}
+          </strong>
+        </div>
+      </div>
+      {inv.paymentLinkUrl === null ? null : (
+        <CopyBox label="Card payment link" value={inv.paymentLinkUrl} />
+      )}
+      <Card title="What it's for">
+        <LinesTable doc={inv} />
+        {inv.notes === null ? null : <p className="muted">{inv.notes}</p>}
+      </Card>
+      <Card title="Payments">
+        {one.data.payments.length === 0 ? (
+          <Empty>No payments yet.</Empty>
+        ) : (
+          <ul className="plain">
+            {one.data.payments.map((p) => (
+              <li key={p.id}>
+                {money(p.amountCents, inv.currency)} by {p.method.replace('_', ' ')} on{' '}
+                {day(p.paidAt)}
+                {p.reference === null ? '' : ` (${p.reference})`}
+              </li>
+            ))}
+          </ul>
+        )}
       </Card>
     </>
   );
@@ -212,5 +771,570 @@ function RecordPayment({ invoice, onDone }: { invoice: Invoice; onDone: () => vo
         </div>
       </form>
     </Card>
+  );
+}
+
+// ---------------------------------------------------------------- Quotes
+
+export function Quotes({ can }: { can: Can }) {
+  const [status, setStatus] = useState('');
+  const quotes = useLoad<Quote[]>('quotes', status === '' ? {} : { status });
+  const [adding, setAdding] = useState(false);
+  return (
+    <>
+      <Header title="Quotes">
+        <select
+          aria-label="Quotes to show"
+          value={status}
+          onChange={(e) => {
+            setStatus(e.target.value);
+          }}
+        >
+          <option value="">All quotes</option>
+          <option value="draft">Drafts</option>
+          <option value="sent">Waiting for an answer</option>
+          <option value="accepted">Accepted</option>
+          <option value="declined">Declined</option>
+          <option value="expired">Expired</option>
+        </select>
+        {can('createQuote') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New quote
+          </button>
+        ) : null}
+      </Header>
+      <MoneyTabs current="quotes" can={can} />
+      {adding ? (
+        <Card title="New quote">
+          <DocForm
+            kind="quote"
+            onCancel={() => {
+              setAdding(false);
+            }}
+            onSave={async (quote) => {
+              const q = await call<Quote>('createQuote', { quote });
+              go(`/quotes/${q.id}`);
+            }}
+          />
+        </Card>
+      ) : null}
+      <ErrorNote error={quotes.error} />
+      {quotes.data === null ? (
+        <Loading what="quotes" />
+      ) : quotes.data.length === 0 ? (
+        <Empty>
+          No quotes here. Write one, send it, and turn it into an invoice once accepted.
+        </Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Quote</th>
+              <th>Title</th>
+              <th>Total</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {quotes.data.map((q) => (
+              <tr key={q.id}>
+                <td>
+                  <a href={`#/quotes/${q.id}`}>Q-{q.number}</a>
+                </td>
+                <td>{q.title}</td>
+                <td>{money(q.totalCents, q.currency)}</td>
+                <td>
+                  <Badge tone={tone(q.status)}>{q.status}</Badge>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+export function QuotePage({ id, can }: { id: string; can: Can }) {
+  const one = useLoad<{ quote: FullQuote; link: string | null }>('quote', { id });
+  const [editing, setEditing] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  if (one.error !== null) return <ErrorNote error={one.error} />;
+  if (one.data === null) return <Loading what="quote" />;
+  const q = one.data.quote;
+  const label = `Q-${String(q.number)}`;
+  const reload = (text: string) => () => {
+    setNote(text);
+    one.reload();
+  };
+  return (
+    <>
+      <Header title={`${label} ${q.title}`}>
+        <Badge tone={tone(q.status)}>{q.status}</Badge>
+      </Header>
+      <MoneyTabs current="quotes" can={can} />
+      <p>
+        <a href="#/quotes">← All quotes</a>
+        {q.contactId === null ? null : (
+          <>
+            {' · '}
+            <a href={`#/contacts/${q.contactId}`}>Customer</a>
+          </>
+        )}
+      </p>
+      {note === null ? null : <p className="good">{note}</p>}
+      <div className="row">
+        {q.status === 'draft' && can('updateQuote') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(!editing);
+            }}
+          >
+            Edit
+          </button>
+        ) : null}
+        {(q.status === 'draft' || q.status === 'sent') && can('sendQuote') ? (
+          <ActionButton
+            label={q.status === 'sent' ? 'Send again' : 'Send by email'}
+            primary
+            run={() => call('sendQuote', { id })}
+            done={reload('Sent to the customer, with a link to accept it.')}
+          />
+        ) : null}
+        {q.status === 'sent' && can('decideQuote') ? (
+          <>
+            <ActionButton
+              label="Mark accepted"
+              run={() => call('decideQuote', { id, decision: 'accepted' })}
+              done={reload('Marked accepted.')}
+            />
+            <ActionButton
+              label="Mark declined"
+              run={() => call('decideQuote', { id, decision: 'declined' })}
+              done={reload('Marked declined.')}
+            />
+          </>
+        ) : null}
+        {q.status === 'accepted' && can('invoiceFromQuote') ? (
+          <ActionButton
+            label="Make invoice"
+            primary
+            run={async () => {
+              const inv = await call<Invoice>('invoiceFromQuote', { id });
+              go(`/money/${inv.id}`);
+            }}
+          />
+        ) : null}
+        {q.status === 'draft' && can('deleteQuote') ? (
+          <ActionButton
+            label="Delete"
+            confirm={`Delete the draft ${label}?`}
+            run={() => call('deleteQuote', { id })}
+            done={() => {
+              go('/quotes');
+            }}
+          />
+        ) : null}
+      </div>
+      {editing ? (
+        <Card title={`Edit ${label}`}>
+          <DocForm
+            kind="quote"
+            initial={{
+              contactId: q.contactId ?? '',
+              title: q.title,
+              days: '',
+              notes: q.notes ?? '',
+              lines: q.lines.map(fromLine),
+            }}
+            onCancel={() => {
+              setEditing(false);
+            }}
+            onSave={async (patch) => {
+              await call('updateQuote', { id, patch });
+              setEditing(false);
+              one.reload();
+            }}
+          />
+        </Card>
+      ) : null}
+      <p className="muted">
+        {q.validUntil === null ? 'No time limit.' : `Can be accepted until ${day(q.validUntil)}.`}
+        {q.decidedBy === null ? '' : ` Answered by ${q.decidedBy}.`}
+        {q.decisionNote === null ? '' : ` “${q.decisionNote}”`}
+      </p>
+      {one.data.link === null ? (
+        q.contactId === null ? null : (
+          <p className="muted">
+            Add your public web address in Settings to give customers an accept link.
+          </p>
+        )
+      ) : (
+        <CopyBox label="Customer's accept link" value={one.data.link} />
+      )}
+      <Card title="What's included">
+        <LinesTable doc={q} />
+        {q.notes === null ? null : <p className="muted">{q.notes}</p>}
+      </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Products
+
+const PRODUCT_FIELDS: FieldSpec[] = [
+  { key: 'name', label: 'Name', required: true },
+  { key: 'sku', label: 'Code (SKU)' },
+  { key: 'unitPrice', label: 'Price', type: 'number', required: true },
+  { key: 'taxPercent', label: 'Tax %', type: 'number' },
+  { key: 'currency', label: 'Currency (e.g. GBP)' },
+  { key: 'description', label: 'Description', type: 'textarea' },
+];
+
+export function Products({ can }: { can: Can }) {
+  const [retired, setRetired] = useState(false);
+  const list = useLoad<Product[]>('products', { includeInactive: retired });
+  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<Product | null>(null);
+  return (
+    <>
+      <Header title="Products">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={retired}
+            onChange={(e) => {
+              setRetired(e.target.checked);
+            }}
+          />
+          Show retired
+        </label>
+        {can('createProduct') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New product
+          </button>
+        ) : null}
+      </Header>
+      <MoneyTabs current="products" can={can} />
+      {adding ? (
+        <Card title="New product">
+          <SpecForm
+            specs={PRODUCT_FIELDS}
+            submit="Save product"
+            onCancel={() => {
+              setAdding(false);
+            }}
+            onSubmit={async (product) => {
+              await call('createProduct', { product });
+              setAdding(false);
+              list.reload();
+            }}
+          />
+        </Card>
+      ) : null}
+      {editing === null ? null : (
+        <Card title={`Edit ${editing.name}`}>
+          <SpecForm
+            key={editing.id}
+            specs={PRODUCT_FIELDS}
+            initial={{
+              name: editing.name,
+              sku: editing.sku ?? '',
+              unitPrice: (editing.unitPriceCents / 100).toFixed(2),
+              taxPercent: String(editing.taxRateBp / 100),
+              currency: editing.currency,
+              description: editing.description ?? '',
+            }}
+            submit="Save product"
+            onCancel={() => {
+              setEditing(null);
+            }}
+            onSubmit={async (patch) => {
+              await call('updateProduct', { id: editing.id, patch });
+              setEditing(null);
+              list.reload();
+            }}
+          />
+        </Card>
+      )}
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        <Loading what="products" />
+      ) : list.data.length === 0 ? (
+        <Empty>No products yet. Add what you sell so quotes and invoices fill themselves in.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Code</th>
+              <th>Price</th>
+              <th>Tax</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.map((p) => (
+              <tr key={p.id}>
+                <td>
+                  {p.name} {p.active ? null : <Badge>retired</Badge>}
+                </td>
+                <td>{p.sku ?? '—'}</td>
+                <td>{money(p.unitPriceCents, p.currency)}</td>
+                <td>{p.taxRateBp === 0 ? '—' : `${String(p.taxRateBp / 100)}%`}</td>
+                <td className="row">
+                  {can('updateProduct') ? (
+                    <>
+                      <button
+                        type="button"
+                        className="small"
+                        aria-label={`Edit ${p.name}`}
+                        onClick={() => {
+                          setEditing(p);
+                        }}
+                      >
+                        Edit
+                      </button>
+                      <ActionButton
+                        label={p.active ? 'Retire' : 'Bring back'}
+                        run={() =>
+                          call('updateProduct', { id: p.id, patch: { active: !p.active } })
+                        }
+                        done={list.reload}
+                      />
+                    </>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Repeat invoices
+
+export function RepeatInvoices({ can }: { can: Can }) {
+  const list = useLoad<{
+    items: Repeat[];
+    revenue: { currency: string; monthlyCents: number; count: number }[];
+  }>('recurringInvoices');
+  const [adding, setAdding] = useState(false);
+  return (
+    <>
+      <Header title="Repeat invoices">
+        {can('createRecurringInvoice') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New repeat invoice
+          </button>
+        ) : null}
+      </Header>
+      <MoneyTabs current="repeat" can={can} />
+      <div className="kpis">
+        {list.data?.revenue.map((r) => (
+          <div className="kpi" key={r.currency}>
+            <span className="kpi-label">Repeat income per month ({r.currency})</span>
+            <strong className="kpi-value">{money(r.monthlyCents, r.currency)}</strong>
+            <span className="muted">{r.count} active</span>
+          </div>
+        ))}
+      </div>
+      {adding ? (
+        <Card title="New repeat invoice">
+          <RepeatForm
+            onCancel={() => {
+              setAdding(false);
+            }}
+            onDone={() => {
+              setAdding(false);
+              list.reload();
+            }}
+          />
+        </Card>
+      ) : null}
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        <Loading what="repeat invoices" />
+      ) : list.data.items.length === 0 ? (
+        <Empty>No repeat invoices. Set one up to bill a customer every week, month or year.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Amount</th>
+              <th>Next bill</th>
+              <th>Status</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.items.map((r) => (
+              <tr key={r.id}>
+                <td>
+                  {r.name} · <a href={`#/contacts/${r.contactId}`}>customer</a>
+                </td>
+                <td>{r.description}</td>
+                <td>{day(r.nextDate)}</td>
+                <td>
+                  <Badge tone={tone(r.status)}>{r.status}</Badge>
+                </td>
+                <td className="row">
+                  {r.status === 'active' && can('pauseRecurringInvoice') ? (
+                    <ActionButton
+                      label="Pause"
+                      run={() => call('pauseRecurringInvoice', { id: r.id })}
+                      done={list.reload}
+                    />
+                  ) : null}
+                  {r.status === 'paused' && can('resumeRecurringInvoice') ? (
+                    <ActionButton
+                      label="Resume"
+                      run={() => call('resumeRecurringInvoice', { id: r.id })}
+                      done={list.reload}
+                    />
+                  ) : null}
+                  {(r.status === 'active' || r.status === 'paused') &&
+                  can('cancelRecurringInvoice') ? (
+                    <ActionButton
+                      label="Stop"
+                      confirm={`Stop billing "${r.name}"? Invoices already made stay.`}
+                      run={() => call('cancelRecurringInvoice', { id: r.id })}
+                      done={list.reload}
+                    />
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+function RepeatForm({ onCancel, onDone }: { onCancel: () => void; onDone: () => void }) {
+  const [contactId, setContactId] = useState('');
+  const [name, setName] = useState('');
+  const [unit, setUnit] = useState('month');
+  const [every, setEvery] = useState('1');
+  const [startDate, setStartDate] = useState('');
+  const [autoSend, setAutoSend] = useState(true);
+  const [lines, setLines] = useState<LineDraft[]>([blankLine()]);
+  const { busy, error, run } = useAction();
+  return (
+    <form
+      className="form-grid"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(() =>
+          call('createRecurringInvoice', {
+            recurring: {
+              contactId,
+              ...(name.trim() === '' ? {} : { name: name.trim() }),
+              unit,
+              every: Number(every),
+              ...(startDate === '' ? {} : { startDate }),
+              autoSend,
+              lines: toLines(lines),
+            },
+          }),
+        ).then((ok) => {
+          if (ok) onDone();
+        });
+      }}
+    >
+      <div className="wide">
+        <div className="field">
+          <span>Customer</span>
+          <ContactPicker value={contactId} onChange={setContactId} label="Customer" />
+        </div>
+      </div>
+      <Field label="Name">
+        <input
+          value={name}
+          placeholder="Monthly flowers"
+          onChange={(e) => {
+            setName(e.target.value);
+          }}
+        />
+      </Field>
+      <div className="field">
+        <span>Every</span>
+        <div className="row">
+          <input
+            aria-label="How many"
+            type="number"
+            min="1"
+            max="52"
+            value={every}
+            onChange={(e) => {
+              setEvery(e.target.value);
+            }}
+          />
+          <select
+            aria-label="Period"
+            value={unit}
+            onChange={(e) => {
+              setUnit(e.target.value);
+            }}
+          >
+            <option value="week">week(s)</option>
+            <option value="month">month(s)</option>
+            <option value="year">year(s)</option>
+          </select>
+        </div>
+      </div>
+      <Field label="First bill on">
+        <input
+          type="date"
+          value={startDate}
+          onChange={(e) => {
+            setStartDate(e.target.value);
+          }}
+        />
+      </Field>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={autoSend}
+          onChange={(e) => {
+            setAutoSend(e.target.checked);
+          }}
+        />
+        Email each invoice as soon as it's made
+      </label>
+      <LinesEditor lines={lines} onChange={setLines} />
+      <ErrorNote error={error} />
+      <div className="row">
+        <button type="submit" className="primary" disabled={busy || contactId === ''}>
+          Start billing
+        </button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
