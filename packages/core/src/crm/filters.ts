@@ -99,6 +99,11 @@ const BUILT_IN: Record<string, FieldInfo> = {
   companyId: { kind: 'id', sql: 'c.company_id' },
   createdAt: { kind: 'datetime', sql: 'c.created_at' },
   updatedAt: { kind: 'datetime', sql: 'c.updated_at' },
+  /** The lead score (0 until scored). */
+  score: {
+    kind: 'number',
+    sql: 'coalesce((SELECT sc.score FROM contact_scores sc WHERE sc.contact_id = c.id), 0)',
+  },
   'company.name': {
     kind: 'text',
     sql: '(SELECT co.name FROM companies co WHERE co.id = c.company_id)',

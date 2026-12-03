@@ -48,6 +48,25 @@ const CONTACT = 'get_contact|find_contacts';
 export const MORE_CASES: EvalCase[] = [
   // ---- Looking things up ----------------------------------------------------------------
   look('lk-email', "What's Ann Lee's email?", [CONTACT], ['ann@lee.example']),
+  look('lk-numbers', 'How is the business doing this month?', ['business_numbers']),
+  look(
+    'lk-numbers2',
+    'How many new contacts did we get in the last 30 days?',
+    ['business_numbers'],
+    ['5'],
+  ),
+  look('lk-report', 'Break down my contacts by lifecycle stage', ['business_numbers'], ['lead']),
+  look(
+    'lk-forecast',
+    "What's the sales forecast for the next 3 months?",
+    ['sales_forecast'],
+    ['40'],
+  ),
+  look('lk-hot', 'Who are my hottest leads right now?', ['hot_leads']),
+  look('lk-marketing', 'Which marketing brought in the most leads this year?', [
+    'marketing_results',
+  ]),
+  look('lk-records', 'What kinds of custom records do we keep?', ['find_records']),
   look('lk-email2', 'email address for bo chen pls', [CONTACT], ['bo@chen.example']),
   look('lk-phone2', 'Do we have a number for Ann?', [CONTACT], ['900111']),
   look('lk-stage', 'What stage is Bo Chen at?', [CONTACT], ['opportunity']),

@@ -73,6 +73,7 @@ export const KNOWN_EVENTS = [
   'contact.created',
   'contact.updated',
   'contact.lifecycle_changed',
+  'contact.score_changed',
   'form.submitted',
   'email.sent',
   'email.opened',
@@ -109,6 +110,13 @@ function checkEvent(ctx: Ctx, pattern: string, where: string, problems: string[]
   if (pattern.endsWith('.*') && KNOWN_EVENTS.some((e) => e.startsWith(pattern.slice(0, -1))))
     return;
   if (ctx.db.prepare('SELECT 1 FROM events WHERE type = ? LIMIT 1').get(pattern) !== undefined)
+    return;
+  // custom.<kind>.created / .updated for the business's own kinds of record.
+  const custom = /^custom\.([a-z][a-z0-9_]*)\.(created|updated|\*)$/.exec(pattern);
+  if (
+    custom !== null &&
+    ctx.db.prepare('SELECT 1 FROM custom_objects WHERE key = ?').get(custom[1]) !== undefined
+  )
     return;
   problems.push(`${where} "${pattern}" is not something that happens in SAM`);
 }

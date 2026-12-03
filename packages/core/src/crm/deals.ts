@@ -1,3 +1,4 @@
+import { defaultCurrency } from '../revenue/money.js';
 import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { getCompany } from './companies.js';
@@ -162,7 +163,7 @@ export function createDeal(ctx: Ctx, input: DealInput): Deal {
     pipeline_id: stage.pipelineId,
     stage_id: stage.id,
     amount_cents: toCents(v.amount),
-    currency: (v.currency ?? 'USD').toUpperCase(),
+    currency: (v.currency ?? defaultCurrency(ctx)).toUpperCase(),
     contact_id: v.contactId ?? null,
     company_id: v.companyId ?? null,
     close_date: v.closeDate ?? null,

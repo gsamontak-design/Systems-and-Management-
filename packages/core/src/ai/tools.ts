@@ -11,6 +11,7 @@ import {
   type Contact,
 } from '../crm/contacts.js';
 import type { Ctx } from '../crm/context.js';
+import { checkFieldValues } from '../crm/customFields.js';
 import { createDeal, listDeals } from '../crm/deals.js';
 import { parseInput } from '../crm/validation.js';
 import { contactTimeline } from '../events/events.js';
@@ -19,6 +20,18 @@ import { createTicket, listTickets, TICKET_PRIORITIES } from '../service/tickets
 import { listInvoices, receivables, invoiceLabel } from '../revenue/invoices.js';
 import { formatMoney } from '../revenue/money.js';
 import { listRecurringInvoices, recurringRevenue } from '../revenue/recurring.js';
+import {
+  contactRecords,
+  createRecord,
+  getObject,
+  listObjects,
+  listRecords,
+} from '../crm/customObjects.js';
+import { attributeRevenue, ATTRIBUTION_MODELS } from '../insights/attribution.js';
+import { forecast } from '../insights/forecast.js';
+import { PERIODS } from '../insights/period.js';
+import { overview, REPORT_OBJECTS, runReport } from '../insights/reports.js';
+import { hottestLeads } from '../insights/scoring.js';
 import { nextBestActions } from './helpers.js';
 
 /**
@@ -130,6 +143,16 @@ export function contactNamedIn(ctx: Ctx, title: string): Contact | null {
     'CONFLICT',
     `"${title}" could mean ${people.map(label).join('; ')}. Ask which one, or use the email.`,
   );
+}
+
+/** A custom object by key, label or plural, e.g. "pet", "Pet" or "pets". */
+function findObject(ctx: Ctx, ref: string) {
+  const r = ref.trim().toLowerCase();
+  const hit = listObjects(ctx).find(
+    (o) => o.key === r || o.label.toLowerCase() === r || o.plural.toLowerCase() === r,
+  );
+  if (hit !== undefined) return hit;
+  return getObject(ctx, ref);
 }
 
 const contactView = (c: Contact) => ({
@@ -303,6 +326,177 @@ export function aiTools(): AiTool[] {
             next: s.nextDate,
           })),
       }),
+    }),
+
+    define({
+      name: 'business_numbers',
+      description:
+        'Numbers about the business. With no "count": the overview (new contacts, sign-ups, deals won, money in, owed, support, email open rate). ' +
+        'With "count" (contacts, deals, tickets, invoices, payments, events, messages, bookings) and optional "by" (e.g. source, stage, status, month): a report.',
+      kind: 'read',
+      params: z
+        .object({
+          count: z.enum(REPORT_OBJECTS).optional(),
+          by: z.string().min(1).max(40).optional(),
+          period: z.enum(PERIODS).optional(),
+        })
+        .strict(),
+      run: (ctx, p) => {
+        if (p.count === undefined) {
+          const o = overview(ctx, p.period === undefined ? {} : { period: p.period });
+          return {
+            period: o.period.label,
+            numbers: o.kpis.map((k) =>
+              k.change === null
+                ? `${k.label}: ${k.text}`
+                : `${k.label}: ${k.text} (${k.change > 0 ? '+' : ''}${String(k.change)}% on the period before)`,
+            ),
+          };
+        }
+        const r = runReport(ctx, {
+          object: p.count,
+          ...(p.by === undefined ? {} : { groupBy: p.by }),
+          ...(p.period === undefined ? {} : { period: p.period }),
+        });
+        return {
+          report: r.title,
+          period: r.period.label,
+          total: r.totalText,
+          rows: r.rows.map((x) => `${x.key}: ${x.text}`),
+        };
+      },
+    }),
+    define({
+      name: 'hot_leads',
+      description: 'The leads with the highest lead score (most interested), and why.',
+      kind: 'read',
+      params: z.object({ limit: z.number().int().min(1).max(25).optional() }).strict(),
+      run: (ctx, p) =>
+        hottestLeads(ctx, { limit: p.limit ?? 10 }).map((h) => ({
+          contact: h.email === null ? h.name : `${h.name} (${h.email})`,
+          score: h.score,
+          why: h.breakdown.map((b) => `${b.rule} ${b.points > 0 ? '+' : ''}${String(b.points)}`),
+        })),
+    }),
+    define({
+      name: 'sales_forecast',
+      description:
+        'Expected money for the coming months from subscriptions, won deals and open deals (weighted by stage).',
+      kind: 'read',
+      params: z.object({ months: z.number().int().min(1).max(12).optional() }).strict(),
+      run: (ctx, p) => {
+        const f = forecast(ctx, { months: p.months ?? 3 });
+        const m = (c: number) => formatMoney(c, f.currency);
+        return {
+          months: f.months.map(
+            (x) =>
+              `${x.month}: ${x.expected} expected (${m(x.recurringCents)} subscriptions, ${m(x.wonCents)} won, ${m(x.weightedCents)} likely from ${String(x.openDeals)} open deals)`,
+          ),
+          overdueDeals: `${String(f.overdue.deals)} open deals are past their close date (${m(f.overdue.bestCaseCents)})`,
+          total: m(f.totalExpectedCents),
+        };
+      },
+    }),
+    define({
+      name: 'marketing_results',
+      description:
+        'Which marketing brought in leads and money: by source and campaign (Instagram, email, website...).',
+      kind: 'read',
+      params: z
+        .object({
+          period: z.enum(PERIODS).optional(),
+          model: z.enum(ATTRIBUTION_MODELS).optional(),
+        })
+        .strict(),
+      run: (ctx, p) => {
+        const a = attributeRevenue(ctx, {
+          ...(p.period === undefined ? {} : { period: p.period }),
+          ...(p.model === undefined ? {} : { model: p.model }),
+        });
+        return {
+          period: a.period.label,
+          credit: `${a.model} touch`,
+          rows: a.rows
+            .slice(0, 15)
+            .map(
+              (r) =>
+                `${r.source}${r.campaign === '' ? '' : ` / ${r.campaign}`}: ${r.revenue}, ${String(r.leads)} new leads`,
+            ),
+        };
+      },
+    }),
+    define({
+      name: 'find_records',
+      description:
+        "The business's own kinds of record (e.g. pets, cars, properties): list them, or find ones by name or for a contact.",
+      kind: 'read',
+      params: z
+        .object({
+          kind: z.string().trim().min(1).max(60).optional(),
+          search: z.string().trim().min(1).max(100).optional(),
+          contact: contactRef.optional(),
+        })
+        .strict(),
+      run: (ctx, p) => {
+        const view = (r: { object: string; name: string; values: Record<string, unknown> }) => ({
+          kind: r.object,
+          name: r.name,
+          ...r.values,
+        });
+        if (p.contact !== undefined && p.kind === undefined) {
+          return contactRecords(ctx, resolveContact(ctx, p.contact).id).map(view);
+        }
+        if (p.kind === undefined) {
+          return {
+            kinds: listObjects(ctx).map((o) => ({
+              kind: o.key,
+              name: o.plural,
+              fields: o.fields.map((f) => f.key),
+            })),
+          };
+        }
+        const o = findObject(ctx, p.kind);
+        return listRecords(ctx, o.key, {
+          limit: 20,
+          ...(p.search === undefined ? {} : { search: p.search }),
+          ...(p.contact === undefined ? {} : { contactId: resolveContact(ctx, p.contact).id }),
+        }).items.map(view);
+      },
+    }),
+    define({
+      name: 'create_record',
+      description:
+        "Add one of the business's own kinds of record (e.g. a pet or a car), with its details, for a contact.",
+      kind: 'write',
+      params: z
+        .object({
+          kind: z.string().trim().min(1).max(60),
+          name: z.string().trim().min(1).max(200),
+          contact: contactRef.optional(),
+          details: z
+            .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+            .optional()
+            .describe('Field values, by field name'),
+        })
+        .strict(),
+      run: (ctx, p): PreparedWrite => {
+        const o = findObject(ctx, p.kind);
+        const c = p.contact === undefined ? null : resolveContact(ctx, p.contact);
+        const input = {
+          name: p.name,
+          values: p.details ?? {},
+          ...(c === null ? {} : { contactId: c.id }),
+        };
+        // Checks the details now, so the person never approves something that would fail.
+        checkFieldValues(o.fields, {}, input.values, `${o.label.toLowerCase()} details`, '');
+        const details = Object.entries(p.details ?? {})
+          .map(([k, v]) => `${k} ${String(v)}`)
+          .join(', ');
+        return {
+          summary: `Add ${o.label.toLowerCase()} “${p.name}”${c === null ? '' : ` for ${nameOf(c)}`}${details === '' ? '' : ` (${details})`}`,
+          apply: (x) => createRecord(x, o.key, input).id,
+        };
+      },
     }),
 
     define({

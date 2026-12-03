@@ -849,4 +849,84 @@ export const migrations: readonly Migration[] = [
       DROP TABLE portal_links;
     `,
   },
+  {
+    version: 21,
+    name: 'insights',
+    up: `
+      -- Lead scoring: points for what a contact does (events) and who they are (filters).
+      CREATE TABLE score_rules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        kind TEXT NOT NULL CHECK (kind IN ('event', 'fit')),
+        event_type TEXT,
+        match TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(match)),
+        filter TEXT CHECK (filter IS NULL OR json_valid(filter)),
+        points INTEGER NOT NULL CHECK (points BETWEEN -100 AND 100 AND points <> 0),
+        within_days INTEGER CHECK (within_days IS NULL OR within_days BETWEEN 1 AND 3650),
+        max_times INTEGER NOT NULL DEFAULT 1 CHECK (max_times BETWEEN 1 AND 100),
+        created_at TEXT NOT NULL,
+        CHECK ((kind = 'event') = (event_type IS NOT NULL)),
+        CHECK ((kind = 'fit') = (filter IS NOT NULL))
+      ) STRICT;
+
+      CREATE TABLE contact_scores (
+        contact_id TEXT PRIMARY KEY REFERENCES contacts(id) ON DELETE CASCADE,
+        score INTEGER NOT NULL,
+        breakdown TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(breakdown)),
+        computed_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX contact_scores_score ON contact_scores(score);
+
+      -- Saved reports and the dashboards that show them.
+      CREATE TABLE reports (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+        definition TEXT NOT NULL CHECK (json_valid(definition)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE dashboards (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+        report_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(report_ids)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      -- Custom objects: the business's own kinds of record (pets, vehicles, properties...).
+      CREATE TABLE custom_objects (
+        id TEXT PRIMARY KEY,
+        key TEXT NOT NULL UNIQUE,
+        label TEXT NOT NULL,
+        plural TEXT NOT NULL,
+        fields TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(fields)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE custom_records (
+        id TEXT PRIMARY KEY,
+        object_id TEXT NOT NULL REFERENCES custom_objects(id) ON DELETE CASCADE,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL,
+        data TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(data)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        archived_at TEXT
+      ) STRICT;
+      CREATE INDEX custom_records_object ON custom_records(object_id, name);
+      CREATE INDEX custom_records_contact ON custom_records(contact_id);
+    `,
+    down: `
+      DROP TABLE custom_records;
+      DROP TABLE custom_objects;
+      DROP TABLE dashboards;
+      DROP TABLE reports;
+      DROP TABLE contact_scores;
+      DROP TABLE score_rules;
+    `,
+  },
 ];

@@ -117,7 +117,7 @@ function isRealDate(value: string): boolean {
   return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(value);
 }
 
-function coerce(def: CustomFieldDef, value: unknown): CustomValue | undefined {
+function coerce(def: FieldShape, value: unknown): CustomValue | undefined {
   switch (def.type) {
     case 'text':
       return typeof value === 'string' && value.length <= 10_000 ? value : undefined;
@@ -132,6 +132,56 @@ function coerce(def: CustomFieldDef, value: unknown): CustomValue | undefined {
   }
 }
 
+/** What a field needs to check a value: shared by custom fields and custom objects. */
+export type FieldShape = Pick<CustomFieldDef, 'key' | 'type' | 'options' | 'required'>;
+
+/**
+ * Applies `changes` to `current` values and checks the result against the fields. A null
+ * change removes that value. Unknown keys and wrong types are rejected.
+ */
+export function checkFieldValues(
+  fields: readonly FieldShape[],
+  current: CustomValues,
+  changes: Record<string, unknown> | undefined,
+  what = 'custom fields',
+  prefix = 'custom.',
+): CustomValues {
+  const defs = new Map(fields.map((d) => [d.key, d]));
+  const next: CustomValues = { ...current };
+  const issues: { path: string; message: string }[] = [];
+  for (const [key, value] of Object.entries(changes ?? {})) {
+    const def = defs.get(key);
+    if (def === undefined) {
+      issues.push({ path: `${prefix}${key}`, message: 'no such field' });
+      continue;
+    }
+    if (value === null) {
+      Reflect.deleteProperty(next, key);
+      continue;
+    }
+    const coerced = coerce(def, value);
+    if (coerced === undefined) {
+      issues.push({ path: `${prefix}${key}`, message: `expected a valid ${def.type}` });
+    } else {
+      next[key] = coerced;
+    }
+  }
+  for (const def of defs.values()) {
+    const flagged = issues.some((i) => i.path === `${prefix}${def.key}`);
+    if (def.required && next[def.key] === undefined && !flagged) {
+      issues.push({ path: `${prefix}${def.key}`, message: 'is required' });
+    }
+  }
+  if (issues.length > 0) {
+    throw new SamError(
+      'VALIDATION',
+      `Invalid ${what}: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`,
+      { details: { issues } },
+    );
+  }
+  return next;
+}
+
 /**
  * Applies `changes` to `current` custom values and checks the result against the field
  * definitions. A null change removes that value. Unknown keys and wrong types are rejected.
@@ -142,37 +192,5 @@ export function applyCustomValues(
   current: CustomValues,
   changes: Record<string, unknown> | undefined,
 ): CustomValues {
-  const defs = new Map(listCustomFields(ctx, objectType).map((d) => [d.key, d]));
-  const next: CustomValues = { ...current };
-  const issues: { path: string; message: string }[] = [];
-  for (const [key, value] of Object.entries(changes ?? {})) {
-    const def = defs.get(key);
-    if (def === undefined) {
-      issues.push({ path: `custom.${key}`, message: 'no such custom field' });
-      continue;
-    }
-    if (value === null) {
-      Reflect.deleteProperty(next, key);
-      continue;
-    }
-    const coerced = coerce(def, value);
-    if (coerced === undefined) {
-      issues.push({ path: `custom.${key}`, message: `expected a valid ${def.type}` });
-    } else {
-      next[key] = coerced;
-    }
-  }
-  for (const def of defs.values()) {
-    if (def.required && next[def.key] === undefined) {
-      issues.push({ path: `custom.${def.key}`, message: 'is required' });
-    }
-  }
-  if (issues.length > 0) {
-    throw new SamError(
-      'VALIDATION',
-      `Invalid custom fields: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`,
-      { details: { issues } },
-    );
-  }
-  return next;
+  return checkFieldValues(listCustomFields(ctx, objectType), current, changes);
 }
