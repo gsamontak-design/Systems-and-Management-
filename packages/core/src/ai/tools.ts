@@ -1,0 +1,455 @@
+import { z } from 'zod';
+import { SamError } from '../errors.js';
+import { addNote, createTask, listTasks, setTaskDone, TASK_PRIORITIES } from '../crm/activities.js';
+import {
+  createContact,
+  findContactByEmail,
+  getContact,
+  LIFECYCLE_STAGES,
+  listContacts,
+  updateContact,
+  type Contact,
+} from '../crm/contacts.js';
+import type { Ctx } from '../crm/context.js';
+import { createDeal, listDeals } from '../crm/deals.js';
+import { parseInput } from '../crm/validation.js';
+import { contactTimeline } from '../events/events.js';
+import { searchArticles } from '../service/knowledge.js';
+import { createTicket, listTickets, TICKET_PRIORITIES } from '../service/tickets.js';
+import { listInvoices, receivables, invoiceLabel } from '../revenue/invoices.js';
+import { formatMoney } from '../revenue/money.js';
+
+/**
+ * What the local AI may do. Every tool is a small, checked door into SAM:
+ *   read   runs at once and shows the AI some data (never secrets or keys);
+ *   write  is only planned: the person sees exactly what will change and presses OK.
+ * Nothing here sends anything outside (no email, texts or web requests), so a trick hidden
+ * in a customer's message can at worst suggest a change that the person then declines.
+ */
+export interface AiTool<P extends z.ZodType = z.ZodType> {
+  name: string;
+  description: string;
+  kind: 'read' | 'write';
+  params: P;
+  /** Read tools: the answer. Write tools: checks the request and returns what will happen. */
+  run: (ctx: Ctx, params: z.output<P>) => unknown;
+}
+
+export interface PreparedWrite {
+  /** Plain words for the person, e.g. "Create a task “Call Ann” for Ann Lee". */
+  summary: string;
+  /** Does the change. Only called after the person agrees. */
+  apply: (ctx: Ctx) => unknown;
+}
+
+const define = <P extends z.ZodType>(tool: AiTool<P>): AiTool => tool;
+
+const contactRef = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .describe('The contact: their email address, or their full name');
+
+const nameOf = (c: Contact) =>
+  [c.firstName, c.lastName].filter((x) => x !== null).join(' ') || (c.email ?? c.phone ?? c.id);
+
+const label = (c: Contact) => (c.email === null ? nameOf(c) : `${nameOf(c)} (${c.email})`);
+
+/** Finds one contact from an email, an id or a name. Explains when it's not clear who. */
+/** An open task by id, or the one open task whose title contains the words. */
+export function findOpenTask(ctx: Ctx, ref: string): { id: string; title: string } {
+  const byId = ctx.db
+    .prepare("SELECT id, title FROM tasks WHERE id = ? AND status = 'open'")
+    .get(ref) as { id: string; title: string } | undefined;
+  if (byId !== undefined) return byId;
+  const words = ref
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length > 2);
+  const open = ctx.db
+    .prepare("SELECT id, title FROM tasks WHERE status = 'open' ORDER BY created_at")
+    .all() as { id: string; title: string }[];
+  const hits = open.filter((t) => {
+    const title = t.title.toLowerCase();
+    return words.length > 0 && words.every((w) => title.includes(w));
+  });
+  if (hits.length === 1 && hits[0] !== undefined) return hits[0];
+  if (hits.length === 0) throw new SamError('NOT_FOUND', `No open task matches "${ref}"`);
+  throw new SamError(
+    'CONFLICT',
+    `More than one open task matches "${ref}": ${hits.map((t) => `${t.title} (${t.id})`).join(', ')}`,
+  );
+}
+
+export function resolveContact(ctx: Ctx, ref: string): Contact {
+  const r = ref.trim();
+  if (r.includes('@')) {
+    const byEmail = findContactByEmail(ctx, r);
+    if (byEmail === null) throw new SamError('NOT_FOUND', `No contact has the email ${r}`);
+    return byEmail;
+  }
+  const byId = ctx.db.prepare('SELECT id FROM contacts WHERE id = ?').get(r) as
+    { id: string } | undefined;
+  if (byId !== undefined) return getContact(ctx, byId.id);
+  const matches = listContacts(ctx, { search: r, limit: 6 }).items.filter((c) =>
+    nameOf(c).toLowerCase().includes(r.toLowerCase()),
+  );
+  if (matches.length === 1 && matches[0] !== undefined) return matches[0];
+  if (matches.length === 0) throw new SamError('NOT_FOUND', `No contact is called "${r}"`);
+  throw new SamError(
+    'CONFLICT',
+    `More than one contact matches "${r}": ${matches.map(label).join('; ')}. Ask which one, or use the email.`,
+  );
+}
+
+const contactView = (c: Contact) => ({
+  name: nameOf(c),
+  email: c.email,
+  phone: c.phone,
+  stage: c.lifecycleStage,
+  source: c.source,
+  added: c.createdAt.slice(0, 10),
+});
+
+const dayLater = (ctx: Ctx, days: number) =>
+  new Date(ctx.now().getTime() + days * 86_400_000).toISOString();
+
+/** The tools the AI can use. */
+export function aiTools(): AiTool[] {
+  return [
+    define({
+      name: 'find_contacts',
+      description: 'Search contacts by name, email or phone, and/or by lifecycle stage.',
+      kind: 'read',
+      params: z
+        .object({
+          search: z.string().trim().min(1).max(200).optional(),
+          stage: z.enum(LIFECYCLE_STAGES).optional(),
+        })
+        .strict(),
+      run: (ctx, p) => {
+        const page = listContacts(ctx, {
+          limit: 20,
+          ...(p.search === undefined ? {} : { search: p.search }),
+          ...(p.stage === undefined ? {} : { lifecycleStage: p.stage }),
+        });
+        return { contacts: page.items.map(contactView), more: page.nextCursor !== null };
+      },
+    }),
+    define({
+      name: 'get_contact',
+      description: 'Everything about one contact: details, open tasks, deals and recent activity.',
+      kind: 'read',
+      params: z.object({ contact: contactRef }).strict(),
+      run: (ctx, p) => {
+        const c = resolveContact(ctx, p.contact);
+        return {
+          ...contactView(c),
+          openTasks: listTasks(ctx, { contactId: c.id, status: 'open', limit: 10 }).items.map(
+            (t) => ({ title: t.title, due: t.dueAt?.slice(0, 10) ?? null }),
+          ),
+          deals: listDeals(ctx, { contactId: c.id, limit: 10 }).items.map((d) => ({
+            name: d.name,
+            amount: d.amountCents === null ? null : formatMoney(d.amountCents, d.currency),
+          })),
+          recentActivity: contactTimeline(ctx, c.id, { limit: 10 }).items.map((e) => ({
+            what: e.type,
+            when: e.occurredAt.slice(0, 16),
+          })),
+        };
+      },
+    }),
+    define({
+      name: 'list_tasks',
+      description: 'To-dos: open or done, only overdue ones, or only for one contact.',
+      kind: 'read',
+      params: z
+        .object({
+          status: z.enum(['open', 'done']).optional(),
+          overdue: z.boolean().optional(),
+          contact: contactRef.optional(),
+        })
+        .strict(),
+      run: (ctx, p) => {
+        const contact = p.contact === undefined ? null : resolveContact(ctx, p.contact);
+        const page = listTasks(ctx, {
+          limit: 20,
+          status: p.overdue === true ? 'open' : (p.status ?? 'open'),
+          ...(p.overdue === true ? { dueBefore: ctx.now().toISOString() } : {}),
+          ...(contact === null ? {} : { contactId: contact.id }),
+        });
+        return {
+          tasks: page.items.map((t) => ({
+            id: t.id,
+            title: t.title,
+            due: t.dueAt?.slice(0, 10) ?? null,
+            priority: t.priority,
+          })),
+        };
+      },
+    }),
+    define({
+      name: 'list_tickets',
+      description: 'Support tickets that are waiting, most urgent first.',
+      kind: 'read',
+      params: z.object({ priority: z.enum(TICKET_PRIORITIES).optional() }).strict(),
+      run: (ctx, p) => ({
+        tickets: listTickets(ctx, {
+          status: ['new', 'open', 'pending'],
+          limit: 20,
+          ...(p.priority === undefined ? {} : { priority: p.priority }),
+        }).items.map((t) => ({
+          number: t.number,
+          subject: t.subject,
+          status: t.status,
+          priority: t.priority,
+          due: t.resolutionDueAt,
+        })),
+      }),
+    }),
+    define({
+      name: 'search_help',
+      description: 'Search the help articles (knowledge base) for an answer.',
+      kind: 'read',
+      params: z.object({ query: z.string().trim().min(1).max(300) }).strict(),
+      run: (ctx, p) => ({
+        articles: searchArticles(ctx, p.query, { limit: 5 }).map((m) => ({
+          title: m.article.title,
+          snippet: m.snippet,
+        })),
+      }),
+    }),
+    define({
+      name: 'money_owed',
+      description: 'Money customers owe: unpaid invoices and which are overdue.',
+      kind: 'read',
+      params: z.object({}).strict(),
+      run: (ctx) => ({
+        totals: receivables(ctx).map((r) => ({
+          open: formatMoney(r.openCents, r.currency),
+          overdue: formatMoney(r.overdueCents, r.currency),
+        })),
+        invoices: listInvoices(ctx, { status: 'open' })
+          .slice(0, 20)
+          .map((i) => ({
+            number: invoiceLabel(i),
+            owed: formatMoney(i.balanceCents, i.currency),
+            due: i.dueDate,
+            overdue: i.overdue,
+            contact: i.contactId === null ? null : nameOf(getContact(ctx, i.contactId)),
+          })),
+      }),
+    }),
+
+    define({
+      name: 'create_contact',
+      description: 'Add a new contact.',
+      kind: 'write',
+      params: z
+        .object({
+          email: z.email().optional(),
+          firstName: z.string().trim().min(1).max(100).optional(),
+          lastName: z.string().trim().min(1).max(100).optional(),
+          phone: z.string().trim().min(3).max(40).optional(),
+          stage: z.enum(LIFECYCLE_STAGES).optional(),
+        })
+        .strict(),
+      run: (ctx, p): PreparedWrite => {
+        if (p.email === undefined && p.phone === undefined && p.firstName === undefined) {
+          throw new SamError('VALIDATION', 'Give at least a name, an email or a phone number');
+        }
+        if (p.email !== undefined && findContactByEmail(ctx, p.email) !== null) {
+          throw new SamError('CONFLICT', `${p.email} is already a contact`);
+        }
+        const who = [p.firstName, p.lastName].filter((x) => x !== undefined).join(' ');
+        return {
+          summary: `Add contact ${[who, p.email].filter((x) => x !== undefined && x !== '').join(', ')}`,
+          apply: (c) =>
+            createContact(c, {
+              source: 'assistant',
+              ...(p.email === undefined ? {} : { email: p.email }),
+              ...(p.firstName === undefined ? {} : { firstName: p.firstName }),
+              ...(p.lastName === undefined ? {} : { lastName: p.lastName }),
+              ...(p.phone === undefined ? {} : { phone: p.phone }),
+              ...(p.stage === undefined ? {} : { lifecycleStage: p.stage }),
+            }).id,
+        };
+      },
+    }),
+    define({
+      name: 'update_contact',
+      description: "Change a contact's name, phone or lifecycle stage.",
+      kind: 'write',
+      params: z
+        .object({
+          contact: contactRef,
+          firstName: z.string().trim().min(1).max(100).optional(),
+          lastName: z.string().trim().min(1).max(100).optional(),
+          phone: z.string().trim().min(3).max(40).optional(),
+          stage: z.enum(LIFECYCLE_STAGES).optional(),
+        })
+        .strict(),
+      run: (ctx, p): PreparedWrite => {
+        const c = resolveContact(ctx, p.contact);
+        const changes = Object.entries({
+          'first name': p.firstName,
+          'last name': p.lastName,
+          phone: p.phone,
+          stage: p.stage,
+        }).filter(([, v]) => v !== undefined);
+        if (changes.length === 0) throw new SamError('VALIDATION', 'Say what to change');
+        return {
+          summary: `Update ${label(c)}: ${changes.map(([k, v]) => `${k} to ${String(v)}`).join(', ')}`,
+          apply: (x) =>
+            updateContact(x, c.id, {
+              ...(p.firstName === undefined ? {} : { firstName: p.firstName }),
+              ...(p.lastName === undefined ? {} : { lastName: p.lastName }),
+              ...(p.phone === undefined ? {} : { phone: p.phone }),
+              ...(p.stage === undefined ? {} : { lifecycleStage: p.stage }),
+            }).id,
+        };
+      },
+    }),
+    define({
+      name: 'create_task',
+      description: 'Add a to-do, optionally for a contact and due in some days.',
+      kind: 'write',
+      params: z
+        .object({
+          title: z.string().trim().min(1).max(200),
+          contact: contactRef.optional(),
+          dueInDays: z.number().int().min(0).max(365).optional(),
+          priority: z.enum(TASK_PRIORITIES).optional(),
+        })
+        .strict(),
+      run: (ctx, p): PreparedWrite => {
+        const c = p.contact === undefined ? null : resolveContact(ctx, p.contact);
+        const due = p.dueInDays === undefined ? null : dayLater(ctx, p.dueInDays);
+        return {
+          summary:
+            `Create task “${p.title}”` +
+            (c === null ? '' : ` for ${label(c)}`) +
+            (p.dueInDays === undefined
+              ? ''
+              : p.dueInDays === 0
+                ? ', due today'
+                : `, due in ${String(p.dueInDays)} day${p.dueInDays === 1 ? '' : 's'}`),
+          apply: (x) =>
+            createTask(x, {
+              title: p.title,
+              ...(c === null ? {} : { contactId: c.id }),
+              ...(due === null ? {} : { dueAt: due, remindAt: due }),
+              ...(p.priority === undefined ? {} : { priority: p.priority }),
+            }).id,
+        };
+      },
+    }),
+    define({
+      name: 'complete_task',
+      description:
+        'Mark an open to-do as done. task is its id from list_tasks, or words from its title.',
+      kind: 'write',
+      params: z.object({ task: z.string().trim().min(1).max(200) }).strict(),
+      run: (ctx, p): PreparedWrite => {
+        const t = findOpenTask(ctx, p.task);
+        return {
+          summary: `Mark task “${t.title}” as done`,
+          apply: (x) => setTaskDone(x, t.id, true).id,
+        };
+      },
+    }),
+    define({
+      name: 'add_note',
+      description: 'Save a note on a contact.',
+      kind: 'write',
+      params: z.object({ contact: contactRef, text: z.string().trim().min(1).max(5000) }).strict(),
+      run: (ctx, p): PreparedWrite => {
+        const c = resolveContact(ctx, p.contact);
+        return {
+          summary: `Add a note to ${label(c)}: “${p.text.length > 80 ? `${p.text.slice(0, 77)}...` : p.text}”`,
+          apply: (x) => addNote(x, { body: p.text, contactId: c.id }).id,
+        };
+      },
+    }),
+    define({
+      name: 'create_deal',
+      description: 'Open a sales deal, optionally for a contact with an amount.',
+      kind: 'write',
+      params: z
+        .object({
+          name: z.string().trim().min(1).max(200),
+          contact: contactRef.optional(),
+          amount: z.number().nonnegative().max(1e11).optional(),
+          currency: z
+            .string()
+            .regex(/^[A-Za-z]{3}$/)
+            .optional(),
+        })
+        .strict(),
+      run: (ctx, p): PreparedWrite => {
+        const c = p.contact === undefined ? null : resolveContact(ctx, p.contact);
+        const amount = p.amount === undefined ? undefined : Math.round(p.amount * 100) / 100;
+        return {
+          summary:
+            `Open deal “${p.name}”` +
+            (c === null ? '' : ` for ${label(c)}`) +
+            (amount === undefined
+              ? ''
+              : ` worth ${formatMoney(Math.round(amount * 100), (p.currency ?? 'USD').toUpperCase())}`),
+          apply: (x) =>
+            createDeal(x, {
+              name: p.name,
+              ...(c === null
+                ? {}
+                : { contactId: c.id, ...(c.companyId === null ? {} : { companyId: c.companyId }) }),
+              ...(amount === undefined ? {} : { amount }),
+              ...(p.currency === undefined ? {} : { currency: p.currency.toUpperCase() }),
+            }).id,
+        };
+      },
+    }),
+    define({
+      name: 'create_ticket',
+      description: 'Open a support ticket, optionally for a contact.',
+      kind: 'write',
+      params: z
+        .object({
+          subject: z.string().trim().min(1).max(300),
+          contact: contactRef.optional(),
+          priority: z.enum(TICKET_PRIORITIES).optional(),
+        })
+        .strict(),
+      run: (ctx, p): PreparedWrite => {
+        const c = p.contact === undefined ? null : resolveContact(ctx, p.contact);
+        return {
+          summary:
+            `Open ticket “${p.subject}”` +
+            (c === null ? '' : ` for ${label(c)}`) +
+            (p.priority === undefined ? '' : ` (${p.priority})`),
+          apply: (x) =>
+            createTicket(x, {
+              subject: p.subject,
+              channel: 'manual',
+              ...(c === null ? {} : { contactId: c.id }),
+              ...(p.priority === undefined ? {} : { priority: p.priority }),
+            }).id,
+        };
+      },
+    }),
+  ];
+}
+
+/** Checks a tool's arguments; errors read well enough for the AI to fix its request. */
+export function checkToolArgs(tool: AiTool, args: unknown): unknown {
+  return parseInput(tool.params, args, `${tool.name} request`);
+}
+
+/** The tools in the format AI models read (JSON Schema). */
+export function toolSpecs(tools: AiTool[]) {
+  return tools.map((t) => ({
+    name: t.name,
+    description: t.kind === 'write' ? `${t.description} (needs the user's OK)` : t.description,
+    parameters: z.toJSONSchema(t.params, { io: 'input' }),
+  }));
+}

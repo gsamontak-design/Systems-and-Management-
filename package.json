@@ -20,7 +20,8 @@
     "test:watch": "vitest",
     "coverage": "vitest run --coverage",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run coverage",
-    "test:browser": "vitest run --config vitest.browser.config.ts"
+    "test:browser": "vitest run --config vitest.browser.config.ts",
+    "eval:ai": "tsc -b packages/core && node --experimental-strip-types --no-warnings scripts/ai-eval.ts"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
