@@ -20,6 +20,7 @@ import { recordSurveyAnswer } from '../service/surveys.js';
 import { recordArticleFeedback } from '../service/knowledge.js';
 import { receiveRelayBooking } from '../service/booking.js';
 import { answerQuote } from '../revenue/quotes.js';
+import { recordPageView } from '../forms/pages.js';
 
 /**
  * The relay is a small free service on the internet (Cloudflare Workers) that receives email
@@ -149,7 +150,8 @@ export interface RelayItem {
     | 'survey'
     | 'kb'
     | 'booking'
-    | 'quote';
+    | 'quote'
+    | 'view';
   data: string;
 }
 
@@ -259,6 +261,9 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
       });
       return;
     }
+    case 'view':
+      recordPageView(ctx, parseJson(item.data) as { slug: unknown }, at);
+      return;
   }
 }
 

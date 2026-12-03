@@ -3,6 +3,7 @@ import {
   MAX_CHAT_MESSAGES,
   type BookingPageData,
   type HelpArticle,
+  type LandingPageData,
   type SiteConfig,
   type SiteStore,
 } from './store.js';
@@ -109,6 +110,48 @@ function helpPage(status: number, title: string, inner: string): Response {
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Security-Policy':
         "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; form-action 'self'; frame-ancestors 'none'; sandbox allow-forms",
+    },
+  });
+}
+
+const UTM_MARKER = '<!--sam:utm-->';
+const UTM_KEYS = ['source', 'medium', 'campaign', 'term', 'content'] as const;
+
+/**
+ * A landing page. Its HTML comes from the client's app, already made safe; like the help
+ * centre it may run no scripts and is sandboxed. The link's utm_ tags go into each form on
+ * the page as hidden fields, so a sign-up shows which campaign brought it.
+ */
+function landingPage(p: LandingPageData, utm: Record<string, string>): Response {
+  const hidden = Object.entries(utm)
+    .map(([k, v]) => `<input type="hidden" name="_utm_${k}" value="${escapeHtml(v)}">`)
+    .join('');
+  const accent = /^#[0-9a-fA-F]{6}$/.test(p.accent) ? p.accent : '#1d4ed8';
+  const html =
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(p.title)}</title>` +
+    (p.description === null
+      ? ''
+      : `<meta name="description" content="${escapeHtml(p.description)}">` +
+        `<meta property="og:description" content="${escapeHtml(p.description)}">`) +
+    `<meta property="og:title" content="${escapeHtml(p.title)}">` +
+    `<style>body{font:18px/1.6 system-ui,sans-serif;max-width:44rem;margin:6vh auto;padding:0 16px;color:#1f2937}` +
+    `h1{font-size:2.3em;line-height:1.15;margin:.2em 0 .4em}h2{line-height:1.25}a{color:${accent}}` +
+    `img{max-width:100%;height:auto;border-radius:12px}hr{border:0;border-top:1px solid #e5e7eb;margin:2em 0}` +
+    `a.b,button{display:inline-block;font:inherit;padding:.65em 1.5em;border-radius:10px;border:0;background:${accent};color:#fff;text-decoration:none;cursor:pointer}` +
+    `.f{background:#f9fafb;border:1px solid #e5e7eb;border-radius:12px;padding:1em 1.25em;margin:1.5em 0}` +
+    `input,textarea,select{font:inherit;width:100%;box-sizing:border-box;padding:.5em;border:1px solid #cbd5e1;border-radius:8px}` +
+    `input[type=checkbox]{width:auto}</style>` +
+    `</head><body>${p.html.split(UTM_MARKER).join(hidden)}</body></html>`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      ...BASE_HEADERS,
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy':
+        "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; form-action 'self'; frame-ancestors 'none'; sandbox allow-forms allow-popups allow-top-navigation-by-user-activation",
     },
   });
 }
@@ -764,6 +807,34 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
   },
   {
     method: 'GET',
+    pattern: /^\/p\/([a-z0-9-]{1,80})$/,
+    run: ({ request, store, now }, _config, slug) => {
+      const p = store.landingPage(slug);
+      if (p === null) {
+        return Promise.resolve(page(404, 'Not found', '<h1>This page isn’t here</h1>'));
+      }
+      const params = new URL(request.url).searchParams;
+      const utm: Record<string, string> = {};
+      for (const k of UTM_KEYS) {
+        const v = params.get(`utm_${k}`)?.trim().slice(0, 100) ?? '';
+        if (v !== '') utm[k] = v;
+      }
+      // Counted like opens: if the inbox is nearly full, the page still shows.
+      store.push(
+        'view',
+        JSON.stringify({
+          slug,
+          source: utm.source ?? null,
+          medium: utm.medium ?? null,
+          campaign: utm.campaign ?? null,
+        }),
+        now().toISOString(),
+      );
+      return Promise.resolve(landingPage(p, utm));
+    },
+  },
+  {
+    method: 'GET',
     pattern: /^\/help$/,
     run: ({ request, store }) => {
       const title = store.helpTitle();
@@ -926,6 +997,45 @@ async function ownerRoute(
     if (!valid) return fail(400, 'Needs a title and up to 500 articles');
     store.replaceHelp(title.trim(), articles as HelpArticle[]);
     return json(200, { ok: true, articles: articles.length });
+  }
+  if (request.method === 'PUT' && path === '/pages') {
+    const raw = await readLimited(request, MAX_HELP_BYTES);
+    if (raw === null) return fail(413, 'The pages are too big (3 MB at most)');
+    const body = (() => {
+      try {
+        return JSON.parse(raw) as { pages?: unknown };
+      } catch {
+        return null;
+      }
+    })();
+    const pages = Array.isArray(body?.pages) ? (body.pages as unknown[]) : null;
+    const text = (v: unknown, max: number) =>
+      typeof v === 'string' && v.trim() !== '' && v.length <= max;
+    const valid =
+      pages !== null &&
+      pages.length <= 100 &&
+      pages.every((p) => {
+        const x = p as Record<string, unknown>;
+        return (
+          text(x.slug, 80) &&
+          SLUG.test(String(x.slug)) &&
+          text(x.title, 200) &&
+          (x.description === null || text(x.description, 300)) &&
+          typeof x.accent === 'string' &&
+          typeof x.html === 'string' &&
+          x.html.length <= 500_000
+        );
+      });
+    if (!valid) return fail(400, 'Needs up to 100 pages, each with a slug, title and html');
+    const clean = (pages as LandingPageData[]).map((p) => ({
+      slug: p.slug,
+      title: p.title,
+      description: p.description,
+      accent: p.accent,
+      html: p.html,
+    }));
+    store.replacePages(clean);
+    return json(200, { ok: true, pages: clean.length });
   }
   if (request.method === 'PUT' && path === '/booking') {
     const raw = await readLimited(request, MAX_BOOKING_BYTES);

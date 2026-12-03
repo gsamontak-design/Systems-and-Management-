@@ -250,6 +250,20 @@ export function formEmbedHtml(form: Form, publicBaseUrl: string): string {
 
 const TRUE = new Set(['yes', 'on', 'true', '1']);
 
+/** The landing page and campaign (utm_ tags) a form was sent from, when the relay adds them. */
+function origin(raw: Record<string, string>): { page?: string; utm?: Record<string, string> } {
+  const page = raw._page?.trim() ?? '';
+  const utm: Record<string, string> = {};
+  for (const k of ['source', 'medium', 'campaign', 'term', 'content']) {
+    const v = raw[`_utm_${k}`]?.trim().toLowerCase().slice(0, 100) ?? '';
+    if (v !== '') utm[k] = v;
+  }
+  return {
+    ...(/^[a-z0-9-]{1,80}$/.test(page) ? { page } : {}),
+    ...(Object.keys(utm).length === 0 ? {} : { utm }),
+  };
+}
+
 /** Turns one typed answer into a clean value, or explains what's wrong with it. */
 function cleanAnswer(
   f: FormField,
@@ -352,7 +366,7 @@ export function submitForm(
       type: 'form.submitted',
       contactId: contact.id,
       source: 'api',
-      properties: { form: form.id, formName: form.name, answers, consent },
+      properties: { form: form.id, formName: form.name, answers, consent, ...origin(raw) },
       ...(options.at === undefined ? {} : { occurredAt: options.at.toISOString() }),
       idempotencyKey: key,
     });

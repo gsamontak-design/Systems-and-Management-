@@ -39,6 +39,13 @@ import {
   createQuote,
   sendQuote,
   getQuote,
+  createForm,
+  setFormArchived,
+  createLandingPage,
+  setLandingPagePublished,
+  publishLandingPages,
+  landingPageStats,
+  landingPageUrl,
 } from '@sam/core';
 import { fromBase64Url, hmacSha256Hex, seal, toBase64Url } from '../src/crypto.js';
 import { handleSite, verifyToken } from '../src/site.js';
@@ -690,6 +697,105 @@ describe('the help centre on the relay', () => {
     );
     expect((await put(JSON.stringify({ title: 'Help', articles: [] }))).status).toBe(200);
     expect(await (await call(env, `${path}/help`)).text()).not.toContain('Rose care');
+  });
+});
+
+describe('landing pages on the relay', () => {
+  it('shows published pages with no scripts, counts visits per campaign and traces sign-ups', async () => {
+    const { ctx, env, base, fetchImpl, siteId, pullKey } = await connected();
+    const path = base.slice(RELAY.length);
+    createForm(ctx, {
+      id: 'join',
+      name: 'Join',
+      fields: [{ key: 'email', label: 'Email', type: 'email', required: true, saveTo: 'email' }],
+    });
+    const spring = createLandingPage(ctx, {
+      title: 'Spring <sale>',
+      description: 'Fresh tulips',
+      accent: '#0f766e',
+      blocks: [
+        { type: 'heading', text: 'Tulips <b>half price</b>' },
+        { type: 'form', formId: 'join' },
+      ],
+    });
+    createLandingPage(ctx, { title: 'Draft', blocks: [{ type: 'divider' }] });
+    expect(landingPageUrl(ctx, spring)).toBe(`${base}/p/spring-sale`);
+    expect((await call(env, `${path}/p/spring-sale`)).status).toBe(404);
+    setLandingPagePublished(ctx, spring.id, true);
+    expect(await publishLandingPages(ctx, fetchImpl)).toEqual({ pages: 1 });
+
+    const res = await call(
+      env,
+      `${path}/p/spring-sale?utm_source=Instagram&utm_campaign=spring%22x`,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(res.headers.get('content-security-policy')).toContain('sandbox allow-forms');
+    const html = await res.text();
+    expect(html).toContain('<title>Spring &lt;sale&gt;</title>');
+    expect(html).toContain('<meta name="description" content="Fresh tulips">');
+    expect(html).toContain('Tulips &lt;b&gt;half price&lt;/b&gt;');
+    expect(html).toContain('background:#0f766e');
+    expect(html).toContain('<input type="hidden" name="_utm_source" value="Instagram">');
+    expect(html).toContain('<input type="hidden" name="_utm_campaign" value="spring&quot;x">');
+    expect(html).not.toContain('<!--sam:utm-->');
+    expect(html).not.toContain('<script');
+    await call(env, `${path}/p/spring-sale`);
+    expect((await call(env, `${path}/p/draft`)).status).toBe(404);
+
+    // Someone signs up through the form on the page.
+    const form = await call(env, `${path}/f/join`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'email=tia%40mail.example&_page=spring-sale&_utm_source=Instagram&_utm_medium=Social&_hp=',
+    });
+    expect(form.status).toBe(200);
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(3);
+    const tia = findContactByEmail(ctx, 'tia@mail.example');
+    const signedUp = contactTimeline(ctx, tia?.id ?? '').items.find(
+      (e) => e.type === 'form.submitted',
+    );
+    expect(signedUp?.properties).toMatchObject({
+      page: 'spring-sale',
+      utm: { source: 'instagram', medium: 'social' },
+    });
+    expect(landingPageStats(ctx, spring.id)).toEqual({
+      slug: 'spring-sale',
+      views: 2,
+      signUps: 1,
+      conversion: 0.5,
+      bySource: [
+        { source: '(direct)', views: 1 },
+        { source: 'instagram', views: 1 },
+      ],
+    });
+
+    // The app's upload is checked.
+    const put = (body: string) =>
+      call(env, `/v1/sites/${siteId}/pages`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${pullKey}`, 'content-type': 'application/json' },
+        body,
+      });
+    expect((await put('{bad')).status).toBe(400);
+    expect((await put(JSON.stringify({ pages: [{ slug: 'Bad Slug' }] }))).status).toBe(400);
+    expect((await put(JSON.stringify({ pages: [] }))).status).toBe(200);
+    expect((await call(env, `${path}/p/spring-sale`)).status).toBe(404);
+    // A page with an odd colour still shows, in the default one.
+    expect(
+      (
+        await put(
+          JSON.stringify({
+            pages: [
+              { slug: 'x', title: 'X', description: null, accent: 'red;}', html: '<p>x</p>' },
+            ],
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(await (await call(env, `${path}/p/x`)).text()).toContain('background:#1d4ed8');
+    setFormArchived(ctx, 'join', true);
+    await expect(publishLandingPages(ctx, fetchImpl)).resolves.toEqual({ pages: 1 });
   });
 });
 

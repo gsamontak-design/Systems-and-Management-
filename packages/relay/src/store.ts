@@ -33,6 +33,7 @@ export const ITEM_KINDS = [
   'kb',
   'booking',
   'quote',
+  'view',
 ] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
@@ -77,6 +78,16 @@ export interface BookingPageData {
   slots: BookingSlot[];
 }
 
+export interface LandingPageData {
+  slug: string;
+  title: string;
+  description: string | null;
+  /** The button and link colour, e.g. "#1d4ed8". */
+  accent: string;
+  /** Made safe by the app; shown with no scripts allowed. */
+  html: string;
+}
+
 export interface ChatReply {
   id: number;
   at: string;
@@ -96,6 +107,7 @@ export class SiteStore {
       `CREATE TABLE IF NOT EXISTS help (slug TEXT PRIMARY KEY, title TEXT NOT NULL, category TEXT, html TEXT NOT NULL, text TEXT NOT NULL, updated_at TEXT NOT NULL)`,
     );
     sql.exec(`CREATE TABLE IF NOT EXISTS booking (slug TEXT PRIMARY KEY, data TEXT NOT NULL)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS pages (slug TEXT PRIMARY KEY, data TEXT NOT NULL)`);
     sql.exec(
       `CREATE TABLE IF NOT EXISTS chat_out (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, at TEXT NOT NULL, text TEXT NOT NULL)`,
     );
@@ -119,6 +131,19 @@ export class SiteStore {
       `INSERT INTO config (k, v) VALUES ('help_title', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
       title,
     );
+  }
+
+  /** Replaces all landing pages with what the app published. */
+  replacePages(pages: LandingPageData[]): void {
+    this.sql.exec('DELETE FROM pages');
+    for (const p of pages) {
+      this.sql.exec('INSERT INTO pages (slug, data) VALUES (?, ?)', p.slug, JSON.stringify(p));
+    }
+  }
+
+  landingPage(slug: string): LandingPageData | null {
+    const row = this.sql.exec('SELECT data FROM pages WHERE slug = ?', slug).toArray()[0];
+    return row === undefined ? null : (JSON.parse(String(row.data)) as LandingPageData);
   }
 
   /** Replaces all booking pages with what the app published. */
@@ -248,7 +273,8 @@ export class SiteStore {
   /** Queues an item. Returns false when the inbox is full (the client hasn't collected it). */
   push(kind: ItemKind, data: string, at: string): boolean {
     const n = this.count();
-    const limit = kind === 'open' || kind === 'click' ? MAX_TRACKING_ITEMS : MAX_ITEMS;
+    const limit =
+      kind === 'open' || kind === 'click' || kind === 'view' ? MAX_TRACKING_ITEMS : MAX_ITEMS;
     if (n >= limit) return false;
     this.sql.exec('INSERT INTO inbox (at, kind, data) VALUES (?, ?, ?)', at, kind, data);
     return true;

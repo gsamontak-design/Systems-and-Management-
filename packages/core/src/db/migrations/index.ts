@@ -796,4 +796,36 @@ export const migrations: readonly Migration[] = [
       DROP TABLE recurring_invoices;
     `,
   },
+  {
+    version: 19,
+    name: 'landing_pages',
+    up: `
+      CREATE TABLE landing_pages (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        description TEXT,
+        blocks TEXT NOT NULL,
+        accent TEXT NOT NULL,
+        published INTEGER NOT NULL DEFAULT 0 CHECK (published IN (0, 1)),
+        published_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      -- Visits per page, day and campaign (from the link's utm_ tags).
+      CREATE TABLE landing_page_views (
+        slug TEXT NOT NULL,
+        day TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT '',
+        medium TEXT NOT NULL DEFAULT '',
+        campaign TEXT NOT NULL DEFAULT '',
+        views INTEGER NOT NULL,
+        PRIMARY KEY (slug, day, source, medium, campaign)
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE landing_page_views;
+      DROP TABLE landing_pages;
+    `,
+  },
 ];
