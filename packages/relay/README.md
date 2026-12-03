@@ -24,6 +24,8 @@ Each client's two public addresses to paste:
 - Twilio "A message comes in" webhook (HTTP POST): `https://<relay>/s/<site>/sms`
 - Help centre (published knowledge base articles): `https://<relay>/s/<site>/help`
 - Booking page (book a call): `https://<relay>/s/<site>/book/<page>`
+- Quote answers: the accept link in quote emails opens `https://<relay>/s/<site>/q/<code>`; the
+  customer's name and answer are sealed to the app.
 
 ## Deploy (once, by Sam)
 

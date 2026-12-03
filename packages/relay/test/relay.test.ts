@@ -36,6 +36,9 @@ import {
   sendBookingEmails,
   bookingCancelLink,
   type OutgoingEmail,
+  createQuote,
+  sendQuote,
+  getQuote,
 } from '@sam/core';
 import { fromBase64Url, hmacSha256Hex, seal, toBase64Url } from '../src/crypto.js';
 import { handleSite, verifyToken } from '../src/site.js';
@@ -840,6 +843,58 @@ describe('booking pages on the relay', () => {
     ).toBe(200);
     expect((await call(env, `${path}/book/intro-call`)).status).toBe(404);
     expect(await (await call(env, `${path}/book/p`)).text()).toContain('times in UTC');
+  });
+});
+
+describe('quotes through the relay', () => {
+  it('shows the quote, and passes the sealed answer to the app', async () => {
+    const { ctx, env, base, fetchImpl } = await connected();
+    saveSettings(ctx, { publicBaseUrl: base, defaultCurrency: 'GBP' });
+    const ann = createContact(ctx, { email: 'ann@mail.example' });
+    const q = createQuote(ctx, {
+      title: 'Wedding <flowers>',
+      contactId: ann.id,
+      lines: [{ name: 'Roses', unitPrice: 45, quantity: 2 }],
+    });
+    let email = '';
+    await sendQuote(
+      ctx,
+      {
+        send: (e) => {
+          email = e.text;
+          return Promise.resolve({ providerMessageId: 'p' });
+        },
+      },
+      q.id,
+    );
+    const link = /https:\/\/relay\.example(\S+\/q\/\S+)/.exec(email)?.[1] ?? '';
+    const pageHtml = await (await call(env, link)).text();
+    expect(pageHtml).toContain('Q-1001: Wedding &lt;flowers&gt;, £90.00');
+    expect(pageHtml).toContain('value="accept"');
+    const post = (body: string, path = link) =>
+      call(env, path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body,
+      });
+    expect((await post('decision=accept')).status).toBe(400);
+    expect(await (await post('name=Ann&decision=maybe')).text()).toContain('type your name');
+    const fake = `${base.slice(RELAY.length)}/q/abc.def`;
+    expect((await call(env, fake)).status).toBe(400);
+    expect((await post('name=Ann&decision=accept', fake)).status).toBe(400);
+    expect(await (await post('name=Ann+Lee&decision=accept&note=Lovely')).text()).toContain(
+      'Thank you, Ann Lee',
+    );
+    expect(await (await post('name=Ann&decision=decline')).text()).toContain('declined');
+    const pulled = await pullRelay(ctx, fetchImpl);
+    // The first answer counts; the change of mind is refused.
+    expect(pulled.saved).toBe(1);
+    expect(pulled.rejected.map((r) => r.kind)).toEqual(['quote']);
+    expect(getQuote(ctx, q.id)).toMatchObject({
+      status: 'accepted',
+      decidedBy: 'Ann Lee',
+      decisionNote: 'Lovely',
+    });
   });
 });
 

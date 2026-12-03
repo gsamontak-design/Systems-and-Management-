@@ -1,0 +1,586 @@
+import { z } from 'zod';
+import { SamError } from '../errors.js';
+import { getContact } from '../crm/contacts.js';
+import { timestamp, type Ctx } from '../crm/context.js';
+import { notFound, parseInput } from '../crm/validation.js';
+import type { EmailTransport, Message } from '../channels/email.js';
+import { recordEvent } from '../events/events.js';
+import {
+  addDays,
+  businessToday,
+  formatDate,
+  needSettings,
+  sendDocumentEmail,
+  type Paragraph,
+} from './documents.js';
+import {
+  buildLines,
+  linesForEmail,
+  linesInput,
+  loadLines,
+  saveLines,
+  totalsOf,
+  type LineItem,
+} from './lines.js';
+import { currencyInput, defaultCurrency, formatMoney, moneyInput, toCents } from './money.js';
+import { getQuote, quoteLabel } from './quotes.js';
+import { getCompany } from '../crm/companies.js';
+import { getDeal } from '../crm/deals.js';
+
+/**
+ * Invoices: drafts until issued, then open until paid in full (by card through the
+ * business's own Stripe, or recorded by hand), or voided.
+ */
+export type InvoiceStatus = 'draft' | 'open' | 'paid' | 'void';
+
+export interface Invoice {
+  id: string;
+  /** Shown as INV-1001. */
+  number: number;
+  status: InvoiceStatus;
+  quoteId: string | null;
+  dealId: string | null;
+  contactId: string | null;
+  companyId: string | null;
+  currency: string;
+  issueDate: string | null;
+  dueDays: number;
+  dueDate: string | null;
+  notes: string | null;
+  subtotalCents: number;
+  discountCents: number;
+  taxCents: number;
+  totalCents: number;
+  paidCents: number;
+  /** What's still owed. */
+  balanceCents: number;
+  /** Open and past its due date. */
+  overdue: boolean;
+  paidAt: string | null;
+  voidedAt: string | null;
+  paymentLinkUrl: string | null;
+  lines: LineItem[];
+  sentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface InvoiceRow {
+  id: string;
+  number: number;
+  status: InvoiceStatus;
+  quote_id: string | null;
+  deal_id: string | null;
+  contact_id: string | null;
+  company_id: string | null;
+  currency: string;
+  issue_date: string | null;
+  due_days: number;
+  due_date: string | null;
+  notes: string | null;
+  subtotal_cents: number;
+  discount_cents: number;
+  tax_cents: number;
+  total_cents: number;
+  paid_cents: number;
+  paid_at: string | null;
+  overdue_at: string | null;
+  voided_at: string | null;
+  payment_link_id: string | null;
+  payment_link_url: string | null;
+  sent_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Payment {
+  id: string;
+  invoiceId: string;
+  amountCents: number;
+  method: 'stripe' | 'bank_transfer' | 'cash' | 'card' | 'other';
+  reference: string | null;
+  paidAt: string;
+}
+
+const fromRow = (ctx: Ctx, r: InvoiceRow): Invoice => ({
+  id: r.id,
+  number: r.number,
+  status: r.status,
+  quoteId: r.quote_id,
+  dealId: r.deal_id,
+  contactId: r.contact_id,
+  companyId: r.company_id,
+  currency: r.currency,
+  issueDate: r.issue_date,
+  dueDays: r.due_days,
+  dueDate: r.due_date,
+  notes: r.notes,
+  subtotalCents: r.subtotal_cents,
+  discountCents: r.discount_cents,
+  taxCents: r.tax_cents,
+  totalCents: r.total_cents,
+  paidCents: r.paid_cents,
+  balanceCents: r.status === 'void' ? 0 : r.total_cents - r.paid_cents,
+  overdue: r.status === 'open' && r.due_date !== null && r.due_date < businessToday(ctx),
+  paidAt: r.paid_at,
+  voidedAt: r.voided_at,
+  paymentLinkUrl: r.payment_link_url,
+  lines: loadLines(ctx, { invoiceId: r.id }),
+  sentAt: r.sent_at,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+export const invoiceLabel = (i: { number: number }) => `INV-${String(i.number)}`;
+
+const invoiceSchema = z
+  .object({
+    dealId: z.string().min(1).nullable().optional(),
+    contactId: z.string().min(1).nullable().optional(),
+    companyId: z.string().min(1).nullable().optional(),
+    currency: currencyInput.optional(),
+    /** Days from issue to due date. Default 14. */
+    dueDays: z.number().int().min(0).max(365).optional(),
+    /** E.g. bank details or a thank-you; shown under the lines. */
+    notes: z.string().trim().min(1).max(5000).nullable().optional(),
+    lines: linesInput,
+  })
+  .strict();
+export type InvoiceInput = z.input<typeof invoiceSchema>;
+
+export function getInvoice(ctx: Ctx, id: string): Invoice {
+  const row = ctx.db.prepare('SELECT * FROM invoices WHERE id = ?').get(id) as
+    InvoiceRow | undefined;
+  if (row === undefined) throw notFound('Invoice', id);
+  return fromRow(ctx, row);
+}
+
+export function findInvoiceByNumber(ctx: Ctx, number: number): Invoice | null {
+  const row = ctx.db.prepare('SELECT id FROM invoices WHERE number = ?').get(number) as
+    { id: string } | undefined;
+  return row === undefined ? null : getInvoice(ctx, row.id);
+}
+
+function insertInvoice(
+  ctx: Ctx,
+  fields: {
+    quoteId: string | null;
+    dealId: string | null;
+    contactId: string | null;
+    companyId: string | null;
+    currency: string;
+    dueDays: number;
+    notes: string | null;
+    lines: Omit<LineItem, 'id'>[];
+  },
+): Invoice {
+  const totals = totalsOf(fields.lines);
+  const id = ctx.newId();
+  const now = timestamp(ctx);
+  return ctx.db.transaction(() => {
+    const next = (
+      ctx.db.prepare('SELECT max(number) AS n FROM invoices').get() as { n: number | null }
+    ).n;
+    ctx.db
+      .prepare(
+        `INSERT INTO invoices (id, number, status, quote_id, deal_id, contact_id, company_id, currency, due_days, notes,
+           subtotal_cents, discount_cents, tax_cents, total_cents, created_at, updated_at)
+         VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        (next ?? 1000) + 1,
+        fields.quoteId,
+        fields.dealId,
+        fields.contactId,
+        fields.companyId,
+        fields.currency,
+        fields.dueDays,
+        fields.notes,
+        totals.subtotalCents,
+        totals.discountCents,
+        totals.taxCents,
+        totals.totalCents,
+        now,
+        now,
+      );
+    saveLines(ctx, { invoiceId: id }, fields.lines);
+    return getInvoice(ctx, id);
+  })();
+}
+
+export function createInvoice(ctx: Ctx, input: InvoiceInput): Invoice {
+  const v = parseInput(invoiceSchema, input, 'invoice');
+  const deal = v.dealId == null ? null : getDeal(ctx, v.dealId);
+  const contactId = v.contactId ?? deal?.contactId ?? null;
+  const companyId = v.companyId ?? deal?.companyId ?? null;
+  if (contactId !== null) getContact(ctx, contactId);
+  if (companyId !== null) getCompany(ctx, companyId);
+  const currency = v.currency ?? deal?.currency ?? defaultCurrency(ctx);
+  return insertInvoice(ctx, {
+    quoteId: null,
+    dealId: deal?.id ?? null,
+    contactId,
+    companyId,
+    currency,
+    dueDays: v.dueDays ?? 14,
+    notes: v.notes ?? null,
+    lines: buildLines(ctx, v.lines, currency),
+  });
+}
+
+/** Turns an accepted quote into a draft invoice (once; asking again gives the same one). */
+export function invoiceFromQuote(
+  ctx: Ctx,
+  quoteId: string,
+  options: { dueDays?: number; notes?: string | null } = {},
+): Invoice {
+  const q = getQuote(ctx, quoteId);
+  const existing = ctx.db.prepare('SELECT id FROM invoices WHERE quote_id = ?').get(q.id) as
+    { id: string } | undefined;
+  if (existing !== undefined) return getInvoice(ctx, existing.id);
+  if (q.status !== 'accepted') {
+    throw new SamError('CONFLICT', `${quoteLabel(q)} hasn't been accepted`);
+  }
+  const o = parseInput(
+    z
+      .object({
+        dueDays: z.number().int().min(0).max(365).optional(),
+        notes: z.string().trim().min(1).max(5000).nullable().optional(),
+      })
+      .strict(),
+    options,
+    'invoice',
+  );
+  return insertInvoice(ctx, {
+    quoteId: q.id,
+    dealId: q.dealId,
+    contactId: q.contactId,
+    companyId: q.companyId,
+    currency: q.currency,
+    dueDays: o.dueDays ?? 14,
+    notes: o.notes === undefined ? q.notes : o.notes,
+    lines: q.lines.map((l) => ({ ...l })),
+  });
+}
+
+/** Changes a draft invoice. Issued invoices can't change: void and make a new one. */
+export function updateInvoice(ctx: Ctx, id: string, patch: Partial<InvoiceInput>): Invoice {
+  const v = parseInput(invoiceSchema.partial(), patch, 'invoice change');
+  const inv = getInvoice(ctx, id);
+  if (inv.status !== 'draft') {
+    throw new SamError(
+      'CONFLICT',
+      `${invoiceLabel(inv)} was already issued; void it and make a new one`,
+    );
+  }
+  const contactId = v.contactId === undefined ? inv.contactId : v.contactId;
+  const companyId = v.companyId === undefined ? inv.companyId : v.companyId;
+  const dealId = v.dealId === undefined ? inv.dealId : v.dealId;
+  if (contactId !== null) getContact(ctx, contactId);
+  if (companyId !== null) getCompany(ctx, companyId);
+  if (dealId !== null) getDeal(ctx, dealId);
+  const currency = v.currency ?? inv.currency;
+  if (currency !== inv.currency && v.lines === undefined) {
+    throw new SamError('VALIDATION', 'Give the lines again when changing the currency');
+  }
+  const lines = v.lines === undefined ? inv.lines : buildLines(ctx, v.lines, currency);
+  const totals = totalsOf(lines);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        `UPDATE invoices SET deal_id = ?, contact_id = ?, company_id = ?, currency = ?, due_days = ?, notes = ?,
+           subtotal_cents = ?, discount_cents = ?, tax_cents = ?, total_cents = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(
+        dealId,
+        contactId,
+        companyId,
+        currency,
+        v.dueDays ?? inv.dueDays,
+        v.notes === undefined ? inv.notes : v.notes,
+        totals.subtotalCents,
+        totals.discountCents,
+        totals.taxCents,
+        totals.totalCents,
+        timestamp(ctx),
+        inv.id,
+      );
+    if (v.lines !== undefined) saveLines(ctx, { invoiceId: inv.id }, lines);
+  })();
+  return getInvoice(ctx, inv.id);
+}
+
+export function deleteInvoice(ctx: Ctx, id: string): void {
+  const inv = getInvoice(ctx, id);
+  if (inv.status !== 'draft') throw new SamError('CONFLICT', 'Only draft invoices can be deleted');
+  ctx.db.prepare('DELETE FROM invoices WHERE id = ?').run(inv.id);
+}
+
+/** Issues a draft: it gets today's date and a due date, and can no longer change. */
+export function issueInvoice(ctx: Ctx, id: string): Invoice {
+  const inv = getInvoice(ctx, id);
+  if (inv.status !== 'draft') return inv;
+  if (inv.totalCents <= 0) throw new SamError('VALIDATION', 'An invoice needs something to pay');
+  const today = businessToday(ctx);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        "UPDATE invoices SET status = 'open', issue_date = ?, due_date = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(today, addDays(today, inv.dueDays), timestamp(ctx), inv.id);
+    if (inv.contactId !== null) {
+      recordEvent(ctx, {
+        type: 'invoice.issued',
+        contactId: inv.contactId,
+        source: 'system',
+        properties: eventProps(inv),
+      });
+    }
+  })();
+  return getInvoice(ctx, inv.id);
+}
+
+const eventProps = (inv: Invoice) => ({
+  invoiceId: inv.id,
+  number: invoiceLabel(inv),
+  total: inv.totalCents / 100,
+  currency: inv.currency,
+});
+
+/** Emails the invoice (issuing it first if it's a draft), with the pay link if there is one. */
+export async function sendInvoice(
+  ctx: Ctx,
+  transport: EmailTransport,
+  id: string,
+): Promise<Message> {
+  const settings = needSettings(ctx);
+  const before = getInvoice(ctx, id);
+  if (before.status === 'void' || before.status === 'paid') {
+    throw new SamError('CONFLICT', `${invoiceLabel(before)} is ${before.status}`);
+  }
+  if (before.contactId === null) {
+    throw new SamError('VALIDATION', 'The invoice has no contact to send it to');
+  }
+  const contact = getContact(ctx, before.contactId);
+  const inv = issueInvoice(ctx, id);
+  const money = (c: number) => formatMoney(c, inv.currency);
+  const intro: Paragraph[] = [
+    `Hi ${contact.firstName ?? 'there'},`,
+    `Here is invoice ${invoiceLabel(inv)} from ${settings.businessName}, dated ${formatDate(inv.issueDate ?? '')}.`,
+  ];
+  const outro: Paragraph[] = [
+    ...(inv.paidCents > 0 ? [`Already paid: ${money(inv.paidCents)}`] : []),
+    `Amount due: ${money(inv.balanceCents)} by ${formatDate(inv.dueDate ?? '')}.`,
+    ...(inv.notes === null ? [] : [inv.notes]),
+    ...(inv.paymentLinkUrl === null ? [] : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }]),
+  ];
+  const message = await sendDocumentEmail(ctx, transport, {
+    contactId: contact.id,
+    subject: `Invoice ${invoiceLabel(inv)} from ${settings.businessName}`,
+    intro,
+    table: linesForEmail(inv.lines, inv, inv.currency),
+    outro,
+  });
+  ctx.db
+    .prepare('UPDATE invoices SET sent_at = ?, updated_at = ? WHERE id = ?')
+    .run(timestamp(ctx), timestamp(ctx), inv.id);
+  recordEvent(ctx, {
+    type: 'invoice.sent',
+    contactId: contact.id,
+    source: 'system',
+    properties: eventProps(inv),
+  });
+  return message;
+}
+
+const paymentSchema = z
+  .object({
+    amount: moneyInput.refine((n) => n > 0, 'must be more than 0'),
+    method: z.enum(['stripe', 'bank_transfer', 'cash', 'card', 'other']),
+    /** E.g. the bank reference or Stripe's id; a payment with the same reference counts once. */
+    reference: z.string().trim().min(1).max(200).optional(),
+    paidAt: z.iso.datetime({ offset: true }).optional(),
+  })
+  .strict();
+export type PaymentInput = z.input<typeof paymentSchema>;
+
+/** Records money received. Paid in full, the invoice is marked paid. */
+export function recordPayment(ctx: Ctx, invoiceId: string, input: PaymentInput): Invoice {
+  const v = parseInput(paymentSchema, input, 'payment');
+  const inv = getInvoice(ctx, invoiceId);
+  if (v.reference !== undefined) {
+    const seen = ctx.db
+      .prepare('SELECT invoice_id FROM payments WHERE reference = ?')
+      .get(v.reference) as { invoice_id: string } | undefined;
+    if (seen !== undefined) return getInvoice(ctx, seen.invoice_id);
+  }
+  if (inv.status !== 'open') {
+    throw new SamError(
+      'CONFLICT',
+      `${invoiceLabel(inv)} is ${inv.status}, so it can't take payments`,
+    );
+  }
+  const cents = toCents(v.amount);
+  if (cents > inv.balanceCents) {
+    throw new SamError(
+      'VALIDATION',
+      `That's more than the ${formatMoney(inv.balanceCents, inv.currency)} still owed`,
+    );
+  }
+  const paidAt = v.paidAt === undefined ? timestamp(ctx) : new Date(v.paidAt).toISOString();
+  if (paidAt > timestamp(ctx))
+    throw new SamError('VALIDATION', 'The payment date is in the future');
+  const full = cents === inv.balanceCents;
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        'INSERT INTO payments (id, invoice_id, amount_cents, method, reference, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(ctx.newId(), inv.id, cents, v.method, v.reference ?? null, paidAt, timestamp(ctx));
+    ctx.db
+      .prepare(
+        `UPDATE invoices SET paid_cents = paid_cents + ?, status = ?, paid_at = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(cents, full ? 'paid' : 'open', full ? paidAt : null, timestamp(ctx), inv.id);
+    if (inv.contactId !== null) {
+      recordEvent(ctx, {
+        type: 'payment.received',
+        contactId: inv.contactId,
+        source: 'system',
+        occurredAt: paidAt,
+        properties: { ...eventProps(inv), amount: cents / 100, method: v.method },
+      });
+      if (full) {
+        recordEvent(ctx, {
+          type: 'invoice.paid',
+          contactId: inv.contactId,
+          source: 'system',
+          occurredAt: paidAt,
+          properties: eventProps(inv),
+        });
+      }
+    }
+  })();
+  return getInvoice(ctx, inv.id);
+}
+
+export function listPayments(ctx: Ctx, invoiceId: string): Payment[] {
+  return (
+    ctx.db
+      .prepare('SELECT * FROM payments WHERE invoice_id = ? ORDER BY paid_at, created_at')
+      .all(invoiceId) as {
+      id: string;
+      invoice_id: string;
+      amount_cents: number;
+      method: Payment['method'];
+      reference: string | null;
+      paid_at: string;
+    }[]
+  ).map((r) => ({
+    id: r.id,
+    invoiceId: r.invoice_id,
+    amountCents: r.amount_cents,
+    method: r.method,
+    reference: r.reference,
+    paidAt: r.paid_at,
+  }));
+}
+
+/** Cancels an issued invoice that nothing was paid on. */
+export function voidInvoice(ctx: Ctx, id: string): Invoice {
+  const inv = getInvoice(ctx, id);
+  if (inv.status === 'void') return inv;
+  if (inv.paidCents > 0) {
+    throw new SamError('CONFLICT', `${invoiceLabel(inv)} has payments, so it can't be voided`);
+  }
+  if (inv.status === 'draft')
+    throw new SamError('CONFLICT', 'Delete a draft instead of voiding it');
+  const now = timestamp(ctx);
+  ctx.db
+    .prepare("UPDATE invoices SET status = 'void', voided_at = ?, updated_at = ? WHERE id = ?")
+    .run(now, now, inv.id);
+  return getInvoice(ctx, inv.id);
+}
+
+/** Records `invoice.overdue` once for each open invoice past its due date. Returns how many. */
+export function checkOverdueInvoices(ctx: Ctx): number {
+  const rows = ctx.db
+    .prepare(
+      "SELECT id FROM invoices WHERE status = 'open' AND due_date < ? AND overdue_at IS NULL",
+    )
+    .all(businessToday(ctx)) as { id: string }[];
+  for (const { id } of rows) {
+    const inv = getInvoice(ctx, id);
+    ctx.db.transaction(() => {
+      ctx.db.prepare('UPDATE invoices SET overdue_at = ? WHERE id = ?').run(timestamp(ctx), id);
+      if (inv.contactId !== null) {
+        recordEvent(ctx, {
+          type: 'invoice.overdue',
+          contactId: inv.contactId,
+          source: 'system',
+          properties: { ...eventProps(inv), balance: inv.balanceCents / 100 },
+        });
+      }
+    })();
+  }
+  return rows.length;
+}
+
+export function listInvoices(
+  ctx: Ctx,
+  options: { status?: InvoiceStatus; contactId?: string; overdue?: boolean } = {},
+): Invoice[] {
+  const invoices = (
+    ctx.db
+      .prepare(
+        `SELECT * FROM invoices WHERE (? IS NULL OR status = ?) AND (? IS NULL OR contact_id = ?)
+         ORDER BY number DESC`,
+      )
+      .all(
+        options.status ?? null,
+        options.status ?? null,
+        options.contactId ?? null,
+        options.contactId ?? null,
+      ) as InvoiceRow[]
+  ).map((r) => fromRow(ctx, r));
+  return options.overdue === undefined
+    ? invoices
+    : invoices.filter((i) => i.overdue === options.overdue);
+}
+
+/** Money owed to the business right now, per currency: open, and how much of it is overdue. */
+export function receivables(
+  ctx: Ctx,
+): { currency: string; openCents: number; overdueCents: number }[] {
+  const byCurrency = new Map<string, { openCents: number; overdueCents: number }>();
+  for (const inv of listInvoices(ctx, { status: 'open' })) {
+    const t = byCurrency.get(inv.currency) ?? { openCents: 0, overdueCents: 0 };
+    t.openCents += inv.balanceCents;
+    if (inv.overdue) t.overdueCents += inv.balanceCents;
+    byCurrency.set(inv.currency, t);
+  }
+  return [...byCurrency]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([currency, t]) => ({ currency, ...t }));
+}
+
+/** Saves the payment link made for an invoice (see stripe.ts). */
+export function setPaymentLink(
+  ctx: Ctx,
+  id: string,
+  link: { id: string; url: string } | null,
+): void {
+  ctx.db
+    .prepare(
+      'UPDATE invoices SET payment_link_id = ?, payment_link_url = ?, updated_at = ? WHERE id = ?',
+    )
+    .run(link?.id ?? null, link?.url ?? null, timestamp(ctx), id);
+}
+
+/** The Stripe payment link id behind an invoice's pay link, if any. */
+export function paymentLinkId(ctx: Ctx, id: string): string | null {
+  const row = ctx.db.prepare('SELECT payment_link_id FROM invoices WHERE id = ?').get(id) as
+    { payment_link_id: string | null } | undefined;
+  return row?.payment_link_id ?? null;
+}

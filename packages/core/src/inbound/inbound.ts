@@ -44,8 +44,15 @@ const minute = (d: Date) => d.toISOString().slice(0, 16);
  */
 export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingPayload | null {
   const payload = verifyTrackingToken(ctx, token);
-  // Survey and booking links are handled by their own pages, never counted as a hit.
-  if (payload === null || payload.kind === 'survey' || payload.kind === 'booking') return null;
+  // Survey, booking and quote links have their own pages and never count as a hit.
+  if (
+    payload === null ||
+    payload.kind === 'survey' ||
+    payload.kind === 'booking' ||
+    payload.kind === 'quote'
+  ) {
+    return null;
+  }
   const when = at ?? ctx.now();
   try {
     if (payload.kind === 'open') {

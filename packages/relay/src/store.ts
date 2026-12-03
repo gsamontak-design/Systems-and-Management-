@@ -32,6 +32,7 @@ export const ITEM_KINDS = [
   'survey',
   'kb',
   'booking',
+  'quote',
 ] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 

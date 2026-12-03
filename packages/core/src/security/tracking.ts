@@ -18,7 +18,9 @@ export type TrackingPayload =
       ticketId?: string | undefined;
     }
   /** A booking's cancel link; messageId is the booking's id. */
-  | { kind: 'booking'; contactId: string; messageId: string };
+  | { kind: 'booking'; contactId: string; messageId: string }
+  /** A quote's accept link; messageId is the quote's id, label what the page shows. */
+  | { kind: 'quote'; contactId: string; messageId: string; label?: string | undefined };
 
 const payloadSchema = z.union([
   z
@@ -53,6 +55,14 @@ const payloadSchema = z.union([
       kind: z.literal('booking'),
       contactId: z.string().min(1),
       messageId: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('quote'),
+      contactId: z.string().min(1),
+      messageId: z.string().min(1),
+      label: z.string().max(200).optional(),
     })
     .strict(),
 ]);

@@ -18,6 +18,8 @@ import {
   createBookingPage,
   bookSlot,
   getBooking,
+  createQuote,
+  getQuote,
 } from '@sam/core';
 import { createSamServer } from '../src/server.js';
 import { makeCtx, type TestCtx } from '../../core/test/helpers.js';
@@ -458,5 +460,57 @@ describe('booking cancel links', () => {
       'is cancelled',
     );
     expect(getBooking(ctx, b.id).status).toBe('cancelled');
+  });
+});
+
+describe('quote answers', () => {
+  it('asks for a name, then records the decision once', async () => {
+    const { ctx } = setup();
+    saveSettings(ctx, {
+      businessName: 'Bloom',
+      fromName: 'Bloom',
+      fromEmail: 'hi@bloom.example',
+      postalAddress: '1 Market St',
+    });
+    const c = createContact(ctx, { email: 'a@b.co' });
+    const q = createQuote(ctx, {
+      title: 'Flowers',
+      contactId: c.id,
+      currency: 'USD',
+      lines: [{ name: 'Roses', unitPrice: 10, quantity: 1 }],
+    });
+    ctx.db.prepare("UPDATE quotes SET status = 'sent' WHERE id = ?").run(q.id);
+    const token = signTrackingToken(ctx, { kind: 'quote', contactId: c.id, messageId: q.id });
+    const base = await start(ctx);
+    expect(await (await fetch(`${base}/q/${token}`)).text()).toContain('Q-1001: Flowers, $10.00');
+    expect((await fetch(`${base}/q/abc.def`)).status).toBe(400);
+    expect((await fetch(`${base}/q/abc.def`, { method: 'POST' })).status).toBe(400);
+    const post = (body: string) =>
+      fetch(`${base}/q/${token}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+      });
+    expect((await post('decision=accept')).status).toBe(400);
+    expect((await post('name=Ann')).status).toBe(400);
+    expect(await (await post('name=Ann&decision=decline')).text()).toContain('declined');
+    expect(getQuote(ctx, q.id).status).toBe('declined');
+    const again = await post('name=Ann&decision=accept');
+    expect(again.status).toBe(409);
+    expect(await again.text()).toContain('declined');
+    const q2 = createQuote(ctx, {
+      title: 'More',
+      contactId: c.id,
+      currency: 'USD',
+      lines: [{ name: 'Roses', unitPrice: 10, quantity: 1 }],
+    });
+    ctx.db.prepare("UPDATE quotes SET status = 'sent' WHERE id = ?").run(q2.id);
+    const t2 = signTrackingToken(ctx, { kind: 'quote', contactId: c.id, messageId: q2.id });
+    const yes = await fetch(`${base}/q/${t2}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'name=Ann&decision=accept',
+    });
+    expect(await yes.text()).toContain('Thank you, Ann');
   });
 });

@@ -226,12 +226,31 @@ function bookingPage(
   );
 }
 
+const BAD_QUOTE =
+  '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to the quote email instead.</p>';
+
+/** The quote answer page: the customer's name, an optional note, Accept or Decline. */
+function quotePage(status: number, label: string, business: string, notice = ''): Response {
+  return page(
+    status,
+    'Your quote',
+    `<p style="color:#666">${escapeHtml(business)}</p><h1>Your quote</h1>` +
+      (label === '' ? '' : `<p><strong>${escapeHtml(label)}</strong></p>`) +
+      (notice === '' ? '' : `<p role="alert"><strong>${escapeHtml(notice)}</strong></p>`) +
+      `<form method="post"><p><label>Your name<br><input type="text" name="name" maxlength="200" required autocomplete="name" style="font:inherit;width:100%;padding:.4em;box-sizing:border-box"></label></p>` +
+      `<p><label>Anything to add? (optional)<br><textarea name="note" maxlength="2000" rows="3" style="font:inherit;width:100%;box-sizing:border-box"></textarea></label></p>` +
+      `<p><button type="submit" name="decision" value="accept">Accept quote</button> ` +
+      `<button type="submit" name="decision" value="decline" style="background:#fff;color:#222;border:1px solid #222">Decline</button></p></form>`,
+  );
+}
+
 export type TokenPayload =
   | { kind: 'open'; contactId: string; messageId: string }
   | { kind: 'click'; contactId: string; messageId: string; url: string }
   | { kind: 'unsubscribe'; contactId: string; messageId: string }
   | { kind: 'survey'; contactId: string; messageId: string; survey: 'csat' | 'nps' }
-  | { kind: 'booking'; contactId: string; messageId: string };
+  | { kind: 'booking'; contactId: string; messageId: string }
+  | { kind: 'quote'; contactId: string; messageId: string; label: string };
 
 const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 
@@ -256,6 +275,9 @@ export async function verifyToken(
   const o = p as Record<string, unknown>;
   if (!isText(o.contactId) || !isText(o.messageId)) return null;
   const base = { contactId: o.contactId, messageId: o.messageId };
+  if (o.kind === 'quote') {
+    return { kind: 'quote', ...base, label: typeof o.label === 'string' ? o.label : '' };
+  }
   if (o.kind === 'open' || o.kind === 'unsubscribe' || o.kind === 'booking')
     return { kind: o.kind, ...base };
   if (o.kind === 'survey' && (o.survey === 'csat' || o.survey === 'nps'))
@@ -690,6 +712,53 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         200,
         'Cancelled',
         `<h1>Your booking is cancelled</h1><p>You’ll get an email to confirm it. ${escapeHtml(config.businessName)}</p>`,
+      );
+    },
+  },
+  {
+    // The accept link in a quote email: the customer types their name and accepts or
+    // declines. Like surveys, nothing happens until a button is pressed.
+    method: 'GET',
+    pattern: /^\/q\/([A-Za-z0-9_.-]+)$/,
+    run: async (_req, config, token) => {
+      const p = await verifyToken(config.trackingKey, token);
+      if (p?.kind !== 'quote') return page(400, 'Link not valid', BAD_QUOTE);
+      return quotePage(200, p.label, config.businessName);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/q\/([A-Za-z0-9_.-]+)$/,
+    run: async ({ request, store, now }, config, token) => {
+      const p = await verifyToken(config.trackingKey, token);
+      if (p?.kind !== 'quote') return page(400, 'Link not valid', BAD_QUOTE);
+      const raw = await readLimited(request, 8 * 1024);
+      const fields =
+        raw === null ? null : parseFormFields(request.headers.get('content-type') ?? '', raw);
+      const name = fields?.name?.trim().slice(0, 200) ?? '';
+      const decision =
+        fields?.decision === 'accept'
+          ? 'accepted'
+          : fields?.decision === 'decline'
+            ? 'declined'
+            : null;
+      if (name === '' || decision === null) {
+        return quotePage(400, p.label, config.businessName, 'Please type your name, then choose.');
+      }
+      const note = fields?.note?.trim().slice(0, 2000) ?? '';
+      const sealed = await seal(
+        config.publicKey,
+        JSON.stringify({ token, decision, name, note: note === '' ? null : note }),
+      );
+      if (!store.push('quote', JSON.stringify(sealed), now().toISOString())) {
+        return page(503, 'Try again', '<h1>Please try again later</h1>');
+      }
+      return page(
+        200,
+        'Thank you',
+        decision === 'accepted'
+          ? `<h1>Thank you, ${escapeHtml(name)}</h1><p>${escapeHtml(config.businessName)} has your acceptance and will be in touch.</p>`
+          : `<h1>Thanks for letting us know</h1><p>${escapeHtml(config.businessName)} will see that you declined.</p>`,
       );
     },
   },

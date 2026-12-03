@@ -1,0 +1,432 @@
+import { z } from 'zod';
+import { SamError } from '../errors.js';
+import { getCompany } from '../crm/companies.js';
+import { getContact } from '../crm/contacts.js';
+import { timestamp, type Ctx } from '../crm/context.js';
+import { getDeal, updateDeal } from '../crm/deals.js';
+import { notFound, parseInput } from '../crm/validation.js';
+import type { EmailTransport, Message } from '../channels/email.js';
+import { recordEvent } from '../events/events.js';
+import { signTrackingToken, verifyTrackingToken } from '../security/tracking.js';
+import { getSettings } from '../settings/settings.js';
+import {
+  addDays,
+  businessToday,
+  formatDate,
+  needSettings,
+  sendDocumentEmail,
+  type Paragraph,
+} from './documents.js';
+import {
+  buildLines,
+  linesForEmail,
+  linesInput,
+  loadLines,
+  saveLines,
+  totalsOf,
+  type LineItem,
+} from './lines.js';
+import { currencyInput, defaultCurrency, formatMoney } from './money.js';
+
+/**
+ * Quotes: a priced offer the customer accepts or declines from a link in the email. An
+ * accepted quote sets its deal's amount and can become an invoice in one step.
+ */
+export type QuoteStatus = 'draft' | 'sent' | 'accepted' | 'declined' | 'expired';
+
+export interface Quote {
+  id: string;
+  /** Shown as Q-1001. */
+  number: number;
+  title: string;
+  status: QuoteStatus;
+  dealId: string | null;
+  contactId: string | null;
+  companyId: string | null;
+  currency: string;
+  /** Last day it can be accepted (YYYY-MM-DD), or null for no limit. */
+  validUntil: string | null;
+  notes: string | null;
+  subtotalCents: number;
+  discountCents: number;
+  taxCents: number;
+  totalCents: number;
+  lines: LineItem[];
+  sentAt: string | null;
+  decidedAt: string | null;
+  /** The name the customer typed when accepting, or the team member who marked it. */
+  decidedBy: string | null;
+  decisionNote: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface QuoteRow {
+  id: string;
+  number: number;
+  title: string;
+  status: QuoteStatus;
+  deal_id: string | null;
+  contact_id: string | null;
+  company_id: string | null;
+  currency: string;
+  valid_until: string | null;
+  notes: string | null;
+  subtotal_cents: number;
+  discount_cents: number;
+  tax_cents: number;
+  total_cents: number;
+  sent_at: string | null;
+  decided_at: string | null;
+  decided_by: string | null;
+  decision_note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const fromRow = (ctx: Ctx, r: QuoteRow): Quote => ({
+  id: r.id,
+  number: r.number,
+  title: r.title,
+  status: r.status,
+  dealId: r.deal_id,
+  contactId: r.contact_id,
+  companyId: r.company_id,
+  currency: r.currency,
+  validUntil: r.valid_until,
+  notes: r.notes,
+  subtotalCents: r.subtotal_cents,
+  discountCents: r.discount_cents,
+  taxCents: r.tax_cents,
+  totalCents: r.total_cents,
+  lines: loadLines(ctx, { quoteId: r.id }),
+  sentAt: r.sent_at,
+  decidedAt: r.decided_at,
+  decidedBy: r.decided_by,
+  decisionNote: r.decision_note,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+export const quoteLabel = (q: { number: number }) => `Q-${String(q.number)}`;
+
+const quoteSchema = z
+  .object({
+    title: z.string().trim().min(1).max(200),
+    dealId: z.string().min(1).nullable().optional(),
+    contactId: z.string().min(1).nullable().optional(),
+    companyId: z.string().min(1).nullable().optional(),
+    currency: currencyInput.optional(),
+    /** How many days the customer has to accept; 0 means no limit. Default 30. */
+    validDays: z.number().int().min(0).max(365).optional(),
+    notes: z.string().trim().min(1).max(5000).nullable().optional(),
+    lines: linesInput,
+  })
+  .strict();
+export type QuoteInput = z.input<typeof quoteSchema>;
+
+export function getQuote(ctx: Ctx, id: string): Quote {
+  const row = ctx.db.prepare('SELECT * FROM quotes WHERE id = ?').get(id) as QuoteRow | undefined;
+  if (row === undefined) throw notFound('Quote', id);
+  return fromRow(ctx, row);
+}
+
+export function findQuoteByNumber(ctx: Ctx, number: number): Quote | null {
+  const row = ctx.db.prepare('SELECT id FROM quotes WHERE number = ?').get(number) as
+    { id: string } | undefined;
+  return row === undefined ? null : getQuote(ctx, row.id);
+}
+
+/** Links (deal, contact, company) checked, with the deal's people filled in. */
+function links(
+  ctx: Ctx,
+  v: {
+    dealId?: string | null | undefined;
+    contactId?: string | null | undefined;
+    companyId?: string | null | undefined;
+  },
+  current: { dealId: string | null; contactId: string | null; companyId: string | null },
+) {
+  const dealId = v.dealId === undefined ? current.dealId : v.dealId;
+  const deal = dealId === null ? null : getDeal(ctx, dealId);
+  const contactId =
+    v.contactId === undefined ? (current.contactId ?? deal?.contactId ?? null) : v.contactId;
+  const companyId =
+    v.companyId === undefined ? (current.companyId ?? deal?.companyId ?? null) : v.companyId;
+  if (contactId !== null) getContact(ctx, contactId);
+  if (companyId !== null) getCompany(ctx, companyId);
+  return { dealId, deal, contactId, companyId };
+}
+
+export function createQuote(ctx: Ctx, input: QuoteInput): Quote {
+  const v = parseInput(quoteSchema, input, 'quote');
+  const l = links(ctx, v, { dealId: null, contactId: null, companyId: null });
+  const currency = v.currency ?? l.deal?.currency ?? defaultCurrency(ctx);
+  const lines = buildLines(ctx, v.lines, currency);
+  const totals = totalsOf(lines);
+  const validDays = v.validDays ?? 30;
+  const id = ctx.newId();
+  const now = timestamp(ctx);
+  return ctx.db.transaction(() => {
+    const next = (
+      ctx.db.prepare('SELECT max(number) AS n FROM quotes').get() as { n: number | null }
+    ).n;
+    ctx.db
+      .prepare(
+        `INSERT INTO quotes (id, number, title, status, deal_id, contact_id, company_id, currency, valid_until, notes,
+           subtotal_cents, discount_cents, tax_cents, total_cents, created_at, updated_at)
+         VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        (next ?? 1000) + 1,
+        v.title,
+        l.dealId,
+        l.contactId,
+        l.companyId,
+        currency,
+        validDays === 0 ? null : addDays(businessToday(ctx), validDays),
+        v.notes ?? null,
+        totals.subtotalCents,
+        totals.discountCents,
+        totals.taxCents,
+        totals.totalCents,
+        now,
+        now,
+      );
+    saveLines(ctx, { quoteId: id }, lines);
+    return getQuote(ctx, id);
+  })();
+}
+
+/** Changes a draft quote. Sent quotes can't change: make a new one instead. */
+export function updateQuote(
+  ctx: Ctx,
+  id: string,
+  patch: Partial<Omit<QuoteInput, 'validDays'>> & { validUntil?: string | null },
+): Quote {
+  const { validUntil, ...rest } = patch;
+  if (
+    validUntil !== undefined &&
+    validUntil !== null &&
+    !z.iso.date().safeParse(validUntil).success
+  ) {
+    throw new SamError('VALIDATION', 'validUntil must be a date like 2026-12-31');
+  }
+  const v = parseInput(quoteSchema.omit({ validDays: true }).partial(), rest, 'quote change');
+  const q = getQuote(ctx, id);
+  if (q.status !== 'draft') {
+    throw new SamError('CONFLICT', `${quoteLabel(q)} was already sent; make a new quote instead`);
+  }
+  const l = links(ctx, v, q);
+  const currency = v.currency ?? q.currency;
+  if (currency !== q.currency && v.lines === undefined) {
+    throw new SamError('VALIDATION', 'Give the lines again when changing the currency');
+  }
+  const lines =
+    v.lines === undefined ? q.lines.map((x) => ({ ...x })) : buildLines(ctx, v.lines, currency);
+  const totals = totalsOf(lines);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        `UPDATE quotes SET title = ?, deal_id = ?, contact_id = ?, company_id = ?, currency = ?, valid_until = ?,
+           notes = ?, subtotal_cents = ?, discount_cents = ?, tax_cents = ?, total_cents = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        v.title ?? q.title,
+        l.dealId,
+        l.contactId,
+        l.companyId,
+        currency,
+        validUntil === undefined ? q.validUntil : validUntil,
+        v.notes === undefined ? q.notes : v.notes,
+        totals.subtotalCents,
+        totals.discountCents,
+        totals.taxCents,
+        totals.totalCents,
+        timestamp(ctx),
+        q.id,
+      );
+    if (v.lines !== undefined) saveLines(ctx, { quoteId: q.id }, lines);
+  })();
+  return getQuote(ctx, q.id);
+}
+
+export function deleteQuote(ctx: Ctx, id: string): void {
+  const q = getQuote(ctx, id);
+  if (q.status !== 'draft') throw new SamError('CONFLICT', 'Only draft quotes can be deleted');
+  ctx.db.prepare('DELETE FROM quotes WHERE id = ?').run(q.id);
+}
+
+export function listQuotes(
+  ctx: Ctx,
+  options: { status?: QuoteStatus; contactId?: string; dealId?: string } = {},
+): Quote[] {
+  return (
+    ctx.db
+      .prepare(
+        `SELECT * FROM quotes WHERE (? IS NULL OR status = ?) AND (? IS NULL OR contact_id = ?)
+           AND (? IS NULL OR deal_id = ?) ORDER BY number DESC`,
+      )
+      .all(
+        options.status ?? null,
+        options.status ?? null,
+        options.contactId ?? null,
+        options.contactId ?? null,
+        options.dealId ?? null,
+        options.dealId ?? null,
+      ) as QuoteRow[]
+  ).map((r) => fromRow(ctx, r));
+}
+
+/** The customer's accept link, when the business has a public address. */
+export function quoteLink(ctx: Ctx, quote: Quote): string | null {
+  const base = getSettings(ctx)?.publicBaseUrl?.replace(/\/+$/, '');
+  if (base === undefined || quote.contactId === null) return null;
+  const token = signTrackingToken(ctx, {
+    kind: 'quote',
+    contactId: quote.contactId,
+    messageId: quote.id,
+    label: quoteSummary(quote).slice(0, 200),
+  });
+  return `${base}/q/${token}`;
+}
+
+/** Emails the quote to its contact, with the lines and a link to accept it. */
+export async function sendQuote(ctx: Ctx, transport: EmailTransport, id: string): Promise<Message> {
+  const settings = needSettings(ctx);
+  const q = getQuote(ctx, id);
+  if (q.status !== 'draft' && q.status !== 'sent') {
+    throw new SamError('CONFLICT', `${quoteLabel(q)} is ${q.status}`);
+  }
+  if (q.contactId === null)
+    throw new SamError('VALIDATION', 'The quote has no contact to send it to');
+  if (q.validUntil !== null && q.validUntil < businessToday(ctx)) {
+    throw new SamError('CONFLICT', `${quoteLabel(q)} has expired; make a new quote instead`);
+  }
+  const contact = getContact(ctx, q.contactId);
+  const link = quoteLink(ctx, q);
+  const intro: Paragraph[] = [
+    `Hi ${contact.firstName ?? 'there'},`,
+    `Here is your quote ${quoteLabel(q)} from ${settings.businessName}: ${q.title}.`,
+  ];
+  const outro: Paragraph[] = [
+    ...(q.notes === null ? [] : [q.notes]),
+    ...(q.validUntil === null ? [] : [`This quote is valid until ${formatDate(q.validUntil)}.`]),
+    link === null
+      ? 'To accept, just reply to this email.'
+      : { label: 'Accept or decline the quote', url: link },
+  ];
+  const message = await sendDocumentEmail(ctx, transport, {
+    contactId: contact.id,
+    subject: `Quote ${quoteLabel(q)} from ${settings.businessName}: ${q.title}`,
+    intro,
+    table: linesForEmail(q.lines, q, q.currency),
+    outro,
+  });
+  const now = timestamp(ctx);
+  ctx.db
+    .prepare(
+      "UPDATE quotes SET status = 'sent', sent_at = coalesce(sent_at, ?), updated_at = ? WHERE id = ?",
+    )
+    .run(now, now, q.id);
+  recordEvent(ctx, {
+    type: 'quote.sent',
+    contactId: contact.id,
+    source: 'system',
+    properties: {
+      quoteId: q.id,
+      number: quoteLabel(q),
+      total: q.totalCents / 100,
+      currency: q.currency,
+    },
+  });
+  return message;
+}
+
+/** Marks quotes past their last day as expired. Returns how many. */
+export function expireQuotes(ctx: Ctx): number {
+  return ctx.db
+    .prepare(
+      "UPDATE quotes SET status = 'expired', updated_at = ? WHERE status = 'sent' AND valid_until < ?",
+    )
+    .run(timestamp(ctx), businessToday(ctx)).changes;
+}
+
+/**
+ * Records the customer's (or the team's) decision on a sent quote. Accepting sets the
+ * deal's amount to the quote's total.
+ */
+export function decideQuote(
+  ctx: Ctx,
+  id: string,
+  input: { decision: 'accepted' | 'declined'; by: string; note?: string | null; at?: Date },
+): Quote {
+  const q = getQuote(ctx, id);
+  if (q.status === input.decision) return q;
+  if (q.status !== 'sent') {
+    throw new SamError(
+      'CONFLICT',
+      `${quoteLabel(q)} is ${q.status}, so it can't be ${input.decision}`,
+    );
+  }
+  if (q.validUntil !== null && q.validUntil < businessToday(ctx)) {
+    expireQuotes(ctx);
+    throw new SamError('CONFLICT', `${quoteLabel(q)} has expired`);
+  }
+  const by = input.by.trim().slice(0, 200);
+  if (by === '') throw new SamError('VALIDATION', 'Say who decided');
+  const note = input.note?.trim().slice(0, 2000) ?? '';
+  const at = (input.at ?? ctx.now()).toISOString();
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        'UPDATE quotes SET status = ?, decided_at = ?, decided_by = ?, decision_note = ?, updated_at = ? WHERE id = ?',
+      )
+      .run(input.decision, at, by, note === '' ? null : note, timestamp(ctx), q.id);
+    if (input.decision === 'accepted' && q.dealId !== null) {
+      updateDeal(ctx, q.dealId, { amount: q.totalCents / 100, currency: q.currency });
+    }
+    if (q.contactId !== null) {
+      recordEvent(ctx, {
+        type: `quote.${input.decision}`,
+        contactId: q.contactId,
+        source: 'system',
+        occurredAt: at,
+        properties: {
+          quoteId: q.id,
+          number: quoteLabel(q),
+          total: q.totalCents / 100,
+          currency: q.currency,
+          by,
+        },
+      });
+    }
+  })();
+  return getQuote(ctx, q.id);
+}
+
+/** What a quote link is for, or null if it isn't a genuine link to an existing quote. */
+export function quoteForToken(ctx: Ctx, token: string): Quote | null {
+  const p = verifyTrackingToken(ctx, token);
+  if (p?.kind !== 'quote') return null;
+  const row = ctx.db.prepare('SELECT 1 FROM quotes WHERE id = ?').get(p.messageId);
+  return row === undefined ? null : getQuote(ctx, p.messageId);
+}
+
+/** The customer's answer from the quote link (directly or through the relay). */
+export function answerQuote(
+  ctx: Ctx,
+  token: string,
+  input: { decision: 'accepted' | 'declined'; name: string; note?: string | null; at?: Date },
+): Quote {
+  const q = quoteForToken(ctx, token);
+  if (q === null) throw new SamError('VALIDATION', 'This quote link is not valid');
+  return decideQuote(ctx, q.id, { ...input, by: input.name });
+}
+
+/** A plain summary for the customer's quote page. */
+export function quoteSummary(q: Quote): string {
+  return `${quoteLabel(q)}: ${q.title}, ${formatMoney(q.totalCents, q.currency)}`;
+}

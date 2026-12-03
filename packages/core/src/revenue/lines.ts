@@ -1,0 +1,234 @@
+import { z } from 'zod';
+import { SamError } from '../errors.js';
+import type { Ctx } from '../crm/context.js';
+import { escapeHtml } from '../channels/templates.js';
+import {
+  formatMoney,
+  lineTotals,
+  moneyInput,
+  percentInput,
+  toBasisPoints,
+  toCents,
+} from './money.js';
+import { getProduct } from './products.js';
+
+/** One line on a quote or invoice. */
+export interface LineItem {
+  id: string;
+  productId: string | null;
+  name: string;
+  description: string | null;
+  quantity: number;
+  unitPriceCents: number;
+  discountBp: number;
+  taxRateBp: number;
+  /** After discount, before tax. */
+  netCents: number;
+  taxCents: number;
+}
+
+export interface Totals {
+  /** Before discounts. */
+  subtotalCents: number;
+  discountCents: number;
+  taxCents: number;
+  totalCents: number;
+}
+
+export const lineInput = z
+  .object({
+    /** Fills in the name, price and tax from the product; anything given here wins. */
+    productId: z.string().min(1).optional(),
+    name: z.string().trim().min(1).max(200).optional(),
+    description: z.string().trim().min(1).max(2000).nullable().optional(),
+    quantity: z
+      .number()
+      .positive()
+      .max(1_000_000)
+      .refine((n) => Math.abs(Math.round(n * 1000) - n * 1000) < 1e-6, 'at most 3 decimal places'),
+    unitPrice: moneyInput.optional(),
+    discountPercent: percentInput.optional(),
+    taxPercent: percentInput.optional(),
+  })
+  .strict();
+export type LineInput = z.input<typeof lineInput>;
+export const linesInput = z.array(lineInput).min(1).max(200);
+
+type NewLine = Omit<LineItem, 'id'>;
+
+/** Works out each line, checking products exist and are in the document's currency. */
+export function buildLines(
+  ctx: Ctx,
+  inputs: z.output<typeof linesInput>,
+  currency: string,
+): NewLine[] {
+  return inputs.map((l, i) => {
+    const product = l.productId === undefined ? null : getProduct(ctx, l.productId);
+    if (product !== null && product.currency !== currency) {
+      throw new SamError(
+        'VALIDATION',
+        `Line ${String(i + 1)}: ${product.name} is priced in ${product.currency}, not ${currency}`,
+      );
+    }
+    const name = l.name ?? product?.name;
+    const unitPriceCents =
+      l.unitPrice === undefined ? product?.unitPriceCents : toCents(l.unitPrice);
+    if (name === undefined || unitPriceCents === undefined) {
+      throw new SamError(
+        'VALIDATION',
+        `Line ${String(i + 1)}: give a product, or a name and price`,
+      );
+    }
+    const discountBp = toBasisPoints(l.discountPercent ?? 0);
+    const taxRateBp =
+      l.taxPercent === undefined ? (product?.taxRateBp ?? 0) : toBasisPoints(l.taxPercent);
+    return {
+      productId: product?.id ?? null,
+      name,
+      description: l.description === undefined ? (product?.description ?? null) : l.description,
+      quantity: l.quantity,
+      unitPriceCents,
+      discountBp,
+      taxRateBp,
+      ...lineTotals(l.quantity, unitPriceCents, discountBp, taxRateBp),
+    };
+  });
+}
+
+export function totalsOf(lines: NewLine[]): Totals {
+  let subtotal = 0;
+  let net = 0;
+  let tax = 0;
+  for (const l of lines) {
+    subtotal += Math.round(l.quantity * l.unitPriceCents);
+    net += l.netCents;
+    tax += l.taxCents;
+  }
+  return {
+    subtotalCents: subtotal,
+    discountCents: subtotal - net,
+    taxCents: tax,
+    totalCents: net + tax,
+  };
+}
+
+interface LineRow {
+  id: string;
+  product_id: string | null;
+  name: string;
+  description: string | null;
+  quantity: number;
+  unit_price_cents: number;
+  discount_bp: number;
+  tax_rate_bp: number;
+  net_cents: number;
+  tax_cents: number;
+}
+
+/** Replaces the lines of a quote or invoice. */
+export function saveLines(
+  ctx: Ctx,
+  owner: { quoteId: string } | { invoiceId: string },
+  lines: NewLine[],
+): void {
+  const quoteId = 'quoteId' in owner ? owner.quoteId : null;
+  const invoiceId = 'invoiceId' in owner ? owner.invoiceId : null;
+  ctx.db
+    .prepare('DELETE FROM line_items WHERE quote_id IS ? AND invoice_id IS ?')
+    .run(quoteId, invoiceId);
+  const insert = ctx.db.prepare(
+    `INSERT INTO line_items (id, quote_id, invoice_id, position, product_id, name, description, quantity,
+       unit_price_cents, discount_bp, tax_rate_bp, net_cents, tax_cents)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  lines.forEach((l, i) => {
+    insert.run(
+      ctx.newId(),
+      quoteId,
+      invoiceId,
+      i,
+      l.productId,
+      l.name,
+      l.description,
+      l.quantity,
+      l.unitPriceCents,
+      l.discountBp,
+      l.taxRateBp,
+      l.netCents,
+      l.taxCents,
+    );
+  });
+}
+
+export function loadLines(
+  ctx: Ctx,
+  owner: { quoteId: string } | { invoiceId: string },
+): LineItem[] {
+  const [column, id] =
+    'quoteId' in owner ? ['quote_id', owner.quoteId] : ['invoice_id', owner.invoiceId];
+  return (
+    ctx.db
+      .prepare(`SELECT * FROM line_items WHERE ${column} = ? ORDER BY position`)
+      .all(id) as LineRow[]
+  ).map((r) => ({
+    id: r.id,
+    productId: r.product_id,
+    name: r.name,
+    description: r.description,
+    quantity: r.quantity,
+    unitPriceCents: r.unit_price_cents,
+    discountBp: r.discount_bp,
+    taxRateBp: r.tax_rate_bp,
+    netCents: r.net_cents,
+    taxCents: r.tax_cents,
+  }));
+}
+
+const percent = (bp: number) => `${String(bp / 100)}%`;
+
+/** The lines and totals as plain text and as an HTML table for email. */
+export function linesForEmail(
+  lines: LineItem[],
+  totals: Totals,
+  currency: string,
+): { text: string; html: string } {
+  const money = (c: number) => formatMoney(c, currency);
+  const text = [
+    ...lines.map((l) => {
+      const extra = [
+        ...(l.discountBp > 0 ? [`less ${percent(l.discountBp)}`] : []),
+        ...(l.taxRateBp > 0 ? [`+ ${percent(l.taxRateBp)} tax`] : []),
+      ];
+      return `- ${l.name}: ${String(l.quantity)} x ${money(l.unitPriceCents)}${extra.length === 0 ? '' : ` (${extra.join(', ')})`} = ${money(l.netCents)}`;
+    }),
+    '',
+    `Subtotal: ${money(totals.subtotalCents)}`,
+    ...(totals.discountCents > 0 ? [`Discount: -${money(totals.discountCents)}`] : []),
+    ...(totals.taxCents > 0 ? [`Tax: ${money(totals.taxCents)}`] : []),
+    `Total: ${money(totals.totalCents)}`,
+  ].join('\n');
+  const td = 'style="padding:6px 8px;border-bottom:1px solid #eee"';
+  const num = 'style="padding:6px 8px;border-bottom:1px solid #eee;text-align:right"';
+  const rows = lines
+    .map(
+      (l) =>
+        `<tr><td ${td}>${escapeHtml(l.name)}${l.description === null ? '' : `<br><span style="color:#666;font-size:13px">${escapeHtml(l.description)}</span>`}</td>` +
+        `<td ${num}>${String(l.quantity)}</td><td ${num}>${escapeHtml(money(l.unitPriceCents))}</td>` +
+        `<td ${num}>${l.discountBp > 0 ? escapeHtml(percent(l.discountBp)) : ''}</td>` +
+        `<td ${num}>${l.taxRateBp > 0 ? escapeHtml(percent(l.taxRateBp)) : ''}</td>` +
+        `<td ${num}>${escapeHtml(money(l.netCents))}</td></tr>`,
+    )
+    .join('');
+  const sum = (label: string, cents: number, bold = false) =>
+    `<tr><td colspan="5" ${num}>${bold ? '<strong>' : ''}${label}${bold ? '</strong>' : ''}</td><td ${num}>${bold ? '<strong>' : ''}${escapeHtml(money(cents))}${bold ? '</strong>' : ''}</td></tr>`;
+  const html =
+    `<table style="border-collapse:collapse;width:100%;font-size:14px">` +
+    `<tr><th align="left" ${td}>Item</th><th ${num}>Qty</th><th ${num}>Price</th><th ${num}>Discount</th><th ${num}>Tax</th><th ${num}>Amount</th></tr>` +
+    rows +
+    sum('Subtotal', totals.subtotalCents) +
+    (totals.discountCents > 0 ? sum('Discount', -totals.discountCents) : '') +
+    (totals.taxCents > 0 ? sum('Tax', totals.taxCents) : '') +
+    sum('Total', totals.totalCents, true) +
+    `</table>`;
+  return { text, html };
+}

@@ -3,6 +3,9 @@ import { z } from 'zod';
 import {
   authenticateApiKey,
   cancelBookingByToken,
+  answerQuote,
+  quoteForToken,
+  quoteSummary,
   contactForEmail,
   escapeHtml,
   getContact,
@@ -107,6 +110,20 @@ function unsubscribeToken(ctx: Ctx, token: string) {
 
 const BAD_BOOKING =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to your confirmation email instead.</p>';
+const BAD_QUOTE =
+  '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to the quote email instead.</p>';
+
+function quoteForm(summary: string, notice: string): string {
+  return (
+    `<h1>Your quote</h1><p><strong>${escapeHtml(summary)}</strong></p>` +
+    (notice === '' ? '' : `<p role="alert"><strong>${escapeHtml(notice)}</strong></p>`) +
+    `<form method="post"><p><label>Your name<br><input type="text" name="name" maxlength="200" required></label></p>` +
+    `<p><label>Anything to add? (optional)<br><textarea name="note" maxlength="2000" rows="3"></textarea></label></p>` +
+    `<p><button type="submit" name="decision" value="accept">Accept quote</button> ` +
+    `<button type="submit" name="decision" value="decline">Decline</button></p></form>`
+  );
+}
+
 const BAD_SURVEY =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to the email instead.</p>';
 const BAD_LINK =
@@ -304,6 +321,58 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
         200,
         'Cancelled',
         `<h1>Your booking is cancelled</h1><p>You’ll get an email to confirm it. ${escapeHtml(businessName(ctx))}</p>`,
+      );
+    },
+  },
+  {
+    // A quote's accept link: nothing happens until a button is pressed.
+    method: 'GET',
+    pattern: /^\/q\/([A-Za-z0-9_.-]+)$/,
+    handler: (ctx, _req, res, token) => {
+      const quote = quoteForToken(ctx, token);
+      if (quote === null) {
+        sendPage(res, 400, 'Link not valid', BAD_QUOTE);
+        return;
+      }
+      sendPage(res, 200, 'Your quote', quoteForm(quoteSummary(quote), ''));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/q\/([A-Za-z0-9_.-]+)$/,
+    handler: (ctx, _req, res, token, body) => {
+      const quote = quoteForToken(ctx, token);
+      if (quote === null) {
+        sendPage(res, 400, 'Link not valid', BAD_QUOTE);
+        return;
+      }
+      const form = new URLSearchParams(body.toString('utf8'));
+      const name = form.get('name')?.trim() ?? '';
+      const choice = form.get('decision');
+      const decision = choice === 'accept' ? 'accepted' : choice === 'decline' ? 'declined' : null;
+      if (name === '' || decision === null) {
+        sendPage(
+          res,
+          400,
+          'Your quote',
+          quoteForm(quoteSummary(quote), 'Please type your name, then choose.'),
+        );
+        return;
+      }
+      try {
+        answerQuote(ctx, token, { decision, name, note: form.get('note') });
+      } catch (error) {
+        if (!isSamError(error, 'CONFLICT')) throw error;
+        sendPage(res, 409, 'Your quote', `<h1>${escapeHtml(error.message)}</h1>`);
+        return;
+      }
+      sendPage(
+        res,
+        200,
+        'Thank you',
+        decision === 'accepted'
+          ? `<h1>Thank you, ${escapeHtml(name)}</h1><p>${escapeHtml(businessName(ctx))} has your acceptance and will be in touch.</p>`
+          : `<h1>Thanks for letting us know</h1><p>${escapeHtml(businessName(ctx))} will see that you declined.</p>`,
       );
     },
   },

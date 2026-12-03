@@ -643,4 +643,116 @@ export const migrations: readonly Migration[] = [
       DROP TABLE booking_pages;
     `,
   },
+  {
+    version: 17,
+    name: 'revenue',
+    up: `
+      CREATE TABLE products (
+        id TEXT PRIMARY KEY,
+        sku TEXT UNIQUE,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        description TEXT,
+        unit_price_cents INTEGER NOT NULL CHECK (unit_price_cents >= 0),
+        currency TEXT NOT NULL,
+        -- Tax in basis points: 2000 = 20%.
+        tax_rate_bp INTEGER NOT NULL DEFAULT 0 CHECK (tax_rate_bp BETWEEN 0 AND 10000),
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE quotes (
+        id TEXT PRIMARY KEY,
+        number INTEGER NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('draft', 'sent', 'accepted', 'declined', 'expired')),
+        deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        currency TEXT NOT NULL,
+        valid_until TEXT,
+        notes TEXT,
+        subtotal_cents INTEGER NOT NULL DEFAULT 0,
+        discount_cents INTEGER NOT NULL DEFAULT 0,
+        tax_cents INTEGER NOT NULL DEFAULT 0,
+        total_cents INTEGER NOT NULL DEFAULT 0,
+        sent_at TEXT,
+        decided_at TEXT,
+        decided_by TEXT,
+        decision_note TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX quotes_contact ON quotes(contact_id);
+      CREATE INDEX quotes_deal ON quotes(deal_id);
+
+      CREATE TABLE invoices (
+        id TEXT PRIMARY KEY,
+        number INTEGER NOT NULL UNIQUE,
+        status TEXT NOT NULL CHECK (status IN ('draft', 'open', 'paid', 'void')),
+        quote_id TEXT UNIQUE REFERENCES quotes(id) ON DELETE SET NULL,
+        deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        currency TEXT NOT NULL,
+        issue_date TEXT,
+        due_days INTEGER NOT NULL DEFAULT 14 CHECK (due_days BETWEEN 0 AND 365),
+        due_date TEXT,
+        notes TEXT,
+        subtotal_cents INTEGER NOT NULL DEFAULT 0,
+        discount_cents INTEGER NOT NULL DEFAULT 0,
+        tax_cents INTEGER NOT NULL DEFAULT 0,
+        total_cents INTEGER NOT NULL DEFAULT 0,
+        paid_cents INTEGER NOT NULL DEFAULT 0,
+        paid_at TEXT,
+        overdue_at TEXT,
+        voided_at TEXT,
+        payment_link_id TEXT,
+        payment_link_url TEXT,
+        sent_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX invoices_status ON invoices(status, due_date);
+      CREATE INDEX invoices_contact ON invoices(contact_id);
+
+      CREATE TABLE line_items (
+        id TEXT PRIMARY KEY,
+        quote_id TEXT REFERENCES quotes(id) ON DELETE CASCADE,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        quantity REAL NOT NULL CHECK (quantity > 0),
+        unit_price_cents INTEGER NOT NULL CHECK (unit_price_cents >= 0),
+        discount_bp INTEGER NOT NULL DEFAULT 0 CHECK (discount_bp BETWEEN 0 AND 10000),
+        tax_rate_bp INTEGER NOT NULL DEFAULT 0 CHECK (tax_rate_bp BETWEEN 0 AND 10000),
+        -- After discount, before tax.
+        net_cents INTEGER NOT NULL,
+        tax_cents INTEGER NOT NULL,
+        CHECK ((quote_id IS NULL) != (invoice_id IS NULL))
+      ) STRICT;
+      CREATE INDEX line_items_quote ON line_items(quote_id, position);
+      CREATE INDEX line_items_invoice ON line_items(invoice_id, position);
+
+      CREATE TABLE payments (
+        id TEXT PRIMARY KEY,
+        invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+        amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+        method TEXT NOT NULL CHECK (method IN ('stripe', 'bank_transfer', 'cash', 'card', 'other')),
+        reference TEXT UNIQUE,
+        paid_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX payments_invoice ON payments(invoice_id);
+    `,
+    down: `
+      DROP TABLE payments;
+      DROP TABLE line_items;
+      DROP TABLE invoices;
+      DROP TABLE quotes;
+      DROP TABLE products;
+    `,
+  },
 ];

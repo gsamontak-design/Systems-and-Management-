@@ -19,6 +19,7 @@ import { receiveChatMessage } from '../channels/chat.js';
 import { recordSurveyAnswer } from '../service/surveys.js';
 import { recordArticleFeedback } from '../service/knowledge.js';
 import { receiveRelayBooking } from '../service/booking.js';
+import { answerQuote } from '../revenue/quotes.js';
 
 /**
  * The relay is a small free service on the internet (Cloudflare Workers) that receives email
@@ -147,7 +148,8 @@ export interface RelayItem {
     | 'chat'
     | 'survey'
     | 'kb'
-    | 'booking';
+    | 'booking'
+    | 'quote';
   data: string;
 }
 
@@ -233,6 +235,28 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
       const raw = parseJson(item.data) as Record<string, unknown> | null;
       const data = typeof raw?.cancel === 'string' ? raw : parseJson(openSealed(ctx, raw));
       receiveRelayBooking(ctx, data, key);
+      return;
+    }
+    case 'quote': {
+      const answer = parseJson(openSealed(ctx, parseJson(item.data))) as {
+        token?: unknown;
+        decision?: unknown;
+        name?: unknown;
+        note?: unknown;
+      };
+      if (
+        typeof answer.token !== 'string' ||
+        (answer.decision !== 'accepted' && answer.decision !== 'declined') ||
+        typeof answer.name !== 'string'
+      ) {
+        throw new SamError('VALIDATION', 'Not a quote answer');
+      }
+      answerQuote(ctx, answer.token, {
+        decision: answer.decision,
+        name: answer.name,
+        note: typeof answer.note === 'string' ? answer.note : null,
+        at,
+      });
       return;
     }
   }

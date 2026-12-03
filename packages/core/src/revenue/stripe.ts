@@ -1,0 +1,257 @@
+import { z } from 'zod';
+import { SamError } from '../errors.js';
+import type { Ctx } from '../crm/context.js';
+import { parseInput } from '../crm/validation.js';
+import { getSettings } from '../settings/settings.js';
+import {
+  getInvoice,
+  invoiceLabel,
+  issueInvoice,
+  listInvoices,
+  paymentLinkId,
+  recordPayment,
+  setPaymentLink,
+  type Invoice,
+} from './invoices.js';
+
+/**
+ * Card payments through the business's own Stripe account: each invoice gets a Stripe
+ * payment link for what's owed, and SAM checks Stripe for completed payments (no webhook
+ * or server needed, so it works while the app is only open now and then).
+ */
+const ACCOUNT_KEY = 'stripe_account';
+const API = 'https://api.stripe.com';
+/** The API version these calls were written for (ad-hoc prices on payment links). */
+const STRIPE_VERSION = '2025-07-30.basil';
+
+const accountSchema = z
+  .object({
+    /**
+     * A secret key, or better a restricted key ("rk_") allowed to write Payment Links and
+     * read Checkout Sessions.
+     */
+    secretKey: z
+      .string()
+      .trim()
+      .regex(/^(sk|rk)_(test|live)_[A-Za-z0-9]{10,}$/, 'paste the key that starts with sk_ or rk_'),
+  })
+  .strict();
+export type StripeAccount = z.infer<typeof accountSchema>;
+
+export function saveStripeAccount(ctx: Ctx, input: StripeAccount): { live: boolean } {
+  const v = parseInput(accountSchema, input, 'Stripe key');
+  ctx.db
+    .prepare(
+      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    )
+    .run(ACCOUNT_KEY, JSON.stringify(v));
+  return { live: v.secretKey.includes('_live_') };
+}
+
+/** Whether Stripe is connected, and in test or live mode. The key itself never leaves here. */
+export function stripeStatus(ctx: Ctx): { connected: false } | { connected: true; live: boolean } {
+  const key = stripeKey(ctx);
+  return key === null ? { connected: false } : { connected: true, live: key.includes('_live_') };
+}
+
+function stripeKey(ctx: Ctx): string | null {
+  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(ACCOUNT_KEY) as
+    { value: string } | undefined;
+  return row === undefined ? null : (JSON.parse(row.value) as StripeAccount).secretKey;
+}
+
+/** Currencies Stripe counts in whole units (no cents). */
+const ZERO_DECIMAL = new Set([
+  'BIF',
+  'CLP',
+  'DJF',
+  'GNF',
+  'JPY',
+  'KMF',
+  'KRW',
+  'MGA',
+  'PYG',
+  'RWF',
+  'UGX',
+  'VND',
+  'VUV',
+  'XAF',
+  'XOF',
+  'XPF',
+]);
+/** Currencies Stripe counts in thousandths. */
+const THREE_DECIMAL = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND']);
+
+/** SAM's cents to Stripe's smallest unit, and back. */
+export function toStripeAmount(cents: number, currency: string): number {
+  if (ZERO_DECIMAL.has(currency)) return Math.round(cents / 100);
+  if (THREE_DECIMAL.has(currency)) return cents * 10;
+  return cents;
+}
+export function fromStripeAmount(amount: number, currency: string): number {
+  if (ZERO_DECIMAL.has(currency)) return amount * 100;
+  if (THREE_DECIMAL.has(currency)) return Math.round(amount / 10);
+  return amount;
+}
+
+/** Plain words for Stripe's errors. */
+export function explainStripeError(status: number, message: string | undefined): string {
+  if (status === 401)
+    return 'Stripe did not accept the key. Check it in Stripe under Developers > API keys.';
+  if (status === 403) {
+    return 'The Stripe key is not allowed to do this. Give it Payment Links (write) and Checkout Sessions (read).';
+  }
+  if (status === 429) return 'Stripe asked SAM to slow down. Try again in a minute.';
+  return `Stripe said: ${message ?? `error ${String(status)}`}`;
+}
+
+async function stripeCall(
+  ctx: Ctx,
+  fetchImpl: typeof fetch,
+  method: 'GET' | 'POST',
+  path: string,
+  params: Record<string, string>,
+): Promise<Record<string, unknown>> {
+  const key = stripeKey(ctx);
+  if (key === null) throw new SamError('VALIDATION', 'Connect Stripe first');
+  const query = new URLSearchParams(params).toString();
+  let res: Response;
+  try {
+    res = await fetchImpl(method === 'GET' ? `${API}${path}?${query}` : `${API}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Stripe-Version': STRIPE_VERSION,
+        ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+      },
+      ...(method === 'POST' ? { body: query } : {}),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (error) {
+    throw new SamError('CONFLICT', 'Could not reach Stripe. Check the internet connection.', {
+      cause: error,
+    });
+  }
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const message = (body.error as { message?: string } | undefined)?.message;
+    throw new SamError('CONFLICT', explainStripeError(res.status, message));
+  }
+  return body;
+}
+
+/**
+ * Makes (or reuses) a Stripe payment link for what's still owed on an invoice, issuing a
+ * draft first. A link for an older amount is switched off, so nobody pays the wrong sum.
+ */
+export async function createPaymentLink(
+  ctx: Ctx,
+  invoiceId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Invoice> {
+  const before = getInvoice(ctx, invoiceId);
+  if (before.status === 'paid' || before.status === 'void') {
+    throw new SamError('CONFLICT', `${invoiceLabel(before)} is ${before.status}`);
+  }
+  const inv = issueInvoice(ctx, invoiceId);
+  const amount = toStripeAmount(inv.balanceCents, inv.currency);
+  const oldId = paymentLinkId(ctx, inv.id);
+  if (oldId !== null && inv.paymentLinkUrl !== null) {
+    const old = await stripeCall(ctx, fetchImpl, 'GET', `/v1/payment_links/${oldId}`, {});
+    if (old.active === true && old.metadata !== null && typeof old.metadata === 'object') {
+      const meta = old.metadata as Record<string, unknown>;
+      if (meta.sam_amount === String(amount)) return inv;
+    }
+  }
+  const business = getSettings(ctx)?.businessName ?? 'Invoice';
+  const link = await stripeCall(ctx, fetchImpl, 'POST', '/v1/payment_links', {
+    'line_items[0][quantity]': '1',
+    'line_items[0][price_data][currency]': inv.currency.toLowerCase(),
+    'line_items[0][price_data][unit_amount]': String(amount),
+    'line_items[0][price_data][product_data][name]': `${business} invoice ${invoiceLabel(inv)}`,
+    'restrictions[completed_sessions][limit]': '1',
+    'metadata[sam_invoice]': inv.id,
+    'metadata[sam_amount]': String(amount),
+  });
+  if (typeof link.id !== 'string' || typeof link.url !== 'string') {
+    throw new SamError('CONFLICT', 'Stripe did not return a payment link');
+  }
+  // Payments made on the old link still count: they are checked before it is replaced.
+  if (oldId !== null) await syncInvoice(ctx, fetchImpl, inv.id, oldId);
+  setPaymentLink(ctx, inv.id, { id: link.id, url: link.url });
+  if (oldId !== null) await deactivate(ctx, fetchImpl, oldId);
+  return getInvoice(ctx, inv.id);
+}
+
+async function deactivate(ctx: Ctx, fetchImpl: typeof fetch, linkId: string): Promise<void> {
+  try {
+    await stripeCall(ctx, fetchImpl, 'POST', `/v1/payment_links/${linkId}`, { active: 'false' });
+  } catch {
+    // A link left on is harmless: it allows one payment, and payments are matched by Stripe's id.
+  }
+}
+
+interface Session {
+  id: string;
+  payment_status: string;
+  amount_total: number | null;
+  currency: string | null;
+  created: number;
+}
+
+async function syncInvoice(
+  ctx: Ctx,
+  fetchImpl: typeof fetch,
+  invoiceId: string,
+  linkId: string,
+): Promise<number> {
+  const list = await stripeCall(ctx, fetchImpl, 'GET', '/v1/checkout/sessions', {
+    payment_link: linkId,
+    status: 'complete',
+    limit: '100',
+  });
+  const sessions = Array.isArray(list.data) ? (list.data as Session[]) : [];
+  let saved = 0;
+  for (const s of sessions) {
+    if (s.payment_status !== 'paid' || s.amount_total === null || s.amount_total <= 0) continue;
+    const inv = getInvoice(ctx, invoiceId);
+    const currency = (s.currency ?? inv.currency).toUpperCase();
+    const cents = Math.min(fromStripeAmount(s.amount_total, currency), inv.balanceCents);
+    const already = ctx.db.prepare('SELECT 1 FROM payments WHERE reference = ?').get(s.id);
+    if (already !== undefined || inv.status !== 'open' || cents <= 0) continue;
+    recordPayment(ctx, invoiceId, {
+      amount: cents / 100,
+      method: 'stripe',
+      reference: s.id,
+      paidAt: new Date(s.created * 1000).toISOString(),
+    });
+    saved++;
+  }
+  return saved;
+}
+
+/**
+ * Checks Stripe for card payments on every open invoice with a pay link, and records
+ * them. Paid invoices get their link switched off. Safe to run as often as you like.
+ */
+export async function syncStripePayments(
+  ctx: Ctx,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ payments: number; failed: { invoice: string; reason: string }[] }> {
+  let payments = 0;
+  const failed: { invoice: string; reason: string }[] = [];
+  for (const inv of listInvoices(ctx, { status: 'open' })) {
+    const linkId = paymentLinkId(ctx, inv.id);
+    if (linkId === null) continue;
+    try {
+      payments += await syncInvoice(ctx, fetchImpl, inv.id, linkId);
+      if (getInvoice(ctx, inv.id).status === 'paid') await deactivate(ctx, fetchImpl, linkId);
+    } catch (error) {
+      failed.push({
+        invoice: invoiceLabel(inv),
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return { payments, failed };
+}
