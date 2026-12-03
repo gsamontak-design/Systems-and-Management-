@@ -121,6 +121,9 @@ export function createSmtpTransport(input: SmtpConfig): SmtpTransport {
           html: email.html,
           headers: email.headers,
           messageId: `<${email.messageId}@${domain}>`,
+          ...(email.calendar === undefined
+            ? {}
+            : { icalEvent: { method: email.calendar.method, content: email.calendar.content } }),
         });
         return { providerMessageId: info.messageId };
       } catch (error) {

@@ -583,4 +583,64 @@ export const migrations: readonly Migration[] = [
       DROP TABLE kb_articles;
     `,
   },
+  {
+    version: 16,
+    name: 'booking_links',
+    up: `
+      CREATE TABLE booking_pages (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+        description TEXT,
+        duration_minutes INTEGER NOT NULL CHECK (duration_minutes BETWEEN 5 AND 480),
+        buffer_minutes INTEGER NOT NULL DEFAULT 0 CHECK (buffer_minutes BETWEEN 0 AND 240),
+        notice_minutes INTEGER NOT NULL DEFAULT 240 CHECK (notice_minutes >= 0),
+        days_ahead INTEGER NOT NULL DEFAULT 30 CHECK (days_ahead BETWEEN 1 AND 365),
+        availability TEXT CHECK (availability IS NULL OR json_valid(availability)),
+        location TEXT,
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE bookings (
+        id TEXT PRIMARY KEY,
+        page_id TEXT REFERENCES booking_pages(id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        note TEXT,
+        location TEXT,
+        starts_at TEXT NOT NULL,
+        ends_at TEXT NOT NULL CHECK (ends_at > starts_at),
+        buffer_minutes INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL CHECK (status IN ('confirmed', 'cancelled')),
+        clash INTEGER NOT NULL DEFAULT 0 CHECK (clash IN (0, 1)),
+        -- Each change raises the sequence; the customer is emailed until notified catches up.
+        sequence INTEGER NOT NULL DEFAULT 0,
+        notified_sequence INTEGER NOT NULL DEFAULT -1,
+        notify_error TEXT,
+        source_ref TEXT UNIQUE,
+        cancelled_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX bookings_time ON bookings(status, starts_at);
+      CREATE INDEX bookings_contact ON bookings(contact_id);
+
+      -- Busy times copied from the business's own calendars (Google, Outlook, iCloud).
+      CREATE TABLE calendar_busy (
+        id INTEGER PRIMARY KEY,
+        starts_at TEXT NOT NULL,
+        ends_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX calendar_busy_time ON calendar_busy(starts_at);
+    `,
+    down: `
+      DROP TABLE calendar_busy;
+      DROP TABLE bookings;
+      DROP TABLE booking_pages;
+    `,
+  },
 ];

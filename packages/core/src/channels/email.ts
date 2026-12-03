@@ -19,6 +19,8 @@ export interface OutgoingEmail {
   headers: Record<string, string>;
   /** SAM's own id for this message; providers echo it back in bounce reports. */
   messageId: string;
+  /** A calendar invitation (iCalendar text) that mail apps show with Add to calendar. */
+  calendar?: { method: 'REQUEST' | 'CANCEL'; content: string };
 }
 
 /** Anything that can deliver email: SMTP, an email API, or a fake one in tests. */

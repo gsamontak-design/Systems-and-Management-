@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { z } from 'zod';
 import {
   authenticateApiKey,
+  cancelBookingByToken,
   contactForEmail,
   escapeHtml,
   getContact,
@@ -104,6 +105,8 @@ function unsubscribeToken(ctx: Ctx, token: string) {
   return payload?.kind === 'unsubscribe' ? payload : null;
 }
 
+const BAD_BOOKING =
+  '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to your confirmation email instead.</p>';
 const BAD_SURVEY =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to the email instead.</p>';
 const BAD_LINK =
@@ -267,6 +270,40 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
         200,
         'Thank you',
         `<h1>Thank you!</h1><p>Your answer helps ${escapeHtml(businessName(ctx))} do better.</p>`,
+      );
+    },
+  },
+  {
+    // A booking's cancel link: nothing happens until the button is pressed.
+    method: 'GET',
+    pattern: /^\/b\/([A-Za-z0-9_.-]+)$/,
+    handler: (ctx, _req, res, token) => {
+      if (verifyTrackingToken(ctx, token)?.kind !== 'booking') {
+        sendPage(res, 400, 'Link not valid', BAD_BOOKING);
+        return;
+      }
+      sendPage(
+        res,
+        200,
+        'Cancel your booking',
+        `<h1>Cancel your booking with ${escapeHtml(businessName(ctx))}?</h1>` +
+          `<form method="post"><button type="submit">Yes, cancel it</button></form>`,
+      );
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/b\/([A-Za-z0-9_.-]+)$/,
+    handler: (ctx, _req, res, token) => {
+      if (cancelBookingByToken(ctx, token) === null) {
+        sendPage(res, 400, 'Link not valid', BAD_BOOKING);
+        return;
+      }
+      sendPage(
+        res,
+        200,
+        'Cancelled',
+        `<h1>Your booking is cancelled</h1><p>You’ll get an email to confirm it. ${escapeHtml(businessName(ctx))}</p>`,
       );
     },
   },

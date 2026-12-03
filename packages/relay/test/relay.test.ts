@@ -30,6 +30,12 @@ import {
   subscribe,
   findContactByEmail,
   openSealed,
+  createBookingPage,
+  publishBookingPages,
+  listBookings,
+  sendBookingEmails,
+  bookingCancelLink,
+  type OutgoingEmail,
 } from '@sam/core';
 import { fromBase64Url, hmacSha256Hex, seal, toBase64Url } from '../src/crypto.js';
 import { handleSite, verifyToken } from '../src/site.js';
@@ -681,6 +687,159 @@ describe('the help centre on the relay', () => {
     );
     expect((await put(JSON.stringify({ title: 'Help', articles: [] }))).status).toBe(200);
     expect(await (await call(env, `${path}/help`)).text()).not.toContain('Rose care');
+  });
+});
+
+describe('booking pages on the relay', () => {
+  it('shows free times, takes bookings and cancellations, and the app saves them', async () => {
+    const { ctx, env, base, fetchImpl, siteId, pullKey } = await connected();
+    saveSettings(ctx, { publicBaseUrl: base, timezone: 'Europe/London' });
+    const path = base.slice(RELAY.length);
+    expect((await call(env, `${path}/book/intro-call`)).status).toBe(404);
+    createBookingPage(ctx, {
+      title: 'Intro <call>',
+      slug: 'intro-call',
+      durationMinutes: 30,
+      description: 'A quick chat',
+      location: 'Phone',
+    });
+    createBookingPage(ctx, {
+      title: 'Closed',
+      durationMinutes: 30,
+      availability: { days: [0], start: '09:00', end: '09:10' },
+    });
+    expect(await publishBookingPages(ctx, fetchImpl)).toMatchObject({ pages: 2 });
+
+    const pageRes = await call(env, `${path}/book/intro-call`);
+    expect(pageRes.headers.get('content-security-policy')).toContain("default-src 'none'");
+    const html = await pageRes.text();
+    expect(html).toContain('<h1>Intro &lt;call&gt;</h1>');
+    expect(html).toContain('<h2>Thursday 3 December</h2>');
+    expect(html).toContain('value="2026-12-03T09:00:00.000Z" required> 09:00');
+    expect(html).toContain('30 minutes · Phone · times in Europe/London');
+    expect(await (await call(env, `${path}/book/closed`)).text()).toContain('no free times');
+
+    const post = (body: string, slug = 'intro-call') =>
+      call(env, `${path}/book/${slug}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body,
+      });
+    const start = encodeURIComponent('2026-12-03T09:00:00.000Z');
+    expect((await post(`start=${start}&email=ann%40mail.example`)).status).toBe(400);
+    expect(await (await post(`start=${start}&name=Ann&email=nope`)).text()).toContain(
+      'check your email',
+    );
+    expect(await (await post(`start=x&name=Ann&email=ann%40mail.example`)).text()).toContain(
+      'just taken',
+    );
+    expect((await post('', 'nope')).status).toBe(404);
+    expect((await post('{', 'intro-call')).status).toBe(400);
+    const booked = await post(`start=${start}&name=Ann+Lee&email=ann%40mail.example&note=Weddings`);
+    expect(booked.status).toBe(200);
+    const done = await booked.text();
+    expect(done).toContain('Thursday 3 December, 09:00');
+    expect(done).toContain('ann@mail.example');
+    // The time is gone at once, before the app has even collected the booking.
+    expect(await (await call(env, `${path}/book/intro-call`)).text()).not.toContain(
+      'value="2026-12-03T09:00:00.000Z"',
+    );
+    expect(await (await post(`start=${start}&name=Bo&email=bo%40mail.example`)).text()).toContain(
+      'just taken',
+    );
+
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(1);
+    const b = listBookings(ctx)[0];
+    if (b === undefined) throw new Error('no booking');
+    expect(b).toMatchObject({
+      name: 'Ann Lee',
+      note: 'Weddings',
+      startsAt: '2026-12-03T09:00:00.000Z',
+    });
+    const sent: OutgoingEmail[] = [];
+    await sendBookingEmails(ctx, {
+      send: (e) => {
+        sent.push(e);
+        return Promise.resolve({ providerMessageId: 'p' });
+      },
+    });
+    expect(sent[0]?.calendar?.method).toBe('REQUEST');
+
+    // Cancelling from the email link.
+    const link = (bookingCancelLink(ctx, b) ?? '').slice(RELAY.length);
+    expect(link).toContain('/b/');
+    const ask = await call(env, link);
+    expect(await ask.text()).toContain('Yes, cancel it');
+    expect((await call(env, `${path}/b/abc.def`)).status).toBe(400);
+    expect((await call(env, `${path}/b/abc.def`, { method: 'POST' })).status).toBe(400);
+    expect(await (await call(env, link, { method: 'POST' })).text()).toContain('is cancelled');
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(1);
+    expect(listBookings(ctx)[0]?.status).toBe('cancelled');
+    await sendBookingEmails(ctx, {
+      send: (e) => {
+        sent.push(e);
+        return Promise.resolve({ providerMessageId: 'p' });
+      },
+    });
+    expect(sent[1]?.calendar?.method).toBe('CANCEL');
+
+    // Sealed: the relay can't read who booked.
+    const store = new SiteStore(memorySql());
+    expect(store.bookingPage('x')).toBeNull();
+    expect(store.takeSlot('x', 'y')).toBe(false);
+
+    // The app's upload is checked.
+    const put = (body: string, headers: Record<string, string> = {}) =>
+      call(env, `/v1/sites/${siteId}/booking`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${pullKey}`,
+          'content-type': 'application/json',
+          ...headers,
+        },
+        body,
+      });
+    const okPage = {
+      slug: 'p',
+      title: 'P',
+      description: null,
+      location: null,
+      durationMinutes: 30,
+      slots: [{ start: '2026-12-03T09:00:00.000Z', day: 'Thursday', time: '09:00' }],
+    };
+    expect((await put('{bad')).status).toBe(400);
+    expect((await put(JSON.stringify({ timeZone: 'UTC' }))).status).toBe(400);
+    expect((await put(JSON.stringify({ timeZone: '', pages: [] }))).status).toBe(400);
+    for (const bad of [
+      { slug: 'Bad Slug' },
+      { title: '' },
+      { description: 5 },
+      { location: '' },
+      { durationMinutes: 1.5 },
+      { durationMinutes: 0 },
+      { slots: 'x' },
+      { slots: [{ start: 'never', day: 'd', time: 't' }] },
+      { slots: [{ start: '2026-12-03T09:00:00Z', day: '', time: 't' }] },
+    ]) {
+      expect(
+        (await put(JSON.stringify({ timeZone: 'UTC', pages: [{ ...okPage, ...bad }] }))).status,
+      ).toBe(400);
+    }
+    expect((await put('x'.repeat(10), { 'content-length': String(4 * 1024 * 1024) })).status).toBe(
+      413,
+    );
+    expect(
+      (
+        await put(
+          JSON.stringify({
+            timeZone: 'UTC',
+            pages: [{ ...okPage, description: 'D', location: 'L', extra: 'dropped' }],
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    expect((await call(env, `${path}/book/intro-call`)).status).toBe(404);
+    expect(await (await call(env, `${path}/book/p`)).text()).toContain('times in UTC');
   });
 });
 

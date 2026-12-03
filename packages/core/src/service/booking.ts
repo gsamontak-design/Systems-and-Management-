@@ -1,0 +1,873 @@
+import { z } from 'zod';
+import { SamError } from '../errors.js';
+import { createTask } from '../crm/activities.js';
+import { timestamp, type Ctx } from '../crm/context.js';
+import { notFound, parseInput } from '../crm/validation.js';
+import { sendBlocker } from '../channels/consent.js';
+import type { EmailTransport } from '../channels/email.js';
+import { escapeHtml } from '../channels/templates.js';
+import { recordEvent } from '../events/events.js';
+import { contactForEmail } from '../inbound/inbound.js';
+import { getRelayConnection } from '../relay/relay.js';
+import { signTrackingToken, verifyTrackingToken } from '../security/tracking.js';
+import { getSettings } from '../settings/settings.js';
+import { busyTimes, invitation, wallTime, zonedTime, type BusyBlock } from './calendar.js';
+import type { BusinessHours } from './hours.js';
+import { slugify } from './knowledge.js';
+
+/**
+ * Booking links: a page where customers pick a free time with the business ("book a call"),
+ * like Calendly or HubSpot meetings. Free times come from the page's hours, minus the
+ * business's own calendars (read from their private calendar links) and other bookings.
+ * The page lives on the relay, so customers can book while this computer is off; the
+ * booking arrives here and the customer gets a calendar invitation by email.
+ */
+export interface BookingPage {
+  id: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  durationMinutes: number;
+  /** Free time kept before and after each booking. */
+  bufferMinutes: number;
+  /** How soon a booking can start, e.g. 240 = not within the next 4 hours. */
+  noticeMinutes: number;
+  /** How far ahead customers can book. */
+  daysAhead: number;
+  /** When bookings can happen; null uses the business hours. */
+  availability: BusinessHours | null;
+  location: string | null;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Booking {
+  id: string;
+  pageId: string | null;
+  title: string;
+  contactId: string | null;
+  name: string;
+  email: string;
+  note: string | null;
+  location: string | null;
+  startsAt: string;
+  endsAt: string;
+  status: 'confirmed' | 'cancelled';
+  /** Booked on the relay at a time that turned out to clash with the business's calendar. */
+  clash: boolean;
+  /** Why the last invitation email failed, if it did. */
+  notifyError: string | null;
+  cancelledAt: string | null;
+  createdAt: string;
+}
+
+interface PageRow {
+  id: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  duration_minutes: number;
+  buffer_minutes: number;
+  notice_minutes: number;
+  days_ahead: number;
+  availability: string | null;
+  location: string | null;
+  active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface BookingRow {
+  id: string;
+  page_id: string | null;
+  title: string;
+  contact_id: string | null;
+  name: string;
+  email: string;
+  note: string | null;
+  location: string | null;
+  starts_at: string;
+  ends_at: string;
+  buffer_minutes: number;
+  status: Booking['status'];
+  clash: number;
+  sequence: number;
+  notified_sequence: number;
+  notify_error: string | null;
+  cancelled_at: string | null;
+  created_at: string;
+}
+
+const pageFromRow = (r: PageRow): BookingPage => ({
+  id: r.id,
+  slug: r.slug,
+  title: r.title,
+  description: r.description,
+  durationMinutes: r.duration_minutes,
+  bufferMinutes: r.buffer_minutes,
+  noticeMinutes: r.notice_minutes,
+  daysAhead: r.days_ahead,
+  availability: r.availability === null ? null : (JSON.parse(r.availability) as BusinessHours),
+  location: r.location,
+  active: r.active === 1,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+const bookingFromRow = (r: BookingRow): Booking => ({
+  id: r.id,
+  pageId: r.page_id,
+  title: r.title,
+  contactId: r.contact_id,
+  name: r.name,
+  email: r.email,
+  note: r.note,
+  location: r.location,
+  startsAt: r.starts_at,
+  endsAt: r.ends_at,
+  status: r.status,
+  clash: r.clash === 1,
+  notifyError: r.notify_error,
+  cancelledAt: r.cancelled_at,
+  createdAt: r.created_at,
+});
+
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+const hoursSchema = z
+  .object({
+    days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+    start: z.string().regex(TIME),
+    end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$|^24:00$/),
+  })
+  .strict()
+  .refine((h) => h.start < h.end, 'the hours must end after they start');
+
+const pageSchema = z
+  .object({
+    title: z.string().trim().min(1).max(200),
+    slug: z
+      .string()
+      .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'use lower-case letters, numbers and dashes')
+      .max(60)
+      .optional(),
+    description: z.string().trim().min(1).max(2000).nullable().optional(),
+    durationMinutes: z.number().int().min(5).max(480),
+    bufferMinutes: z.number().int().min(0).max(240).optional(),
+    noticeMinutes: z
+      .number()
+      .int()
+      .min(0)
+      .max(60 * 24 * 30)
+      .optional(),
+    daysAhead: z.number().int().min(1).max(365).optional(),
+    availability: hoursSchema.nullable().optional(),
+    location: z.string().trim().min(1).max(500).nullable().optional(),
+  })
+  .strict();
+export type BookingPageInput = z.input<typeof pageSchema>;
+
+const DEFAULT_HOURS: BusinessHours = { days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00' };
+
+export function getBookingPage(ctx: Ctx, idOrSlug: string): BookingPage {
+  const row = ctx.db
+    .prepare('SELECT * FROM booking_pages WHERE id = ? OR slug = ?')
+    .get(idOrSlug, idOrSlug) as PageRow | undefined;
+  if (row === undefined) throw notFound('Booking page', idOrSlug);
+  return pageFromRow(row);
+}
+
+export function listBookingPages(ctx: Ctx): BookingPage[] {
+  return (ctx.db.prepare('SELECT * FROM booking_pages ORDER BY title').all() as PageRow[]).map(
+    pageFromRow,
+  );
+}
+
+function slugTaken(ctx: Ctx, slug: string, selfId: string | null): boolean {
+  const row = ctx.db.prepare('SELECT id FROM booking_pages WHERE slug = ?').get(slug) as
+    { id: string } | undefined;
+  return row !== undefined && row.id !== selfId;
+}
+
+export function createBookingPage(ctx: Ctx, input: BookingPageInput): BookingPage {
+  const v = parseInput(pageSchema, input, 'booking page');
+  let slug = v.slug ?? slugify(v.title).slice(0, 50).replace(/-+$/, '');
+  if (v.slug !== undefined && slugTaken(ctx, slug, null)) {
+    throw new SamError('CONFLICT', `A booking page already uses the address "${slug}"`);
+  }
+  for (let n = 2; slugTaken(ctx, slug, null); n++)
+    slug = `${slugify(v.title).slice(0, 50)}-${String(n)}`;
+  const id = ctx.newId();
+  const now = timestamp(ctx);
+  ctx.db
+    .prepare(
+      `INSERT INTO booking_pages (id, slug, title, description, duration_minutes, buffer_minutes,
+         notice_minutes, days_ahead, availability, location, active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+    )
+    .run(
+      id,
+      slug,
+      v.title,
+      v.description ?? null,
+      v.durationMinutes,
+      v.bufferMinutes ?? 0,
+      v.noticeMinutes ?? 240,
+      v.daysAhead ?? 30,
+      v.availability == null ? null : JSON.stringify(v.availability),
+      v.location ?? null,
+      now,
+      now,
+    );
+  return getBookingPage(ctx, id);
+}
+
+export function updateBookingPage(
+  ctx: Ctx,
+  id: string,
+  patch: Partial<BookingPageInput> & { active?: boolean },
+): BookingPage {
+  const { active, ...rest } = patch;
+  if (active !== undefined && typeof active !== 'boolean') {
+    throw new SamError('VALIDATION', 'active must be true or false');
+  }
+  const v = parseInput(pageSchema.partial(), rest, 'booking page change');
+  const p = getBookingPage(ctx, id);
+  if (v.slug !== undefined && slugTaken(ctx, v.slug, p.id)) {
+    throw new SamError('CONFLICT', `A booking page already uses the address "${v.slug}"`);
+  }
+  const availability = v.availability === undefined ? p.availability : v.availability;
+  ctx.db
+    .prepare(
+      `UPDATE booking_pages SET slug = ?, title = ?, description = ?, duration_minutes = ?, buffer_minutes = ?,
+         notice_minutes = ?, days_ahead = ?, availability = ?, location = ?, active = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(
+      v.slug ?? p.slug,
+      v.title ?? p.title,
+      v.description === undefined ? p.description : v.description,
+      v.durationMinutes ?? p.durationMinutes,
+      v.bufferMinutes ?? p.bufferMinutes,
+      v.noticeMinutes ?? p.noticeMinutes,
+      v.daysAhead ?? p.daysAhead,
+      availability === null ? null : JSON.stringify(availability),
+      v.location === undefined ? p.location : v.location,
+      (active ?? p.active) ? 1 : 0,
+      timestamp(ctx),
+      p.id,
+    );
+  return getBookingPage(ctx, p.id);
+}
+
+/** Deletes a booking page. Its bookings stay. */
+export function deleteBookingPage(ctx: Ctx, id: string): void {
+  const p = getBookingPage(ctx, id);
+  ctx.db.prepare('DELETE FROM booking_pages WHERE id = ?').run(p.id);
+}
+
+/* ------------------------------------------------------------------ busy calendars */
+
+const FEEDS_KEY = 'calendar_feeds';
+const feedsSchema = z
+  .array(
+    z
+      .string()
+      .trim()
+      .transform((u) => u.replace(/^webcal:\/\//i, 'https://'))
+      .pipe(z.url({ protocol: /^https$/ })),
+  )
+  .max(10);
+
+/**
+ * Saves the private calendar links (the "secret address in iCal format" from Google
+ * Calendar, the ICS link from Outlook, or a public iCloud calendar link). Times busy in
+ * these calendars are never offered for booking.
+ */
+export function saveCalendarFeeds(ctx: Ctx, urls: string[]): string[] {
+  const clean = parseInput(feedsSchema, urls, 'calendar links');
+  ctx.db
+    .prepare(
+      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    )
+    .run(FEEDS_KEY, JSON.stringify(clean));
+  return clean;
+}
+
+export function getCalendarFeeds(ctx: Ctx): string[] {
+  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(FEEDS_KEY) as
+    { value: string } | undefined;
+  return row === undefined ? [] : (JSON.parse(row.value) as string[]);
+}
+
+const MAX_FEED_BYTES = 10 * 1024 * 1024;
+const SYNC_DAYS = 400;
+
+/**
+ * Reads every calendar link and saves its busy times for the coming year. A calendar that
+ * can't be read keeps its last busy times, so a hiccup never opens up busy time.
+ */
+export async function syncBusyTimes(
+  ctx: Ctx,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ busy: number; failed: { url: string; reason: string }[] }> {
+  const feeds = getCalendarFeeds(ctx);
+  const zone = getSettings(ctx)?.timezone ?? 'UTC';
+  const from = new Date(ctx.now().getTime() - 86_400_000);
+  const to = new Date(ctx.now().getTime() + SYNC_DAYS * 86_400_000);
+  const blocks: BusyBlock[] = [];
+  const failed: { url: string; reason: string }[] = [];
+  // Only the host is shown in errors: the rest of a private calendar link is a secret.
+  const host = (u: string) => new URL(u).host;
+  for (const url of feeds) {
+    try {
+      const res = await fetchImpl(url, {
+        headers: { Accept: 'text/calendar' },
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) throw new Error(`the calendar answered ${String(res.status)}`);
+      const text = await res.text();
+      if (text.length > MAX_FEED_BYTES) throw new Error('the calendar is too big');
+      if (!text.includes('BEGIN:VCALENDAR')) throw new Error('this is not a calendar link');
+      blocks.push(...busyTimes(text, from, to, zone));
+    } catch (error) {
+      failed.push({
+        url: host(url),
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  if (failed.length > 0 && failed.length === feeds.length) {
+    return { busy: countBusy(ctx), failed };
+  }
+  ctx.db.transaction(() => {
+    ctx.db.prepare('DELETE FROM calendar_busy').run();
+    const insert = ctx.db.prepare('INSERT INTO calendar_busy (starts_at, ends_at) VALUES (?, ?)');
+    for (const b of blocks) insert.run(b.start.toISOString(), b.end.toISOString());
+  })();
+  return { busy: blocks.length, failed };
+}
+
+const countBusy = (ctx: Ctx) =>
+  (ctx.db.prepare('SELECT count(*) AS n FROM calendar_busy').get() as { n: number }).n;
+
+/* ------------------------------------------------------------------ free times */
+
+export interface Slot {
+  start: string;
+  end: string;
+}
+
+const minutesOf = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+
+function busyBetween(ctx: Ctx, from: Date, to: Date, exceptBookingId: string | null): BusyBlock[] {
+  const calendar = ctx.db
+    .prepare('SELECT starts_at, ends_at FROM calendar_busy WHERE starts_at < ? AND ends_at > ?')
+    .all(to.toISOString(), from.toISOString()) as { starts_at: string; ends_at: string }[];
+  // Bookings keep their own buffer free too.
+  const booked = ctx.db
+    .prepare(
+      `SELECT starts_at, ends_at, buffer_minutes FROM bookings
+       WHERE status = 'confirmed' AND id != ? AND starts_at < ? AND ends_at > ?`,
+    )
+    .all(
+      exceptBookingId ?? '',
+      new Date(to.getTime() + 240 * 60_000).toISOString(),
+      new Date(from.getTime() - 240 * 60_000).toISOString(),
+    ) as { starts_at: string; ends_at: string; buffer_minutes: number }[];
+  return [
+    ...calendar.map((r) => ({ start: new Date(r.starts_at), end: new Date(r.ends_at) })),
+    ...booked.map((r) => ({
+      start: new Date(Date.parse(r.starts_at) - r.buffer_minutes * 60_000),
+      end: new Date(Date.parse(r.ends_at) + r.buffer_minutes * 60_000),
+    })),
+  ];
+}
+
+/**
+ * The times customers can book on a page, soonest first. Each starts on the page's
+ * rhythm (every `durationMinutes` from the start of the day's hours), fits inside the
+ * hours, and keeps the buffer clear of anything busy.
+ */
+export function availableSlots(
+  ctx: Ctx,
+  pageIdOrSlug: string,
+  options: { from?: Date; to?: Date; ignoreBookingId?: string } = {},
+): Slot[] {
+  const page = getBookingPage(ctx, pageIdOrSlug);
+  const settings = getSettings(ctx);
+  const zone = settings?.timezone ?? 'UTC';
+  const hours = page.availability ?? settings?.businessHours ?? DEFAULT_HOURS;
+  const now = ctx.now();
+  const earliest = new Date(
+    Math.max(now.getTime() + page.noticeMinutes * 60_000, options.from?.getTime() ?? 0),
+  );
+  const lastDay = new Date(now.getTime() + page.daysAhead * 86_400_000);
+  const latest = options.to !== undefined && options.to < lastDay ? options.to : lastDay;
+  if (earliest >= latest) return [];
+  const busy = busyBetween(ctx, earliest, latest, options.ignoreBookingId ?? null);
+  const pad = page.bufferMinutes * 60_000;
+  const length = page.durationMinutes * 60_000;
+  const open = minutesOf(hours.start);
+  const close = hours.end === '24:00' ? 1440 : minutesOf(hours.end);
+  const slots: Slot[] = [];
+  const today = wallTime(earliest, zone);
+  for (let i = 0; i <= page.daysAhead + 1; i++) {
+    const day = new Date(Date.UTC(today.y, today.m - 1, today.d + i));
+    if (!hours.days.includes(day.getUTCDay())) continue;
+    const wall = { y: day.getUTCFullYear(), m: day.getUTCMonth() + 1, d: day.getUTCDate() };
+    for (let m = open; m + page.durationMinutes <= close; m += page.durationMinutes) {
+      const start = zonedTime({ ...wall, h: Math.floor(m / 60), mi: m % 60 }, zone);
+      const end = new Date(start.getTime() + length);
+      if (start < earliest || end > latest) continue;
+      // A clock change can skip or repeat this wall time; only keep true matches.
+      const back = wallTime(start, zone);
+      if (back.h * 60 + back.mi !== m) continue;
+      const clash = busy.some(
+        (b) => b.start.getTime() < end.getTime() + pad && b.end.getTime() > start.getTime() - pad,
+      );
+      if (!clash) slots.push({ start: start.toISOString(), end: end.toISOString() });
+    }
+  }
+  return slots;
+}
+
+/* ------------------------------------------------------------------ bookings */
+
+export function getBooking(ctx: Ctx, id: string): Booking {
+  const row = ctx.db.prepare('SELECT * FROM bookings WHERE id = ?').get(id) as
+    BookingRow | undefined;
+  if (row === undefined) throw notFound('Booking', id);
+  return bookingFromRow(row);
+}
+
+export function listBookings(
+  ctx: Ctx,
+  options: { from?: Date; to?: Date; status?: Booking['status']; contactId?: string } = {},
+): Booking[] {
+  return (
+    ctx.db
+      .prepare(
+        `SELECT * FROM bookings WHERE (? IS NULL OR ends_at > ?) AND (? IS NULL OR starts_at < ?)
+           AND (? IS NULL OR status = ?) AND (? IS NULL OR contact_id = ?)
+         ORDER BY starts_at, created_at`,
+      )
+      .all(
+        options.from?.toISOString() ?? null,
+        options.from?.toISOString() ?? null,
+        options.to?.toISOString() ?? null,
+        options.to?.toISOString() ?? null,
+        options.status ?? null,
+        options.status ?? null,
+        options.contactId ?? null,
+        options.contactId ?? null,
+      ) as BookingRow[]
+  ).map(bookingFromRow);
+}
+
+const bookSchema = z
+  .object({
+    page: z.string().min(1),
+    start: z.iso.datetime({ offset: true }),
+    name: z.string().trim().min(1).max(200),
+    email: z.email().max(254),
+    note: z.string().trim().max(2000).optional(),
+    /** Where the booking came from (e.g. a relay item), so it's saved once. */
+    sourceRef: z.string().min(1).max(200).optional(),
+    /**
+     * The customer was already told the time is theirs (booked on the relay). If it no
+     * longer fits, keep it and ask the team to sort it out instead of refusing.
+     */
+    acceptClash: z.boolean().optional(),
+  })
+  .strict();
+export type BookInput = z.input<typeof bookSchema>;
+
+/** Books a time on a page. The invitation email goes out with `sendBookingEmails`. */
+export function bookSlot(ctx: Ctx, input: BookInput): Booking {
+  const v = parseInput(bookSchema, input, 'booking');
+  if (v.sourceRef !== undefined) {
+    const existing = ctx.db
+      .prepare('SELECT id FROM bookings WHERE source_ref = ?')
+      .get(v.sourceRef) as { id: string } | undefined;
+    if (existing !== undefined) return getBooking(ctx, existing.id);
+  }
+  const page = getBookingPage(ctx, v.page);
+  const start = new Date(v.start);
+  const end = new Date(start.getTime() + page.durationMinutes * 60_000);
+  const free =
+    page.active &&
+    availableSlots(ctx, page.id, { from: start, to: end }).some(
+      (s) => s.start === start.toISOString(),
+    );
+  if (!free && v.acceptClash !== true) {
+    throw new SamError('CONFLICT', 'That time is no longer free. Please pick another.');
+  }
+  const [firstName, ...rest] = v.name.split(/\s+/);
+  return ctx.db.transaction(() => {
+    const contact = contactForEmail(
+      ctx,
+      v.email,
+      { firstName, lastName: rest.length === 0 ? undefined : rest.join(' ') },
+      'booking',
+    );
+    const id = ctx.newId();
+    const now = timestamp(ctx);
+    ctx.db
+      .prepare(
+        `INSERT INTO bookings (id, page_id, title, contact_id, name, email, note, location, starts_at, ends_at,
+           buffer_minutes, status, clash, source_ref, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        page.id,
+        page.title,
+        contact.id,
+        v.name,
+        v.email,
+        v.note === undefined || v.note === '' ? null : v.note,
+        page.location,
+        start.toISOString(),
+        end.toISOString(),
+        page.bufferMinutes,
+        free ? 0 : 1,
+        v.sourceRef ?? null,
+        now,
+        now,
+      );
+    recordEvent(ctx, {
+      type: 'booking.created',
+      contactId: contact.id,
+      source: 'system',
+      properties: { bookingId: id, page: page.slug, startsAt: start.toISOString() },
+    });
+    if (!free) {
+      createTask(ctx, {
+        title: `Booking clash: ${v.name} booked ${page.title} at a time that is no longer free`,
+        contactId: contact.id,
+        priority: 'high',
+        dueAt: now,
+      });
+    }
+    return getBooking(ctx, id);
+  })();
+}
+
+/** Moves a booking to another free time on its page; the customer gets an updated invitation. */
+export function rescheduleBooking(ctx: Ctx, id: string, newStart: string): Booking {
+  const b = getBooking(ctx, id);
+  if (b.status !== 'confirmed') throw new SamError('CONFLICT', 'This booking was cancelled');
+  if (b.pageId === null) throw new SamError('CONFLICT', 'The booking page was deleted');
+  const start = new Date(newStart);
+  if (Number.isNaN(start.getTime())) throw new SamError('VALIDATION', 'Give the new start time');
+  const length = Date.parse(b.endsAt) - Date.parse(b.startsAt);
+  const end = new Date(start.getTime() + length);
+  const free = availableSlots(ctx, b.pageId, { from: start, to: end, ignoreBookingId: b.id }).some(
+    (s) => s.start === start.toISOString(),
+  );
+  if (!free) throw new SamError('CONFLICT', 'That time is not free');
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        'UPDATE bookings SET starts_at = ?, ends_at = ?, clash = 0, sequence = sequence + 1, updated_at = ? WHERE id = ?',
+      )
+      .run(start.toISOString(), end.toISOString(), timestamp(ctx), b.id);
+    if (b.contactId !== null) {
+      recordEvent(ctx, {
+        type: 'booking.rescheduled',
+        contactId: b.contactId,
+        source: 'system',
+        properties: { bookingId: b.id, from: b.startsAt, startsAt: start.toISOString() },
+      });
+    }
+  })();
+  return getBooking(ctx, b.id);
+}
+
+/** Cancels a booking; the customer gets a cancellation that removes it from their calendar. */
+export function cancelBooking(
+  ctx: Ctx,
+  id: string,
+  input: { by?: 'customer' | 'team'; reason?: string } = {},
+): Booking {
+  const b = getBooking(ctx, id);
+  if (b.status === 'cancelled') return b;
+  const now = timestamp(ctx);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        "UPDATE bookings SET status = 'cancelled', cancelled_at = ?, sequence = sequence + 1, updated_at = ? WHERE id = ?",
+      )
+      .run(now, now, b.id);
+    if (b.contactId !== null) {
+      recordEvent(ctx, {
+        type: 'booking.cancelled',
+        contactId: b.contactId,
+        source: 'system',
+        properties: {
+          bookingId: b.id,
+          startsAt: b.startsAt,
+          by: input.by ?? 'team',
+          reason: input.reason?.trim().slice(0, 500) ?? null,
+        },
+      });
+    }
+  })();
+  return getBooking(ctx, b.id);
+}
+
+/** Cancels from the customer's cancel link. Null if the link isn't genuine. */
+export function cancelBookingByToken(ctx: Ctx, token: string): Booking | null {
+  const p = verifyTrackingToken(ctx, token);
+  if (p?.kind !== 'booking') return null;
+  const exists = ctx.db.prepare('SELECT 1 FROM bookings WHERE id = ?').get(p.messageId);
+  return exists === undefined ? null : cancelBooking(ctx, p.messageId, { by: 'customer' });
+}
+
+/** The customer's cancel link, when the business has a public address. */
+export function bookingCancelLink(ctx: Ctx, booking: Booking): string | null {
+  const base = getSettings(ctx)?.publicBaseUrl?.replace(/\/+$/, '');
+  if (base === undefined || booking.contactId === null) return null;
+  const token = signTrackingToken(ctx, {
+    kind: 'booking',
+    contactId: booking.contactId,
+    messageId: booking.id,
+  });
+  return `${base}/b/${token}`;
+}
+
+/** "Tuesday 8 December 2026, 09:30 (Europe/London)" */
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+/**
+ * Day and time labels in a time zone, built by hand so they read the same on every
+ * computer (Intl's wording differs between versions): "Thursday 3 December", "09:30".
+ */
+function labels(iso: string, timeZone: string): { day: string; year: string; time: string } {
+  const w = wallTime(new Date(iso), timeZone);
+  const weekday = WEEKDAYS[new Date(Date.UTC(w.y, w.m - 1, w.d)).getUTCDay()] ?? '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return {
+    day: `${weekday} ${String(w.d)} ${MONTHS[w.m - 1] ?? ''}`,
+    year: String(w.y),
+    time: `${pad(w.h)}:${pad(w.mi)}`,
+  };
+}
+
+/** "Tuesday 8 December 2026, 09:30 (Europe/London)" */
+export function formatBookingTime(iso: string, timeZone: string): string {
+  const l = labels(iso, timeZone);
+  return `${l.day} ${l.year}, ${l.time} (${timeZone})`;
+}
+
+const oneLine = (s: string) => s.replace(/[\r\n]+/g, ' ').trim();
+
+/**
+ * Emails every booking whose customer hasn't heard about its latest change: an invitation
+ * for a new or moved booking, a cancellation for a cancelled one. Safe to run often.
+ */
+export async function sendBookingEmails(
+  ctx: Ctx,
+  transport: EmailTransport,
+): Promise<{ sent: number; failed: number }> {
+  const settings = getSettings(ctx);
+  if (settings === null) throw new SamError('VALIDATION', 'Add your business details first');
+  const zone = settings.timezone ?? 'UTC';
+  const rows = ctx.db
+    .prepare(
+      'SELECT * FROM bookings WHERE notified_sequence < sequence ORDER BY created_at LIMIT 100',
+    )
+    .all() as BookingRow[];
+  let sent = 0;
+  let failed = 0;
+  for (const row of rows) {
+    const b = bookingFromRow(row);
+    const markDone = (error: string | null) =>
+      ctx.db
+        .prepare('UPDATE bookings SET notified_sequence = ?, notify_error = ? WHERE id = ?')
+        .run(error === null ? row.sequence : row.notified_sequence, error, b.id);
+    const blocker =
+      b.contactId === null ? null : sendBlocker(ctx, b.contactId, 'email', 'transactional');
+    // A bounced address or a deleted contact can't be emailed; don't keep trying.
+    if (b.contactId === null || blocker !== null) {
+      ctx.db
+        .prepare('UPDATE bookings SET notified_sequence = sequence, notify_error = ? WHERE id = ?')
+        .run(blocker ?? 'the contact was deleted', b.id);
+      failed++;
+      continue;
+    }
+    const cancelled = b.status === 'cancelled';
+    const when = formatBookingTime(b.startsAt, zone);
+    const link = cancelled ? null : bookingCancelLink(ctx, b);
+    const subject = oneLine(
+      `${cancelled ? 'Cancelled' : row.sequence > 0 ? 'Updated' : 'Confirmed'}: ${b.title} with ${settings.businessName}`,
+    );
+    const lines = [
+      `Hi ${b.name},`,
+      '',
+      cancelled
+        ? `Your ${b.title} on ${when} is cancelled.`
+        : `Your ${b.title} is booked for ${when}.`,
+      ...(cancelled || b.location === null ? [] : [`Where: ${b.location}`]),
+      ...(link === null ? [] : ['', `Need to cancel? ${link}`]),
+      '',
+      settings.businessName,
+    ];
+    const html = `<!doctype html><html><body>\n${lines
+      .map((l) => (l === '' ? '' : `<p>${escapeHtml(l)}</p>`))
+      .join('\n')}\n</body></html>`;
+    try {
+      await transport.send({
+        from: { name: oneLine(settings.fromName), address: settings.fromEmail },
+        ...(settings.replyTo === undefined ? {} : { replyTo: settings.replyTo }),
+        to: b.email,
+        subject,
+        text: lines.join('\n'),
+        html,
+        headers: { 'X-SAM-Booking-Id': b.id },
+        messageId: `${b.id}.${String(row.sequence)}`,
+        calendar: {
+          method: cancelled ? 'CANCEL' : 'REQUEST',
+          content: invitation({
+            method: cancelled ? 'CANCEL' : 'REQUEST',
+            uid: `${b.id}@sam`,
+            sequence: row.sequence,
+            start: new Date(b.startsAt),
+            end: new Date(b.endsAt),
+            summary: `${b.title} with ${settings.businessName}`,
+            ...(b.note === null ? {} : { description: b.note }),
+            ...(b.location === null ? {} : { location: b.location }),
+            organizer: { name: settings.fromName, email: settings.fromEmail },
+            attendee: { name: b.name, email: b.email },
+            stamp: ctx.now(),
+          }),
+        },
+      });
+      markDone(null);
+      sent++;
+    } catch (error) {
+      markDone((error instanceof Error ? error.message : String(error)).slice(0, 500));
+      failed++;
+    }
+  }
+  return { sent, failed };
+}
+
+/**
+ * The business's bookings as an .ics calendar, so they show up in the calendar app the
+ * team already uses (add it as a calendar by file or by the app's local link).
+ */
+export function bookingsCalendar(ctx: Ctx): string {
+  const settings = getSettings(ctx);
+  const upcoming = listBookings(ctx, {
+    from: new Date(ctx.now().getTime() - 30 * 86_400_000),
+    status: 'confirmed',
+  });
+  const events = upcoming.map((b) =>
+    invitation({
+      method: 'REQUEST',
+      uid: `${b.id}@sam`,
+      sequence: 0,
+      start: new Date(b.startsAt),
+      end: new Date(b.endsAt),
+      summary: `${b.title}: ${b.name}`,
+      description: [b.email, b.note].filter((x) => x !== null).join('\n'),
+      ...(b.location === null ? {} : { location: b.location }),
+      organizer: {
+        name: settings?.fromName ?? 'SAM',
+        email: settings?.fromEmail ?? 'sam@localhost',
+      },
+      attendee: { name: b.name, email: b.email },
+      stamp: ctx.now(),
+    }),
+  );
+  const body = events.map((e) => {
+    const start = e.indexOf('BEGIN:VEVENT');
+    return e.slice(start, e.indexOf('END:VEVENT') + 'END:VEVENT'.length);
+  });
+  return `${['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//SAM//Bookings//EN', ...body, 'END:VCALENDAR'].join('\r\n')}\r\n`;
+}
+
+/* ------------------------------------------------------------------ relay */
+
+/**
+ * Sends every active booking page, with its free times, to the relay, which shows them at
+ * <relay>/s/<site>/book/<slug>. Run it after anything that changes free time (a booking,
+ * a calendar sync) and every so often, so the oldest times drop off.
+ */
+export async function publishBookingPages(
+  ctx: Ctx,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ pages: number; slots: number }> {
+  const conn = getRelayConnection(ctx);
+  if (conn === null) throw new SamError('VALIDATION', 'The relay is not connected yet');
+  const zone = getSettings(ctx)?.timezone ?? 'UTC';
+  let total = 0;
+  const pages = listBookingPages(ctx)
+    .filter((p) => p.active)
+    .map((p) => {
+      const slots = availableSlots(ctx, p.id)
+        .slice(0, 1000)
+        .map((s) => {
+          const l = labels(s.start, zone);
+          return { start: s.start, day: l.day, time: l.time };
+        });
+      total += slots.length;
+      return {
+        slug: p.slug,
+        title: p.title,
+        description: p.description,
+        durationMinutes: p.durationMinutes,
+        location: p.location,
+        slots,
+      };
+    });
+  const res = await fetchImpl(`${conn.url}/v1/sites/${conn.siteId}/booking`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${conn.pullKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ timeZone: zone, pages }),
+  });
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+    throw new SamError(
+      'CONFLICT',
+      `The relay did not take the booking pages: ${detail?.error?.message ?? String(res.status)}`,
+    );
+  }
+  return { pages: pages.length, slots: total };
+}
+
+/** Saves a booking or cancellation made on the relay (see applyRelayItem). */
+export function receiveRelayBooking(ctx: Ctx, data: unknown, key: string): void {
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const o = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
+  if (typeof o.cancel === 'string') {
+    // Unknown or forged links are ignored: there's nothing to cancel.
+    cancelBookingByToken(ctx, o.cancel);
+    return;
+  }
+  bookSlot(ctx, {
+    page: str(o.slug),
+    start: str(o.start),
+    name: str(o.name),
+    email: str(o.email),
+    ...(typeof o.note === 'string' && o.note.trim() !== '' ? { note: o.note } : {}),
+    sourceRef: key,
+    acceptClash: true,
+  });
+}

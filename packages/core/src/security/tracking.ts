@@ -16,7 +16,9 @@ export type TrackingPayload =
       messageId: string;
       survey: 'csat' | 'nps';
       ticketId?: string | undefined;
-    };
+    }
+  /** A booking's cancel link; messageId is the booking's id. */
+  | { kind: 'booking'; contactId: string; messageId: string };
 
 const payloadSchema = z.union([
   z
@@ -44,6 +46,13 @@ const payloadSchema = z.union([
       messageId: z.string().min(1),
       survey: z.enum(['csat', 'nps']),
       ticketId: z.string().min(1).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('booking'),
+      contactId: z.string().min(1),
+      messageId: z.string().min(1),
     })
     .strict(),
 ]);

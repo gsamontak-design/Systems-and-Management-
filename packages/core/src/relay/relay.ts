@@ -18,6 +18,7 @@ import { receiveTwilioSms } from '../channels/smsAccount.js';
 import { receiveChatMessage } from '../channels/chat.js';
 import { recordSurveyAnswer } from '../service/surveys.js';
 import { recordArticleFeedback } from '../service/knowledge.js';
+import { receiveRelayBooking } from '../service/booking.js';
 
 /**
  * The relay is a small free service on the internet (Cloudflare Workers) that receives email
@@ -136,7 +137,17 @@ function parseJson(text: string): unknown {
 export interface RelayItem {
   id: number;
   at: string;
-  kind: 'open' | 'click' | 'unsubscribe' | 'form' | 'hook' | 'sms' | 'chat' | 'survey' | 'kb';
+  kind:
+    | 'open'
+    | 'click'
+    | 'unsubscribe'
+    | 'form'
+    | 'hook'
+    | 'sms'
+    | 'chat'
+    | 'survey'
+    | 'kb'
+    | 'booking';
   data: string;
 }
 
@@ -215,6 +226,13 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
         throw new SamError('VALIDATION', 'Not a help centre vote');
       }
       recordArticleFeedback(ctx, vote.slug, { helpful: vote.helpful });
+      return;
+    }
+    case 'booking': {
+      // A cancel press carries only the signed cancel link; a booking is sealed.
+      const raw = parseJson(item.data) as Record<string, unknown> | null;
+      const data = typeof raw?.cancel === 'string' ? raw : parseJson(openSealed(ctx, raw));
+      receiveRelayBooking(ctx, data, key);
       return;
     }
   }

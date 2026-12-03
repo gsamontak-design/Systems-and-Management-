@@ -15,6 +15,9 @@ import {
   suppressionReason,
   signWebhookBody,
   surveyResults,
+  createBookingPage,
+  bookSlot,
+  getBooking,
 } from '@sam/core';
 import { createSamServer } from '../src/server.js';
 import { makeCtx, type TestCtx } from '../../core/test/helpers.js';
@@ -428,5 +431,32 @@ describe('unexpected errors', () => {
     expect(await res.json()).toEqual({
       error: { code: 'INTERNAL', message: 'Something went wrong' },
     });
+  });
+});
+
+describe('booking cancel links', () => {
+  it('asks first, then cancels the booking', async () => {
+    const { ctx } = setup();
+    createBookingPage(ctx, { title: 'Call', durationMinutes: 30 });
+    const b = bookSlot(ctx, {
+      page: 'call',
+      start: '2026-12-03T09:00:00Z',
+      name: 'Ann',
+      email: 'ann@mail.example',
+    });
+    const token = signTrackingToken(ctx, {
+      kind: 'booking',
+      contactId: b.contactId ?? '',
+      messageId: b.id,
+    });
+    const base = await start(ctx);
+    expect(await (await fetch(`${base}/b/${token}`)).text()).toContain('Yes, cancel it');
+    expect(getBooking(ctx, b.id).status).toBe('confirmed');
+    expect((await fetch(`${base}/b/abc.def`)).status).toBe(400);
+    expect((await fetch(`${base}/b/abc.def`, { method: 'POST' })).status).toBe(400);
+    expect(await (await fetch(`${base}/b/${token}`, { method: 'POST' })).text()).toContain(
+      'is cancelled',
+    );
+    expect(getBooking(ctx, b.id).status).toBe('cancelled');
   });
 });

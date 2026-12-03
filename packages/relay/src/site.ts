@@ -1,5 +1,11 @@
 import { fromBase64Url, hmacSha256Hex, randomToken, safeEqual, seal, sha256Hex } from './crypto.js';
-import { MAX_CHAT_MESSAGES, type HelpArticle, type SiteConfig, type SiteStore } from './store.js';
+import {
+  MAX_CHAT_MESSAGES,
+  type BookingPageData,
+  type HelpArticle,
+  type SiteConfig,
+  type SiteStore,
+} from './store.js';
 import { chatWidgetScript } from './widget.js';
 
 /**
@@ -169,11 +175,63 @@ function surveyPage(survey: 'csat' | 'nps', picked: number | null, business: str
   );
 }
 
+const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const MAX_BOOKING_BYTES = 3 * 1024 * 1024;
+const BAD_BOOKING =
+  '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to your confirmation email instead.</p>';
+
+/** The booking page: free times grouped by day, then name, email and a note. */
+function bookingPage(
+  status: number,
+  p: BookingPageData,
+  timeZone: string,
+  business: string,
+  notice = '',
+): Response {
+  const days = new Map<string, string[]>();
+  for (const slot of p.slots) {
+    const list = days.get(slot.day) ?? [];
+    list.push(
+      `<label class="t"><input type="radio" name="start" value="${escapeHtml(slot.start)}" required> ${escapeHtml(slot.time)}</label>`,
+    );
+    days.set(slot.day, list);
+  }
+  const times =
+    days.size === 0
+      ? '<p>There are no free times right now. Please check back soon.</p>'
+      : [...days]
+          .map(([day, list]) => `<h2>${escapeHtml(day)}</h2><p>${list.join('')}</p>`)
+          .join('');
+  const meta = [
+    `${String(p.durationMinutes)} minutes`,
+    ...(p.location === null ? [] : [p.location]),
+    `times in ${timeZone}`,
+  ];
+  return page(
+    status,
+    p.title,
+    `<style>body{margin:6vh auto}h2{font-size:1em;margin:1.2em 0 .3em}.t{display:inline-block;margin:3px;padding:.3em .6em;border:1px solid #ccc;border-radius:6px}` +
+      `input[type=text],input[type=email],textarea{font:inherit;width:100%;padding:.4em;border:1px solid #bbb;border-radius:6px;box-sizing:border-box}</style>` +
+      `<p style="color:#666">${escapeHtml(business)}</p><h1>${escapeHtml(p.title)}</h1>` +
+      (p.description === null ? '' : `<p>${escapeHtml(p.description)}</p>`) +
+      `<p style="color:#666;font-size:15px">${escapeHtml(meta.join(' · '))}</p>` +
+      (notice === '' ? '' : `<p role="alert"><strong>${escapeHtml(notice)}</strong></p>`) +
+      (days.size === 0
+        ? times
+        : `<form method="post">${times}` +
+          `<p><label>Your name<br><input type="text" name="name" maxlength="200" required autocomplete="name"></label></p>` +
+          `<p><label>Your email<br><input type="email" name="email" maxlength="254" required autocomplete="email"></label></p>` +
+          `<p><label>Anything we should know? (optional)<br><textarea name="note" maxlength="2000" rows="3"></textarea></label></p>` +
+          `<button type="submit">Book</button></form>`),
+  );
+}
+
 export type TokenPayload =
   | { kind: 'open'; contactId: string; messageId: string }
   | { kind: 'click'; contactId: string; messageId: string; url: string }
   | { kind: 'unsubscribe'; contactId: string; messageId: string }
-  | { kind: 'survey'; contactId: string; messageId: string; survey: 'csat' | 'nps' };
+  | { kind: 'survey'; contactId: string; messageId: string; survey: 'csat' | 'nps' }
+  | { kind: 'booking'; contactId: string; messageId: string };
 
 const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 
@@ -198,7 +256,8 @@ export async function verifyToken(
   const o = p as Record<string, unknown>;
   if (!isText(o.contactId) || !isText(o.messageId)) return null;
   const base = { contactId: o.contactId, messageId: o.messageId };
-  if (o.kind === 'open' || o.kind === 'unsubscribe') return { kind: o.kind, ...base };
+  if (o.kind === 'open' || o.kind === 'unsubscribe' || o.kind === 'booking')
+    return { kind: o.kind, ...base };
   if (o.kind === 'survey' && (o.survey === 'csat' || o.survey === 'nps'))
     return { kind: 'survey', ...base, survey: o.survey };
   if (o.kind === 'click' && isText(o.url)) {
@@ -548,6 +607,94 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
   },
   {
     method: 'GET',
+    pattern: /^\/book\/([a-z0-9-]{1,60})$/,
+    run: ({ store }, config, slug) => {
+      const found = store.bookingPage(slug);
+      return Promise.resolve(
+        found === null
+          ? page(404, 'Not found', '<h1>This booking page isn’t here</h1>')
+          : bookingPage(200, found.page, found.timeZone, config.businessName),
+      );
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/book\/([a-z0-9-]{1,60})$/,
+    run: async ({ request, store, now }, config, slug) => {
+      const found = store.bookingPage(slug);
+      if (found === null) {
+        return page(404, 'Not found', '<h1>This booking page isn’t here</h1>');
+      }
+      const again = (notice: string) =>
+        bookingPage(400, found.page, found.timeZone, config.businessName, notice);
+      const raw = await readLimited(request, 16 * 1024);
+      const fields =
+        raw === null ? null : parseFormFields(request.headers.get('content-type') ?? '', raw);
+      const name = fields?.name?.trim() ?? '';
+      const email = fields?.email?.trim() ?? '';
+      const note = fields?.note?.trim().slice(0, 2000) ?? '';
+      const slot = found.page.slots.find((x) => x.start === fields?.start);
+      if (fields === null || name === '' || name.length > 200)
+        return again('Please add your name.');
+      if (email.length > 254 || !EMAIL.test(email))
+        return again('Please check your email address.');
+      if (slot === undefined) return again('That time was just taken. Please pick another.');
+      const sealed = await seal(
+        config.publicKey,
+        JSON.stringify({ slug, start: slot.start, name, email, note }),
+      );
+      // Taken only now, after the last wait, so two people can't both get the time.
+      if (!store.takeSlot(slug, slot.start)) {
+        return again('That time was just taken. Please pick another.');
+      }
+      if (!store.push('booking', JSON.stringify(sealed), now().toISOString())) {
+        return page(503, 'Try again', '<h1>Please try again later</h1>');
+      }
+      return page(
+        200,
+        'You’re booked',
+        `<h1>You’re booked</h1><p>${escapeHtml(found.page.title)} with ${escapeHtml(config.businessName)}<br>` +
+          `<strong>${escapeHtml(slot.day)}, ${escapeHtml(slot.time)}</strong> (${escapeHtml(found.timeZone)})</p>` +
+          `<p>A calendar invitation is on its way to ${escapeHtml(email)}.</p>`,
+      );
+    },
+  },
+  {
+    // The cancel link in a booking email. Like surveys, nothing happens until a button is
+    // pressed, because email scanners open every link.
+    method: 'GET',
+    pattern: /^\/b\/([A-Za-z0-9_.-]+)$/,
+    run: async (_req, config, token) => {
+      if ((await verifyToken(config.trackingKey, token))?.kind !== 'booking') {
+        return page(400, 'Link not valid', BAD_BOOKING);
+      }
+      return page(
+        200,
+        'Cancel your booking',
+        `<h1>Cancel your booking with ${escapeHtml(config.businessName)}?</h1>` +
+          `<form method="post"><button type="submit">Yes, cancel it</button></form>`,
+      );
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/b\/([A-Za-z0-9_.-]+)$/,
+    run: async ({ store, now }, config, token) => {
+      if ((await verifyToken(config.trackingKey, token))?.kind !== 'booking') {
+        return page(400, 'Link not valid', BAD_BOOKING);
+      }
+      if (!store.push('booking', JSON.stringify({ cancel: token }), now().toISOString())) {
+        return page(503, 'Try again', '<h1>Please try again later</h1>');
+      }
+      return page(
+        200,
+        'Cancelled',
+        `<h1>Your booking is cancelled</h1><p>You’ll get an email to confirm it. ${escapeHtml(config.businessName)}</p>`,
+      );
+    },
+  },
+  {
+    method: 'GET',
     pattern: /^\/help$/,
     run: ({ request, store }) => {
       const title = store.helpTitle();
@@ -710,6 +857,60 @@ async function ownerRoute(
     if (!valid) return fail(400, 'Needs a title and up to 500 articles');
     store.replaceHelp(title.trim(), articles as HelpArticle[]);
     return json(200, { ok: true, articles: articles.length });
+  }
+  if (request.method === 'PUT' && path === '/booking') {
+    const raw = await readLimited(request, MAX_BOOKING_BYTES);
+    if (raw === null) return fail(413, 'The booking pages are too big (3 MB at most)');
+    const body = (() => {
+      try {
+        return JSON.parse(raw) as { timeZone?: unknown; pages?: unknown };
+      } catch {
+        return null;
+      }
+    })();
+    const pages = Array.isArray(body?.pages) ? (body.pages as unknown[]) : null;
+    const zone = body?.timeZone;
+    const text = (v: unknown, max: number) =>
+      typeof v === 'string' && v.trim() !== '' && v.length <= max;
+    const valid =
+      text(zone, 64) &&
+      pages !== null &&
+      pages.length <= 50 &&
+      pages.every((p) => {
+        const x = p as Record<string, unknown>;
+        return (
+          text(x.slug, 60) &&
+          SLUG.test(String(x.slug)) &&
+          text(x.title, 200) &&
+          (x.description === null || text(x.description, 2000)) &&
+          (x.location === null || text(x.location, 500)) &&
+          typeof x.durationMinutes === 'number' &&
+          Number.isInteger(x.durationMinutes) &&
+          x.durationMinutes > 0 &&
+          Array.isArray(x.slots) &&
+          x.slots.length <= 1000 &&
+          (x.slots as unknown[]).every((t) => {
+            const y = t as Record<string, unknown>;
+            return (
+              text(y.start, 40) &&
+              !Number.isNaN(Date.parse(String(y.start))) &&
+              text(y.day, 60) &&
+              text(y.time, 20)
+            );
+          })
+        );
+      });
+    if (!valid) return fail(400, 'Needs a timeZone and up to 50 pages of up to 1000 times');
+    const clean = (pages as BookingPageData[]).map((p) => ({
+      slug: p.slug,
+      title: p.title,
+      description: p.description,
+      durationMinutes: p.durationMinutes,
+      location: p.location,
+      slots: p.slots.map((t) => ({ start: t.start, day: t.day, time: t.time })),
+    }));
+    store.replaceBooking(String(zone), clean);
+    return json(200, { ok: true, pages: clean.length });
   }
   if (request.method === 'PATCH' && path === '/config') {
     const body: unknown = await request.json().catch(() => null);

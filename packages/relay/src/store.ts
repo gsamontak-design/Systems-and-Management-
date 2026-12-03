@@ -31,6 +31,7 @@ export const ITEM_KINDS = [
   'chat',
   'survey',
   'kb',
+  'booking',
 ] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
@@ -58,6 +59,23 @@ export interface HelpArticle {
   updatedAt: string;
 }
 
+export interface BookingSlot {
+  /** ISO time. */
+  start: string;
+  /** Labels made by the app in the business's time zone, e.g. "Tuesday 8 December", "09:30". */
+  day: string;
+  time: string;
+}
+
+export interface BookingPageData {
+  slug: string;
+  title: string;
+  description: string | null;
+  durationMinutes: number;
+  location: string | null;
+  slots: BookingSlot[];
+}
+
 export interface ChatReply {
   id: number;
   at: string;
@@ -76,6 +94,7 @@ export class SiteStore {
     sql.exec(
       `CREATE TABLE IF NOT EXISTS help (slug TEXT PRIMARY KEY, title TEXT NOT NULL, category TEXT, html TEXT NOT NULL, text TEXT NOT NULL, updated_at TEXT NOT NULL)`,
     );
+    sql.exec(`CREATE TABLE IF NOT EXISTS booking (slug TEXT PRIMARY KEY, data TEXT NOT NULL)`);
     sql.exec(
       `CREATE TABLE IF NOT EXISTS chat_out (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, at TEXT NOT NULL, text TEXT NOT NULL)`,
     );
@@ -99,6 +118,42 @@ export class SiteStore {
       `INSERT INTO config (k, v) VALUES ('help_title', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
       title,
     );
+  }
+
+  /** Replaces all booking pages with what the app published. */
+  replaceBooking(timeZone: string, pages: BookingPageData[]): void {
+    this.sql.exec('DELETE FROM booking');
+    for (const p of pages) {
+      this.sql.exec('INSERT INTO booking (slug, data) VALUES (?, ?)', p.slug, JSON.stringify(p));
+    }
+    this.sql.exec(
+      `INSERT INTO config (k, v) VALUES ('booking_zone', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
+      timeZone,
+    );
+  }
+
+  bookingPage(slug: string): { page: BookingPageData; timeZone: string } | null {
+    const row = this.sql.exec('SELECT data FROM booking WHERE slug = ?', slug).toArray()[0];
+    if (row === undefined) return null;
+    const zone = this.sql.exec(`SELECT v FROM config WHERE k = 'booking_zone'`).toArray()[0];
+    return {
+      page: JSON.parse(String(row.data)) as BookingPageData,
+      timeZone: zone === undefined ? 'UTC' : String(zone.v),
+    };
+  }
+
+  /** Takes a free time so nobody else can book it before the app publishes again. */
+  takeSlot(slug: string, start: string): boolean {
+    const found = this.bookingPage(slug);
+    if (found === null) return false;
+    const slots = found.page.slots.filter((s) => s.start !== start);
+    if (slots.length === found.page.slots.length) return false;
+    this.sql.exec(
+      'UPDATE booking SET data = ? WHERE slug = ?',
+      JSON.stringify({ ...found.page, slots }),
+      slug,
+    );
+    return true;
   }
 
   helpTitle(): string | null {
