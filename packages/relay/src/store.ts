@@ -34,6 +34,7 @@ export const ITEM_KINDS = [
   'booking',
   'quote',
   'view',
+  'portal',
 ] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
@@ -88,6 +89,15 @@ export interface LandingPageData {
   html: string;
 }
 
+/** One customer's portal page, encrypted with a key made from their link's secret. */
+export interface PortalEntry {
+  /** sha256 of the link's secret, in hex. */
+  id: string;
+  expiresAt: string;
+  iv: string;
+  ct: string;
+}
+
 export interface ChatReply {
   id: number;
   at: string;
@@ -108,6 +118,9 @@ export class SiteStore {
     );
     sql.exec(`CREATE TABLE IF NOT EXISTS booking (slug TEXT PRIMARY KEY, data TEXT NOT NULL)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS pages (slug TEXT PRIMARY KEY, data TEXT NOT NULL)`);
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS portal (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, iv TEXT NOT NULL, ct TEXT NOT NULL)`,
+    );
     sql.exec(
       `CREATE TABLE IF NOT EXISTS chat_out (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, at TEXT NOT NULL, text TEXT NOT NULL)`,
     );
@@ -131,6 +144,29 @@ export class SiteStore {
       `INSERT INTO config (k, v) VALUES ('help_title', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
       title,
     );
+  }
+
+  /** Replaces every customer portal page with what the app published. */
+  replacePortal(entries: PortalEntry[]): void {
+    this.sql.exec('DELETE FROM portal');
+    for (const e of entries) {
+      this.sql.exec(
+        'INSERT INTO portal (id, expires_at, iv, ct) VALUES (?, ?, ?, ?)',
+        e.id,
+        e.expiresAt,
+        e.iv,
+        e.ct,
+      );
+    }
+  }
+
+  portalEntry(id: string): PortalEntry | null {
+    const r = this.sql
+      .exec('SELECT id, expires_at, iv, ct FROM portal WHERE id = ?', id)
+      .toArray()[0];
+    return r === undefined
+      ? null
+      : { id: String(r.id), expiresAt: String(r.expires_at), iv: String(r.iv), ct: String(r.ct) };
   }
 
   /** Replaces all landing pages with what the app published. */

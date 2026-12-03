@@ -116,3 +116,31 @@ export async function seal(
     ct: toBase64Url(new Uint8Array(ct)),
   };
 }
+
+export const PORTAL_INFO = 'sam-portal-v1';
+
+/** Opens a customer portal page with the secret from its link; null if it doesn't fit. */
+export async function openPortal(
+  token: string,
+  box: { iv: string; ct: string },
+): Promise<string | null> {
+  const iv = fromBase64Url(box.iv);
+  const ct = fromBase64Url(box.ct);
+  if (iv === null || ct === null || iv.length !== 12) return null;
+  const base = await crypto.subtle.importKey('raw', enc.encode(token), 'HKDF', false, [
+    'deriveKey',
+  ]);
+  const key = await crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: enc.encode(PORTAL_INFO) },
+    base,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt'],
+  );
+  try {
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+    return new TextDecoder().decode(plain);
+  } catch {
+    return null;
+  }
+}

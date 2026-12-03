@@ -828,4 +828,25 @@ export const migrations: readonly Migration[] = [
       DROP TABLE landing_pages;
     `,
   },
+  {
+    version: 20,
+    name: 'customer_portal',
+    up: `
+      -- Private links customers use to see their support requests. The token stays on this
+      -- computer; the relay only keeps its hash and an encrypted copy of what the link shows.
+      CREATE TABLE portal_links (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        token TEXT NOT NULL UNIQUE,
+        token_hash TEXT NOT NULL UNIQUE,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX portal_links_contact ON portal_links(contact_id);
+    `,
+    down: `
+      DROP TABLE portal_links;
+    `,
+  },
 ];

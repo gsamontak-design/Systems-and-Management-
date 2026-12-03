@@ -21,6 +21,7 @@ import { recordArticleFeedback } from '../service/knowledge.js';
 import { receiveRelayBooking } from '../service/booking.js';
 import { answerQuote } from '../revenue/quotes.js';
 import { recordPageView } from '../forms/pages.js';
+import { receivePortalMessage } from '../service/portal.js';
 
 /**
  * The relay is a small free service on the internet (Cloudflare Workers) that receives email
@@ -151,7 +152,8 @@ export interface RelayItem {
     | 'kb'
     | 'booking'
     | 'quote'
-    | 'view';
+    | 'view'
+    | 'portal';
   data: string;
 }
 
@@ -263,6 +265,9 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
     }
     case 'view':
       recordPageView(ctx, parseJson(item.data) as { slug: unknown }, at);
+      return;
+    case 'portal':
+      receivePortalMessage(ctx, parseJson(openSealed(ctx, parseJson(item.data))), { key, at });
       return;
   }
 }

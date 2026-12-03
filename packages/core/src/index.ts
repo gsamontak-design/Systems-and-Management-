@@ -74,6 +74,7 @@ export * from './revenue/recurring.js';
 export * from './channels/actions.js';
 export * from './forms/forms.js';
 export * from './forms/pages.js';
+export * from './service/portal.js';
 export * from './inbound/inbound.js';
 export * from './relay/relay.js';
 export * from './ai/model.js';

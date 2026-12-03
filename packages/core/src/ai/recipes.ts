@@ -100,6 +100,7 @@ export const KNOWN_EVENTS = [
   'survey.answered',
   'ticket.created',
   'ticket.sla_breached',
+  'portal.request',
 ] as const;
 
 /** Refuses events that never happen, so a typo can't make an automation that never runs. */

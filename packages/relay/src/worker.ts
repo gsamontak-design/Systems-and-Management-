@@ -9,7 +9,7 @@ import { SiteStore, type SqlLike } from './store.js';
  * what arrived and keeps it on the client's own computer; the relay then forgets it.
  *
  *   /s/<site>/...                     public (see site.ts)
- *   /v1/sites/<site>/inbox|ack|config|chat|help|booking|pages  the client's app, with its pull key
+ *   /v1/sites/<site>/inbox|ack|config|chat|help|booking|pages|portal  the client's app, with its pull key
  *   POST /v1/sites                    Sam only, with the admin token: add a client
  */
 export interface DurableObjectStubLike {
@@ -33,7 +33,8 @@ async function forward(env: Env, siteId: string, scope: Scope, path: string, req
   const declared = Number(request.headers.get('content-length') ?? '0');
   // Only the app's help centre, booking and landing page uploads may be big; the site checks again.
   const max =
-    scope === 'owner' && (path === '/help' || path === '/booking' || path === '/pages')
+    scope === 'owner' &&
+    (path === '/help' || path === '/booking' || path === '/pages' || path === '/portal')
       ? MAX_HELP_BODY
       : MAX_BODY;
   if (declared > max) return json(413, { error: { message: 'Too big' } });
@@ -53,7 +54,9 @@ async function forward(env: Env, siteId: string, scope: Scope, path: string, req
 
 const SITE = '([A-Za-z0-9_-]{16,64})';
 const PUBLIC = new RegExp(`^/s/${SITE}(/.*)$`);
-const OWNER = new RegExp(`^/v1/sites/${SITE}(/(?:inbox|ack|config|chat|help|booking|pages))$`);
+const OWNER = new RegExp(
+  `^/v1/sites/${SITE}(/(?:inbox|ack|config|chat|help|booking|pages|portal))$`,
+);
 
 export async function handleRequest(request: Request, env: Env): Promise<Response> {
   const path = new URL(request.url).pathname;

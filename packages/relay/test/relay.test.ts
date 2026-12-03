@@ -46,6 +46,14 @@ import {
   publishLandingPages,
   landingPageStats,
   landingPageUrl,
+  createTicket,
+  replyToTicket,
+  ticketMessages,
+  findTicketByNumber,
+  createPortalLink,
+  revokePortalLink,
+  publishPortal,
+  sendPortalLink,
 } from '@sam/core';
 import { fromBase64Url, hmacSha256Hex, seal, toBase64Url } from '../src/crypto.js';
 import { handleSite, verifyToken } from '../src/site.js';
@@ -796,6 +804,114 @@ describe('landing pages on the relay', () => {
     expect(await (await call(env, `${path}/p/x`)).text()).toContain('background:#1d4ed8');
     setFormArchived(ctx, 'join', true);
     await expect(publishLandingPages(ctx, fetchImpl)).resolves.toEqual({ pages: 1 });
+  });
+});
+
+describe('the customer portal on the relay', () => {
+  it('shows a customer only their own tickets, encrypted at rest, and takes replies', async () => {
+    const { ctx, env, base, fetchImpl, siteId, pullKey } = await connected();
+    const path = base.slice(RELAY.length);
+    const ann = createContact(ctx, { email: 'ann@mail.example', firstName: 'Ann' });
+    const bo = createContact(ctx, { email: 'bo@mail.example', firstName: 'Bo' });
+    const t = createTicket(ctx, {
+      subject: 'Wilted <roses>',
+      body: 'They drooped.',
+      contactId: ann.id,
+    });
+    replyToTicket(ctx, t.id, { body: 'Sorry! New ones on the way.', author: 'Sam' });
+    replyToTicket(ctx, t.id, { body: 'SECRET internal note', internal: true, author: 'Sam' });
+    createTicket(ctx, { subject: 'Bo private ticket', contactId: bo.id });
+
+    const sent: OutgoingEmail[] = [];
+    await sendPortalLink(
+      ctx,
+      {
+        send: (e) => {
+          sent.push(e);
+          return Promise.resolve({ providerMessageId: 'x' });
+        },
+      },
+      ann.id,
+    );
+    const url = /https:\/\/\S+\/portal\/[A-Za-z0-9_-]{43}/.exec(sent[0]?.text ?? '')?.[0] ?? '';
+    expect(url.startsWith(`${base}/portal/`)).toBe(true);
+    const token = url.slice(url.lastIndexOf('/') + 1);
+    expect((await call(env, `${path}/portal/${token}`)).status).toBe(404);
+    expect(await publishPortal(ctx, fetchImpl)).toEqual({ links: 1 });
+
+    // The relay is sent only a hash and ciphertext.
+    const uploads: string[] = [];
+    const spy = ((input: string | URL | Request, init?: RequestInit) => {
+      uploads.push(init?.body as string);
+      return fetchImpl(input, init);
+    }) as typeof fetch;
+    await publishPortal(ctx, spy);
+    expect(uploads[0]).not.toContain('Wilted');
+    expect(uploads[0]).not.toContain(token);
+
+    const res = await call(env, `${path}/portal/${token}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-security-policy')).toContain('sandbox allow-forms');
+    const html = await res.text();
+    expect(html).toContain('Hi Ann, here are your requests');
+    expect(html).toContain('Wilted &lt;roses&gt;');
+    expect(html).toContain('Sorry! New ones on the way.');
+    expect(html).toContain('Being worked on');
+    expect(html).not.toContain('SECRET');
+    expect(html).not.toContain('Bo private');
+    expect((await call(env, `${path}/portal/${'x'.repeat(43)}`)).status).toBe(404);
+
+    const post = (action: string, body: string, tok = token) =>
+      call(env, `${path}/portal/${tok}/${action}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body,
+      });
+    expect((await post('reply', `ticket=${String(t.number)}&text=Thanks%21`)).status).toBe(200);
+    expect((await post('reply', 'ticket=99999&text=Hi')).status).toBe(400);
+    expect((await post('reply', `ticket=${String(t.number)}&text=`)).status).toBe(400);
+    expect((await post('new', 'subject=Card+message&text=Please+add+a+card')).status).toBe(200);
+    expect((await post('new', 'subject=&text=x')).status).toBe(400);
+    expect((await post('new', 'subject=a&text=b', 'y'.repeat(43))).status).toBe(404);
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(2);
+    expect(ticketMessages(ctx, t.id).map((m) => m.body)).toContain('Thanks!');
+    const fresh = findTicketByNumber(ctx, t.number + 2);
+    expect(fresh).toMatchObject({ subject: 'Card message', contactId: ann.id, channel: 'form' });
+    expect(contactTimeline(ctx, ann.id).items.map((e) => e.type)).toContain('portal.request');
+
+    // A revoked link stops working once the portal is published again.
+    revokePortalLink(ctx, createPortalLink(ctx, bo.id).id);
+    expect(await publishPortal(ctx, fetchImpl)).toEqual({ links: 1 });
+    const ann2 = await (await call(env, `${path}/portal/${token}`)).text();
+    expect(ann2).toContain('Card message');
+    // The app's upload is checked.
+    const put = (body: string) =>
+      call(env, `/v1/sites/${siteId}/portal`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${pullKey}`, 'content-type': 'application/json' },
+        body,
+      });
+    expect((await put('{bad')).status).toBe(400);
+    expect((await put(JSON.stringify({ entries: [{ id: 'nothex' }] }))).status).toBe(400);
+    // A tampered page doesn't open.
+    const hash = Array.from(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))),
+      (b) => b.toString(16).padStart(2, '0'),
+    ).join('');
+    expect(
+      (
+        await put(
+          JSON.stringify({
+            entries: [
+              { id: hash, expiresAt: '2099-01-01T00:00:00Z', iv: 'AAAAAAAAAAAAAAAA', ct: 'AAAA' },
+            ],
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    expect((await call(env, `${path}/portal/${token}`)).status).toBe(404);
+    expect((await put(JSON.stringify({ entries: [] }))).status).toBe(200);
+    expect((await call(env, `${path}/portal/${token}`)).status).toBe(404);
   });
 });
 

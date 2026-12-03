@@ -1,9 +1,18 @@
-import { fromBase64Url, hmacSha256Hex, randomToken, safeEqual, seal, sha256Hex } from './crypto.js';
+import {
+  fromBase64Url,
+  hmacSha256Hex,
+  openPortal,
+  randomToken,
+  safeEqual,
+  seal,
+  sha256Hex,
+} from './crypto.js';
 import {
   MAX_CHAT_MESSAGES,
   type BookingPageData,
   type HelpArticle,
   type LandingPageData,
+  type PortalEntry,
   type SiteConfig,
   type SiteStore,
 } from './store.js';
@@ -155,6 +164,74 @@ function landingPage(p: LandingPageData, utm: Record<string, string>): Response 
     },
   });
 }
+
+interface PortalView {
+  businessName: string;
+  name: string;
+  updatedAt: string;
+  tickets: {
+    number: number;
+    subject: string;
+    status: string;
+    updatedAt: string;
+    messages: { from: 'you' | 'team'; body: string; at: string }[];
+  }[];
+}
+
+const STATUS_WORDS: Record<string, string> = {
+  new: 'Received',
+  open: 'Being worked on',
+  pending: 'Waiting for you',
+  solved: 'Solved',
+  closed: 'Closed',
+};
+
+const PORTAL_STYLE =
+  `<style>body{font:17px/1.55 system-ui,sans-serif;max-width:46rem;margin:5vh auto;padding:0 16px;color:#222}` +
+  `section{border:1px solid #e5e7eb;border-radius:12px;padding:.8em 1.1em;margin:1.2em 0}` +
+  `.s{display:inline-block;font-size:14px;background:#eef2ff;border-radius:99px;padding:.1em .7em}` +
+  `.msg{white-space:pre-wrap;margin:.6em 0;padding:.6em .9em;border-radius:10px;background:#f3f4f6}` +
+  `.team{background:#ecfdf5}.m{color:#666;font-size:14px}` +
+  `textarea,input{font:inherit;width:100%;box-sizing:border-box;padding:.5em;border:1px solid #bbb;border-radius:8px}` +
+  `button{font:inherit;padding:.5em 1.2em;margin-top:.4em;border-radius:8px;border:0;background:#222;color:#fff;cursor:pointer}</style>`;
+
+function portalPage(status: number, title: string, inner: string): Response {
+  const html =
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">` +
+    `<title>${escapeHtml(title)}</title>${PORTAL_STYLE}</head><body>${inner}</body></html>`;
+  return new Response(html, {
+    status,
+    headers: {
+      ...BASE_HEADERS,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy':
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; sandbox allow-forms",
+    },
+  });
+}
+
+const PORTAL_GONE =
+  '<h1>This link has expired</h1><p>Ask us for a new link to see your requests.</p>';
+
+/** The customer's page, if their link is genuine and still valid. */
+async function openPortalFor(
+  store: SiteRequest['store'],
+  token: string,
+  now: Date,
+): Promise<{ entry: PortalEntry; view: PortalView } | null> {
+  const entry = store.portalEntry(await sha256Hex(token));
+  if (entry === null || entry.expiresAt <= now.toISOString()) return null;
+  const plain = await openPortal(token, entry);
+  if (plain === null) return null;
+  try {
+    return { entry, view: JSON.parse(plain) as PortalView };
+  } catch {
+    return null;
+  }
+}
+
+const day = (iso: string) => iso.slice(0, 10);
 
 /** Simple word matching over the published articles, best first. */
 function searchHelp(articles: HelpArticle[], query: string): HelpArticle[] {
@@ -835,6 +912,76 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
   },
   {
     method: 'GET',
+    pattern: /^\/portal\/([A-Za-z0-9_-]{43})$/,
+    run: async ({ store, now }, _config, token) => {
+      const found = await openPortalFor(store, token, now());
+      if (found === null) return portalPage(404, 'Link expired', PORTAL_GONE);
+      const { view } = found;
+      const tickets = view.tickets
+        .map(
+          (t) =>
+            `<section><h2>${escapeHtml(t.subject)} <span class="m">#${String(t.number)}</span></h2>` +
+            `<p><span class="s">${escapeHtml(STATUS_WORDS[t.status] ?? t.status)}</span> <span class="m">updated ${escapeHtml(day(t.updatedAt))}</span></p>` +
+            t.messages
+              .map(
+                (m) =>
+                  `<div class="msg${m.from === 'team' ? ' team' : ''}"><span class="m">${m.from === 'team' ? escapeHtml(view.businessName) : 'You'}, ${escapeHtml(day(m.at))}</span>\n${escapeHtml(m.body)}</div>`,
+              )
+              .join('') +
+            `<form method="post" action="${escapeHtml(token)}/reply"><input type="hidden" name="ticket" value="${String(t.number)}">` +
+            `<label>Write a reply<textarea name="text" rows="3" maxlength="5000" required></textarea></label><button type="submit">Send reply</button></form></section>`,
+        )
+        .join('');
+      return portalPage(
+        200,
+        `Your requests with ${view.businessName}`,
+        `<h1>Hi${view.name === '' ? '' : ` ${escapeHtml(view.name)}`}, here are your requests</h1>` +
+          `<p class="m">${escapeHtml(view.businessName)}. Last updated ${escapeHtml(day(view.updatedAt))}. New answers appear here within a few minutes.</p>` +
+          (tickets === '' ? '<p>You have no requests yet.</p>' : tickets) +
+          `<section><h2>Ask something new</h2><form method="post" action="${escapeHtml(token)}/new">` +
+          `<label>Subject<input name="subject" maxlength="300" required></label>` +
+          `<label>Your message<textarea name="text" rows="4" maxlength="5000" required></textarea></label>` +
+          `<button type="submit">Send</button></form></section>`,
+      );
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/portal\/([A-Za-z0-9_-]{43}\/(?:reply|new))$/,
+    run: async ({ request, store, now }, config, param) => {
+      const [token = '', action = ''] = param.split('/');
+      const found = await openPortalFor(store, token, now());
+      if (found === null) return portalPage(404, 'Link expired', PORTAL_GONE);
+      const raw = await readLimited(request, 16 * 1024);
+      const fields =
+        raw === null ? null : parseFormFields(request.headers.get('content-type') ?? '', raw);
+      const text = fields?.text?.trim().slice(0, 5000) ?? '';
+      const subject = fields?.subject?.trim().slice(0, 300) ?? '';
+      const ticket = Number.parseInt(fields?.ticket ?? '', 10);
+      const back = `<p><a href="../${escapeHtml(token)}">Back to your requests</a></p>`;
+      const ok =
+        text !== '' &&
+        (action === 'new' ? subject !== '' : found.view.tickets.some((t) => t.number === ticket));
+      if (!ok)
+        return portalPage(400, 'Missing details', `<h1>Please fill in every box</h1>${back}`);
+      const sealed = await seal(
+        config.publicKey,
+        JSON.stringify(
+          action === 'new' ? { token, action, subject, text } : { token, action, ticket, text },
+        ),
+      );
+      if (!store.push('portal', JSON.stringify(sealed), now().toISOString())) {
+        return portalPage(503, 'Try again', `<h1>Please try again later</h1>${back}`);
+      }
+      return portalPage(
+        200,
+        'Thank you',
+        `<h1>Thank you, we got your message</h1><p>It will show on your page within a few minutes.</p>${back}`,
+      );
+    },
+  },
+  {
+    method: 'GET',
     pattern: /^\/help$/,
     run: ({ request, store }) => {
       const title = store.helpTitle();
@@ -997,6 +1144,46 @@ async function ownerRoute(
     if (!valid) return fail(400, 'Needs a title and up to 500 articles');
     store.replaceHelp(title.trim(), articles as HelpArticle[]);
     return json(200, { ok: true, articles: articles.length });
+  }
+  if (request.method === 'PUT' && path === '/portal') {
+    const raw = await readLimited(request, MAX_HELP_BYTES);
+    if (raw === null) return fail(413, 'The portal is too big (3 MB at most)');
+    const body = (() => {
+      try {
+        return JSON.parse(raw) as { entries?: unknown };
+      } catch {
+        return null;
+      }
+    })();
+    const entries = Array.isArray(body?.entries) ? (body.entries as unknown[]) : null;
+    const b64 = /^[A-Za-z0-9_-]+$/;
+    const valid =
+      entries !== null &&
+      entries.length <= 2000 &&
+      entries.every((e) => {
+        const x = e as Record<string, unknown>;
+        return (
+          typeof x.id === 'string' &&
+          /^[0-9a-f]{64}$/.test(x.id) &&
+          typeof x.expiresAt === 'string' &&
+          !Number.isNaN(Date.parse(x.expiresAt)) &&
+          typeof x.iv === 'string' &&
+          b64.test(x.iv) &&
+          typeof x.ct === 'string' &&
+          b64.test(x.ct) &&
+          x.ct.length <= 200_000
+        );
+      });
+    if (!valid) return fail(400, 'Needs up to 2000 entries, each with id, expiresAt, iv and ct');
+    store.replacePortal(
+      (entries as PortalEntry[]).map((e) => ({
+        id: e.id,
+        expiresAt: e.expiresAt,
+        iv: e.iv,
+        ct: e.ct,
+      })),
+    );
+    return json(200, { ok: true, entries: entries.length });
   }
   if (request.method === 'PUT' && path === '/pages') {
     const raw = await readLimited(request, MAX_HELP_BYTES);
