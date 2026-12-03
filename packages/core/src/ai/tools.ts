@@ -18,6 +18,8 @@ import { searchArticles } from '../service/knowledge.js';
 import { createTicket, listTickets, TICKET_PRIORITIES } from '../service/tickets.js';
 import { listInvoices, receivables, invoiceLabel } from '../revenue/invoices.js';
 import { formatMoney } from '../revenue/money.js';
+import { listRecurringInvoices, recurringRevenue } from '../revenue/recurring.js';
+import { nextBestActions } from './helpers.js';
 
 /**
  * What the local AI may do. Every tool is a small, checked door into SAM:
@@ -265,6 +267,40 @@ export function aiTools(): AiTool[] {
             due: i.dueDate,
             overdue: i.overdue,
             contact: i.contactId === null ? null : nameOf(getContact(ctx, i.contactId)),
+          })),
+      }),
+    }),
+
+    define({
+      name: 'next_steps',
+      description:
+        'What to do next for one contact: overdue to-dos, waiting tickets, unpaid invoices, unanswered quotes.',
+      kind: 'read',
+      params: z.object({ contact: contactRef }).strict(),
+      run: (ctx, p) => {
+        const c = resolveContact(ctx, p.contact);
+        return {
+          contact: label(c),
+          steps: nextBestActions(ctx, c.id).map((s) => ({ do: s.action, why: s.why })),
+        };
+      },
+    }),
+    define({
+      name: 'recurring_revenue',
+      description: 'Subscriptions (recurring invoices): monthly recurring revenue and who pays it.',
+      kind: 'read',
+      params: z.object({}).strict(),
+      run: (ctx) => ({
+        monthly: recurringRevenue(ctx).map(
+          (r) => `${formatMoney(r.monthlyCents, r.currency)} a month from ${String(r.count)}`,
+        ),
+        subscriptions: listRecurringInvoices(ctx, { status: 'active' })
+          .slice(0, 20)
+          .map((s) => ({
+            name: s.name,
+            contact: nameOf(getContact(ctx, s.contactId)),
+            price: s.description,
+            next: s.nextDate,
           })),
       }),
     }),

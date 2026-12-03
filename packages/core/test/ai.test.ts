@@ -1,3 +1,4 @@
+import { createRecurringInvoice } from '../src/revenue/recurring.js';
 import { createTask } from '../src/crm/activities.js';
 import { describe, expect, it } from 'vitest';
 import { listTasks } from '../src/crm/activities.js';
@@ -398,6 +399,30 @@ describe('the assistant’s tools', () => {
     expect(run('money_owed', {})).toMatchObject({
       totals: [{ open: '£250.00', overdue: '£0.00' }],
       invoices: [{ number: 'INV-1001', owed: '£250.00', contact: 'Bo Chen' }],
+    });
+    expect(run('next_steps', { contact: 'Ann Lee' })).toEqual({
+      contact: 'Ann Lee (ann@lee.example)',
+      steps: [
+        { do: 'Do the overdue to-do “Send the wedding brochure”', why: 'It was due 2026-12-02' },
+      ],
+    });
+    expect(run('recurring_revenue', {})).toEqual({ monthly: [], subscriptions: [] });
+    createRecurringInvoice(ctx, {
+      contactId: resolveContact(ctx, 'Ann Lee').id,
+      name: 'Weekly flowers',
+      lines: [{ name: 'Flowers', unitPrice: 30, quantity: 1 }],
+      unit: 'week',
+    });
+    expect(run('recurring_revenue', {})).toEqual({
+      monthly: ['£130.00 a month from 1'],
+      subscriptions: [
+        {
+          name: 'Weekly flowers',
+          contact: 'Ann Lee',
+          price: '£30.00 every week',
+          next: '2026-12-03',
+        },
+      ],
     });
   });
 });

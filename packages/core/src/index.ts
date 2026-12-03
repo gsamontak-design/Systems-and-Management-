@@ -81,5 +81,6 @@ export * from './ai/model.js';
 export * from './ai/tools.js';
 export * from './ai/recipes.js';
 export * from './ai/assistant.js';
+export * from './ai/helpers.js';
 export * from './ai/setup.js';
 export * from './ai/evals.js';
