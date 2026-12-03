@@ -6,6 +6,11 @@ export interface Ctx {
   db: Db;
   now: () => Date;
   newId: () => string;
+  /**
+   * Set while a workflow is acting, so the changes it makes are recorded as the workflow's
+   * and can't re-trigger the same workflow in a loop.
+   */
+  origin?: { workflowId: string; enrollmentId: string } | undefined;
 }
 
 export function createCtx(db: Db, overrides: Partial<Omit<Ctx, 'db'>> = {}): Ctx {

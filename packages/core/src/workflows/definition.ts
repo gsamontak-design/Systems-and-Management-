@@ -1,0 +1,247 @@
+import { z } from 'zod';
+import { SamError } from '../errors.js';
+import type { Ctx } from '../crm/context.js';
+import { compileFilter } from '../crm/filters.js';
+import { parseInput } from '../crm/validation.js';
+import type { ActionRegistry } from './actions.js';
+
+/**
+ * A workflow is plain JSON: a trigger, then a graph of steps. The drag-and-drop canvas and
+ * the local AI both produce this same format, and nothing runs until it passes every check.
+ *
+ * Step types, in plain words:
+ *   action          do something (update the contact, create a deal, send an email...)
+ *   wait            wait a while
+ *   condition       "if / otherwise", using the same filters as segments
+ *   wait_for_event  wait until they do something (open, click, buy), or give up after a while
+ *   split           A/B test: send people down different paths by percentage
+ */
+const MAX_NODES = 200;
+const MAX_WAIT_MINUTES = 365 * 24 * 60;
+
+const nodeId = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,39}$/, 'ids are lowercase letters, digits, - or _');
+const nextId = nodeId.nullable();
+const ui = z.object({ x: z.number(), y: z.number() }).strict().optional();
+const label = z.string().trim().min(1).max(100).optional();
+
+export const durationSchema = z
+  .object({
+    days: z.number().int().min(0).max(365).optional(),
+    hours: z.number().int().min(0).max(1000).optional(),
+    minutes: z.number().int().min(0).max(100_000).optional(),
+  })
+  .strict()
+  .refine((d) => {
+    const m = durationMinutes(d);
+    return m > 0 && m <= MAX_WAIT_MINUTES;
+  }, 'must be between 1 minute and 365 days');
+export type Duration = z.infer<typeof durationSchema>;
+
+export function durationMinutes(d: {
+  days?: number | undefined;
+  hours?: number | undefined;
+  minutes?: number | undefined;
+}): number {
+  return (d.days ?? 0) * 1440 + (d.hours ?? 0) * 60 + (d.minutes ?? 0);
+}
+
+const eventPattern = z
+  .string()
+  .regex(
+    /^[a-z][a-z0-9_]*(\.([a-z][a-z0-9_]*|\*)){1,3}$/,
+    'must look like "form.submitted" or "email.*"',
+  );
+
+const actionNode = z
+  .object({
+    id: nodeId,
+    type: z.literal('action'),
+    action: z.string().min(1),
+    params: z.record(z.string(), z.unknown()).optional(),
+    next: nextId,
+    label,
+    ui,
+  })
+  .strict();
+const waitNode = z
+  .object({
+    id: nodeId,
+    type: z.literal('wait'),
+    duration: durationSchema,
+    next: nextId,
+    label,
+    ui,
+  })
+  .strict();
+const conditionNode = z
+  .object({
+    id: nodeId,
+    type: z.literal('condition'),
+    filter: z.unknown(),
+    yes: nextId,
+    no: nextId,
+    label,
+    ui,
+  })
+  .strict();
+const waitForEventNode = z
+  .object({
+    id: nodeId,
+    type: z.literal('wait_for_event'),
+    eventType: eventPattern,
+    within: durationSchema,
+    happened: nextId,
+    timeout: nextId,
+    label,
+    ui,
+  })
+  .strict();
+const splitNode = z
+  .object({
+    id: nodeId,
+    type: z.literal('split'),
+    branches: z
+      .array(z.object({ label, weight: z.number().int().min(1).max(100), next: nextId }).strict())
+      .min(2)
+      .max(5),
+    label,
+    ui,
+  })
+  .strict()
+  .refine((n) => n.branches.reduce((sum, b) => sum + b.weight, 0) === 100, {
+    error: 'split weights must add up to 100',
+    path: ['branches'],
+  });
+
+const nodeSchema = z.union([actionNode, waitNode, conditionNode, waitForEventNode, splitNode]);
+
+const triggerSchema = z.union([
+  z
+    .object({
+      type: z.literal('event'),
+      eventType: eventPattern,
+      /** Only events whose properties equal these values. */
+      where: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+    })
+    .strict(),
+  z.object({ type: z.literal('manual') }).strict(),
+]);
+
+export const definitionSchema = z
+  .object({
+    trigger: triggerSchema,
+    entry: nodeId,
+    nodes: z.array(nodeSchema).min(1).max(MAX_NODES),
+    /** Allow the same contact to go through again after finishing. Needs a cooldown. */
+    reenroll: z.object({ after: durationSchema }).strict().optional(),
+    /** Contacts leave the workflow as soon as they match this filter (the goal). */
+    exitWhen: z.unknown().optional(),
+  })
+  .strict();
+
+export type WorkflowDefinition = z.infer<typeof definitionSchema>;
+export type WorkflowNode = WorkflowDefinition['nodes'][number];
+export type WorkflowTrigger = WorkflowDefinition['trigger'];
+
+/** The ids a node can go to next. */
+export function successors(node: WorkflowNode): (string | null)[] {
+  switch (node.type) {
+    case 'action':
+    case 'wait':
+      return [node.next];
+    case 'condition':
+      return [node.yes, node.no];
+    case 'wait_for_event':
+      return [node.happened, node.timeout];
+    case 'split':
+      return node.branches.map((b) => b.next);
+  }
+}
+
+/**
+ * Checks a workflow fully: shape, unique ids, every link points at a real step, every step
+ * can be reached, no loops, every action exists with valid settings, and every filter is valid.
+ * Returns the cleaned definition, or throws VALIDATION listing every problem found.
+ */
+export function validateDefinition(
+  ctx: Ctx,
+  input: unknown,
+  registry: ActionRegistry,
+): WorkflowDefinition {
+  const def = parseInput(definitionSchema, input, 'workflow');
+  const problems: string[] = [];
+  const byId = new Map<string, WorkflowNode>();
+  for (const node of def.nodes) {
+    if (byId.has(node.id)) problems.push(`step id "${node.id}" is used twice`);
+    byId.set(node.id, node);
+  }
+  if (!byId.has(def.entry)) problems.push(`the first step "${def.entry}" doesn't exist`);
+  for (const node of def.nodes) {
+    for (const next of successors(node)) {
+      if (next !== null && !byId.has(next))
+        problems.push(`step "${node.id}" leads to missing step "${next}"`);
+    }
+    if (node.type === 'action') {
+      const action = registry.get(node.action);
+      if (action === undefined) {
+        problems.push(`step "${node.id}" uses unknown action "${node.action}"`);
+      } else {
+        const parsed = action.params.safeParse(node.params ?? {});
+        if (!parsed.success) {
+          problems.push(
+            `step "${node.id}" (${node.action}): ${parsed.error.issues.map((i) => `${i.path.join('.') || 'params'} ${i.message}`).join('; ')}`,
+          );
+        }
+      }
+    }
+    if (node.type === 'condition') checkFilter(ctx, node.filter, `step "${node.id}"`, problems);
+  }
+  if (def.exitWhen !== undefined) checkFilter(ctx, def.exitWhen, 'the goal', problems);
+
+  if (problems.length === 0) {
+    // Depth-first search from the entry: finds loops and unreachable steps.
+    const state = new Map<string, 'visiting' | 'done'>();
+    const visit = (id: string, path: string[]): void => {
+      if (state.get(id) === 'done') return;
+      if (state.get(id) === 'visiting') {
+        problems.push(`steps loop back on themselves: ${[...path, id].join(' → ')}`);
+        return;
+      }
+      state.set(id, 'visiting');
+      const node = byId.get(id);
+      /* v8 ignore next -- every link was checked above */
+      if (node === undefined) return;
+      for (const next of successors(node)) {
+        if (next !== null) visit(next, [...path, id]);
+      }
+      state.set(id, 'done');
+    };
+    visit(def.entry, []);
+    for (const id of byId.keys()) {
+      if (!state.has(id)) problems.push(`step "${id}" can never be reached`);
+    }
+  }
+  if (problems.length > 0) {
+    throw new SamError('VALIDATION', `Invalid workflow: ${problems.join('; ')}`, {
+      details: { issues: problems.map((message) => ({ path: '', message })) },
+    });
+  }
+  return def;
+}
+
+function checkFilter(ctx: Ctx, filter: unknown, where: string, problems: string[]): void {
+  try {
+    compileFilter(ctx, filter);
+  } catch (error) {
+    problems.push(`${where} has an invalid filter: ${(error as Error).message}`);
+  }
+}
+
+/** Does an event type match a pattern like "email.*"? */
+export function eventMatches(pattern: string, type: string): boolean {
+  const p = pattern.split('.');
+  const t = type.split('.');
+  return p.length === t.length && p.every((part, i) => part === '*' || part === t[i]);
+}

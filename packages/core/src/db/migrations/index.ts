@@ -253,4 +253,64 @@ export const migrations: readonly Migration[] = [
       DROP TABLE api_keys;
     `,
   },
+  {
+    version: 8,
+    name: 'workflows',
+    up: `
+      CREATE TABLE workflows (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+        status TEXT NOT NULL CHECK (status IN ('draft', 'active', 'paused')),
+        current_version INTEGER NOT NULL CHECK (current_version >= 1),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      CREATE TABLE workflow_versions (
+        workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL CHECK (version >= 1),
+        definition TEXT NOT NULL CHECK (json_valid(definition)),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (workflow_id, version)
+      ) STRICT;
+
+      CREATE TABLE enrollments (
+        id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK (status IN ('active', 'completed', 'exited', 'failed')),
+        node_id TEXT,
+        wake_at TEXT,
+        waiting_for TEXT,
+        wait_since TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        trigger_event_id TEXT,
+        started_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT,
+        FOREIGN KEY (workflow_id, version) REFERENCES workflow_versions(workflow_id, version)
+      ) STRICT;
+      CREATE UNIQUE INDEX enrollments_one_active ON enrollments(workflow_id, contact_id)
+        WHERE status = 'active';
+      CREATE INDEX enrollments_due ON enrollments(status, wake_at);
+      CREATE INDEX enrollments_contact ON enrollments(contact_id, status);
+
+      CREATE TABLE enrollment_steps (
+        id TEXT PRIMARY KEY,
+        enrollment_id TEXT NOT NULL REFERENCES enrollments(id) ON DELETE CASCADE,
+        node_id TEXT,
+        outcome TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail)),
+        at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX enrollment_steps_enrollment ON enrollment_steps(enrollment_id, id);
+    `,
+    down: `
+      DROP TABLE enrollment_steps;
+      DROP TABLE enrollments;
+      DROP TABLE workflow_versions;
+      DROP TABLE workflows;
+    `,
+  },
 ];

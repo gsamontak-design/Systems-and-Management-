@@ -1,0 +1,144 @@
+import { z } from 'zod';
+import { createDeal } from '../crm/deals.js';
+import { LIFECYCLE_STAGES, updateContact } from '../crm/contacts.js';
+import type { Ctx } from '../crm/context.js';
+import { EVENT_TYPE_PATTERN, recordEvent } from '../events/events.js';
+
+/** What an action receives when it runs for one contact. */
+export interface ActionContext {
+  /** Changes made through this ctx are recorded as the workflow's. */
+  ctx: Ctx;
+  contactId: string;
+  workflowId: string;
+  enrollmentId: string;
+  /**
+   * Unique per enrollment and step. Actions that talk to the outside world (email, SMS,
+   * webhooks) pass it on so a retry never sends twice.
+   */
+  stepKey: string;
+}
+
+export interface ActionDefinition<P extends z.ZodType = z.ZodType> {
+  name: string;
+  /** Short, plain words for the canvas, e.g. "Update contact". */
+  label: string;
+  description: string;
+  params: P;
+  run: (
+    ac: ActionContext,
+    params: z.output<P>,
+  ) => Promise<Record<string, unknown> | undefined> | Record<string, unknown> | undefined;
+}
+
+export class ActionRegistry {
+  private readonly actions = new Map<string, ActionDefinition>();
+
+  register<P extends z.ZodType>(action: ActionDefinition<P>): this {
+    if (this.actions.has(action.name))
+      throw new Error(`Action "${action.name}" is already registered`);
+    this.actions.set(action.name, action);
+    return this;
+  }
+
+  get(name: string): ActionDefinition | undefined {
+    return this.actions.get(name);
+  }
+
+  list(): ActionDefinition[] {
+    return [...this.actions.values()];
+  }
+}
+
+const updateContactParams = z
+  .object({
+    firstName: z.string().trim().min(1).max(100).optional(),
+    lastName: z.string().trim().min(1).max(100).optional(),
+    source: z.string().trim().min(1).max(100).optional(),
+    lifecycleStage: z.enum(LIFECYCLE_STAGES).optional(),
+    custom: z
+      .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
+      .optional(),
+  })
+  .strict()
+  .refine((p) => Object.keys(p).length > 0, 'set at least one field');
+
+/** The CRM actions every workspace has. Channels (email, SMS, webhooks) are added in Phase 4. */
+export function builtInActions(): ActionRegistry {
+  return new ActionRegistry()
+    .register({
+      name: 'update_contact',
+      label: 'Update contact',
+      description: 'Change fields on the contact, such as lifecycle stage or a custom field.',
+      params: updateContactParams,
+      run: ({ ctx, contactId }, params) => {
+        updateContact(ctx, contactId, params);
+        return { updated: Object.keys(params) };
+      },
+    })
+    .register({
+      name: 'create_deal',
+      label: 'Create deal',
+      description: 'Open a new deal for the contact.',
+      params: z
+        .object({
+          name: z.string().trim().min(1).max(200),
+          amount: z.number().nonnegative().optional(),
+          currency: z
+            .string()
+            .regex(/^[A-Za-z]{3}$/)
+            .optional(),
+          pipelineId: z.string().min(1).optional(),
+          stageId: z.string().min(1).optional(),
+        })
+        .strict(),
+      run: ({ ctx, contactId }, params) => {
+        const contact = ctx.db
+          .prepare('SELECT company_id FROM contacts WHERE id = ?')
+          .get(contactId) as { company_id: string | null } | undefined;
+        const companyId = contact?.company_id ?? null;
+        const deal = createDeal(ctx, {
+          ...params,
+          contactId,
+          ...(companyId === null ? {} : { companyId }),
+        });
+        return { dealId: deal.id };
+      },
+    })
+    .register({
+      name: 'record_event',
+      label: 'Mark a milestone',
+      description: 'Add a custom event to the contact timeline, e.g. "onboarding.finished".',
+      params: z
+        .object({
+          type: z.string().regex(EVENT_TYPE_PATTERN),
+          properties: z.record(z.string(), z.unknown()).optional(),
+        })
+        .strict(),
+      run: ({ ctx, contactId, stepKey }, params) => {
+        const event = recordEvent(ctx, {
+          type: params.type,
+          contactId,
+          source: 'workflow',
+          properties: params.properties ?? {},
+          idempotencyKey: `wf:${stepKey}`,
+        });
+        return { eventId: event.id };
+      },
+    })
+    .register({
+      name: 'notify_team',
+      label: 'Notify the team',
+      description: 'Post a note on the contact timeline for the team to see.',
+      params: z.object({ message: z.string().trim().min(1).max(1000) }).strict(),
+      run: ({ ctx, contactId, stepKey }, params) => {
+        recordEvent(ctx, {
+          type: 'team.notified',
+          contactId,
+          source: 'workflow',
+          properties: { message: params.message },
+          idempotencyKey: `wf:${stepKey}`,
+        });
+        return undefined;
+      },
+    });
+}

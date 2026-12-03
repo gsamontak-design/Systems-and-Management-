@@ -122,7 +122,12 @@ export function recordEvent(ctx: Ctx, input: RecordEventInput): SamEvent {
       .get(v.idempotencyKey) as EventRow | undefined;
     if (existing !== undefined) return fromRow(existing);
   }
-  const properties = v.properties ?? {};
+  let source = v.source ?? 'api';
+  let properties = v.properties ?? {};
+  if (ctx.origin !== undefined && (source === 'system' || source === 'workflow')) {
+    source = 'workflow';
+    properties = { ...properties, workflowId: ctx.origin.workflowId };
+  }
   const json = JSON.stringify(properties);
   if (Buffer.byteLength(json) > MAX_PROPERTIES_BYTES)
     throw invalid('properties are larger than 32 KB');
@@ -151,7 +156,7 @@ export function recordEvent(ctx: Ctx, input: RecordEventInput): SamEvent {
     deal_id: v.dealId ?? null,
     occurred_at: occurred.toISOString(),
     recorded_at: now.toISOString(),
-    source: v.source ?? 'api',
+    source,
     properties: json,
     idempotency_key: v.idempotencyKey ?? null,
   };

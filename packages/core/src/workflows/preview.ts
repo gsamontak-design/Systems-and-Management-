@@ -1,0 +1,118 @@
+import type { Ctx } from '../crm/context.js';
+import { compileFilter } from '../crm/filters.js';
+import { getContact } from '../crm/contacts.js';
+import type { ActionRegistry } from './actions.js';
+import { durationMinutes, eventMatches, validateDefinition } from './definition.js';
+
+export interface PreviewStep {
+  nodeId: string;
+  type: string;
+  /** Plain-words description of what would happen at this step. */
+  says: string;
+}
+
+export interface PreviewResult {
+  steps: PreviewStep[];
+  /** True if the contact would leave early because they already meet the goal. */
+  exitsAtGoal: boolean;
+}
+
+function describeMinutes(total: number): string {
+  const parts: string[] = [];
+  const days = Math.floor(total / 1440);
+  const hours = Math.floor((total % 1440) / 60);
+  const minutes = total % 60;
+  if (days > 0) parts.push(`${days} day${days === 1 ? '' : 's'}`);
+  if (hours > 0) parts.push(`${hours} hour${hours === 1 ? '' : 's'}`);
+  if (minutes > 0) parts.push(`${minutes} minute${minutes === 1 ? '' : 's'}`);
+  return parts.join(' ');
+}
+
+/**
+ * A dry run: walks one contact through a workflow without doing anything, so people can see
+ * exactly which path they'd take before turning it on. Conditions use the contact as they
+ * are now. For "wait until they..." steps, list the events to pretend happened in
+ * `assumeEvents` (e.g. ["email.opened"]); otherwise the wait is assumed to time out.
+ */
+export function previewWorkflow(
+  ctx: Ctx,
+  registry: ActionRegistry,
+  definition: unknown,
+  contactId: string,
+  options: { assumeEvents?: string[]; splitBranch?: number } = {},
+): PreviewResult {
+  const def = validateDefinition(ctx, definition, registry);
+  getContact(ctx, contactId);
+  const matches = (filter: unknown) => {
+    const { sql, params } = compileFilter(ctx, filter);
+    return (
+      ctx.db
+        .prepare(`SELECT 1 FROM contacts c WHERE c.id = ? AND ${sql}`)
+        .get(contactId, ...params) !== undefined
+    );
+  };
+  if (def.exitWhen !== undefined && matches(def.exitWhen)) return { steps: [], exitsAtGoal: true };
+  const nodes = new Map(def.nodes.map((n) => [n.id, n]));
+  const steps: PreviewStep[] = [];
+  let id: string | null = def.entry;
+  while (id !== null) {
+    const node = nodes.get(id);
+    /* v8 ignore next -- validated above */
+    if (node === undefined) break;
+    switch (node.type) {
+      case 'action':
+        steps.push({
+          nodeId: node.id,
+          type: node.type,
+          says: registry.get(node.action)?.label ?? node.action,
+        });
+        id = node.next;
+        break;
+      case 'wait':
+        steps.push({
+          nodeId: node.id,
+          type: node.type,
+          says: `Wait ${describeMinutes(durationMinutes(node.duration))}`,
+        });
+        id = node.next;
+        break;
+      case 'condition': {
+        const yes = matches(node.filter);
+        steps.push({
+          nodeId: node.id,
+          type: node.type,
+          says: yes
+            ? 'Condition is true: take the "yes" path'
+            : 'Condition is false: take the "no" path',
+        });
+        id = yes ? node.yes : node.no;
+        break;
+      }
+      case 'wait_for_event': {
+        const happens = (options.assumeEvents ?? []).some((e) => eventMatches(node.eventType, e));
+        const within = describeMinutes(durationMinutes(node.within));
+        steps.push({
+          nodeId: node.id,
+          type: node.type,
+          says: happens
+            ? `Waits for ${node.eventType}, and it happens within ${within}`
+            : `Waits ${within} for ${node.eventType}, which doesn't happen`,
+        });
+        id = happens ? node.happened : node.timeout;
+        break;
+      }
+      case 'split': {
+        const i = Math.min(options.splitBranch ?? 0, node.branches.length - 1);
+        const branch = node.branches[i];
+        steps.push({
+          nodeId: node.id,
+          type: node.type,
+          says: `A/B split: path ${i + 1} (${String(branch?.weight)}%)`,
+        });
+        id = branch?.next ?? null;
+        break;
+      }
+    }
+  }
+  return { steps, exitsAtGoal: false };
+}

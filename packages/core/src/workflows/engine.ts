@@ -1,0 +1,558 @@
+import { createHash } from 'node:crypto';
+import { SamError } from '../errors.js';
+import type { Ctx } from '../crm/context.js';
+import { compileFilter } from '../crm/filters.js';
+import { notFound } from '../crm/validation.js';
+import { eventsAfter, recordEvent, type SamEvent } from '../events/events.js';
+import type { ActionRegistry } from './actions.js';
+import {
+  durationMinutes,
+  eventMatches,
+  type WorkflowDefinition,
+  type WorkflowNode,
+} from './definition.js';
+import { getWorkflow, getWorkflowVersion } from './store.js';
+
+/**
+ * The workflow engine. Everything it knows lives in the database, so it can stop at any
+ * moment (app closed, laptop asleep) and carry on exactly where it left off.
+ *
+ * Call `tick` regularly (the app does it every few seconds). Each tick:
+ *   1. reads new events once each, wakes contacts waiting for them, and enrolls contacts
+ *      into workflows those events trigger;
+ *   2. moves every contact whose next step is due through as many steps as it can.
+ */
+export type EnrollmentStatus = 'active' | 'completed' | 'exited' | 'failed';
+
+export interface Enrollment {
+  id: string;
+  workflowId: string;
+  version: number;
+  contactId: string;
+  status: EnrollmentStatus;
+  nodeId: string | null;
+  wakeAt: string | null;
+  waitingFor: string | null;
+  attempts: number;
+  triggerEventId: string | null;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+}
+
+export interface EnrollmentStep {
+  id: string;
+  nodeId: string | null;
+  outcome: string;
+  detail: Record<string, unknown>;
+  at: string;
+}
+
+interface Row {
+  id: string;
+  workflow_id: string;
+  version: number;
+  contact_id: string;
+  status: EnrollmentStatus;
+  node_id: string | null;
+  wake_at: string | null;
+  waiting_for: string | null;
+  wait_since: string | null;
+  attempts: number;
+  trigger_event_id: string | null;
+  started_at: string;
+  updated_at: string;
+  finished_at: string | null;
+}
+
+function fromRow(r: Row): Enrollment {
+  return {
+    id: r.id,
+    workflowId: r.workflow_id,
+    version: r.version,
+    contactId: r.contact_id,
+    status: r.status,
+    nodeId: r.node_id,
+    wakeAt: r.wake_at,
+    waitingFor: r.waiting_for,
+    attempts: r.attempts,
+    triggerEventId: r.trigger_event_id,
+    startedAt: r.started_at,
+    updatedAt: r.updated_at,
+    finishedAt: r.finished_at,
+  };
+}
+
+export const MAX_ATTEMPTS = 3;
+/** Minutes to wait before retry 1 and 2 of a failed action. */
+const RETRY_MINUTES = [1, 10];
+/** A safety limit on steps per contact per tick (graphs have no loops, so it's never hit normally). */
+const MAX_STEPS_PER_RUN = 250;
+const CURSOR_KEY = 'workflow_event_cursor';
+
+const iso = (d: Date) => d.toISOString();
+const addMinutes = (d: Date, m: number) => new Date(d.getTime() + m * 60_000);
+
+function nodeMap(def: WorkflowDefinition): Map<string, WorkflowNode> {
+  return new Map(def.nodes.map((n) => [n.id, n]));
+}
+
+export function getEnrollment(ctx: Ctx, id: string): Enrollment {
+  const row = ctx.db.prepare('SELECT * FROM enrollments WHERE id = ?').get(id) as Row | undefined;
+  if (row === undefined) throw notFound('Enrollment', id);
+  return fromRow(row);
+}
+
+export function listEnrollments(
+  ctx: Ctx,
+  filter: { workflowId?: string; contactId?: string; status?: EnrollmentStatus } = {},
+): Enrollment[] {
+  const where: string[] = [];
+  const params: unknown[] = [];
+  for (const [col, value] of [
+    ['workflow_id', filter.workflowId],
+    ['contact_id', filter.contactId],
+    ['status', filter.status],
+  ] as const) {
+    if (value !== undefined) {
+      where.push(`${col} = ?`);
+      params.push(value);
+    }
+  }
+  const sql = `SELECT * FROM enrollments ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id`;
+  return (ctx.db.prepare(sql).all(...params) as Row[]).map(fromRow);
+}
+
+/** What happened to a contact in a workflow, step by step: the audit trail shown on the canvas. */
+export function enrollmentSteps(ctx: Ctx, enrollmentId: string): EnrollmentStep[] {
+  getEnrollment(ctx, enrollmentId);
+  const rows = ctx.db
+    .prepare('SELECT * FROM enrollment_steps WHERE enrollment_id = ? ORDER BY id')
+    .all(enrollmentId) as {
+    id: string;
+    node_id: string | null;
+    outcome: string;
+    detail: string;
+    at: string;
+  }[];
+  return rows.map((r) => ({
+    id: r.id,
+    nodeId: r.node_id,
+    outcome: r.outcome,
+    detail: JSON.parse(r.detail) as Record<string, unknown>,
+    at: r.at,
+  }));
+}
+
+function logStep(
+  ctx: Ctx,
+  enrollmentId: string,
+  nodeId: string | null,
+  outcome: string,
+  detail: Record<string, unknown> = {},
+): void {
+  ctx.db
+    .prepare(
+      'INSERT INTO enrollment_steps (id, enrollment_id, node_id, outcome, detail, at) VALUES (?, ?, ?, ?, ?, ?)',
+    )
+    .run(ctx.newId(), enrollmentId, nodeId, outcome, JSON.stringify(detail), iso(ctx.now()));
+}
+
+function contactMatches(ctx: Ctx, contactId: string, filter: unknown): boolean {
+  const { sql, params } = compileFilter(ctx, filter);
+  return (
+    ctx.db
+      .prepare(`SELECT 1 FROM contacts c WHERE c.id = ? AND ${sql}`)
+      .get(contactId, ...params) !== undefined
+  );
+}
+
+/** The same contact always lands in the same A/B branch of a given split. */
+function pickBranch(enrollmentId: string, nodeId: string, weights: number[]): number {
+  const bucket =
+    createHash('sha256').update(`${enrollmentId}:${nodeId}`).digest().readUInt32BE(0) % 100;
+  let total = 0;
+  for (const [i, w] of weights.entries()) {
+    total += w;
+    if (bucket < total) return i;
+  }
+  /* v8 ignore next -- weights always sum to 100 */
+  return weights.length - 1;
+}
+
+/** Why a contact can't be enrolled right now, or null if they can. */
+function enrollBlocker(
+  ctx: Ctx,
+  workflowId: string,
+  def: WorkflowDefinition,
+  contactId: string,
+): string | null {
+  const contact = ctx.db.prepare('SELECT archived_at FROM contacts WHERE id = ?').get(contactId) as
+    { archived_at: string | null } | undefined;
+  if (contact === undefined) return 'contact not found';
+  if (contact.archived_at !== null) return 'contact is archived';
+  const last = ctx.db
+    .prepare(
+      'SELECT status, started_at FROM enrollments WHERE workflow_id = ? AND contact_id = ? ORDER BY id DESC LIMIT 1',
+    )
+    .get(workflowId, contactId) as { status: EnrollmentStatus; started_at: string } | undefined;
+  if (last === undefined) return null;
+  if (last.status === 'active') return 'already in this workflow';
+  if (def.reenroll === undefined) return 'has been through this workflow before';
+  const allowedAt = addMinutes(new Date(last.started_at), durationMinutes(def.reenroll.after));
+  return ctx.now() < allowedAt ? 'went through this workflow too recently' : null;
+}
+
+function insertEnrollment(
+  ctx: Ctx,
+  workflowId: string,
+  version: number,
+  def: WorkflowDefinition,
+  contactId: string,
+  triggerEventId: string | null,
+): Enrollment {
+  const id = ctx.newId();
+  const at = iso(ctx.now());
+  ctx.db
+    .prepare(
+      `INSERT INTO enrollments (id, workflow_id, version, contact_id, status, node_id, wake_at, attempts,
+         trigger_event_id, started_at, updated_at)
+       VALUES (?, ?, ?, ?, 'active', ?, ?, 0, ?, ?, ?)`,
+    )
+    .run(id, workflowId, version, contactId, def.entry, at, triggerEventId, at, at);
+  logStep(ctx, id, null, 'enrolled', triggerEventId === null ? {} : { triggerEventId });
+  recordEvent(ctx, {
+    type: 'workflow.enrolled',
+    contactId,
+    source: 'workflow',
+    properties: { workflowId, enrollmentId: id },
+  });
+  return getEnrollment(ctx, id);
+}
+
+/** Puts a contact into an active workflow by hand (or from another app through the API). */
+export function enrollContact(ctx: Ctx, workflowId: string, contactId: string): Enrollment {
+  const wf = getWorkflow(ctx, workflowId);
+  if (wf.status !== 'active') {
+    throw new SamError('VALIDATION', `Workflow "${wf.name}" is not turned on`);
+  }
+  return ctx.db.transaction(() => {
+    const blocker = enrollBlocker(ctx, wf.id, wf.definition, contactId);
+    if (blocker !== null) {
+      throw new SamError(
+        blocker === 'contact not found' ? 'NOT_FOUND' : 'CONFLICT',
+        `Can't enroll: ${blocker}`,
+      );
+    }
+    return insertEnrollment(ctx, wf.id, wf.version, wf.definition, contactId, null);
+  })();
+}
+
+function finish(
+  ctx: Ctx,
+  e: Row,
+  status: Exclude<EnrollmentStatus, 'active'>,
+  reason: string,
+  detail: Record<string, unknown> = {},
+): void {
+  const at = iso(ctx.now());
+  ctx.db
+    .prepare(
+      `UPDATE enrollments SET status = ?, node_id = NULL, wake_at = NULL, waiting_for = NULL, wait_since = NULL,
+         finished_at = ?, updated_at = ? WHERE id = ?`,
+    )
+    .run(status, at, at, e.id);
+  logStep(ctx, e.id, e.node_id, status, { reason, ...detail });
+  recordEvent(ctx, {
+    type: `workflow.${status}`,
+    contactId: e.contact_id,
+    source: 'workflow',
+    properties: { workflowId: e.workflow_id, enrollmentId: e.id, reason },
+  });
+}
+
+function moveTo(
+  ctx: Ctx,
+  e: Row,
+  next: string | null,
+  wakeAt: Date,
+  extra: { waitingFor?: string; waitSince?: string } = {},
+): void {
+  ctx.db
+    .prepare(
+      `UPDATE enrollments SET node_id = ?, wake_at = ?, waiting_for = ?, wait_since = ?, attempts = 0,
+         updated_at = ? WHERE id = ?`,
+    )
+    .run(
+      next,
+      iso(wakeAt),
+      extra.waitingFor ?? null,
+      extra.waitSince ?? null,
+      iso(ctx.now()),
+      e.id,
+    );
+}
+
+function reload(ctx: Ctx, id: string): Row {
+  return ctx.db.prepare('SELECT * FROM enrollments WHERE id = ?').get(id) as Row;
+}
+
+/**
+ * Runs one contact forward through as many steps as are due now. Each step's database
+ * changes are committed before the next starts, so a crash loses at most the current step,
+ * and actions get a stable stepKey so a retried step never repeats an outside effect.
+ */
+async function advance(ctx: Ctx, registry: ActionRegistry, enrollmentId: string): Promise<void> {
+  for (let steps = 0; steps < MAX_STEPS_PER_RUN; steps++) {
+    const e = reload(ctx, enrollmentId);
+    if (e.status !== 'active' || e.wake_at === null || e.wake_at > iso(ctx.now())) return;
+    const def = getWorkflowVersion(ctx, e.workflow_id, e.version);
+    if (e.node_id === null) {
+      ctx.db.transaction(() => {
+        finish(ctx, e, 'completed', 'reached the end');
+      })();
+      return;
+    }
+    if (def.exitWhen !== undefined && contactMatches(ctx, e.contact_id, def.exitWhen)) {
+      ctx.db.transaction(() => {
+        finish(ctx, e, 'exited', 'reached the goal');
+      })();
+      return;
+    }
+    const node = nodeMap(def).get(e.node_id);
+    if (node === undefined) {
+      ctx.db.transaction(() => {
+        finish(ctx, e, 'failed', `step "${String(e.node_id)}" is missing`);
+      })();
+      return;
+    }
+    const now = ctx.now();
+    switch (node.type) {
+      case 'wait': {
+        const until = addMinutes(now, durationMinutes(node.duration));
+        ctx.db.transaction(() => {
+          moveTo(ctx, e, node.next, until);
+          logStep(ctx, e.id, node.id, 'waiting', { until: iso(until) });
+        })();
+        break;
+      }
+      case 'condition': {
+        const yes = contactMatches(ctx, e.contact_id, node.filter);
+        ctx.db.transaction(() => {
+          moveTo(ctx, e, yes ? node.yes : node.no, now);
+          logStep(ctx, e.id, node.id, yes ? 'yes' : 'no');
+        })();
+        break;
+      }
+      case 'split': {
+        const i = pickBranch(
+          e.id,
+          node.id,
+          node.branches.map((b) => b.weight),
+        );
+        const branch = node.branches[i];
+        ctx.db.transaction(() => {
+          moveTo(ctx, e, branch?.next ?? null, now);
+          logStep(ctx, e.id, node.id, 'branch', { branch: i, label: branch?.label ?? null });
+        })();
+        break;
+      }
+      case 'wait_for_event': {
+        if (e.waiting_for === null) {
+          // Arriving: start listening, and set the give-up time.
+          const deadline = addMinutes(now, durationMinutes(node.within));
+          ctx.db.transaction(() => {
+            moveTo(ctx, e, node.id, deadline, { waitingFor: node.eventType, waitSince: iso(now) });
+            logStep(ctx, e.id, node.id, 'listening', {
+              eventType: node.eventType,
+              until: iso(deadline),
+            });
+          })();
+          return;
+        }
+        // Woken by the deadline without the event: take the timeout path.
+        ctx.db.transaction(() => {
+          moveTo(ctx, e, node.timeout, now);
+          logStep(ctx, e.id, node.id, 'timed_out');
+        })();
+        break;
+      }
+      case 'action': {
+        const action = registry.get(node.action);
+        const parsed = action?.params.safeParse(node.params ?? {});
+        if (action === undefined || parsed?.success !== true) {
+          ctx.db.transaction(() => {
+            finish(
+              ctx,
+              e,
+              'failed',
+              `action "${node.action}" is not available or its settings are invalid`,
+            );
+          })();
+          return;
+        }
+        const stepKey = `${e.id}:${node.id}`;
+        const actingCtx: Ctx = {
+          ...ctx,
+          origin: { workflowId: e.workflow_id, enrollmentId: e.id },
+        };
+        try {
+          const result = await action.run(
+            {
+              ctx: actingCtx,
+              contactId: e.contact_id,
+              workflowId: e.workflow_id,
+              enrollmentId: e.id,
+              stepKey,
+            },
+            parsed.data,
+          );
+          ctx.db.transaction(() => {
+            moveTo(ctx, e, node.next, ctx.now());
+            logStep(ctx, e.id, node.id, 'done', { action: node.action, ...(result ?? {}) });
+          })();
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const attempts = e.attempts + 1;
+          ctx.db.transaction(() => {
+            if (attempts >= MAX_ATTEMPTS) {
+              finish(ctx, e, 'failed', `action "${node.action}" failed ${MAX_ATTEMPTS} times`, {
+                error: message,
+              });
+              return;
+            }
+            const retryAt = addMinutes(ctx.now(), RETRY_MINUTES[attempts - 1] ?? 10);
+            ctx.db
+              .prepare(
+                'UPDATE enrollments SET attempts = ?, wake_at = ?, updated_at = ? WHERE id = ?',
+              )
+              .run(attempts, iso(retryAt), iso(ctx.now()), e.id);
+            logStep(ctx, e.id, node.id, 'retrying', {
+              action: node.action,
+              attempt: attempts,
+              error: message,
+              retryAt: iso(retryAt),
+            });
+          })();
+          return;
+        }
+        break;
+      }
+    }
+  }
+  /* v8 ignore next 2 -- a guard against runaway graphs; validation prevents loops */
+  ctx.db.transaction(() => {
+    finish(ctx, reload(ctx, enrollmentId), 'failed', 'too many steps in one go');
+  })();
+}
+
+function triggerMatches(def: WorkflowDefinition, event: SamEvent): boolean {
+  const t = def.trigger;
+  if (t.type !== 'event' || !eventMatches(t.eventType, event.type)) return false;
+  return Object.entries(t.where ?? {}).every(([k, v]) => event.properties[k] === v);
+}
+
+function handleEvent(
+  ctx: Ctx,
+  event: SamEvent,
+  active: { id: string; version: number; def: WorkflowDefinition }[],
+): number {
+  if (event.contactId === null) return 0;
+  const contactId = event.contactId;
+  // 1. Wake contacts that were waiting for this to happen.
+  const waiting = ctx.db
+    .prepare(
+      `SELECT * FROM enrollments WHERE contact_id = ? AND status = 'active' AND waiting_for IS NOT NULL
+         AND wait_since <= ?`,
+    )
+    .all(contactId, event.occurredAt) as Row[];
+  for (const e of waiting) {
+    if (e.waiting_for !== null && eventMatches(e.waiting_for, event.type)) {
+      const node = nodeMap(getWorkflowVersion(ctx, e.workflow_id, e.version)).get(e.node_id ?? '');
+      if (node?.type === 'wait_for_event') {
+        moveTo(ctx, e, node.happened, ctx.now());
+        logStep(ctx, e.id, node.id, 'event_happened', { eventId: event.id, eventType: event.type });
+      }
+    }
+  }
+  // 2. Start workflows this event triggers. A workflow never triggers itself.
+  let enrolled = 0;
+  for (const wf of active) {
+    if (event.properties.workflowId === wf.id || !triggerMatches(wf.def, event)) continue;
+    if (enrollBlocker(ctx, wf.id, wf.def, contactId) !== null) continue;
+    insertEnrollment(ctx, wf.id, wf.version, wf.def, contactId, event.id);
+    enrolled++;
+  }
+  return enrolled;
+}
+
+export interface TickResult {
+  eventsRead: number;
+  enrolled: number;
+  advanced: number;
+}
+
+/** One pass of the engine. Safe to call as often as you like; it never does the same work twice. */
+export async function tick(
+  ctx: Ctx,
+  registry: ActionRegistry,
+  options: { maxEvents?: number; maxEnrollments?: number } = {},
+): Promise<TickResult> {
+  const result: TickResult = { eventsRead: 0, enrolled: 0, advanced: 0 };
+  const cursorRow = ctx.db
+    .prepare('SELECT value FROM workspace_meta WHERE key = ?')
+    .get(CURSOR_KEY) as { value: string } | undefined;
+  const events = eventsAfter(ctx, cursorRow?.value ?? null, options.maxEvents ?? 500);
+  if (events.length > 0) {
+    const active = (
+      ctx.db.prepare("SELECT id, current_version FROM workflows WHERE status = 'active'").all() as {
+        id: string;
+        current_version: number;
+      }[]
+    ).map((w) => ({
+      id: w.id,
+      version: w.current_version,
+      def: getWorkflowVersion(ctx, w.id, w.current_version),
+    }));
+    for (const event of events) {
+      ctx.db.transaction(() => {
+        result.enrolled += handleEvent(ctx, event, active);
+        ctx.db
+          .prepare(
+            'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+          )
+          .run(CURSOR_KEY, event.id);
+      })();
+      result.eventsRead++;
+    }
+  }
+  const due = ctx.db
+    .prepare(
+      `SELECT e.id FROM enrollments e JOIN workflows w ON w.id = e.workflow_id
+       WHERE e.status = 'active' AND w.status = 'active' AND e.wake_at <= ?
+       ORDER BY e.wake_at, e.id LIMIT ?`,
+    )
+    .all(iso(ctx.now()), options.maxEnrollments ?? 500) as { id: string }[];
+  for (const { id } of due) {
+    await advance(ctx, registry, id);
+    result.advanced++;
+  }
+  return result;
+}
+
+/** Runs ticks until nothing is left to do right now (tests and "run now" buttons use this). */
+export async function drain(
+  ctx: Ctx,
+  registry: ActionRegistry,
+  maxTicks = 50,
+): Promise<TickResult> {
+  const total: TickResult = { eventsRead: 0, enrolled: 0, advanced: 0 };
+  for (let i = 0; i < maxTicks; i++) {
+    const r = await tick(ctx, registry);
+    total.eventsRead += r.eventsRead;
+    total.enrolled += r.enrolled;
+    total.advanced += r.advanced;
+    if (r.eventsRead === 0 && r.advanced === 0) break;
+  }
+  return total;
+}
