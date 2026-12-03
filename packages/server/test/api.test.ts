@@ -1,0 +1,486 @@
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  listAudit,
+  listInvoices,
+  listTasks,
+  seedEvalWorkspace,
+  builtInActions,
+  queueChange,
+  type User,
+  type ChatModel,
+  type ChatReply,
+} from '@sam/core';
+import { createSamServer } from '../src/server.js';
+import type { AppOptions } from '../src/api.js';
+import { makeCtx, type TestCtx } from '../../core/test/helpers.js';
+
+const PW = 'correct horse battery';
+let server: Server | undefined;
+
+afterEach(async () => {
+  const running = server;
+  server = undefined;
+  if (running === undefined) return;
+  await new Promise<void>((resolve) => {
+    running.close(() => {
+      resolve();
+    });
+  });
+});
+
+async function start(ctx: TestCtx, app: AppOptions = {}): Promise<string> {
+  server = createSamServer({ ctx, app });
+  await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return `http://127.0.0.1:${String(port)}`;
+}
+
+interface Answer {
+  status: number;
+  body: { result?: unknown; error?: { code: string; message: string } } & Record<string, unknown>;
+  cookie: string | null;
+}
+
+/** A browser tab of SAM's screens: keeps the session cookie between calls. */
+function client(base: string) {
+  let cookie = '';
+  const call = async (
+    op: string,
+    args: Record<string, unknown> = {},
+    headers: Record<string, string> = {},
+  ): Promise<Answer> => {
+    const res = await fetch(`${base}/api/${op}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-SAM-Request': '1',
+        ...(cookie === '' ? {} : { Cookie: cookie }),
+        ...headers,
+      },
+      body: JSON.stringify(args),
+    });
+    const set = res.headers.get('set-cookie');
+    if (set !== null) cookie = set.split(';')[0] ?? '';
+    return { status: res.status, body: (await res.json()) as Answer['body'], cookie: set };
+  };
+  /** Calls an operation that must work, and returns its result. */
+  const ok = async <T = Record<string, unknown>>(
+    op: string,
+    args: Record<string, unknown> = {},
+  ) => {
+    const r = await call(op, args);
+    if (r.status !== 200) throw new Error(`${op} failed: ${r.status} ${JSON.stringify(r.body)}`);
+    return r.body.result as T;
+  };
+  return { call, ok };
+}
+
+function scripted(...replies: ChatReply[]): ChatModel {
+  return {
+    name: 'scripted',
+    chat: () => Promise.resolve(replies.shift() ?? { content: 'Done.', toolCalls: [] }),
+  };
+}
+
+async function signedIn(app: AppOptions = {}) {
+  const ctx = makeCtx();
+  const ids = seedEvalWorkspace(ctx);
+  const base = await start(ctx, app);
+  const sam = client(base);
+  expect((await sam.call('needsSetup')).body).toEqual({ needsSetup: true });
+  const setup = await sam.call('setup', { email: 'sam@bloom.example', name: 'Sam', password: PW });
+  expect(setup.status).toBe(200);
+  return { ctx, ids, base, sam };
+}
+
+describe('the app API: signing in', () => {
+  it('sets up the first owner once, then signs people in and out with a safe cookie', async () => {
+    const { base, sam } = await signedIn();
+    const me = await sam.ok<{ user: { email: string; role: string }; operations: string[] }>('me');
+    expect(me.user).toMatchObject({ email: 'sam@bloom.example', role: 'owner' });
+    expect(me.user).not.toHaveProperty('passwordHash');
+    expect(me.operations).toContain('users');
+
+    // Setup only works once.
+    const again = await client(base).call('setup', {
+      email: 'eve@evil.example',
+      name: 'Eve',
+      password: PW,
+    });
+    expect(again.status).toBe(409);
+    expect((await sam.call('needsSetup')).body).toEqual({ needsSetup: false });
+
+    const tab = client(base);
+    expect((await tab.call('me')).status).toBe(401);
+    const wrong = await tab.call('login', { email: 'sam@bloom.example', password: 'nope' });
+    expect(wrong.status).toBe(401);
+    const login = await tab.call('login', { email: 'SAM@bloom.example', password: PW });
+    expect(login.status).toBe(200);
+    expect(login.cookie).toMatch(
+      /^sam_session=[^;]+; HttpOnly; SameSite=Strict; Path=\/; Max-Age=1209600$/,
+    );
+    expect(login.body.operations).toContain('contacts');
+    expect((await tab.call('me')).status).toBe(200);
+
+    const out = await tab.call('logout');
+    expect(out.cookie).toContain('Max-Age=0');
+    expect((await tab.call('me')).status).toBe(401);
+    // Logging out without a session is harmless.
+    expect((await client(base).call('logout')).status).toBe(200);
+  });
+
+  it('refuses requests another website could make', async () => {
+    const { base, sam } = await signedIn();
+    const noHeader = await fetch(`${base}/api/me`, { method: 'POST', body: '{}' });
+    expect(noHeader.status).toBe(403);
+    expect(await noHeader.json()).toEqual({
+      error: { code: 'HTTP_ERROR', message: 'Missing X-SAM-Request header' },
+    });
+    expect((await sam.call('me', {}, { Origin: 'https://evil.example' })).status).toBe(403);
+    expect((await sam.call('me', {}, { Origin: 'not a url' })).status).toBe(403);
+    expect((await sam.call('me', {}, { Origin: base })).status).toBe(200);
+    const get = await fetch(`${base}/api/me`);
+    expect(get.status).toBe(405);
+    expect(get.headers.get('allow')).toBe('POST');
+    const bad = await fetch(`${base}/api/me`, {
+      method: 'POST',
+      headers: { 'X-SAM-Request': '1' },
+      body: '[1]',
+    });
+    expect(bad.status).toBe(400);
+    expect((await sam.call('noSuchThing')).status).toBe(404);
+    expect((await sam.call('constructor')).status).toBe(404);
+    expect((await fetch(`${base}/api/a-b`, { method: 'POST' })).status).toBe(404);
+  });
+});
+
+describe('the app API: roles and the activity log', () => {
+  it('lets each role do only its own work, and logs every change without secrets', async () => {
+    const { ctx, base, sam } = await signedIn();
+    await sam.ok('createUser', {
+      user: { email: 'kim@bloom.example', name: 'Kim', role: 'staff', password: PW },
+    });
+    await sam.ok('createUser', {
+      user: { email: 'vi@bloom.example', name: 'Vi', role: 'viewer', password: PW },
+    });
+    const kim = client(base);
+    await kim.ok('login', { email: 'kim@bloom.example', password: PW });
+    const vi = client(base);
+    await vi.ok('login', { email: 'vi@bloom.example', password: PW });
+
+    // A viewer can look but not change anything.
+    expect((await vi.ok<{ items: unknown[] }>('contacts')).items.length).toBeGreaterThan(0);
+    const denied = await vi.call('createTask', { task: { title: 'Nope' } });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error?.message).toBe('Vi (viewer) is not allowed to do that');
+    // Staff can do day-to-day work but not automations or team changes.
+    await kim.ok('createTask', { task: { title: 'Order ribbon' } });
+    expect((await kim.call('createWorkflow', { name: 'x', definition: {} })).status).toBe(403);
+    expect((await kim.call('users')).status).toBe(403);
+    expect((await kim.call('settings')).status).toBe(403);
+    expect(listTasks(ctx, { status: 'open' }).items.some((t) => t.title === 'Order ribbon')).toBe(
+      true,
+    );
+
+    // Everyone can change their own password; the log never shows it.
+    await kim.ok('changePassword', { currentPassword: PW, newPassword: 'a brand new phrase' });
+    const log = listAudit(ctx, { action: 'app.*' }).items;
+    const entry = log.find((e) => e.action === 'app.changePassword');
+    expect(entry?.actorName).toBe('Kim');
+    expect(JSON.stringify(entry)).not.toContain('a brand new phrase');
+    expect(JSON.stringify(entry)).toContain('[hidden]');
+    expect(log.find((e) => e.action === 'app.createTask')).toMatchObject({ actorName: 'Kim' });
+    // Reads are not logged.
+    expect(log.some((e) => e.action === 'app.contacts')).toBe(false);
+    // The owner sees the log; staff do not.
+    const activity = await sam.ok<{ items: { action: string }[] }>('activity', {
+      action: 'app.*',
+    });
+    expect(activity.items.map((e) => e.action)).toContain('app.createTask');
+
+    // A disabled person is signed out at once.
+    const users = await sam.ok<{ id: string; email: string }[]>('users');
+    const kimId = users.find((u) => u.email === 'kim@bloom.example')?.id;
+    await sam.ok('disableUser', { id: kimId, disabled: true });
+    expect((await kim.call('me')).status).toBe(401);
+  });
+});
+
+describe('the app API: the screens’ operations', () => {
+  it('runs every area of SAM end to end', async () => {
+    const { ctx, ids, sam } = await signedIn();
+    // Contacts.
+    const created = await sam.ok<{ id: string }>('createContact', {
+      contact: { email: 'cara@mail.example', firstName: 'Cara' },
+    });
+    await sam.ok('updateContact', { id: created.id, patch: { lastName: 'Ng' } });
+    await sam.ok('addNote', { note: { contactId: created.id, body: 'Likes tulips' } });
+    const card = await sam.ok<{ contact: { lastName: string }; notes: unknown[] }>('contact', {
+      id: created.id,
+    });
+    expect(card.contact.lastName).toBe('Ng');
+    expect(card.notes).toHaveLength(1);
+    expect((await sam.ok<{ items: unknown[] }>('timeline', { id: created.id })).items.length).toBe(
+      3,
+    );
+    await sam.ok('archiveContact', { id: created.id, archived: true });
+    expect((await sam.call('archiveContact', { id: created.id })).status).toBe(400);
+    expect((await sam.call('contact', {})).body.error?.message).toBe('"id" is needed');
+
+    // Tasks.
+    const task = await sam.ok<{ id: string }>('createTask', { task: { title: 'Call Ann' } });
+    expect(
+      (await sam.ok<{ status: string }>('setTaskDone', { id: task.id, done: true })).status,
+    ).toBe('done');
+    expect((await sam.ok<{ items: unknown[] }>('tasks', { status: 'done' })).items).toHaveLength(1);
+
+    // Deals.
+    const [pipeline] = await sam.ok<{ id: string; stages: { id: string }[] }[]>('pipelines');
+    const deal = await sam.ok<{ id: string }>('createDeal', {
+      deal: { name: 'Wedding', contactId: ids.ann, amount: 1200 },
+    });
+    await sam.ok('updateDeal', { id: deal.id, patch: { name: 'Big wedding' } });
+    await sam.ok('moveDeal', { id: deal.id, stageId: pipeline?.stages[1]?.id });
+    expect((await sam.ok<{ name: string }>('deal', { id: deal.id })).name).toBe('Big wedding');
+    expect((await sam.ok<{ items: unknown[] }>('deals')).items.length).toBeGreaterThan(0);
+
+    // Support.
+    const ticket = await sam.ok<{ id: string }>('createTicket', {
+      ticket: { subject: 'Wilted roses', contactId: ids.ann },
+    });
+    await sam.ok('replyToTicket', {
+      id: ticket.id,
+      reply: { body: 'Sorry! New ones are on the way.', internal: true, status: 'pending' },
+    });
+    expect((await sam.call('replyToTicket', { id: ticket.id, reply: {} })).status).toBe(400);
+    await sam.ok('updateTicket', { id: ticket.id, patch: { priority: 'high' } });
+    const shown = await sam.ok<{ ticket: { status: string }; messages: unknown[] }>('ticket', {
+      id: ticket.id,
+    });
+    expect(shown.ticket.status).toBe('pending');
+    expect(shown.messages).toHaveLength(1);
+    expect((await sam.ok<{ items: unknown[] }>('tickets')).items.length).toBeGreaterThan(0);
+
+    // Money.
+    const open = listInvoices(ctx, { status: 'open' })[0];
+    expect(open).toBeDefined();
+    expect(await sam.ok<unknown[]>('invoices', { status: 'open' })).not.toHaveLength(0);
+    expect((await sam.call('invoices', { status: 'lost' })).status).toBe(400);
+    await sam.ok('recordPayment', {
+      id: open?.id,
+      payment: { amount: 1, method: 'cash' },
+    });
+    expect(
+      (await sam.ok<{ payments: unknown[] }>('invoice', { id: open?.id })).payments,
+    ).toHaveLength(1);
+    expect(Array.isArray(await sam.ok('receivables'))).toBe(true);
+    expect(Array.isArray(await sam.ok('quotes', {}))).toBe(true);
+
+    // Insights.
+    expect(await sam.ok('overview', { period: 'this_month' })).toHaveProperty('kpis');
+    const report = await sam.ok<{ id: string }>('saveReport', {
+      name: 'Leads by source',
+      definition: { object: 'contacts', groupBy: 'source' },
+    });
+    expect(
+      await sam.ok('report', { definition: { object: 'deals', groupBy: 'stage' } }),
+    ).toHaveProperty('rows');
+    expect(await sam.ok('reportFields')).toHaveProperty('contacts');
+    expect(await sam.ok<unknown[]>('reports')).toHaveLength(1);
+    const board = await sam.ok<{ id: string }>('createDashboard', {
+      dashboard: { name: 'Home', reportIds: [report.id] },
+    });
+    await sam.ok('updateDashboard', { id: board.id, patch: { name: 'Front page' } });
+    expect(await sam.ok('dashboard', { id: board.id })).toHaveProperty('reports');
+    expect(await sam.ok<unknown[]>('dashboards')).toHaveLength(1);
+    await sam.ok('deleteDashboard', { id: board.id });
+    await sam.ok('deleteReport', { id: report.id });
+    expect(await sam.ok('forecast', { months: 3 })).toHaveProperty('months');
+    expect(await sam.ok('attribution', {})).toHaveProperty('model');
+    const rule = await sam.ok<{ id: string }>('createScoreRule', {
+      rule: { name: 'Clicked', eventType: 'email.clicked', points: 5 },
+    });
+    expect(await sam.ok<unknown[]>('scoreRules')).toHaveLength(1);
+    await sam.ok('rescore');
+    expect(Array.isArray(await sam.ok('hotLeads', { limit: 5 }))).toBe(true);
+    expect((await sam.call('hotLeads', { limit: 'lots' })).status).toBe(400);
+    await sam.ok('deleteScoreRule', { id: rule.id });
+
+    // Custom records.
+    await sam.ok('defineObject', {
+      object: {
+        key: 'pet',
+        label: 'Pet',
+        fields: [{ key: 'species', label: 'Species', type: 'text' }],
+      },
+    });
+    await sam.ok('addObjectField', {
+      object: 'pet',
+      field: { key: 'age', label: 'Age', type: 'number' },
+    });
+    const pet = await sam.ok<{ id: string }>('createRecord', {
+      object: 'pet',
+      record: { name: 'Rex', contactId: ids.ann, values: { species: 'dog' } },
+    });
+    await sam.ok('updateRecord', { id: pet.id, patch: { values: { age: 3 } } });
+    expect(
+      (await sam.ok<{ items: unknown[] }>('records', { object: 'pet', filter: { search: 'Rex' } }))
+        .items,
+    ).toHaveLength(1);
+    expect((await sam.call('records', { object: 'pet', filter: { bogus: 1 } })).status).toBe(400);
+    expect(await sam.ok<unknown[]>('objects')).toHaveLength(1);
+
+    // Automations.
+    const definition = {
+      trigger: { type: 'manual' },
+      entry: 'a',
+      nodes: [
+        { id: 'a', type: 'action', action: 'create_task', params: { title: 'Call' }, next: null },
+      ],
+    };
+    expect(await sam.ok<{ name: string }[]>('actions')).toContainEqual(
+      expect.objectContaining({ name: 'create_task' }),
+    );
+    const wf = await sam.ok<{ id: string }>('createWorkflow', { name: 'Follow up', definition });
+    await sam.ok('updateWorkflow', { id: wf.id, name: 'Follow up soon' });
+    await sam.ok('updateWorkflow', { id: wf.id, definition });
+    expect(await sam.ok('previewWorkflow', { definition, contactId: ids.ann })).toBeDefined();
+    await sam.ok('setWorkflowStatus', { id: wf.id, status: 'active' });
+    expect(await sam.ok<unknown[]>('workflows', { status: 'active' })).toHaveLength(1);
+    expect((await sam.call('workflows', { status: 'gone' })).status).toBe(400);
+    expect(await sam.ok('workflow', { id: wf.id })).toHaveProperty('enrollments');
+    expect(
+      await sam.ok('recipeToWorkflow', {
+        recipe: {
+          name: 'Welcome',
+          startWhen: 'contact.created',
+          steps: [{ do: 'create_task', with: { title: 'Welcome' } }],
+        },
+      }),
+    ).toHaveProperty('nodes');
+    expect(Array.isArray(await sam.ok('approvals'))).toBe(true);
+    expect(Array.isArray(await sam.ok('templates'))).toBe(true);
+    await sam.ok('setWorkflowStatus', { id: wf.id, status: 'paused' });
+    await sam.ok('deleteWorkflow', { id: wf.id });
+
+    // Settings.
+    const settings = await sam.ok('settings');
+    await sam.ok('saveSettings', { settings: { ...settings, businessName: 'Bloom & Co' } });
+    expect((await sam.ok<{ businessName: string }>('settings')).businessName).toBe('Bloom & Co');
+  });
+
+  it('asks the local AI, and makes its changes only when told to', async () => {
+    const noAi = await signedIn();
+    const none = await noAi.sam.call('ask', { request: 'Who is Ann?' });
+    expect(none.status).toBe(409);
+    expect(none.body.error?.message).toBe('The local AI is not set up yet');
+    server?.close();
+
+    const model = scripted(
+      {
+        content: '',
+        toolCalls: [{ id: 'c1', name: 'create_task', arguments: { title: 'Buy vases' } }],
+      },
+      { content: 'I’ve prepared a task to buy vases.', toolCalls: [] },
+      { content: 'Hi Ann, sorry about the roses.', toolCalls: [] },
+    );
+    const { ctx, sam } = await signedIn({ model });
+    const answer = await sam.ok<{ reply: string; changes: { tool: string; args: unknown }[] }>(
+      'ask',
+      { request: 'Remind me to buy vases', history: [{ role: 'user', content: 'hi' }] },
+    );
+    expect(answer.reply).toBe('I’ve prepared a task to buy vases.');
+    expect(answer.changes).toHaveLength(1);
+    expect(listTasks(ctx, { status: 'open' }).items.some((t) => t.title === 'Buy vases')).toBe(
+      false,
+    );
+    expect((await sam.call('ask', { request: '' })).status).toBe(400);
+    expect((await sam.call('applyChanges', { changes: [] })).status).toBe(400);
+
+    const applied = await sam.ok<{ summary: string }[]>('applyChanges', {
+      changes: answer.changes.map((c) => ({ tool: c.tool, args: c.args })),
+    });
+    expect(applied).toHaveLength(1);
+    expect(listTasks(ctx, { status: 'open' }).items.some((t) => t.title === 'Buy vases')).toBe(
+      true,
+    );
+
+    const email = await sam.ok<{ subject: string; body: string }>('draftEmail', {
+      input: { about: 'sorry about the roses' },
+    });
+    expect(email.body).toContain('sorry');
+    expect((await sam.call('draftEmail', { input: {} })).status).toBe(400);
+    expect(
+      (await sam.ok<{ items: unknown[] }>('pendingChanges', { status: 'waiting' })).items,
+    ).toEqual([]);
+  });
+
+  it('keeps automations from the AI for people who may build them', async () => {
+    const { base, sam } = await signedIn({ model: scripted() });
+    await sam.ok('createUser', {
+      user: { email: 'kim@bloom.example', name: 'Kim', role: 'staff', password: PW },
+    });
+    const kim = client(base);
+    await kim.ok('login', { email: 'kim@bloom.example', password: PW });
+    const r = await kim.call('applyChanges', {
+      changes: [{ tool: 'draft_workflow', args: { startWhen: 'contact.created' } }],
+    });
+    expect(r.status).toBe(403);
+    expect(r.body.error?.message).toBe('Kim (staff) may not create automations');
+  });
+
+  it('drafts replies and summaries, and decides waiting changes', async () => {
+    const model = scripted(
+      { content: 'Sorry about the roses, Ann. New ones are on the way.', toolCalls: [] },
+      { content: 'Ann is a lead who likes white roses.', toolCalls: [] },
+    );
+    const { ctx, ids, sam } = await signedIn({ model });
+    const ticket = await sam.ok<{ id: string }>('createTicket', {
+      ticket: { subject: 'Wilted roses', contactId: ids.ann },
+    });
+    expect(await sam.ok('draftTicketReply', { id: ticket.id })).toMatchObject({
+      draft: expect.stringContaining('roses') as unknown,
+    });
+    expect(await sam.ok('summarizeContact', { id: ids.ann })).toContain('white roses');
+    expect((await sam.call('draftChatReply', { id: 'nope' })).status).toBe(404);
+    expect(
+      (await sam.call('decideApproval', { enrollmentId: 'nope', approved: true })).status,
+    ).toBe(404);
+
+    // A change Claude asked for over MCP waits here until someone decides.
+    const me = await sam.ok<{ user: User }>('me');
+    const change = queueChange(
+      { ...ctx, actor: { kind: 'mcp', id: me.user.id, name: 'Claude' } },
+      builtInActions(),
+      { tool: 'create_task', args: { title: 'Wrap gifts' }, requestedBy: 'Claude', user: me.user },
+    );
+    expect((await sam.ok<{ items: { id: string }[] }>('pendingChanges')).items[0]?.id).toBe(
+      change.id,
+    );
+    expect(await sam.ok('decideChange', { id: change.id, approve: true })).toMatchObject({
+      status: 'applied',
+    });
+    expect(listTasks(ctx, { status: 'open' }).items.some((t) => t.title === 'Wrap gifts')).toBe(
+      true,
+    );
+
+    // Team changes.
+    const kim = await sam.ok<{ id: string }>('createUser', {
+      user: { email: 'kim@bloom.example', name: 'Kim', role: 'staff', password: PW },
+    });
+    expect(await sam.ok('updateUser', { id: kim.id, patch: { role: 'admin' } })).toMatchObject({
+      role: 'admin',
+    });
+    expect((await sam.call('updateUser', { id: kim.id, patch: 'admin' })).body.error?.message).toBe(
+      '"patch" must be an object',
+    );
+  });
+
+  it('refuses bodies over 1 MB', async () => {
+    const { sam } = await signedIn();
+    const big = await sam.call('createTask', { task: { title: 'x'.repeat(1_100_000) } });
+    expect(big.status).toBe(413);
+  });
+});

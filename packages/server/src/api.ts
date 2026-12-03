@@ -1,0 +1,729 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { z } from 'zod';
+import {
+  actorFor,
+  addNote,
+  addObjectField,
+  applyChanges,
+  askAssistant,
+  attributeRevenue,
+  audit,
+  authenticateSession,
+  builtInActions,
+  can,
+  changePassword,
+  contactRecords,
+  contactTimeline,
+  createContact,
+  createDashboard,
+  createDeal,
+  createFirstOwner,
+  createRecord,
+  createScoreRule,
+  createTask,
+  createTicket,
+  createUser,
+  createWorkflow,
+  decideApproval,
+  decideChange,
+  defineObject,
+  deleteDashboard,
+  deleteReport,
+  deleteScoreRule,
+  deleteWorkflow,
+  draftChatReply,
+  draftEmail,
+  draftTicketReply,
+  forecast,
+  getContact,
+  getDeal,
+  getInvoice,
+  getScore,
+  getSettings,
+  getTicket,
+  getWorkflow,
+  hottestLeads,
+  listAudit,
+  listContacts,
+  listDashboards,
+  listDeals,
+  listEnrollments,
+  listInvoices,
+  listNotes,
+  listObjects,
+  listPayments,
+  listPendingApprovals,
+  listPendingChanges,
+  listPipelines,
+  listQuotes,
+  listRecords,
+  listReports,
+  listScoreRules,
+  listTasks,
+  listTemplates,
+  listTickets,
+  listUsers,
+  listWorkflows,
+  login,
+  logout,
+  moveDeal,
+  nextBestActions,
+  overview,
+  previewWorkflow,
+  receivables,
+  recipeToWorkflow,
+  recomputeScores,
+  recordPayment,
+  replyToTicket,
+  reportFields,
+  runDashboard,
+  runReport,
+  saveReport,
+  saveSettings,
+  setContactArchived,
+  setTaskDone,
+  setUserDisabled,
+  setWorkflowStatus,
+  summarizeContact,
+  ticketMessages,
+  updateContact,
+  updateDashboard,
+  updateDeal,
+  updateRecord,
+  updateTicket,
+  updateUser,
+  updateWorkflow,
+  ensureDefaultPipeline,
+  SamError,
+  WORKFLOW_STATUSES,
+  type ActionRegistry,
+  type ChatModel,
+  type Ctx,
+  type Permission,
+  type User,
+} from '@sam/core';
+import { HttpError, parseJsonObject, sendJson } from './http.js';
+
+/**
+ * The app's own API, used by SAM's screens. Each operation is a named, checked door into
+ * SAM: it needs a signed-in user whose role allows it, and every change is written to the
+ * activity log. Requests come as POST /api/<operation> with a JSON body.
+ *
+ * Browser safety: the session lives in an HttpOnly, SameSite=Strict cookie, and every request
+ * must carry the X-SAM-Request header (which other websites cannot send) and, when the
+ * browser gives one, an Origin matching this server.
+ */
+export interface AppOptions {
+  /** The local AI, when it is set up. */
+  model?: ChatModel | null;
+  registry?: ActionRegistry;
+}
+
+type Args = Record<string, unknown>;
+
+interface Operation {
+  permission: Permission;
+  /** Read-only operations are not written to the activity log. */
+  reads?: boolean;
+  run: (
+    ctx: Ctx,
+    a: Args,
+    env: { user: User; options: AppOptions; registry: ActionRegistry },
+  ) => unknown;
+}
+
+const COOKIE = 'sam_session';
+
+function str(a: Args, key: string): string {
+  const v = a[key];
+  if (typeof v !== 'string' || v.trim() === '') {
+    throw new SamError('VALIDATION', `"${key}" is needed`);
+  }
+  return v;
+}
+
+function optStr(a: Args, key: string): string | undefined {
+  const v = a[key];
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string') throw new SamError('VALIDATION', `"${key}" must be text`);
+  return v;
+}
+
+function bool(a: Args, key: string): boolean {
+  const v = a[key];
+  if (typeof v !== 'boolean') throw new SamError('VALIDATION', `"${key}" must be true or false`);
+  return v;
+}
+
+function obj(a: Args, key: string): Args {
+  const v = a[key];
+  if (v === undefined) return {};
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) {
+    throw new SamError('VALIDATION', `"${key}" must be an object`);
+  }
+  return v as Args;
+}
+
+/** Core functions check their own input; this only shapes it for the call. */
+const as = (v: unknown): never => v as never;
+
+const replySchema = z
+  .object({
+    body: z.string(),
+    internal: z.boolean().optional(),
+    status: z.enum(['open', 'pending', 'solved', 'closed']).optional(),
+  })
+  .strict();
+
+/** Checks input that core does not check itself. */
+function checked<S extends z.ZodType>(schema: S, value: unknown, what: string): z.output<S> {
+  const r = schema.safeParse(value);
+  if (!r.success) {
+    throw new SamError(
+      'VALIDATION',
+      `Invalid ${what}: ${r.error.issues.map((i) => `${i.path.join('.') || 'value'} ${i.message}`).join('; ')}`,
+    );
+  }
+  return r.data;
+}
+
+const id = z.string().min(1).max(100);
+const invoiceFilter = z
+  .object({
+    status: z.enum(['draft', 'open', 'paid', 'void']).optional(),
+    contactId: id.optional(),
+    overdue: z.boolean().optional(),
+  })
+  .strict();
+const quoteFilter = z
+  .object({
+    status: z.enum(['draft', 'sent', 'accepted', 'declined', 'expired']).optional(),
+    contactId: id.optional(),
+    dealId: id.optional(),
+  })
+  .strict();
+const recordFilter = z
+  .object({
+    contactId: id.optional(),
+    companyId: id.optional(),
+    dealId: id.optional(),
+    search: z.string().max(200).optional(),
+    where: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+    includeArchived: z.boolean().optional(),
+    limit: z.number().int().optional(),
+    after: z.string().max(200).optional(),
+  })
+  .strict();
+const pendingFilter = z
+  .object({
+    status: z.enum(['waiting', 'applied', 'declined', 'failed']).optional(),
+    limit: z.number().int().optional(),
+  })
+  .strict();
+const workflowFilter = z.object({ status: z.enum(WORKFLOW_STATUSES).optional() }).strict();
+const hotInput = z
+  .object({ limit: z.number().int().optional(), minScore: z.number().optional() })
+  .strict();
+const askInput = z
+  .object({
+    request: z.string().min(1).max(4000),
+    history: z
+      .array(
+        z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(8000) }).strict(),
+      )
+      .max(40)
+      .optional(),
+  })
+  .strict();
+const emailInput = z
+  .object({
+    about: z.string().min(1).max(2000),
+    contactId: id.optional(),
+    tone: z.enum(['friendly', 'formal']).optional(),
+  })
+  .strict();
+const changesInput = z
+  .array(z.object({ tool: z.string().min(1).max(100), args: z.unknown() }).strict())
+  .min(1)
+  .max(20);
+
+function model(options: AppOptions): ChatModel {
+  if (options.model === undefined || options.model === null) {
+    throw new SamError('CONFLICT', 'The local AI is not set up yet');
+  }
+  return options.model;
+}
+
+const OPERATIONS: Record<string, Operation> = {
+  // ---- You and the business ----
+  me: { permission: 'read', reads: true, run: (_c, _a, { user }) => user },
+  overview: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) =>
+      overview(c, as({ ...(optStr(a, 'period') === undefined ? {} : { period: a.period }) })),
+  },
+  settings: { permission: 'configure', reads: true, run: (c) => getSettings(c) },
+  saveSettings: { permission: 'configure', run: (c, a) => saveSettings(c, as(obj(a, 'settings'))) },
+
+  // ---- Contacts ----
+  contacts: { permission: 'read', reads: true, run: (c, a) => listContacts(c, as(a)) },
+  contact: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const contact = getContact(c, str(a, 'id'));
+      return {
+        contact,
+        score: getScore(c, contact.id),
+        nextSteps: nextBestActions(c, contact.id),
+        notes: listNotes(c, { contactId: contact.id }),
+        tasks: listTasks(c, { contactId: contact.id, limit: 50 }).items,
+        deals: listDeals(c, { contactId: contact.id, limit: 50 }).items,
+        tickets: listTickets(c, { contactId: contact.id, limit: 50 }).items,
+        invoices: listInvoices(c, { contactId: contact.id }),
+        records: contactRecords(c, contact.id),
+      };
+    },
+  },
+  timeline: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => contactTimeline(c, str(a, 'id'), as(obj(a, 'options'))),
+  },
+  createContact: { permission: 'write', run: (c, a) => createContact(c, as(obj(a, 'contact'))) },
+  updateContact: {
+    permission: 'write',
+    run: (c, a) => updateContact(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  archiveContact: {
+    permission: 'delete',
+    run: (c, a) => setContactArchived(c, str(a, 'id'), bool(a, 'archived')),
+  },
+  addNote: { permission: 'write', run: (c, a) => addNote(c, as(obj(a, 'note'))) },
+
+  // ---- Tasks ----
+  tasks: { permission: 'read', reads: true, run: (c, a) => listTasks(c, as(a)) },
+  createTask: { permission: 'write', run: (c, a) => createTask(c, as(obj(a, 'task'))) },
+  setTaskDone: {
+    permission: 'write',
+    run: (c, a) => setTaskDone(c, str(a, 'id'), bool(a, 'done')),
+  },
+
+  // ---- Deals ----
+  pipelines: {
+    permission: 'read',
+    reads: true,
+    run: (c) => (listPipelines(c).length === 0 ? [ensureDefaultPipeline(c)] : listPipelines(c)),
+  },
+  deals: { permission: 'read', reads: true, run: (c, a) => listDeals(c, as(a)) },
+  deal: { permission: 'read', reads: true, run: (c, a) => getDeal(c, str(a, 'id')) },
+  createDeal: { permission: 'write', run: (c, a) => createDeal(c, as(obj(a, 'deal'))) },
+  updateDeal: {
+    permission: 'write',
+    run: (c, a) => updateDeal(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  moveDeal: { permission: 'write', run: (c, a) => moveDeal(c, str(a, 'id'), str(a, 'stageId')) },
+
+  // ---- Support ----
+  tickets: { permission: 'read', reads: true, run: (c, a) => listTickets(c, as(a)) },
+  ticket: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const t = getTicket(c, str(a, 'id'));
+      return { ticket: t, messages: ticketMessages(c, t.id) };
+    },
+  },
+  createTicket: { permission: 'write', run: (c, a) => createTicket(c, as(obj(a, 'ticket'))) },
+  updateTicket: {
+    permission: 'write',
+    run: (c, a) => updateTicket(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  replyToTicket: {
+    permission: 'write',
+    run: (c, a, { user }) => {
+      const r = replySchema.safeParse(obj(a, 'reply'));
+      if (!r.success) throw new SamError('VALIDATION', 'A reply needs a body');
+      return replyToTicket(c, str(a, 'id'), {
+        body: r.data.body,
+        author: user.name,
+        ...(r.data.internal === undefined ? {} : { internal: r.data.internal }),
+        ...(r.data.status === undefined ? {} : { status: r.data.status }),
+      });
+    },
+  },
+
+  // ---- Money ----
+  invoices: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => listInvoices(c, as(checked(invoiceFilter, a, 'invoice filter'))),
+  },
+  invoice: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const inv = getInvoice(c, str(a, 'id'));
+      return { invoice: inv, payments: listPayments(c, inv.id) };
+    },
+  },
+  receivables: { permission: 'read', reads: true, run: (c) => receivables(c) },
+  quotes: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => listQuotes(c, as(checked(quoteFilter, a, 'quote filter'))),
+  },
+  recordPayment: {
+    permission: 'write',
+    run: (c, a) => recordPayment(c, str(a, 'id'), as(obj(a, 'payment'))),
+  },
+
+  // ---- Insights ----
+  report: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => runReport(c, as(obj(a, 'definition'))),
+  },
+  reportFields: { permission: 'read', reads: true, run: () => reportFields() },
+  reports: { permission: 'read', reads: true, run: (c) => listReports(c) },
+  saveReport: {
+    permission: 'write',
+    run: (c, a) => saveReport(c, { name: str(a, 'name'), definition: as(obj(a, 'definition')) }),
+  },
+  deleteReport: {
+    permission: 'delete',
+    run: (c, a) => {
+      deleteReport(c, str(a, 'id'));
+      return null;
+    },
+  },
+  dashboards: { permission: 'read', reads: true, run: (c) => listDashboards(c) },
+  dashboard: { permission: 'read', reads: true, run: (c, a) => runDashboard(c, str(a, 'id')) },
+  createDashboard: {
+    permission: 'write',
+    run: (c, a) => createDashboard(c, as(obj(a, 'dashboard'))),
+  },
+  updateDashboard: {
+    permission: 'write',
+    run: (c, a) => updateDashboard(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  deleteDashboard: {
+    permission: 'delete',
+    run: (c, a) => {
+      deleteDashboard(c, str(a, 'id'));
+      return null;
+    },
+  },
+  forecast: { permission: 'read', reads: true, run: (c, a) => forecast(c, as(a)) },
+  attribution: { permission: 'read', reads: true, run: (c, a) => attributeRevenue(c, as(a)) },
+  hotLeads: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => hottestLeads(c, as(checked(hotInput, a, 'options'))),
+  },
+  scoreRules: { permission: 'read', reads: true, run: (c) => listScoreRules(c) },
+  createScoreRule: {
+    permission: 'configure',
+    run: (c, a) => createScoreRule(c, as(obj(a, 'rule'))),
+  },
+  deleteScoreRule: {
+    permission: 'configure',
+    run: (c, a) => {
+      deleteScoreRule(c, str(a, 'id'));
+      return null;
+    },
+  },
+  rescore: { permission: 'write', run: (c) => recomputeScores(c) },
+
+  // ---- Custom records ----
+  objects: { permission: 'read', reads: true, run: (c) => listObjects(c) },
+  defineObject: { permission: 'configure', run: (c, a) => defineObject(c, as(obj(a, 'object'))) },
+  addObjectField: {
+    permission: 'configure',
+    run: (c, a) => addObjectField(c, str(a, 'object'), as(obj(a, 'field'))),
+  },
+  records: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) =>
+      listRecords(
+        c,
+        str(a, 'object'),
+        as(checked(recordFilter, obj(a, 'filter'), 'record filter')),
+      ),
+  },
+  createRecord: {
+    permission: 'write',
+    run: (c, a) => createRecord(c, str(a, 'object'), as(obj(a, 'record'))),
+  },
+  updateRecord: {
+    permission: 'write',
+    run: (c, a) => updateRecord(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+
+  // ---- Automations ----
+  workflows: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => listWorkflows(c, checked(workflowFilter, a, 'workflow filter').status),
+  },
+  workflow: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const wf = getWorkflow(c, str(a, 'id'));
+      return { workflow: wf, enrollments: listEnrollments(c, { workflowId: wf.id }).slice(0, 100) };
+    },
+  },
+  actions: {
+    permission: 'read',
+    reads: true,
+    run: (_c, _a, { registry }) =>
+      registry.list().map((x) => ({ name: x.name, label: x.label, description: x.description })),
+  },
+  templates: { permission: 'read', reads: true, run: (c) => listTemplates(c) },
+  createWorkflow: {
+    permission: 'automate',
+    run: (c, a, { registry }) =>
+      createWorkflow(c, registry, { name: str(a, 'name'), definition: a.definition }),
+  },
+  updateWorkflow: {
+    permission: 'automate',
+    run: (c, a, { registry }) =>
+      updateWorkflow(c, registry, str(a, 'id'), {
+        ...(optStr(a, 'name') === undefined ? {} : { name: str(a, 'name') }),
+        ...(a.definition === undefined ? {} : { definition: a.definition }),
+      }),
+  },
+  setWorkflowStatus: {
+    permission: 'automate',
+    run: (c, a, { registry }) => setWorkflowStatus(c, registry, str(a, 'id'), as(str(a, 'status'))),
+  },
+  deleteWorkflow: {
+    permission: 'automate',
+    run: (c, a) => {
+      deleteWorkflow(c, str(a, 'id'));
+      return null;
+    },
+  },
+  previewWorkflow: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { registry }) =>
+      previewWorkflow(c, registry, a.definition, str(a, 'contactId'), as(obj(a, 'options'))),
+  },
+  recipeToWorkflow: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { registry }) => recipeToWorkflow(c, as(obj(a, 'recipe')), registry),
+  },
+  approvals: { permission: 'read', reads: true, run: (c) => listPendingApprovals(c) },
+  decideApproval: {
+    permission: 'automate',
+    run: (c, a) =>
+      decideApproval(c, str(a, 'enrollmentId'), bool(a, 'approved'), optStr(a, 'note')),
+  },
+
+  // ---- The AI ----
+  ask: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options, registry }) => {
+      const v = checked(askInput, a, 'question');
+      return askAssistant(c, model(options), v.request, {
+        registry,
+        ...(v.history === undefined ? {} : { history: v.history }),
+      });
+    },
+  },
+  applyChanges: {
+    permission: 'write',
+    run: (c, a, { user, registry }) => {
+      const changes = checked(changesInput, a.changes, 'changes');
+      if (changes.some((x) => x.tool === 'draft_workflow') && !can(user.role, 'automate')) {
+        throw new SamError('FORBIDDEN', `${user.name} (${user.role}) may not create automations`);
+      }
+      return applyChanges(c, changes, { registry });
+    },
+  },
+  draftTicketReply: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) => draftTicketReply(c, model(options), str(a, 'id')),
+  },
+  draftChatReply: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) => draftChatReply(c, model(options), str(a, 'id')),
+  },
+  summarizeContact: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) => summarizeContact(c, model(options), str(a, 'id')),
+  },
+  draftEmail: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) =>
+      draftEmail(c, model(options), as(checked(emailInput, obj(a, 'input'), 'email request'))),
+  },
+  pendingChanges: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => listPendingChanges(c, as(checked(pendingFilter, a, 'filter'))),
+  },
+  decideChange: {
+    permission: 'write',
+    run: (c, a, { user, registry }) =>
+      decideChange(c, registry, str(a, 'id'), { approve: bool(a, 'approve'), by: user }),
+  },
+
+  // ---- Team ----
+  users: { permission: 'manage_team', reads: true, run: (c) => listUsers(c) },
+  createUser: { permission: 'manage_team', run: (c, a) => createUser(c, as(obj(a, 'user'))) },
+  updateUser: {
+    permission: 'manage_team',
+    run: (c, a) => updateUser(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  disableUser: {
+    permission: 'manage_team',
+    run: (c, a) => setUserDisabled(c, str(a, 'id'), bool(a, 'disabled')),
+  },
+  changePassword: {
+    permission: 'read',
+    run: (c, a, { user }) => {
+      const id = optStr(a, 'id') ?? user.id;
+      changePassword(c, id, {
+        newPassword: str(a, 'newPassword'),
+        ...(optStr(a, 'currentPassword') === undefined
+          ? {}
+          : { currentPassword: str(a, 'currentPassword') }),
+      });
+      return null;
+    },
+  },
+  activity: { permission: 'configure', reads: true, run: (c, a) => listAudit(c, as(a)) },
+};
+
+/** The operations a role may use (the screens hide the rest). */
+export function operationsFor(user: User): string[] {
+  return Object.entries(OPERATIONS)
+    .filter(([, op]) => can(user.role, op.permission))
+    .map(([name]) => name)
+    .sort();
+}
+
+function cookieToken(req: IncomingMessage): string | undefined {
+  const header = req.headers.cookie ?? '';
+  for (const part of header.split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === COOKIE) return v.join('=');
+  }
+  return undefined;
+}
+
+function sessionCookie(token: string, maxAgeSeconds: number): string {
+  return `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${String(maxAgeSeconds)}`;
+}
+
+/** Refuses requests a web page on another site could have made. */
+function checkBrowserSafety(req: IncomingMessage): void {
+  if (req.headers['x-sam-request'] !== '1') {
+    throw new HttpError(403, 'Missing X-SAM-Request header');
+  }
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    let host: string;
+    try {
+      host = new URL(origin).host;
+    } catch {
+      throw new HttpError(403, 'Bad origin');
+    }
+    if (host !== req.headers.host) throw new HttpError(403, 'Requests must come from SAM itself');
+  }
+}
+
+const SECRET_KEYS = /password|token|secret|key/i;
+
+function redact(value: unknown, depth = 0): unknown {
+  if (depth > 4 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.slice(0, 20).map((v) => redact(v, depth + 1));
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [
+      k,
+      SECRET_KEYS.test(k) ? '[hidden]' : redact(v, depth + 1),
+    ]),
+  );
+}
+
+/** Handles POST /api/<operation>. */
+export async function handleApi(
+  ctx: Ctx,
+  req: IncomingMessage,
+  res: ServerResponse,
+  name: string,
+  body: Buffer,
+  options: AppOptions,
+): Promise<void> {
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    throw new HttpError(405, 'Use POST');
+  }
+  checkBrowserSafety(req);
+  const args = body.length === 0 ? {} : parseJsonObject(body);
+  const registry = options.registry ?? builtInActions();
+
+  // Signing in and first-time setup are the only calls without a session.
+  if (name === 'setup') {
+    const owner = createFirstOwner(ctx, {
+      email: str(args, 'email'),
+      name: str(args, 'name'),
+      password: str(args, 'password'),
+    });
+    const s = login(ctx, owner.email, str(args, 'password'));
+    res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
+    sendJson(res, 200, { user: s.user });
+    return;
+  }
+  if (name === 'needsSetup') {
+    sendJson(res, 200, { needsSetup: listUsersCount(ctx) === 0 });
+    return;
+  }
+  if (name === 'login') {
+    const s = login(ctx, str(args, 'email'), str(args, 'password'));
+    res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
+    sendJson(res, 200, { user: s.user, operations: operationsFor(s.user) });
+    return;
+  }
+  const token = cookieToken(req);
+  if (name === 'logout') {
+    if (token !== undefined) logout(ctx, token);
+    res.setHeader('Set-Cookie', sessionCookie('', 0));
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  const user = authenticateSession(ctx, token);
+  const op = Object.hasOwn(OPERATIONS, name) ? OPERATIONS[name] : undefined;
+  if (op === undefined) throw new HttpError(404, `No operation called ${name}`);
+  if (!can(user.role, op.permission)) {
+    throw new SamError('FORBIDDEN', `${user.name} (${user.role}) is not allowed to do that`);
+  }
+  const acting: Ctx = { ...ctx, actor: actorFor(user) };
+  const result = await op.run(acting, args, { user, options, registry });
+  if (op.reads !== true) {
+    audit(acting, {
+      action: `app.${name}`,
+      summary: `${user.name} used ${name}`,
+      details: { args: redact(args) },
+    });
+  }
+  sendJson(res, 200, {
+    result: name === 'me' ? { user, operations: operationsFor(user) } : (result ?? null),
+  });
+}
+
+function listUsersCount(ctx: Ctx): number {
+  return (ctx.db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
+}

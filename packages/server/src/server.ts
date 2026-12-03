@@ -30,11 +30,14 @@ import {
   sendJson,
   sendRaw,
 } from './http.js';
+import { handleApi, type AppOptions } from './api.js';
 
 export interface SamServerOptions {
   ctx: Ctx;
   /** Largest accepted request body. Default 64 KB. */
   maxBodyBytes?: number;
+  /** The app's signed-in API at /api/<operation>, used by SAM's screens. */
+  app?: AppOptions;
 }
 
 // A 1x1 transparent GIF for open tracking.
@@ -403,6 +406,12 @@ export function createSamServer(options: SamServerOptions): Server {
     void (async () => {
       try {
         const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+        const api = /^\/api\/([A-Za-z]{1,40})$/.exec(path);
+        if (api !== null) {
+          const body = req.method === 'POST' ? await readBody(req, 1024 * 1024) : Buffer.alloc(0);
+          await handleApi(options.ctx, req, res, api[1] ?? '', body, options.app ?? {});
+          return;
+        }
         const matches = routes.filter((r) => r.pattern.test(path));
         if (matches.length === 0) throw new HttpError(404, 'Not found');
         const route = matches.find((r) => r.method === req.method);
