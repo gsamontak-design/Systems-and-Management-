@@ -1,5 +1,5 @@
 // SAM's Mac window: starts SAM's local server (a bundled Node), shows its screens in a
-// native window, and stops the server when the app quits. Links to other websites open in
+// native window, and stops the server when the app quits (closing the window keeps it running). Links to other websites open in
 // the person's normal browser. Build: see scripts/package-mac.sh.
 import Cocoa
 import WebKit
@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
         window.title = "SAM"
+        window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 520)
         window.contentView = webView
         window.setFrameAutosaveName("SAM main window")
@@ -44,7 +45,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         startServer()
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    // Closing the window keeps SAM running, so automations, emails and the browser address
+    // (http://127.0.0.1:4100) keep working. Quit SAM (Cmd-Q) stops it.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showWindow() }
+        return true
+    }
+
+    @objc private func showWindow() {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         quitting = true
@@ -253,6 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         let viewItem = NSMenuItem()
         let view = NSMenu(title: "View")
+        view.addItem(withTitle: "Show SAM Window", action: #selector(showWindow), keyEquivalent: "0").target = self
         view.addItem(withTitle: "Reload", action: #selector(reload), keyEquivalent: "r").target = self
         view.addItem(withTitle: "Open in Browser", action: #selector(openInBrowser), keyEquivalent: "b").target = self
         view.addItem(withTitle: "Show Logs", action: #selector(openLogs), keyEquivalent: "").target = self

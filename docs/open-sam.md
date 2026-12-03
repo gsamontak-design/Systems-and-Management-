@@ -13,7 +13,7 @@ business's computer needs nothing else installed; the local AI needs the free Ol
 and Settings > Local AI downloads the model with one button.
 
 - The data lives in `~/Library/Application Support/SAM`; logs in `~/Library/Logs/SAM`.
-- Quitting SAM stops everything it runs. Only one SAM opens at a time.
+- Closing the window keeps SAM running in the background (automations keep sending, and http://127.0.0.1:4100 keeps working in your browser). Click SAM in the Dock to bring the window back. Quit SAM (Cmd-Q) stops everything it runs. Only one SAM opens at a time.
 - The app is signed "ad hoc", which is free. On another Mac, the first open needs
   right-click > Open (or System Settings > Privacy & Security > Open Anyway). Apple's
   notarization, which removes that step, costs $99 a year.
