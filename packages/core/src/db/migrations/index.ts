@@ -468,4 +468,54 @@ export const migrations: readonly Migration[] = [
       DROP TABLE chats;
     `,
   },
+  {
+    version: 13,
+    name: 'service_tickets',
+    up: `
+      CREATE TABLE tickets (
+        id TEXT PRIMARY KEY,
+        number INTEGER NOT NULL UNIQUE,
+        subject TEXT NOT NULL CHECK (length(trim(subject)) > 0),
+        status TEXT NOT NULL CHECK (status IN ('new', 'open', 'pending', 'solved', 'closed')),
+        priority TEXT NOT NULL CHECK (priority IN ('low', 'normal', 'high', 'urgent')),
+        channel TEXT NOT NULL CHECK (channel IN ('email', 'chat', 'sms', 'form', 'phone', 'manual')),
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        assignee TEXT,
+        tags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tags)),
+        source_ref TEXT UNIQUE,
+        first_response_due_at TEXT,
+        resolution_due_at TEXT,
+        first_responded_at TEXT,
+        first_response_breached_at TEXT,
+        resolution_breached_at TEXT,
+        pending_since TEXT,
+        solved_at TEXT,
+        closed_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX tickets_status ON tickets(status, resolution_due_at);
+      CREATE INDEX tickets_contact ON tickets(contact_id);
+      CREATE INDEX tickets_assignee ON tickets(assignee, status);
+
+      CREATE TABLE ticket_messages (
+        id TEXT PRIMARY KEY,
+        ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('customer', 'reply', 'note')),
+        author TEXT,
+        body TEXT NOT NULL CHECK (length(trim(body)) > 0),
+        external_id TEXT UNIQUE,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX ticket_messages_ticket ON ticket_messages(ticket_id, created_at);
+
+      ALTER TABLE messages ADD COLUMN ticket_id TEXT REFERENCES tickets(id) ON DELETE SET NULL;
+    `,
+    down: `
+      ALTER TABLE messages DROP COLUMN ticket_id;
+      DROP TABLE ticket_messages;
+      DROP TABLE tickets;
+    `,
+  },
 ];

@@ -5,6 +5,7 @@ import {
   contactTimeline,
   createContact,
   getSubscription,
+  listTickets,
   saveSettings,
   subscribe,
   suppressionReason,
@@ -226,6 +227,15 @@ describe('reading the business mailbox', () => {
     const port3 = await start(more, { uidvalidity: 7 });
     const again = await checkMailbox(ctx, config(port3), { lookBackDays: 3 });
     expect(again.counts).toMatchObject({ duplicate: 6, unknown_sender: 1, skipped: 1 });
+  });
+
+  it('turns new email into tickets for a support mailbox', async () => {
+    const { ctx } = setup();
+    const port = await start(inbox);
+    const r = await checkMailbox(ctx, config(port), { newMailTickets: true });
+    // The stranger is now a contact with a ticket; the replies and bounce are as before.
+    expect(r.counts).toMatchObject({ replied: 2, unknown_sender: 0, bounced: 1 });
+    expect(listTickets(ctx).items.map((t) => t.subject)).toEqual(['Hi']);
   });
 
   it('starts from now on an empty mailbox, and works over STARTTLS', async () => {

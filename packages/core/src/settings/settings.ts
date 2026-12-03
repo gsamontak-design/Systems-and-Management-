@@ -22,6 +22,19 @@ export const settingsSchema = z
       .optional(),
     /** Most marketing emails to send per hour (protects the sender's reputation). */
     emailsPerHour: z.number().int().min(1).max(100_000).optional(),
+    /**
+     * When the business answers customers (in `timezone`). Service targets only count these
+     * hours. Days are 0 (Sunday) to 6 (Saturday); times are "09:00" style.
+     */
+    businessHours: z
+      .object({
+        days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+        start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+        end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$|^24:00$/),
+      })
+      .strict()
+      .refine((h) => h.start < h.end, 'business hours must end after they start')
+      .optional(),
   })
   .strict();
 

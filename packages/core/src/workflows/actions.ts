@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { createTask, TASK_PRIORITIES } from '../crm/activities.js';
 import { createDeal } from '../crm/deals.js';
-import { LIFECYCLE_STAGES, updateContact } from '../crm/contacts.js';
+import { getContact, LIFECYCLE_STAGES, updateContact } from '../crm/contacts.js';
+import { fieldValues, fillFields } from '../channels/templates.js';
+import { createTicket, findTicketBySource, TICKET_PRIORITIES } from '../service/tickets.js';
+import { getSettings } from '../settings/settings.js';
 import type { Ctx } from '../crm/context.js';
 import { EVENT_TYPE_PATTERN, recordEvent } from '../events/events.js';
 
@@ -163,6 +166,36 @@ export function builtInActions(): ActionRegistry {
           ...(params.priority === undefined ? {} : { priority: params.priority }),
         });
         return { taskId: task.id };
+      },
+    })
+    .register({
+      name: 'create_ticket',
+      label: 'Open a ticket',
+      description: 'Open a support ticket for the contact, e.g. when a complaint form arrives.',
+      params: z
+        .object({
+          subject: z.string().trim().min(1).max(300),
+          priority: z.enum(TICKET_PRIORITIES).optional(),
+          assignee: z.string().trim().min(1).max(200).optional(),
+        })
+        .strict(),
+      run: ({ ctx, contactId, stepKey }, params) => {
+        // The step key makes a retried step find its ticket instead of opening another.
+        const sourceRef = `wf:${stepKey}`;
+        const ticket =
+          findTicketBySource(ctx, sourceRef) ??
+          createTicket(ctx, {
+            subject: fillFields(
+              params.subject,
+              fieldValues(ctx, getContact(ctx, contactId), getSettings(ctx)?.businessName ?? ''),
+            ),
+            contactId,
+            channel: 'manual',
+            sourceRef,
+            ...(params.priority === undefined ? {} : { priority: params.priority }),
+            ...(params.assignee === undefined ? {} : { assignee: params.assignee }),
+          });
+        return { ticketId: ticket.id, number: ticket.number };
       },
     })
     .register({

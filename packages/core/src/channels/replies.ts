@@ -3,6 +3,13 @@ import type { Ctx } from '../crm/context.js';
 import { findContactByEmail } from '../crm/contacts.js';
 import { normalizeEmail } from '../crm/normalize.js';
 import { recordEvent } from '../events/events.js';
+import { contactForEmail } from '../inbound/inbound.js';
+import {
+  addCustomerMessage,
+  createTicket,
+  findTicketByNumber,
+  getTicket,
+} from '../service/tickets.js';
 import { suppress, unsubscribe } from './consent.js';
 
 /**
@@ -65,24 +72,39 @@ function isAutoReply(mail: IncomingEmail): boolean {
 function originalMessage(
   ctx: Ctx,
   mail: IncomingEmail,
-): { id: string; contactId: string | null; to: string } | null {
+): { id: string; contactId: string | null; to: string; ticketId: string | null } | null {
   const ids = mail.replyTo.map((r) => /^<?([^@<>\s]+)@/.exec(r.trim())?.[1]).filter(Boolean);
   const fromBody = /X-SAM-Message-Id:\s*([A-Za-z0-9_-]+)/i.exec(mail.text)?.[1];
   if (fromBody !== undefined) ids.push(fromBody);
   for (const id of ids) {
     const row = ctx.db
-      .prepare("SELECT id, contact_id, to_address FROM messages WHERE id = ? AND channel = 'email'")
-      .get(id) as { id: string; contact_id: string | null; to_address: string } | undefined;
-    if (row !== undefined) return { id: row.id, contactId: row.contact_id, to: row.to_address };
+      .prepare(
+        "SELECT id, contact_id, to_address, ticket_id FROM messages WHERE id = ? AND channel = 'email'",
+      )
+      .get(id) as
+      | { id: string; contact_id: string | null; to_address: string; ticket_id: string | null }
+      | undefined;
+    if (row !== undefined) {
+      return { id: row.id, contactId: row.contact_id, to: row.to_address, ticketId: row.ticket_id };
+    }
   }
   return null;
 }
 
-/** Handles one email from the mailbox. Safe to repeat: each email counts once. */
+export interface ReceiveEmailOptions {
+  /** For a support mailbox: new emails (not replies) become tickets, from anyone. */
+  newMailTickets?: boolean;
+}
+
+/**
+ * Handles one email from the mailbox. Safe to repeat: each email counts once. Replies to a
+ * ticket's emails (or with its [#number] in the subject) go onto that ticket.
+ */
 export function receiveEmail(
   ctx: Ctx,
   mail: IncomingEmail,
-): { action: ReplyAction; contactId: string | null } {
+  options: ReceiveEmailOptions = {},
+): { action: ReplyAction; contactId: string | null; ticketId?: string } {
   const key = `mail:${
     mail.messageId ??
     createHash('sha256')
@@ -126,12 +148,16 @@ export function receiveEmail(
     return { action: 'bounced', contactId };
   }
 
-  const contactId =
+  let contactId =
     (from === null ? null : findContactByEmail(ctx, from)?.id) ?? original?.contactId ?? null;
+  const auto = isAutoReply(mail);
+  if (contactId === null && from !== null && options.newMailTickets === true && !auto) {
+    contactId = contactForEmail(ctx, from, {}, 'email').id;
+  }
   if (contactId === null) return { action: 'unknown_sender', contactId: null };
   const text = replyText(mail.text);
   const properties = { messageId: original?.id ?? null, subject: mail.subject.slice(0, 300), text };
-  if (isAutoReply(mail)) {
+  if (auto) {
     recordEvent(ctx, {
       type: 'email.auto_reply',
       contactId,
@@ -144,16 +170,60 @@ export function receiveEmail(
   }
   const firstLine = text.split('\n')[0]?.trim() ?? '';
   const wantsOut = UNSUBSCRIBE.test(firstLine) || UNSUBSCRIBE.test(mail.subject.trim());
-  ctx.db.transaction(() => {
+  const who = contactId;
+  const ticketId = ctx.db.transaction(() => {
     recordEvent(ctx, {
       type: 'email.replied',
-      contactId,
+      contactId: who,
       source: 'api',
       properties,
       idempotencyKey: key,
       ...at,
     });
-    if (wantsOut) unsubscribe(ctx, contactId, 'email', 'replied unsubscribe');
+    if (wantsOut) {
+      unsubscribe(ctx, who, 'email', 'replied unsubscribe');
+      return undefined;
+    }
+    const body = text === '' ? mail.subject.trim() || '(no text)' : text;
+    const when = at.occurredAt === undefined ? {} : { at: new Date(at.occurredAt) };
+    const ticket = ticketFor(ctx, original?.ticketId ?? null, mail.subject, who);
+    if (ticket !== null) {
+      addCustomerMessage(ctx, ticket, { body, externalId: key, ...when });
+      return ticket;
+    }
+    if (options.newMailTickets !== true || original !== null) return undefined;
+    const created = createTicket(ctx, {
+      subject: mail.subject.trim().slice(0, 300) || '(no subject)',
+      body,
+      channel: 'email',
+      contactId: who,
+      sourceRef: key,
+    });
+    ctx.db
+      .prepare(
+        "UPDATE ticket_messages SET external_id = ? WHERE ticket_id = ? AND kind = 'customer'",
+      )
+      .run(key, created.id);
+    return created.id;
   })();
-  return { action: wantsOut ? 'unsubscribed' : 'replied', contactId };
+  return {
+    action: wantsOut ? 'unsubscribed' : 'replied',
+    contactId,
+    ...(ticketId === undefined ? {} : { ticketId }),
+  };
+}
+
+/** The ticket an email belongs to: the one we emailed from, or "[#1234]" in the subject. */
+function ticketFor(
+  ctx: Ctx,
+  fromMessage: string | null,
+  subject: string,
+  contactId: string,
+): string | null {
+  if (fromMessage !== null) return getTicket(ctx, fromMessage).id;
+  const number = /\[#(\d{1,9})\]/.exec(subject)?.[1];
+  if (number === undefined) return null;
+  const ticket = findTicketByNumber(ctx, Number(number));
+  // Only the ticket's own customer can add to it this way.
+  return ticket !== null && ticket.contactId === contactId ? ticket.id : null;
 }

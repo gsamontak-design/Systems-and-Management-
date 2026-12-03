@@ -112,7 +112,13 @@ const ids = (v: string | string[] | undefined) =>
 export async function checkMailbox(
   ctx: Ctx,
   input: ImapConfig,
-  options: { lookBackDays?: number; maxMessages?: number; client?: ImapClientFactory } = {},
+  options: {
+    lookBackDays?: number;
+    maxMessages?: number;
+    client?: ImapClientFactory;
+    /** For a support mailbox: new emails become tickets. */
+    newMailTickets?: boolean;
+  } = {},
 ): Promise<MailboxCheck> {
   const config = parseInput(imapConfigSchema, input, 'mailbox settings');
   const preset = config.preset === undefined ? undefined : IMAP_PRESETS[config.preset];
@@ -188,15 +194,19 @@ export async function checkMailbox(
           for (const [k, v] of parsed.headers) {
             if (typeof v === 'string') headers[k.toLowerCase()] = v;
           }
-          const { action } = receiveEmail(ctx, {
-            messageId: parsed.messageId ?? null,
-            from,
-            subject: parsed.subject ?? '',
-            replyTo: [...ids(parsed.inReplyTo), ...ids(parsed.references)],
-            text: parsed.text ?? '',
-            headers,
-            ...(parsed.date === undefined ? {} : { at: parsed.date }),
-          });
+          const { action } = receiveEmail(
+            ctx,
+            {
+              messageId: parsed.messageId ?? null,
+              from,
+              subject: parsed.subject ?? '',
+              replyTo: [...ids(parsed.inReplyTo), ...ids(parsed.references)],
+              text: parsed.text ?? '',
+              headers,
+              ...(parsed.date === undefined ? {} : { at: parsed.date }),
+            },
+            { newMailTickets: options.newMailTickets === true },
+          );
           result.counts[action]++;
         }
       } else {

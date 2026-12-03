@@ -4,6 +4,7 @@ import { normalizeEmail } from '../crm/normalize.js';
 import { recordEvent } from '../events/events.js';
 import { contactForEmail } from '../inbound/inbound.js';
 import { getRelayConnection, relayPublicBaseUrl } from '../relay/relay.js';
+import { addCustomerMessage, findTicketBySource } from '../service/tickets.js';
 
 /**
  * Website chat: visitors write from the bubble on the business's site, messages arrive
@@ -160,6 +161,15 @@ export function receiveChatMessage(
          VALUES (?, ?, 'in', ?, 'received', ?, ?)`,
       )
       .run(id, input.chat, text, input.key, at);
+    // A chat that became a ticket keeps the ticket up to date.
+    const ticket = findTicketBySource(ctx, `chat:${input.chat}`);
+    if (ticket !== null) {
+      addCustomerMessage(ctx, ticket.id, {
+        body: text,
+        externalId: `chat:${id}`,
+        at: new Date(at),
+      });
+    }
     if (contactId !== null) {
       recordEvent(ctx, {
         type: 'chat.received',
