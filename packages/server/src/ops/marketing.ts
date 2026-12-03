@@ -23,6 +23,7 @@ import {
   listMessages,
   publishLandingPages,
   relayPublicBaseUrl,
+  renderBody,
   renderLandingPage,
   RetryLater,
   SamError,
@@ -161,6 +162,13 @@ export const marketingOps: Record<string, Operation> = {
     run: (c, a) => {
       deleteTemplate(c, str(a, 'id'));
     },
+  },
+  renderEmail: {
+    permission: 'read',
+    reads: true,
+    run: (_c, a) => ({
+      html: renderBody(typeof a.body === 'string' ? a.body.slice(0, 100_000) : '').html,
+    }),
   },
   previewEmail: {
     permission: 'read',

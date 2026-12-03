@@ -884,3 +884,40 @@ ol.chat li.out {
   gap: 0.5rem;
   margin: 0.75rem 0;
 }
+
+.designer-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+@media (max-width: 900px) {
+  .designer-grid {
+    grid-template-columns: 1fr;
+  }
+}
+ol.blocks {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 0.5rem;
+  display: grid;
+  gap: 0.5rem;
+}
+ol.blocks .block {
+  border: 1px solid var(--line, #ddd);
+  border-radius: 8px;
+  padding: 0.5rem;
+  background: var(--card, #fff);
+  display: grid;
+  gap: 0.4rem;
+}
+ol.blocks .block.dragging {
+  opacity: 0.5;
+}
+.email-preview {
+  width: 100%;
+  min-height: 360px;
+  border: 1px solid var(--line, #ddd);
+  border-radius: 8px;
+  background: #fff;
+}

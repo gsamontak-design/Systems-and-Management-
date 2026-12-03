@@ -32,6 +32,11 @@ describe('app API: marketing area', () => {
       registry: mail.registry,
     });
     expect(await ok<string[]>('templateFields')).toContain('firstName');
+    const shown = await ok<{ html: string }>('renderEmail', {
+      body: '## Hi\n\n>> [Book](https://b.example)',
+    });
+    expect(shown.html).toContain('class="button"');
+    expect(await ok('renderEmail', {})).toEqual({ html: '' });
     const t = await ok<{ id: string }>('createTemplate', {
       template: {
         name: 'Spring',

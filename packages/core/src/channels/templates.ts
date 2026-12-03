@@ -210,6 +210,8 @@ export function escapeHtml(text: string): string {
 
 const LINK = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
 const BOLD = /\*\*([^*]+)\*\*/g;
+/** A block that is only `>> [label](url)` shows as a button. */
+const BUTTON = /^>> \[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
 
 export interface RenderedBody {
   text: string;
@@ -247,6 +249,13 @@ export function renderBody(
   const html = blocks
     .map((block) => {
       const lines = block.split('\n');
+      if (lines.length === 1 && /^-{3,}$/.test(block)) return '<hr>';
+      const button = BUTTON.exec(block);
+      if (lines.length === 1 && button !== null) {
+        const url = button[2] ?? '';
+        links.push(url);
+        return `<p><a class="button" href="${escapeHtml(wrapLink(url))}" style="display:inline-block;padding:12px 22px;border-radius:6px;background:#1f6f5c;color:#ffffff;text-decoration:none;font-weight:600">${escapeHtml(button[1] ?? '')}</a></p>`;
+      }
       const heading = /^(#{2,3}) (.+)$/.exec(block);
       if (lines.length === 1 && heading !== null) {
         const tag = heading[1] === '##' ? 'h2' : 'h3';
@@ -262,7 +271,9 @@ export function renderBody(
     })
     .join('\n');
   const text = blocks
+    .filter((b) => !/^-{3,}$/.test(b))
     .join('\n\n')
+    .replace(/^>> /gm, '')
     .replace(/^#{2,3} /gm, '')
     .replace(LINK, '$1 ($2)')
     .replace(BOLD, '$1');

@@ -214,6 +214,41 @@ describe('marketing area', () => {
     await h.shot('email');
   });
 
+  it('emails: design with blocks, reorder, preview a button, save', async () => {
+    const { page, nav, see } = h;
+    await nav('Marketing');
+    await page.getByRole('button', { name: 'New email' }).click();
+    await page.getByLabel('Name (only you see this)').fill('Designed');
+    await page.getByLabel('Subject', { exact: true }).fill('Our spring range');
+    await page.getByLabel('Block 1 text').fill('Hi {{firstName | there}}, tulips are in.');
+    await page.getByRole('button', { name: '+ Button' }).click();
+    await page.getByLabel('Block 2 button label').fill('Book a bouquet');
+    await page.getByLabel('Block 2 button link').fill('https://bloom.example/book');
+    await page.getByRole('button', { name: '+ Heading' }).click();
+    await page.getByLabel('Block 3 heading').fill('Spring is here');
+    await page.getByRole('button', { name: 'Move block 3 up' }).click();
+    await page.getByRole('button', { name: 'Move block 2 up' }).click();
+    expect(await page.getByLabel('Block 1 heading').inputValue()).toBe('Spring is here');
+    await page.getByLabel('Insert a personal field').selectOption('lastName');
+    expect(await page.getByLabel('Block 1 heading').inputValue()).toBe(
+      'Spring is here{{lastName}}',
+    );
+    await page.getByLabel('Block 1 heading').fill('Spring is here');
+    await page.getByRole('button', { name: '+ Divider' }).click();
+    await page.getByLabel('Edit as plain text').check();
+    expect(await page.getByLabel('Message text').inputValue()).toBe(
+      '## Spring is here\n\nHi {{firstName | there}}, tulips are in.\n\n>> [Book a bouquet](https://bloom.example/book)\n\n---',
+    );
+    await page.getByLabel('Edit as plain text').uncheck();
+    await page.getByRole('button', { name: 'Remove block 4' }).click();
+    const preview = page.locator('iframe[title="Email preview"]');
+    await expect.poll(async () => preview.getAttribute('srcdoc')).toContain('Book a bouquet</a>');
+    await page.getByRole('button', { name: 'Save email' }).click();
+    await page.locator('h1').filter({ hasText: 'Designed' }).waitFor();
+    await see('Subject: Our spring range');
+    await h.shot('email-designer');
+  });
+
   it('emails: send to a list through an automation', async () => {
     const { page, go, see } = h;
     await go('lists', 'Lists');

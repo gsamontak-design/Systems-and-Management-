@@ -12,6 +12,8 @@ export interface Locator {
   click: (o?: { force?: boolean }) => Promise<void>;
   fill: (text: string) => Promise<void>;
   check: () => Promise<void>;
+  uncheck: () => Promise<void>;
+  getAttribute: (name: string) => Promise<string | null>;
   selectOption: (value: string | { label: string }) => Promise<unknown>;
   textContent: () => Promise<string | null>;
   inputValue: () => Promise<string>;

@@ -314,6 +314,21 @@ describe('email templates', () => {
     // Only http(s) links become links; anything else stays as escaped text.
     expect(renderBody('[x](javascript:alert(1))').html).toBe('<p>[x](javascript:alert(1))</p>');
   });
+
+  it('renders buttons and dividers from the email designer', () => {
+    const r = renderBody(
+      '## Spring\n\n---\n\n>> [Book now](https://b.example/x?a=1&b=2)\n\n>> [not a button](javascript:x)',
+      (u) => `T(${u})`,
+    );
+    expect(r.links).toEqual(['https://b.example/x?a=1&b=2']);
+    expect(r.html).toContain('<hr>');
+    expect(r.html).toContain('<a class="button" href="T(https://b.example/x?a=1&amp;b=2)"');
+    expect(r.html).toContain('>Book now</a></p>');
+    expect(r.html).toContain('<p>&gt;&gt; [not a button](javascript:x)</p>');
+    expect(r.text).toBe(
+      'Spring\n\nBook now (https://b.example/x?a=1&b=2)\n\n[not a button](javascript:x)',
+    );
+  });
 });
 
 describe('composing email', () => {

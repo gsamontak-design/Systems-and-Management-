@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { call, day, personName, when, type Contact, type Page } from '../api.js';
 import { ActionButton, CopyBox, SpecForm, Tabs, opt, type FieldSpec } from '../kit.js';
+import { EmailDesigner, EmailView } from './EmailDesigner.js';
 import {
   Badge,
   Card,
@@ -58,7 +59,6 @@ const TEMPLATE_FIELDS: FieldSpec[] = [
     ],
   },
   { key: 'subject', label: 'Subject', required: true, wide: true },
-  { key: 'body', label: 'Message', type: 'textarea', required: true },
 ];
 
 function FieldHelp() {
@@ -77,6 +77,7 @@ function FieldHelp() {
 export function Emails({ can }: { can: Can }) {
   const list = useLoad<Template[]>('templates');
   const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState('Hi {{firstName | there}},');
   return (
     <>
       <Header title="Marketing">
@@ -97,16 +98,19 @@ export function Emails({ can }: { can: Can }) {
         <Card title="New email">
           <SpecForm
             specs={TEMPLATE_FIELDS}
-            initial={{ kind: 'marketing', body: 'Hi {{firstName | there}},\n\n' }}
+            initial={{ kind: 'marketing' }}
             submit="Save email"
             onCancel={() => {
               setAdding(false);
             }}
             onSubmit={async (template) => {
-              const t = await call<Template>('createTemplate', { template });
+              const t = await call<Template>('createTemplate', {
+                template: { ...template, body: draft },
+              });
               go(`/emails/${t.id}`);
             }}
           >
+            <EmailDesigner body={draft} onChange={setDraft} />
             <FieldHelp />
           </SpecForm>
         </Card>
@@ -193,6 +197,7 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
   const t = useLoad<Template>('template', { id });
   const lists = useLoad<Segment[]>('segments');
   const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
   const [contactId, setContactId] = useState('');
   const [segmentId, setSegmentId] = useState('');
   const [preview, setPreview] = useState<{ subject: string; text: string; to: string } | null>(
@@ -234,23 +239,25 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
         <Card title="Edit email">
           <SpecForm
             specs={TEMPLATE_FIELDS}
-            initial={{ name: tpl.name, kind: tpl.kind, subject: tpl.subject, body: tpl.body }}
+            initial={{ name: tpl.name, kind: tpl.kind, subject: tpl.subject }}
             submit="Save email"
             onCancel={() => {
               setEditing(false);
             }}
             onSubmit={async (patch) => {
-              await call('updateTemplate', { id, patch });
+              await call('updateTemplate', { id, patch: { ...patch, body: draft ?? tpl.body } });
               setEditing(false);
+              setDraft(null);
               t.reload();
             }}
           >
+            <EmailDesigner body={tpl.body} onChange={setDraft} />
             <FieldHelp />
           </SpecForm>
         </Card>
       ) : (
         <Card title={`Subject: ${tpl.subject}`}>
-          <p className="pre">{tpl.body}</p>
+          <EmailView body={tpl.body} />
         </Card>
       )}
       <div className="grid2">
