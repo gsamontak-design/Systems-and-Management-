@@ -23,6 +23,7 @@ export {
   type WorkspaceManifest,
 } from './config/workspace.js';
 export { createCtx, type Ctx } from './crm/context.js';
+export { parseInput } from './crm/validation.js';
 export * from './crm/normalize.js';
 export * from './crm/customFields.js';
 export * from './crm/companies.js';
