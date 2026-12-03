@@ -79,13 +79,50 @@ function page(status: number, title: string, inner: string): Response {
   });
 }
 
+const BAD_SURVEY =
+  '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to the email instead.</p>';
 const BAD_LINK =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. To stop emails, reply to any email with “unsubscribe”.</p>';
+
+const SCALES = {
+  csat: {
+    min: 1,
+    max: 5,
+    question: 'How satisfied are you with our help?',
+    ends: '1 = very unhappy, 5 = very happy',
+  },
+  nps: {
+    min: 0,
+    max: 10,
+    question: 'How likely are you to recommend us to a friend?',
+    ends: '0 = not at all likely, 10 = extremely likely',
+  },
+} as const;
+
+/** The survey answer page: the number picked in the email, a comment box and Send. */
+function surveyPage(survey: 'csat' | 'nps', picked: number | null, business: string): Response {
+  const s = SCALES[survey];
+  let options = '';
+  for (let n = s.min; n <= s.max; n++) {
+    options +=
+      `<label style="display:inline-block;margin:3px;padding:.4em .6em;border:1px solid #ccc;border-radius:6px">` +
+      `<input type="radio" name="s" value="${String(n)}" required${n === picked ? ' checked' : ''}> ${String(n)}</label>`;
+  }
+  return page(
+    200,
+    'Your answer',
+    `<h1>${escapeHtml(s.question)}</h1><form method="post"><p>${options}</p>` +
+      `<p style="font-size:14px;color:#666">${escapeHtml(s.ends)}</p>` +
+      `<p><label>Anything to add? (optional)<br><textarea name="comment" maxlength="2000" rows="4" style="width:100%;font:inherit"></textarea></label></p>` +
+      `<button type="submit">Send</button></form><p style="font-size:14px;color:#666">${escapeHtml(business)}</p>`,
+  );
+}
 
 export type TokenPayload =
   | { kind: 'open'; contactId: string; messageId: string }
   | { kind: 'click'; contactId: string; messageId: string; url: string }
-  | { kind: 'unsubscribe'; contactId: string; messageId: string };
+  | { kind: 'unsubscribe'; contactId: string; messageId: string }
+  | { kind: 'survey'; contactId: string; messageId: string; survey: 'csat' | 'nps' };
 
 const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 
@@ -111,6 +148,8 @@ export async function verifyToken(
   if (!isText(o.contactId) || !isText(o.messageId)) return null;
   const base = { contactId: o.contactId, messageId: o.messageId };
   if (o.kind === 'open' || o.kind === 'unsubscribe') return { kind: o.kind, ...base };
+  if (o.kind === 'survey' && (o.survey === 'csat' || o.survey === 'nps'))
+    return { kind: 'survey', ...base, survey: o.survey };
   if (o.kind === 'click' && isText(o.url)) {
     try {
       const u = new URL(o.url);
@@ -412,6 +451,48 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         Number.parseInt(new URL(request.url).searchParams.get('after') ?? '0', 10) || 0,
       );
       return json(200, { replies: store.replies(chat, after) }, CHAT_CORS);
+    },
+  },
+  {
+    // A number clicked in a survey email. Nothing is saved until Send is pressed, because
+    // email scanners open every link.
+    method: 'GET',
+    pattern: /^\/r\/([A-Za-z0-9_.-]+)$/,
+    run: async ({ request }, config, token) => {
+      const p = await verifyToken(config.trackingKey, token);
+      if (p?.kind !== 'survey') return page(400, 'Link not valid', BAD_SURVEY);
+      const s = Number.parseInt(new URL(request.url).searchParams.get('s') ?? '', 10);
+      return surveyPage(p.survey, Number.isInteger(s) ? s : null, config.businessName);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/r\/([A-Za-z0-9_.-]+)$/,
+    run: async ({ request, store, now }, config, token) => {
+      const p = await verifyToken(config.trackingKey, token);
+      if (p?.kind !== 'survey') return page(400, 'Link not valid', BAD_SURVEY);
+      const raw = await readLimited(request, 8 * 1024);
+      const fields =
+        raw === null ? null : parseFormFields(request.headers.get('content-type') ?? '', raw);
+      const scale = SCALES[p.survey];
+      // A missing score must not count as 0 (a valid NPS answer).
+      const score = /^\d{1,2}$/.test(fields?.s ?? '') ? Number(fields?.s) : Number.NaN;
+      if (fields === null || !Number.isInteger(score) || score < scale.min || score > scale.max) {
+        return surveyPage(p.survey, null, config.businessName);
+      }
+      const comment = fields.comment?.trim().slice(0, 2000) ?? '';
+      const sealed = await seal(
+        config.publicKey,
+        JSON.stringify({ token, score, comment: comment === '' ? null : comment }),
+      );
+      if (!store.push('survey', JSON.stringify(sealed), now().toISOString())) {
+        return page(503, 'Try again', '<h1>Please try again later</h1>');
+      }
+      return page(
+        200,
+        'Thank you',
+        `<h1>Thank you!</h1><p>Your answer helps ${escapeHtml(config.businessName)} do better.</p>`,
+      );
     },
   },
 ];

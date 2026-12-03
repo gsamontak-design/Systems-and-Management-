@@ -16,6 +16,7 @@ import { workspaceSecret } from '../security/secrets.js';
 import { receiveFormSubmission, receiveWebhook, recordTrackingHit } from '../inbound/inbound.js';
 import { receiveTwilioSms } from '../channels/smsAccount.js';
 import { receiveChatMessage } from '../channels/chat.js';
+import { recordSurveyAnswer } from '../service/surveys.js';
 
 /**
  * The relay is a small free service on the internet (Cloudflare Workers) that receives email
@@ -134,7 +135,7 @@ function parseJson(text: string): unknown {
 export interface RelayItem {
   id: number;
   at: string;
-  kind: 'open' | 'click' | 'unsubscribe' | 'form' | 'hook' | 'sms' | 'chat';
+  kind: 'open' | 'click' | 'unsubscribe' | 'form' | 'hook' | 'sms' | 'chat' | 'survey';
   data: string;
 }
 
@@ -196,6 +197,15 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
         page: string | null;
       };
       receiveChatMessage(ctx, { ...chat, key, at });
+      return;
+    }
+    case 'survey': {
+      const answer = parseJson(openSealed(ctx, parseJson(item.data))) as {
+        token: string;
+        score: number;
+        comment: string | null;
+      };
+      recordSurveyAnswer(ctx, answer.token, { score: answer.score, comment: answer.comment, at });
       return;
     }
   }

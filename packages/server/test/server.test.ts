@@ -14,6 +14,7 @@ import {
   subscribe,
   suppressionReason,
   signWebhookBody,
+  surveyResults,
 } from '@sam/core';
 import { createSamServer } from '../src/server.js';
 import { makeCtx, type TestCtx } from '../../core/test/helpers.js';
@@ -317,6 +318,43 @@ describe('unsubscribe', () => {
     expect(await (await fetch(`${base}/u/${token}`)).text()).toContain('this sender');
     ctx.db.prepare('DELETE FROM contacts WHERE id = ?').run(c.id);
     expect((await fetch(`${base}/u/${token}`, { method: 'POST' })).status).toBe(200);
+  });
+});
+
+describe('survey answers', () => {
+  it('shows the picked score, and saves only when Send is pressed', async () => {
+    const { ctx } = setup();
+    const c = createContact(ctx, { email: 'a@b.co' });
+    const base = await start(ctx);
+    const token = signTrackingToken(ctx, {
+      kind: 'survey',
+      contactId: c.id,
+      messageId: 'm1',
+      survey: 'nps',
+    });
+    const page = await fetch(`${base}/r/${token}?s=9`);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('value="9" required checked');
+    expect(html).toContain('this sender');
+    expect(surveyResults(ctx, 'nps').responses).toBe(0);
+    expect(await (await fetch(`${base}/r/${token}`)).text()).not.toContain('checked');
+    const post = (body: string) =>
+      fetch(`${base}/r/${token}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+      });
+    // No score: the form again.
+    expect(await (await post('comment=hi')).text()).toContain('type="radio"');
+    expect(await (await post('s=&comment=hi')).text()).toContain('type="radio"');
+    expect(await (await post('s=9&comment=Great+service')).text()).toContain('Thank you');
+    expect(surveyResults(ctx, 'nps')).toMatchObject({ responses: 1, promoters: 1 });
+    const open = signTrackingToken(ctx, { kind: 'open', contactId: c.id, messageId: 'm' });
+    for (const t of [open, 'abc.def']) {
+      expect((await fetch(`${base}/r/${t}`)).status).toBe(400);
+      expect((await fetch(`${base}/r/${t}`, { method: 'POST' })).status).toBe(400);
+    }
   });
 });
 

@@ -518,4 +518,25 @@ export const migrations: readonly Migration[] = [
       DROP TABLE tickets;
     `,
   },
+  {
+    version: 14,
+    name: 'surveys',
+    up: `
+      CREATE TABLE survey_responses (
+        id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL UNIQUE,
+        survey TEXT NOT NULL CHECK (survey IN ('csat', 'nps')),
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        ticket_id TEXT REFERENCES tickets(id) ON DELETE SET NULL,
+        score INTEGER NOT NULL CHECK (score BETWEEN 0 AND 10),
+        comment TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX survey_responses_time ON survey_responses(survey, created_at);
+    `,
+    down: `
+      DROP TABLE survey_responses;
+    `,
+  },
 ];

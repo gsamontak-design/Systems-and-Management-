@@ -20,6 +20,8 @@ import {
   replyToChat,
   pushChatReplies,
   chatWidgetSnippet,
+  sendSurvey,
+  surveyResults,
   twilioSignature,
   subscribe,
   findContactByEmail,
@@ -561,6 +563,48 @@ describe('website chat through the relay', () => {
     expect(store.replies('old', 0)).toEqual([]);
     for (let i = 1; i < MAX_CHATS; i++) store.createChat(`c${String(i)}`, 'h', later);
     expect(store.createChat('full', 'h', later)).toBe(false);
+  });
+});
+
+describe('surveys through the relay', () => {
+  it('shows the answer page and passes sealed answers to the app', async () => {
+    const { ctx, env, base, fetchImpl } = await connected();
+    saveSettings(ctx, { publicBaseUrl: base });
+    const ann = createContact(ctx, { email: 'ann@mail.example' });
+    let email = '';
+    await sendSurvey(
+      ctx,
+      {
+        send: (e) => {
+          email = e.text;
+          return Promise.resolve({ providerMessageId: 'p' });
+        },
+      },
+      { contactId: ann.id, survey: 'csat' },
+    );
+    const link = /https:\/\/relay\.example(\S+)\?s=4/.exec(email)?.[1] ?? '';
+    const page = await call(env, `${link}?s=4`);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('value="4" required checked');
+    expect(html).toContain('Bloom &lt;Florist&gt;');
+    const post = (body: string, path = link) =>
+      call(env, path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body,
+      });
+    expect(await (await post('s=9')).text()).toContain('type="radio"'); // out of range
+    expect(await (await post('comment=x')).text()).toContain('type="radio"');
+    expect(await (await post('s=4&comment=Quick+and+kind')).text()).toContain('Thank you');
+    expect((await post('s=5')).status).toBe(200);
+    const fake = `${base.slice(RELAY.length)}/r/abc.def`;
+    expect((await call(env, fake)).status).toBe(400);
+    expect((await post('s=1', fake)).status).toBe(400);
+    expect((await call(env, `${link}?s=x`)).status).toBe(200);
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(2);
+    // The second answer changed the score; the comment stays.
+    expect(surveyResults(ctx, 'csat')).toMatchObject({ responses: 1, average: 5 });
   });
 });
 

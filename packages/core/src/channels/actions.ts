@@ -1,13 +1,39 @@
 import { z } from 'zod';
 import type { ActionRegistry } from '../workflows/actions.js';
+import { sendSurvey } from '../service/surveys.js';
 import { sendEmail, type EmailTransport } from './email.js';
 import { sendSms, type SmsTransport } from './sms.js';
 
-/** Adds the "Send email" workflow step, delivering through the given transport. */
+/** Adds the "Send email" and "Send a survey" steps, delivering through the given transport. */
 export function registerEmailActions(
   registry: ActionRegistry,
   transport: EmailTransport,
 ): ActionRegistry {
+  registry.register({
+    name: 'send_survey',
+    label: 'Send a survey',
+    description:
+      'Ask how satisfied the contact is (CSAT, 1-5) or how likely they are to recommend you (NPS, 0-10).',
+    params: z
+      .object({
+        survey: z.enum(['csat', 'nps']),
+        question: z.string().trim().min(5).max(300).optional(),
+      })
+      .strict(),
+    run: async ({ ctx, contactId, stepKey }, params) => {
+      const message = await sendSurvey(ctx, transport, {
+        contactId,
+        survey: params.survey,
+        ...(params.question === undefined ? {} : { question: params.question }),
+        idempotencyKey: `wf:${stepKey}`,
+      });
+      return {
+        messageId: message.id,
+        status: message.status,
+        ...(message.statusReason === null ? {} : { reason: message.statusReason }),
+      };
+    },
+  });
   return registry.register({
     name: 'send_email',
     label: 'Send email',

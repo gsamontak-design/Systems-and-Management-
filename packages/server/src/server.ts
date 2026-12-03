@@ -9,7 +9,11 @@ import {
   identify,
   receiveWebhook,
   recordEvent,
+  isSamError,
+  recordSurveyAnswer,
   recordTrackingHit,
+  surveyFormHtml,
+  surveyLink,
   verifyTrackingToken,
   type Ctx,
 } from '@sam/core';
@@ -100,6 +104,8 @@ function unsubscribeToken(ctx: Ctx, token: string) {
   return payload?.kind === 'unsubscribe' ? payload : null;
 }
 
+const BAD_SURVEY =
+  '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to the email instead.</p>';
 const BAD_LINK =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. To stop emails, reply to any email with “unsubscribe”.</p>';
 
@@ -210,6 +216,57 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
         200,
         'Unsubscribed',
         `<h1>You’re unsubscribed</h1><p>You won’t get marketing emails from ${escapeHtml(businessName(ctx))} any more.</p>`,
+      );
+    },
+  },
+  {
+    // A number clicked in a survey email: saved only when Send is pressed.
+    method: 'GET',
+    pattern: /^\/r\/([A-Za-z0-9_.-]+)$/,
+    handler: (ctx, req, res, token) => {
+      const link = surveyLink(ctx, token);
+      if (link === null) {
+        sendPage(res, 400, 'Link not valid', BAD_SURVEY);
+        return;
+      }
+      const s = Number.parseInt(
+        new URL(req.url ?? '/', 'http://localhost').searchParams.get('s') ?? '',
+        10,
+      );
+      sendPage(
+        res,
+        200,
+        'Your answer',
+        surveyFormHtml(link.survey, Number.isInteger(s) ? s : null, businessName(ctx)),
+      );
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/r\/([A-Za-z0-9_.-]+)$/,
+    handler: (ctx, _req, res, token, body) => {
+      const link = surveyLink(ctx, token);
+      if (link === null) {
+        sendPage(res, 400, 'Link not valid', BAD_SURVEY);
+        return;
+      }
+      const form = new URLSearchParams(body.toString('utf8'));
+      try {
+        recordSurveyAnswer(ctx, token, {
+          // A missing score must not count as 0 (a valid NPS answer).
+          score: /^\d{1,2}$/.test(form.get('s') ?? '') ? Number(form.get('s')) : Number.NaN,
+          comment: form.get('comment'),
+        });
+      } catch (error) {
+        if (!isSamError(error, 'VALIDATION')) throw error;
+        sendPage(res, 200, 'Your answer', surveyFormHtml(link.survey, null, businessName(ctx)));
+        return;
+      }
+      sendPage(
+        res,
+        200,
+        'Thank you',
+        `<h1>Thank you!</h1><p>Your answer helps ${escapeHtml(businessName(ctx))} do better.</p>`,
       );
     },
   },
