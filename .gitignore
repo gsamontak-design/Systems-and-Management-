@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.test-data/
+.DS_Store
+# Client data never goes in git
+workspace/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
