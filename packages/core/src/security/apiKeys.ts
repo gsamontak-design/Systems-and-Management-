@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
+import { audit } from '../team/audit.js';
 import { randomToken, sha256 } from './secrets.js';
 
 /**
@@ -63,6 +64,12 @@ export function createApiKey(ctx: Ctx, input: { name: string }): { key: string; 
        VALUES (@id, @name, @prefix, @key_hash, @created_at, @last_used_at, @revoked_at)`,
     )
     .run(row);
+  audit(ctx, {
+    action: 'api_key.created',
+    objectType: 'api_key',
+    objectId: row.id,
+    summary: `Created API key “${row.name}” (${row.prefix}…)`,
+  });
   return { key, apiKey: fromRow(row) };
 }
 
@@ -75,6 +82,12 @@ export function revokeApiKey(ctx: Ctx, id: string): ApiKey {
   if (row === undefined) throw notFound('API key', id);
   if (row.revoked_at === null) {
     ctx.db.prepare('UPDATE api_keys SET revoked_at = ? WHERE id = ?').run(timestamp(ctx), id);
+    audit(ctx, {
+      action: 'api_key.revoked',
+      objectType: 'api_key',
+      objectId: id,
+      summary: `Revoked API key “${row.name}”`,
+    });
   }
   return fromRow(ctx.db.prepare('SELECT * FROM api_keys WHERE id = ?').get(id) as KeyRow);
 }

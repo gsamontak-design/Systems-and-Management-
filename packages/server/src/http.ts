@@ -67,8 +67,10 @@ export function sendRaw(
 const STATUS_BY_CODE: Partial<Record<SamErrorCode, number>> = {
   VALIDATION: 400,
   UNAUTHORIZED: 401,
+  FORBIDDEN: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
+  RATE_LIMITED: 429,
 };
 
 /** Known errors become clear JSON answers; anything unexpected is a plain 500 with no internals. */

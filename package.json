@@ -12,7 +12,7 @@
     "packages/*"
   ],
   "scripts": {
-    "typecheck": "tsc -b packages/core packages/server packages/channels packages/relay && tsc -p packages/core/test && tsc -p packages/server/test && tsc -p packages/channels/test && tsc -p packages/relay/test && tsc -p scripts",
+    "typecheck": "tsc -b packages/core packages/server packages/channels packages/relay packages/mcp && tsc -p packages/core/test && tsc -p packages/server/test && tsc -p packages/channels/test && tsc -p packages/relay/test && tsc -p packages/mcp/test && tsc -p scripts",
     "lint": "eslint . --max-warnings=0",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

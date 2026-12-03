@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { audit } from '../team/audit.js';
 import { SamError, isSamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { getSettings } from '../settings/settings.js';
@@ -110,7 +111,8 @@ function draftWorkflowTool(registry: ActionRegistry): AiTool {
   };
 }
 
-function toolbox(registry: ActionRegistry): Map<string, AiTool> {
+/** Every tool the AI can use, including draft_workflow for this workspace's actions. */
+export function toolbox(registry: ActionRegistry): Map<string, AiTool> {
   return new Map([...aiTools(), draftWorkflowTool(registry)].map((t) => [t.name, t]));
 }
 
@@ -214,8 +216,15 @@ export function applyChanges(
     changes.map((c) => {
       const tool = tools.get(c.tool);
       if (tool?.kind !== 'write') throw new SamError('VALIDATION', `Unknown change "${c.tool}"`);
-      const prepared = tool.run(ctx, checkToolArgs(tool, c.args)) as PreparedWrite;
-      return { summary: prepared.summary, id: prepared.apply(ctx) };
+      const args = checkToolArgs(tool, c.args);
+      const prepared = tool.run(ctx, args) as PreparedWrite;
+      const id = prepared.apply(ctx);
+      audit(ctx, {
+        action: 'ai_change.applied',
+        summary: prepared.summary,
+        details: { tool: c.tool, args: args, result: id ?? null },
+      });
+      return { summary: prepared.summary, id };
     }),
   )();
 }

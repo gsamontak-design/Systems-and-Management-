@@ -1,0 +1,22 @@
+{
+  "name": "@sam/mcp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "sam-mcp": "dist/main.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@sam/core": "0.0.0",
+    "zod": "4.6.7"
+  }
+}

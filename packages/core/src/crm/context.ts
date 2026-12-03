@@ -11,6 +11,17 @@ export interface Ctx {
    * and can't re-trigger the same workflow in a loop.
    */
   origin?: { workflowId: string; enrollmentId: string } | undefined;
+  /** Who is acting, for the activity log. Left out for SAM's own background jobs. */
+  actor?: Actor | undefined;
+}
+
+export type ActorKind = 'user' | 'assistant' | 'mcp' | 'api' | 'workflow' | 'system';
+
+export interface Actor {
+  kind: ActorKind;
+  /** The user (or API key) id, when there is one. */
+  id: string | null;
+  name: string | null;
 }
 
 export function createCtx(db: Db, overrides: Partial<Omit<Ctx, 'db'>> = {}): Ctx {

@@ -929,4 +929,76 @@ export const migrations: readonly Migration[] = [
       DROP TABLE score_rules;
     `,
   },
+  {
+    version: 22,
+    name: 'team',
+    up: `
+      -- The people who use SAM, what each may do, and a record of who did what.
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'staff', 'viewer')),
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_login_at TEXT,
+        disabled_at TEXT
+      ) STRICT;
+
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT
+      ) STRICT;
+      CREATE INDEX sessions_user ON sessions(user_id);
+
+      CREATE TABLE audit_log (
+        id TEXT PRIMARY KEY,
+        at TEXT NOT NULL,
+        actor_kind TEXT NOT NULL CHECK (actor_kind IN ('user', 'assistant', 'mcp', 'api', 'workflow', 'system')),
+        actor_id TEXT,
+        actor_name TEXT,
+        action TEXT NOT NULL,
+        object_type TEXT,
+        object_id TEXT,
+        summary TEXT NOT NULL,
+        details TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(details))
+      ) STRICT;
+      CREATE INDEX audit_log_at ON audit_log(at, id);
+      CREATE INDEX audit_log_object ON audit_log(object_type, object_id);
+      CREATE INDEX audit_log_actor ON audit_log(actor_id, at);
+
+      -- The record of who did what can only grow.
+      CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+      BEGIN SELECT RAISE(ABORT, 'the activity log cannot be changed'); END;
+      CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
+      BEGIN SELECT RAISE(ABORT, 'the activity log cannot be changed'); END;
+
+      -- Changes asked for by an outside AI (Claude or Codex through MCP), waiting for a person.
+      CREATE TABLE pending_changes (
+        id TEXT PRIMARY KEY,
+        tool TEXT NOT NULL,
+        args TEXT NOT NULL CHECK (json_valid(args)),
+        summary TEXT NOT NULL,
+        requested_by TEXT NOT NULL,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'applied', 'declined', 'failed')),
+        result TEXT,
+        created_at TEXT NOT NULL,
+        decided_at TEXT,
+        decided_by TEXT REFERENCES users(id) ON DELETE SET NULL
+      ) STRICT;
+      CREATE INDEX pending_changes_status ON pending_changes(status, created_at);
+    `,
+    down: `
+      DROP TABLE pending_changes;
+      DROP TABLE audit_log;
+      DROP TABLE sessions;
+      DROP TABLE users;
+    `,
+  },
 ];

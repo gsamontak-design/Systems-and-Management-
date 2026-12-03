@@ -12,6 +12,9 @@
     },
     {
       "path": "packages/relay"
+    },
+    {
+      "path": "packages/mcp"
     }
   ]
 }

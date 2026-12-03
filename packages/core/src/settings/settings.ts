@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { audit } from '../team/audit.js';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
 
@@ -58,5 +59,9 @@ export function saveSettings(ctx: Ctx, input: Partial<Settings>): Settings {
       'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     )
     .run(KEY, JSON.stringify(settings));
+  audit(ctx, {
+    action: 'settings.saved',
+    summary: `Changed settings: ${Object.keys(input).sort().join(', ') || 'nothing'}`,
+  });
   return settings;
 }
