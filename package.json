@@ -12,7 +12,7 @@
     "packages/*"
   ],
   "scripts": {
-    "typecheck": "tsc -b packages/core packages/server packages/channels packages/relay packages/mcp && tsc -p packages/core/test && tsc -p packages/server/test && tsc -p packages/channels/test && tsc -p packages/relay/test && tsc -p packages/mcp/test && tsc -p scripts",
+    "typecheck": "tsc -b packages/core packages/server packages/channels packages/relay packages/mcp && tsc -p packages/core/test && tsc -p packages/server/test && tsc -p packages/channels/test && tsc -p packages/relay/test && tsc -p packages/mcp/test && tsc -p packages/web && tsc -p scripts",
     "lint": "eslint . --max-warnings=0",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -20,6 +20,8 @@
     "test:watch": "vitest",
     "coverage": "vitest run --coverage",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run coverage",
+    "build": "npm run build -w @sam/web && tsc -b packages/core packages/server packages/channels packages/relay packages/mcp",
+    "start": "node packages/server/dist/main.js",
     "test:browser": "vitest run --config vitest.browser.config.ts",
     "eval:ai": "tsc -b packages/core && node --experimental-strip-types --no-warnings scripts/ai-eval.ts"
   },

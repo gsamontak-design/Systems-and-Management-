@@ -74,7 +74,7 @@ import {
   recipeToWorkflow,
   recomputeScores,
   recordPayment,
-  replyToTicket,
+  answerTicket,
   reportFields,
   runDashboard,
   runReport,
@@ -94,9 +94,12 @@ import {
   updateUser,
   updateWorkflow,
   ensureDefaultPipeline,
+  enrollContact,
+  KNOWN_EVENTS,
   SamError,
   WORKFLOW_STATUSES,
   type ActionRegistry,
+  type AnswerDeps,
   type ChatModel,
   type Ctx,
   type Permission,
@@ -117,6 +120,8 @@ export interface AppOptions {
   /** The local AI, when it is set up. */
   model?: ChatModel | null;
   registry?: ActionRegistry;
+  /** How answers reach customers by email and text (the business's own mailbox and Twilio). */
+  channels?: AnswerDeps;
 }
 
 type Args = Record<string, unknown>;
@@ -247,6 +252,15 @@ const changesInput = z
   .min(1)
   .max(20);
 
+/** An action's settings as JSON Schema, so the canvas can show a form for them. */
+function settingsSchema(params: z.ZodType): unknown {
+  try {
+    return z.toJSONSchema(params, { io: 'input', unrepresentable: 'any' });
+  } catch {
+    return { type: 'object' };
+  }
+}
+
 function model(options: AppOptions): ChatModel {
   if (options.model === undefined || options.model === null) {
     throw new SamError('CONFLICT', 'The local AI is not set up yet');
@@ -342,15 +356,20 @@ const OPERATIONS: Record<string, Operation> = {
   },
   replyToTicket: {
     permission: 'write',
-    run: (c, a, { user }) => {
+    run: (c, a, { user, options }) => {
       const r = replySchema.safeParse(obj(a, 'reply'));
       if (!r.success) throw new SamError('VALIDATION', 'A reply needs a body');
-      return replyToTicket(c, str(a, 'id'), {
-        body: r.data.body,
-        author: user.name,
-        ...(r.data.internal === undefined ? {} : { internal: r.data.internal }),
-        ...(r.data.status === undefined ? {} : { status: r.data.status }),
-      });
+      return answerTicket(
+        c,
+        str(a, 'id'),
+        {
+          body: r.data.body,
+          author: user.name,
+          ...(r.data.internal === undefined ? {} : { internal: r.data.internal }),
+          ...(r.data.status === undefined ? {} : { status: r.data.status }),
+        },
+        options.channels ?? {},
+      );
     },
   },
 
@@ -480,7 +499,12 @@ const OPERATIONS: Record<string, Operation> = {
     permission: 'read',
     reads: true,
     run: (_c, _a, { registry }) =>
-      registry.list().map((x) => ({ name: x.name, label: x.label, description: x.description })),
+      registry.list().map((x) => ({
+        name: x.name,
+        label: x.label,
+        description: x.description,
+        settings: settingsSchema(x.params),
+      })),
   },
   templates: { permission: 'read', reads: true, run: (c) => listTemplates(c) },
   createWorkflow: {
@@ -517,6 +541,11 @@ const OPERATIONS: Record<string, Operation> = {
     permission: 'read',
     reads: true,
     run: (c, a, { registry }) => recipeToWorkflow(c, as(obj(a, 'recipe')), registry),
+  },
+  events: { permission: 'read', reads: true, run: () => KNOWN_EVENTS },
+  enroll: {
+    permission: 'write',
+    run: (c, a) => enrollContact(c, str(a, 'workflowId'), str(a, 'contactId')),
   },
   approvals: { permission: 'read', reads: true, run: (c) => listPendingApprovals(c) },
   decideApproval: {

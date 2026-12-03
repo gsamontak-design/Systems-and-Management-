@@ -1,0 +1,152 @@
+import { call, when } from '../api.js';
+import { Badge, Card, Empty, ErrorNote, Header, useAction, useLoad } from '../ui.js';
+
+interface Change {
+  id: string;
+  summary: string;
+  requestedBy: string;
+  status: string;
+  result: string | null;
+  createdAt: string;
+}
+interface WorkflowApproval {
+  enrollmentId: string;
+  workflowName: string;
+  contactId: string;
+  question: string;
+  deadline: string;
+}
+
+/** Changes Claude or Codex asked for, and automations waiting for a yes or no. */
+export function Approvals({ can }: { can: (op: string) => boolean }) {
+  const waiting = useLoad<{ items: Change[] }>('pendingChanges', { status: 'waiting' });
+  const recent = useLoad<{ items: Change[] }>('pendingChanges', { limit: 20 });
+  const flows = useLoad<WorkflowApproval[]>(can('approvals') ? 'approvals' : null);
+  const action = useAction();
+  const reload = () => {
+    waiting.reload();
+    recent.reload();
+    flows.reload();
+  };
+  return (
+    <>
+      <Header title="Approvals" />
+      <ErrorNote error={action.error ?? waiting.error} />
+      <Card title="Changes asked for by Claude or Codex">
+        {waiting.data?.items.length === 0 ? <Empty>Nothing is waiting.</Empty> : null}
+        <ul className="list">
+          {waiting.data?.items.map((c) => (
+            <li key={c.id} className="row between">
+              <span>
+                <strong>{c.summary}</strong>
+                <br />
+                <span className="muted small">
+                  {c.requestedBy} · {when(c.createdAt)}
+                </span>
+              </span>
+              {can('decideChange') ? (
+                <span className="row">
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={action.busy}
+                    onClick={() =>
+                      void action
+                        .run(() => call('decideChange', { id: c.id, approve: true }))
+                        .then(reload)
+                    }
+                  >
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    disabled={action.busy}
+                    onClick={() =>
+                      void action
+                        .run(() => call('decideChange', { id: c.id, approve: false }))
+                        .then(reload)
+                    }
+                  >
+                    Decline
+                  </button>
+                </span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </Card>
+      {flows.data === null ? null : (
+        <Card title="Automations waiting for you">
+          {flows.data.length === 0 ? <Empty>No automation is waiting.</Empty> : null}
+          <ul className="list">
+            {flows.data.map((a) => (
+              <li key={a.enrollmentId} className="row between">
+                <span>
+                  <strong>{a.question}</strong>
+                  <br />
+                  <span className="muted small">
+                    {a.workflowName} · <a href={`#/contacts/${a.contactId}`}>contact</a> · answer by{' '}
+                    {when(a.deadline)}
+                  </span>
+                </span>
+                {can('decideApproval') ? (
+                  <span className="row">
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={action.busy}
+                      onClick={() =>
+                        void action
+                          .run(() =>
+                            call('decideApproval', {
+                              enrollmentId: a.enrollmentId,
+                              approved: true,
+                            }),
+                          )
+                          .then(reload)
+                      }
+                    >
+                      Yes
+                    </button>
+                    <button
+                      type="button"
+                      disabled={action.busy}
+                      onClick={() =>
+                        void action
+                          .run(() =>
+                            call('decideApproval', {
+                              enrollmentId: a.enrollmentId,
+                              approved: false,
+                            }),
+                          )
+                          .then(reload)
+                      }
+                    >
+                      No
+                    </button>
+                  </span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+      <Card title="Recent decisions">
+        <ul className="list">
+          {recent.data?.items
+            .filter((c) => c.status !== 'waiting')
+            .map((c) => (
+              <li key={c.id} className="row between">
+                <span>{c.summary}</span>
+                <Badge
+                  tone={c.status === 'applied' ? 'good' : c.status === 'failed' ? 'bad' : 'plain'}
+                >
+                  {c.status}
+                </Badge>
+              </li>
+            ))}
+        </ul>
+      </Card>
+    </>
+  );
+}

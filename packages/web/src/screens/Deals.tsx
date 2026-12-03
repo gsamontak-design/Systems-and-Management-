@@ -1,0 +1,201 @@
+import { useState } from 'react';
+import { call, day, money, type Deal, type Page, type Pipeline } from '../api.js';
+import { Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
+
+/** The pipeline as a board: drag a deal to another column to move it. */
+export function Deals({ can }: { can: (op: string) => boolean }) {
+  const pipelines = useLoad<Pipeline[]>('pipelines');
+  const [pipelineId, setPipelineId] = useState<string | null>(null);
+  const pipeline = pipelines.data?.find((p) => p.id === pipelineId) ?? pipelines.data?.[0];
+  const deals = useLoad<Page<Deal>>(pipeline === undefined ? null : 'deals', {
+    pipelineId: pipeline?.id,
+    limit: 500,
+  });
+  const [adding, setAdding] = useState(false);
+  const [over, setOver] = useState<string | null>(null);
+  const action = useAction();
+  const movable = can('moveDeal');
+
+  if (pipelines.error !== null) return <ErrorNote error={pipelines.error} />;
+  if (pipeline === undefined) return <Loading what="pipeline" />;
+  return (
+    <>
+      <Header title="Deals">
+        {(pipelines.data?.length ?? 0) > 1 ? (
+          <select
+            aria-label="Pipeline"
+            value={pipeline.id}
+            onChange={(e) => {
+              setPipelineId(e.target.value);
+            }}
+          >
+            {pipelines.data?.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        ) : null}
+        {can('createDeal') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New deal
+          </button>
+        ) : null}
+      </Header>
+      {adding ? (
+        <NewDeal
+          pipeline={pipeline}
+          onDone={() => {
+            setAdding(false);
+            deals.reload();
+          }}
+        />
+      ) : null}
+      <ErrorNote error={action.error ?? deals.error} />
+      <div className="board">
+        {pipeline.stages.map((s) => {
+          const here = deals.data?.items.filter((d) => d.stageId === s.id) ?? [];
+          const total = here.reduce((sum, d) => sum + (d.amountCents ?? 0), 0);
+          return (
+            <section
+              key={s.id}
+              className={`column ${over === s.id ? 'over' : ''}`}
+              aria-label={s.name}
+              onDragOver={(e) => {
+                if (!movable) return;
+                e.preventDefault();
+                setOver(s.id);
+              }}
+              onDragLeave={() => {
+                setOver(null);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setOver(null);
+                const id = e.dataTransfer.getData('text/deal');
+                const deal = deals.data?.items.find((d) => d.id === id);
+                if (deal === undefined || deal.stageId === s.id) return;
+                void action.run(() => call('moveDeal', { id, stageId: s.id })).then(deals.reload);
+              }}
+            >
+              <header>
+                <h2>{s.name}</h2>
+                <span className="muted small">
+                  {here.length} · {money(total, here[0]?.currency ?? 'USD')} · {s.probability}%
+                </span>
+              </header>
+              {here.map((d) => (
+                <article
+                  key={d.id}
+                  className="deal"
+                  draggable={movable}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('text/deal', d.id);
+                  }}
+                >
+                  <strong>{d.name}</strong>
+                  <span>{money(d.amountCents, d.currency)}</span>
+                  {d.closeDate === null ? null : (
+                    <span className="muted small">closes {day(d.closeDate)}</span>
+                  )}
+                  {movable ? (
+                    <select
+                      aria-label={`Move ${d.name}`}
+                      className="small"
+                      value={d.stageId}
+                      onChange={(e) => {
+                        void action
+                          .run(() => call('moveDeal', { id: d.id, stageId: e.target.value }))
+                          .then(deals.reload);
+                      }}
+                    >
+                      {pipeline.stages.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+                </article>
+              ))}
+            </section>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function NewDeal({ pipeline, onDone }: { pipeline: Pipeline; onDone: () => void }) {
+  const [name, setName] = useState('');
+  const [amount, setAmount] = useState('');
+  const [closeDate, setCloseDate] = useState('');
+  const { busy, error, run } = useAction();
+  return (
+    <Card title="New deal">
+      <form
+        className="form-grid"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void run(() =>
+            call('createDeal', {
+              deal: {
+                name,
+                pipelineId: pipeline.id,
+                ...(amount === '' ? {} : { amount: Number(amount) }),
+                ...(closeDate === '' ? {} : { closeDate }),
+              },
+            }),
+          ).then((ok) => {
+            if (ok) onDone();
+          });
+        }}
+      >
+        <Field label="Name">
+          <input
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+            }}
+            required
+          />
+        </Field>
+        <Field label="Amount">
+          <input
+            type="number"
+            min="0"
+            step="0.01"
+            value={amount}
+            onChange={(e) => {
+              setAmount(e.target.value);
+            }}
+          />
+        </Field>
+        <Field label="Expected close">
+          <input
+            type="date"
+            value={closeDate}
+            onChange={(e) => {
+              setCloseDate(e.target.value);
+            }}
+          />
+        </Field>
+        <ErrorNote error={error} />
+        <div className="row">
+          <button type="submit" className="primary" disabled={busy}>
+            Add deal
+          </button>
+          <button type="button" onClick={onDone}>
+            Cancel
+          </button>
+        </div>
+      </form>
+    </Card>
+  );
+}

@@ -14,7 +14,7 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['packages/*/src/**/*.ts'],
-      exclude: ['packages/*/src/index.ts', 'packages/mcp/src/main.ts'],
+      exclude: ['packages/*/src/index.ts', 'packages/*/src/main.ts'],
       thresholds: { lines: 95, functions: 95, branches: 90, statements: 95 },
     },
   },

@@ -1,0 +1,129 @@
+import { useState } from 'react';
+import { call, day, type Page, type Task } from '../api.js';
+import { Badge, Empty, ErrorNote, Header, Loading, useAction, useLoad } from '../ui.js';
+
+export function Tasks({ can }: { can: (op: string) => boolean }) {
+  const [status, setStatus] = useState<'open' | 'done'>('open');
+  const list = useLoad<Page<Task>>('tasks', { status, limit: 200 });
+  const [title, setTitle] = useState('');
+  const [priority, setPriority] = useState('normal');
+  const [due, setDue] = useState('');
+  const action = useAction();
+  return (
+    <>
+      <Header title="Tasks">
+        <select
+          aria-label="Show"
+          value={status}
+          onChange={(e) => {
+            setStatus(e.target.value as 'open' | 'done');
+          }}
+        >
+          <option value="open">To do</option>
+          <option value="done">Done</option>
+        </select>
+      </Header>
+      {can('createTask') ? (
+        <form
+          className="row add-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void action
+              .run(() =>
+                call('createTask', {
+                  task: {
+                    title,
+                    priority,
+                    ...(due === '' ? {} : { dueAt: new Date(`${due}T09:00:00`).toISOString() }),
+                  },
+                }),
+              )
+              .then((ok) => {
+                if (ok) {
+                  setTitle('');
+                  setDue('');
+                }
+                list.reload();
+              });
+          }}
+        >
+          <input
+            aria-label="New task"
+            placeholder="What needs doing?"
+            value={title}
+            onChange={(e) => {
+              setTitle(e.target.value);
+            }}
+          />
+          <select
+            aria-label="Priority"
+            value={priority}
+            onChange={(e) => {
+              setPriority(e.target.value);
+            }}
+          >
+            <option value="low">low</option>
+            <option value="normal">normal</option>
+            <option value="high">high</option>
+          </select>
+          <input
+            type="date"
+            aria-label="Due"
+            value={due}
+            onChange={(e) => {
+              setDue(e.target.value);
+            }}
+          />
+          <button type="submit" className="primary" disabled={title.trim() === '' || action.busy}>
+            Add task
+          </button>
+        </form>
+      ) : null}
+      <ErrorNote error={action.error ?? list.error} />
+      {list.data === null ? (
+        list.error === null ? (
+          <Loading what="tasks" />
+        ) : null
+      ) : list.data.items.length === 0 ? (
+        <Empty>{status === 'open' ? 'Nothing to do.' : 'Nothing done yet.'}</Empty>
+      ) : (
+        <ul className="list tasks">
+          {list.data.items.map((t) => {
+            const late = t.status === 'open' && t.dueAt !== null && new Date(t.dueAt) < new Date();
+            return (
+              <li key={t.id} className="row between">
+                <label className="row">
+                  <input
+                    type="checkbox"
+                    aria-label={`Done: ${t.title}`}
+                    checked={t.status === 'done'}
+                    disabled={!can('setTaskDone')}
+                    onChange={() => {
+                      void action
+                        .run(() => call('setTaskDone', { id: t.id, done: t.status !== 'done' }))
+                        .then(list.reload);
+                    }}
+                  />
+                  <span className={t.status === 'done' ? 'struck' : ''}>{t.title}</span>
+                  {t.contactId === null ? null : (
+                    <a href={`#/contacts/${t.contactId}`} className="small">
+                      contact
+                    </a>
+                  )}
+                </label>
+                <span className="row">
+                  {t.priority === 'normal' ? null : (
+                    <Badge tone={t.priority === 'high' ? 'warn' : 'plain'}>{t.priority}</Badge>
+                  )}
+                  {t.dueAt === null ? null : (
+                    <Badge tone={late ? 'bad' : 'plain'}>due {day(t.dueAt)}</Badge>
+                  )}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
+  );
+}

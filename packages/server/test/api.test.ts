@@ -362,6 +362,10 @@ describe('the app API: the screens’ operations', () => {
     ).toHaveProperty('nodes');
     expect(Array.isArray(await sam.ok('approvals'))).toBe(true);
     expect(Array.isArray(await sam.ok('templates'))).toBe(true);
+    expect(await sam.ok<string[]>('events')).toContain('form.submitted');
+    expect(await sam.ok('enroll', { workflowId: wf.id, contactId: ids.ann })).toMatchObject({
+      status: 'active',
+    });
     await sam.ok('setWorkflowStatus', { id: wf.id, status: 'paused' });
     await sam.ok('deleteWorkflow', { id: wf.id });
 

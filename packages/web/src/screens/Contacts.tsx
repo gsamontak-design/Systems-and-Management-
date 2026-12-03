@@ -1,0 +1,452 @@
+import { useState } from 'react';
+import {
+  call,
+  day,
+  money,
+  personName,
+  when,
+  type Contact,
+  type Deal,
+  type Invoice,
+  type Page,
+  type Task,
+  type Ticket,
+} from '../api.js';
+import {
+  Badge,
+  Card,
+  Empty,
+  ErrorNote,
+  Field,
+  Header,
+  Loading,
+  go,
+  useAction,
+  useLoad,
+} from '../ui.js';
+
+export const STAGES = [
+  'subscriber',
+  'lead',
+  'marketing_qualified',
+  'sales_qualified',
+  'opportunity',
+  'customer',
+  'evangelist',
+  'other',
+];
+export const stageText = (s: string) => s.replaceAll('_', ' ');
+
+type Can = (op: string) => boolean;
+
+export function Contacts({ can }: { can: Can }) {
+  const [search, setSearch] = useState('');
+  const [stage, setStage] = useState('');
+  const [adding, setAdding] = useState(false);
+  const list = useLoad<Page<Contact>>('contacts', {
+    limit: 100,
+    ...(search.trim() === '' ? {} : { search: search.trim() }),
+    ...(stage === '' ? {} : { lifecycleStage: stage }),
+  });
+  return (
+    <>
+      <Header title="Contacts">
+        <input
+          type="search"
+          aria-label="Search contacts"
+          placeholder="Search name or email"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+          }}
+        />
+        <select
+          aria-label="Stage"
+          value={stage}
+          onChange={(e) => {
+            setStage(e.target.value);
+          }}
+        >
+          <option value="">All stages</option>
+          {STAGES.map((s) => (
+            <option key={s} value={s}>
+              {stageText(s)}
+            </option>
+          ))}
+        </select>
+        {can('createContact') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New contact
+          </button>
+        ) : null}
+      </Header>
+      {adding ? (
+        <NewContact
+          onDone={(id) => {
+            setAdding(false);
+            if (id !== null) go(`/contacts/${id}`);
+          }}
+        />
+      ) : null}
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        list.error === null ? (
+          <Loading what="contacts" />
+        ) : null
+      ) : list.data.items.length === 0 ? (
+        <Empty>No contacts match.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Email</th>
+              <th>Stage</th>
+              <th>Source</th>
+              <th>Added</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.items.map((c) => (
+              <tr key={c.id}>
+                <td>
+                  <a href={`#/contacts/${c.id}`}>{personName(c)}</a>
+                </td>
+                <td>{c.email ?? '—'}</td>
+                <td>
+                  <Badge>{stageText(c.lifecycleStage)}</Badge>
+                </td>
+                <td>{c.source ?? '—'}</td>
+                <td>{day(c.createdAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+function NewContact({ onDone }: { onDone: (id: string | null) => void }) {
+  const [form, setForm] = useState({
+    firstName: '',
+    lastName: '',
+    email: '',
+    phone: '',
+    lifecycleStage: 'lead',
+  });
+  const { busy, error, run } = useAction();
+  const set = (k: keyof typeof form) => (e: { target: { value: string } }) => {
+    setForm({ ...form, [k]: e.target.value });
+  };
+  return (
+    <Card title="New contact">
+      <form
+        className="form-grid"
+        onSubmit={(e) => {
+          e.preventDefault();
+          let id: string | null = null;
+          void run(async () => {
+            const contact = Object.fromEntries(
+              Object.entries(form).filter(([, v]) => v.trim() !== ''),
+            );
+            id = (await call<Contact>('createContact', { contact })).id;
+          }).then((ok) => {
+            if (ok) onDone(id);
+          });
+        }}
+      >
+        <Field label="First name">
+          <input value={form.firstName} onChange={set('firstName')} />
+        </Field>
+        <Field label="Last name">
+          <input value={form.lastName} onChange={set('lastName')} />
+        </Field>
+        <Field label="Email">
+          <input type="email" value={form.email} onChange={set('email')} />
+        </Field>
+        <Field label="Phone">
+          <input value={form.phone} onChange={set('phone')} />
+        </Field>
+        <Field label="Stage">
+          <select value={form.lifecycleStage} onChange={set('lifecycleStage')}>
+            {STAGES.map((s) => (
+              <option key={s} value={s}>
+                {stageText(s)}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <ErrorNote error={error} />
+        <div className="row">
+          <button type="submit" className="primary" disabled={busy}>
+            Add contact
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onDone(null);
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+interface ContactCard {
+  contact: Contact;
+  score: { score: number; breakdown: { reason?: string; points: number }[] };
+  nextSteps: { action: string; why: string }[];
+  notes: { id: string; body: string; createdAt: string }[];
+  tasks: Task[];
+  deals: Deal[];
+  tickets: Ticket[];
+  invoices: Invoice[];
+  records: { id: string; object: string; name: string }[];
+}
+
+interface SamEvent {
+  id: string;
+  type: string;
+  occurredAt: string;
+  source: string;
+}
+
+export function ContactPage({ id, can }: { id: string; can: Can }) {
+  const card = useLoad<ContactCard>('contact', { id });
+  const timeline = useLoad<{ items: SamEvent[] }>('timeline', { id, options: { limit: 30 } });
+  const [note, setNote] = useState('');
+  const [task, setTask] = useState('');
+  const [summary, setSummary] = useState<string | null>(null);
+  const action = useAction();
+  const reload = () => {
+    card.reload();
+    timeline.reload();
+  };
+  if (card.error !== null) return <ErrorNote error={card.error} />;
+  if (card.data === null) return <Loading what="contact" />;
+  const { contact: c } = card.data;
+  return (
+    <>
+      <Header title={personName(c)}>
+        <Badge>{stageText(c.lifecycleStage)}</Badge>
+        <Badge tone="good">score {card.data.score.score}</Badge>
+        {can('updateContact') ? (
+          <select
+            aria-label="Change stage"
+            value={c.lifecycleStage}
+            onChange={(e) => {
+              void action
+                .run(() => call('updateContact', { id, patch: { lifecycleStage: e.target.value } }))
+                .then(reload);
+            }}
+          >
+            {STAGES.map((s) => (
+              <option key={s} value={s}>
+                {stageText(s)}
+              </option>
+            ))}
+          </select>
+        ) : null}
+        {can('summarizeContact') ? (
+          <button
+            type="button"
+            disabled={action.busy}
+            onClick={() => {
+              void action.run(async () => {
+                setSummary(await call<string>('summarizeContact', { id }));
+              });
+            }}
+          >
+            Summarise with AI
+          </button>
+        ) : null}
+        {can('archiveContact') ? (
+          <button
+            type="button"
+            className="danger"
+            onClick={() => {
+              void action
+                .run(() => call('archiveContact', { id, archived: c.archivedAt === null }))
+                .then(reload);
+            }}
+          >
+            {c.archivedAt === null ? 'Archive' : 'Restore'}
+          </button>
+        ) : null}
+      </Header>
+      <ErrorNote error={action.error} />
+      {summary === null ? null : (
+        <Card title="AI summary">
+          <p className="pre">{summary}</p>
+        </Card>
+      )}
+      <div className="grid2">
+        <Card title="Details">
+          <dl className="details">
+            <dt>Email</dt>
+            <dd>{c.email ?? '—'}</dd>
+            <dt>Phone</dt>
+            <dd>{c.phone ?? '—'}</dd>
+            <dt>Source</dt>
+            <dd>{c.source ?? '—'}</dd>
+            <dt>Added</dt>
+            <dd>{day(c.createdAt)}</dd>
+          </dl>
+          {card.data.nextSteps.length > 0 ? (
+            <>
+              <h3>Suggested next steps</h3>
+              <ul className="list">
+                {card.data.nextSteps.map((s) => (
+                  <li key={s.action}>
+                    <strong>{s.action}</strong> <span className="muted">— {s.why}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+        </Card>
+        <Card title="Notes">
+          {can('addNote') ? (
+            <form
+              className="row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void action
+                  .run(() => call('addNote', { note: { contactId: id, body: note } }))
+                  .then((ok) => {
+                    if (ok) setNote('');
+                    reload();
+                  });
+              }}
+            >
+              <input
+                aria-label="New note"
+                placeholder="Add a note"
+                value={note}
+                onChange={(e) => {
+                  setNote(e.target.value);
+                }}
+              />
+              <button type="submit" disabled={note.trim() === ''}>
+                Add
+              </button>
+            </form>
+          ) : null}
+          {card.data.notes.length === 0 ? <Empty>No notes yet.</Empty> : null}
+          <ul className="list">
+            {card.data.notes.map((n) => (
+              <li key={n.id}>
+                <p className="pre">{n.body}</p>
+                <span className="muted small">{when(n.createdAt)}</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+        <Card title="Tasks">
+          {can('createTask') ? (
+            <form
+              className="row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void action
+                  .run(() => call('createTask', { task: { title: task, contactId: id } }))
+                  .then((ok) => {
+                    if (ok) setTask('');
+                    reload();
+                  });
+              }}
+            >
+              <input
+                aria-label="New task"
+                placeholder="Add a task"
+                value={task}
+                onChange={(e) => {
+                  setTask(e.target.value);
+                }}
+              />
+              <button type="submit" disabled={task.trim() === ''}>
+                Add
+              </button>
+            </form>
+          ) : null}
+          <ul className="list">
+            {card.data.tasks.map((t) => (
+              <li key={t.id}>
+                <label className="row">
+                  <input
+                    type="checkbox"
+                    checked={t.status === 'done'}
+                    disabled={!can('setTaskDone')}
+                    onChange={() => {
+                      void call('setTaskDone', { id: t.id, done: t.status !== 'done' }).then(
+                        reload,
+                      );
+                    }}
+                  />
+                  <span className={t.status === 'done' ? 'struck' : ''}>{t.title}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </Card>
+        <Card title="Deals, support and money">
+          <ul className="list">
+            {card.data.deals.map((d) => (
+              <li key={d.id}>
+                Deal: <a href="#/deals">{d.name}</a> {money(d.amountCents, d.currency)}
+              </li>
+            ))}
+            {card.data.tickets.map((t) => (
+              <li key={t.id}>
+                Ticket{' '}
+                <a href={`#/tickets/${t.id}`}>
+                  #{t.number} {t.subject}
+                </a>{' '}
+                <Badge>{t.status}</Badge>
+              </li>
+            ))}
+            {card.data.invoices.map((i) => (
+              <li key={i.id}>
+                Invoice INV-{i.number} {money(i.totalCents, i.currency)}{' '}
+                <Badge tone={i.overdue ? 'bad' : 'plain'}>{i.overdue ? 'overdue' : i.status}</Badge>
+              </li>
+            ))}
+            {card.data.records.map((r) => (
+              <li key={r.id}>
+                {r.object}: <a href={`#/records/${r.object}`}>{r.name}</a>
+              </li>
+            ))}
+          </ul>
+          {card.data.deals.length +
+            card.data.tickets.length +
+            card.data.invoices.length +
+            card.data.records.length ===
+          0 ? (
+            <Empty>Nothing yet.</Empty>
+          ) : null}
+        </Card>
+      </div>
+      <Card title="Timeline">
+        <ErrorNote error={timeline.error} />
+        <ol className="timeline">
+          {timeline.data?.items.map((e) => (
+            <li key={e.id}>
+              <span className="muted small">{when(e.occurredAt)}</span>{' '}
+              {e.type.replaceAll('.', ' ').replaceAll('_', ' ')}
+            </li>
+          ))}
+        </ol>
+      </Card>
+    </>
+  );
+}

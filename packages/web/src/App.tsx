@@ -1,0 +1,233 @@
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { ApiError, call, type User } from './api.js';
+import { ErrorNote, Field, useAction } from './ui.js';
+import { Home } from './screens/Home.js';
+import { Ask } from './screens/Ask.js';
+import { Contacts, ContactPage } from './screens/Contacts.js';
+import { Deals } from './screens/Deals.js';
+import { Tasks } from './screens/Tasks.js';
+import { Tickets, TicketPage } from './screens/Tickets.js';
+import { Money } from './screens/Money.js';
+import { Reports } from './screens/Reports.js';
+import { Automations, AutomationEditor } from './screens/Automations.js';
+import { Approvals } from './screens/Approvals.js';
+import { Records } from './screens/Records.js';
+import { Team } from './screens/Team.js';
+import { Settings } from './screens/Settings.js';
+import { Activity } from './screens/Activity.js';
+
+export interface Me {
+  user: User;
+  operations: string[];
+}
+
+/** Each screen, the operation it needs, and its place in the menu. */
+const MENU: { path: string; label: string; needs: string }[] = [
+  { path: 'home', label: 'Home', needs: 'overview' },
+  { path: 'ask', label: 'Ask SAM', needs: 'ask' },
+  { path: 'contacts', label: 'Contacts', needs: 'contacts' },
+  { path: 'deals', label: 'Deals', needs: 'deals' },
+  { path: 'tasks', label: 'Tasks', needs: 'tasks' },
+  { path: 'tickets', label: 'Support', needs: 'tickets' },
+  { path: 'money', label: 'Money', needs: 'invoices' },
+  { path: 'reports', label: 'Reports', needs: 'report' },
+  { path: 'automations', label: 'Automations', needs: 'workflows' },
+  { path: 'approvals', label: 'Approvals', needs: 'pendingChanges' },
+  { path: 'records', label: 'Records', needs: 'objects' },
+  { path: 'team', label: 'Team', needs: 'users' },
+  { path: 'settings', label: 'Settings', needs: 'settings' },
+  { path: 'activity', label: 'Activity', needs: 'activity' },
+];
+
+function useHash(): string[] {
+  const read = () => window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const [parts, setParts] = useState(read);
+  useEffect(() => {
+    const on = () => {
+      setParts(read());
+    };
+    window.addEventListener('hashchange', on);
+    return () => {
+      window.removeEventListener('hashchange', on);
+    };
+  }, []);
+  return parts;
+}
+
+export function App() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [state, setState] = useState<'loading' | 'setup' | 'login' | 'in'>('loading');
+  const parts = useHash();
+
+  const refresh = useCallback(async () => {
+    try {
+      setMe(await call<Me>('me'));
+      setState('in');
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 401) throw e;
+      const { needsSetup } = await call<{ needsSetup: boolean }>('needsSetup');
+      setState(needsSetup ? 'setup' : 'login');
+    }
+  }, []);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  if (state === 'loading') return <p className="muted center">Opening SAM…</p>;
+  if (state !== 'in' || me === null) {
+    return <SignIn setup={state === 'setup'} onDone={() => void refresh()} />;
+  }
+
+  const allowed = MENU.filter((m) => me.operations.includes(m.needs));
+  // A screen this person may not use (e.g. after someone else signed out) shows Home.
+  const [wanted = 'home', id] = parts;
+  const screen = allowed.some((m) => m.path === wanted) ? wanted : 'home';
+  const can = (op: string) => me.operations.includes(op);
+  let page: ReactNode;
+  switch (screen) {
+    case 'ask':
+      page = <Ask can={can} />;
+      break;
+    case 'contacts':
+      page = id === undefined ? <Contacts can={can} /> : <ContactPage id={id} can={can} />;
+      break;
+    case 'deals':
+      page = <Deals can={can} />;
+      break;
+    case 'tasks':
+      page = <Tasks can={can} />;
+      break;
+    case 'tickets':
+      page = id === undefined ? <Tickets can={can} /> : <TicketPage id={id} can={can} />;
+      break;
+    case 'money':
+      page = <Money can={can} />;
+      break;
+    case 'reports':
+      page = <Reports can={can} />;
+      break;
+    case 'automations':
+      page = id === undefined ? <Automations can={can} /> : <AutomationEditor id={id} can={can} />;
+      break;
+    case 'approvals':
+      page = <Approvals can={can} />;
+      break;
+    case 'records':
+      page = <Records can={can} objectKey={id} />;
+      break;
+    case 'team':
+      page = <Team me={me.user} />;
+      break;
+    case 'settings':
+      page = <Settings />;
+      break;
+    case 'activity':
+      page = <Activity />;
+      break;
+    default:
+      page = <Home can={can} />;
+  }
+
+  return (
+    <div className="shell">
+      <nav className="side" aria-label="Main">
+        <div className="brand">
+          <span className="logo">S</span> SAM
+        </div>
+        <ul>
+          {allowed.map((m) => (
+            <li key={m.path}>
+              <a href={`#/${m.path}`} aria-current={screen === m.path ? 'page' : undefined}>
+                {m.label}
+              </a>
+            </li>
+          ))}
+        </ul>
+        <div className="me">
+          <a href="#/team">{me.user.name}</a>
+          <span className="muted"> · {me.user.role}</span>
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              void call('logout').then(() => {
+                window.location.hash = '#/home';
+                setMe(null);
+                setState('login');
+              });
+            }}
+          >
+            Sign out
+          </button>
+        </div>
+      </nav>
+      <main className="main">{page}</main>
+    </div>
+  );
+}
+
+function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const { busy, error, run } = useAction();
+  return (
+    <div className="signin">
+      <form
+        className="card"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void run(() =>
+            setup ? call('setup', { name, email, password }) : call('login', { email, password }),
+          ).then((ok) => {
+            if (ok) onDone();
+          });
+        }}
+      >
+        <div className="brand big">
+          <span className="logo">S</span> SAM
+        </div>
+        <h1>{setup ? 'Welcome! Create the owner account' : 'Sign in'}</h1>
+        {setup ? (
+          <Field label="Your name">
+            <input
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+              }}
+              required
+              autoComplete="name"
+            />
+          </Field>
+        ) : null}
+        <Field label="Email">
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => {
+              setEmail(e.target.value);
+            }}
+            required
+            autoComplete="email"
+          />
+        </Field>
+        <Field label="Password">
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => {
+              setPassword(e.target.value);
+            }}
+            required
+            minLength={setup ? 10 : 1}
+            autoComplete={setup ? 'new-password' : 'current-password'}
+          />
+        </Field>
+        <ErrorNote error={error} />
+        <button type="submit" className="primary" disabled={busy}>
+          {setup ? 'Create account' : 'Sign in'}
+        </button>
+      </form>
+    </div>
+  );
+}

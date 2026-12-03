@@ -1,4 +1,6 @@
+import { readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { extname, join, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import {
   authenticateApiKey,
@@ -38,6 +40,56 @@ export interface SamServerOptions {
   maxBodyBytes?: number;
   /** The app's signed-in API at /api/<operation>, used by SAM's screens. */
   app?: AppOptions;
+  /** The built screens (packages/web/dist). When set, GET / serves the app. */
+  webDir?: string;
+}
+
+const WEB_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.woff2': 'font/woff2',
+  '.json': 'application/json; charset=utf-8',
+};
+
+/** The screens may only talk to this server, and no other site may frame them. */
+const APP_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+  "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+/** Serves a file of the built app, or null when there is no such file. */
+function sendWebFile(res: ServerResponse, webDir: string, path: string): boolean {
+  const root = resolve(webDir);
+  const wanted = path === '/' ? '/index.html' : path;
+  if (!/^\/[A-Za-z0-9_./-]+$/.test(wanted) || wanted.includes('..')) return false;
+  const file = resolve(join(root, wanted));
+  if (!file.startsWith(root + sep)) return false;
+  const type = WEB_TYPES[extname(file)];
+  if (type === undefined) return false;
+  try {
+    if (!statSync(file).isFile()) return false;
+  } catch {
+    return false;
+  }
+  const body = readFileSync(file);
+  sendRaw(
+    res,
+    200,
+    {
+      'Content-Type': type,
+      'Content-Length': body.length,
+      'Content-Security-Policy': APP_CSP,
+      'X-Frame-Options': 'DENY',
+      // Built files have hashed names, so they can be cached; the page itself cannot.
+      'Cache-Control': wanted.startsWith('/assets/')
+        ? 'public, max-age=31536000, immutable'
+        : 'no-store',
+    },
+    body,
+  );
+  return true;
 }
 
 // A 1x1 transparent GIF for open tracking.
@@ -413,7 +465,13 @@ export function createSamServer(options: SamServerOptions): Server {
           return;
         }
         const matches = routes.filter((r) => r.pattern.test(path));
-        if (matches.length === 0) throw new HttpError(404, 'Not found');
+        if (matches.length === 0) {
+          const isRead = req.method === 'GET' || req.method === 'HEAD';
+          if (isRead && options.webDir !== undefined && sendWebFile(res, options.webDir, path)) {
+            return;
+          }
+          throw new HttpError(404, 'Not found');
+        }
         const route = matches.find((r) => r.method === req.method);
         if (route === undefined) {
           res.setHeader('Allow', matches.map((r) => r.method).join(', '));

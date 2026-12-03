@@ -1,0 +1,380 @@
+import { useState } from 'react';
+import { call, money, type ReportResult } from '../api.js';
+import { Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
+import { PeriodPicker } from './Home.js';
+
+interface SavedReport {
+  id: string;
+  name: string;
+  definition: Definition;
+}
+interface Definition {
+  object: string;
+  measure?: 'count' | 'sum' | 'average';
+  field?: string;
+  groupBy?: string;
+  period?: string;
+}
+interface DashboardRun {
+  dashboard: { id: string; name: string };
+  reports: (ReportResult & { id?: string })[];
+}
+
+const OBJECTS: Record<string, string> = {
+  contacts: 'Contacts',
+  deals: 'Deals',
+  tickets: 'Tickets',
+  invoices: 'Invoices',
+  payments: 'Payments',
+  events: 'Activity',
+  messages: 'Messages',
+  bookings: 'Bookings',
+};
+const words = (s: string) => s.replaceAll('_', ' ').replaceAll('.', ' ');
+
+/** A simple bar chart from report rows. */
+export function Bars({ result }: { result: ReportResult }) {
+  const max = Math.max(1, ...result.rows.map((r) => r.value));
+  if (result.rows.length === 0) return <Empty>No data in this period.</Empty>;
+  return (
+    <div className="bars" role="table" aria-label={result.title}>
+      {result.rows.map((r) => (
+        <div className="bar-row" role="row" key={r.key}>
+          <span role="cell" className="bar-key">
+            {r.key}
+          </span>
+          <span role="cell" className="bar-track">
+            <span
+              className="bar"
+              style={{ width: `${String(Math.max(2, (r.value / max) * 100))}%` }}
+            />
+          </span>
+          <span role="cell" className="bar-value">
+            {r.text}
+          </span>
+        </div>
+      ))}
+      <p className="muted small">Total: {result.totalText}</p>
+    </div>
+  );
+}
+
+export function Reports({ can }: { can: (op: string) => boolean }) {
+  const fields =
+    useLoad<Record<string, { groupBy: string[]; sumFields: string[] }>>('reportFields');
+  const saved = useLoad<SavedReport[]>('reports');
+  const dashboards = useLoad<{ id: string; name: string; reportIds: string[] }[]>('dashboards');
+  const [def, setDef] = useState<Definition>({
+    object: 'contacts',
+    groupBy: 'source',
+    period: 'this_month',
+  });
+  const [result, setResult] = useState<ReportResult | null>(null);
+  const [name, setName] = useState('');
+  const [board, setBoard] = useState<DashboardRun | null>(null);
+  const action = useAction();
+  const f = fields.data?.[def.object];
+
+  const runIt = (d: Definition) => {
+    setDef(d);
+    void action.run(async () => {
+      setResult(await call<ReportResult>('report', { definition: d }));
+    });
+  };
+
+  return (
+    <>
+      <Header title="Reports" />
+      <div className="grid2">
+        <Card title="Build a report">
+          <div className="form-grid">
+            <Field label="Count">
+              <select
+                value={def.object}
+                onChange={(e) => {
+                  setDef({ object: e.target.value, period: def.period ?? 'this_month' });
+                }}
+              >
+                {Object.entries(OBJECTS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Measure">
+              <select
+                value={
+                  def.measure === undefined || def.measure === 'count'
+                    ? 'count'
+                    : `${def.measure}:${def.field ?? ''}`
+                }
+                onChange={(e) => {
+                  const [measure, field] = e.target.value.split(':');
+                  const { measure: _m, field: _f, ...rest } = def;
+                  setDef(
+                    measure === 'count'
+                      ? rest
+                      : { ...rest, measure: measure as 'sum' | 'average', field: field ?? '' },
+                  );
+                }}
+              >
+                <option value="count">How many</option>
+                {f?.sumFields.flatMap((s) => [
+                  <option key={`sum:${s}`} value={`sum:${s}`}>
+                    Total {words(s)}
+                  </option>,
+                  <option key={`average:${s}`} value={`average:${s}`}>
+                    Average {words(s)}
+                  </option>,
+                ])}
+              </select>
+            </Field>
+            <Field label="Grouped by">
+              <select
+                value={def.groupBy ?? ''}
+                onChange={(e) => {
+                  const { groupBy: _g, ...rest } = def;
+                  setDef(e.target.value === '' ? rest : { ...rest, groupBy: e.target.value });
+                }}
+              >
+                <option value="">Nothing (one number)</option>
+                {f?.groupBy.map((g) => (
+                  <option key={g} value={g}>
+                    {words(g)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Period">
+              <PeriodPicker
+                value={def.period ?? 'this_month'}
+                onChange={(p) => {
+                  setDef({ ...def, period: p });
+                }}
+              />
+            </Field>
+          </div>
+          <div className="row">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => {
+                runIt(def);
+              }}
+              disabled={action.busy}
+            >
+              Run report
+            </button>
+          </div>
+          <ErrorNote error={action.error} />
+          {result === null ? null : (
+            <>
+              <h3>{result.title}</h3>
+              <Bars result={result} />
+              {can('saveReport') ? (
+                <form
+                  className="row"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void action
+                      .run(() => call('saveReport', { name, definition: def }))
+                      .then((ok) => {
+                        if (ok) setName('');
+                        saved.reload();
+                      });
+                  }}
+                >
+                  <input
+                    aria-label="Report name"
+                    placeholder="Name to save it as"
+                    value={name}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                    }}
+                  />
+                  <button type="submit" disabled={name.trim() === ''}>
+                    Save report
+                  </button>
+                </form>
+              ) : null}
+            </>
+          )}
+        </Card>
+        <Card title="Saved reports">
+          {saved.data?.length === 0 ? <Empty>Saved reports show here.</Empty> : null}
+          <ul className="list">
+            {saved.data?.map((r) => (
+              <li key={r.id} className="row between">
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    runIt(r.definition);
+                  }}
+                >
+                  {r.name}
+                </button>
+                {can('deleteReport') ? (
+                  <button
+                    type="button"
+                    className="link danger"
+                    onClick={() => {
+                      void action
+                        .run(() => call('deleteReport', { id: r.id }))
+                        .then(() => {
+                          saved.reload();
+                          dashboards.reload();
+                        });
+                    }}
+                  >
+                    Delete
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          <h3>Dashboards</h3>
+          <ul className="list">
+            {dashboards.data?.map((d) => (
+              <li key={d.id} className="row between">
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    void action.run(async () => {
+                      setBoard(await call<DashboardRun>('dashboard', { id: d.id }));
+                    });
+                  }}
+                >
+                  {d.name}
+                </button>
+                <span className="muted small">
+                  {d.reportIds.length} report{d.reportIds.length === 1 ? '' : 's'}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {can('createDashboard') && (saved.data?.length ?? 0) > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                const n = (dashboards.data?.length ?? 0) + 1;
+                void action
+                  .run(() =>
+                    call('createDashboard', {
+                      dashboard: {
+                        name: `Dashboard ${String(n)}`,
+                        reportIds: (saved.data ?? []).slice(0, 12).map((r) => r.id),
+                      },
+                    }),
+                  )
+                  .then(dashboards.reload);
+              }}
+            >
+              New dashboard from saved reports
+            </button>
+          ) : null}
+        </Card>
+      </div>
+      {board === null ? null : (
+        <Card title={board.dashboard.name}>
+          <div className="grid2">
+            {board.reports.map((r, i) => (
+              <div key={i}>
+                <h3>{r.title}</h3>
+                <Bars result={r} />
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+      <div className="grid2">
+        <Forecast />
+        <Attribution />
+      </div>
+    </>
+  );
+}
+
+interface ForecastData {
+  currency: string;
+  months: { month: string; expected: string; openDeals: number }[];
+  totalExpectedCents: number;
+  overdue: { deals: number };
+}
+
+function Forecast() {
+  const f = useLoad<ForecastData>('forecast', { months: 6 });
+  return (
+    <Card title="Sales forecast">
+      <ErrorNote error={f.error} />
+      {f.data === null ? null : (
+        <>
+          <p>
+            Expected over 6 months:{' '}
+            <strong>{money(f.data.totalExpectedCents, f.data.currency)}</strong>
+          </p>
+          <table className="table">
+            <tbody>
+              {f.data.months.map((m) => (
+                <tr key={m.month}>
+                  <td>{m.month}</td>
+                  <td>{m.expected}</td>
+                  <td className="muted">{m.openDeals} open deals</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {f.data.overdue.deals > 0 ? (
+            <p className="warn">{f.data.overdue.deals} deals are past their close date.</p>
+          ) : null}
+        </>
+      )}
+    </Card>
+  );
+}
+
+function Attribution() {
+  const [model, setModel] = useState('linear');
+  const [period, setPeriod] = useState('last_90_days');
+  const a = useLoad<{
+    rows: { source: string; campaign: string; revenue: string; leads: number }[];
+  }>('attribution', { model, period });
+  return (
+    <Card
+      title="What brings in money"
+      actions={
+        <span className="row">
+          <select
+            aria-label="Credit model"
+            value={model}
+            onChange={(e) => {
+              setModel(e.target.value);
+            }}
+          >
+            <option value="first">First touch</option>
+            <option value="last">Last touch</option>
+            <option value="linear">Shared</option>
+          </select>
+          <PeriodPicker value={period} onChange={setPeriod} />
+        </span>
+      }
+    >
+      <ErrorNote error={a.error} />
+      {a.data?.rows.length === 0 ? <Empty>No tracked sources yet.</Empty> : null}
+      <table className="table">
+        <tbody>
+          {a.data?.rows.map((r) => (
+            <tr key={`${r.source}/${r.campaign}`}>
+              <td>{r.source}</td>
+              <td className="muted">{r.campaign}</td>
+              <td>{r.revenue}</td>
+              <td>{r.leads} leads</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+  );
+}

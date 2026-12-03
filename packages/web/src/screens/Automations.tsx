@@ -1,0 +1,1031 @@
+import { useEffect, useMemo, useState, type DragEvent } from 'react';
+import {
+  Background,
+  Controls,
+  Handle,
+  MiniMap,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useEdgesState,
+  useNodesState,
+  useReactFlow,
+  type Edge,
+  type Node,
+  type NodeProps,
+} from '@xyflow/react';
+import {
+  call,
+  day,
+  personName,
+  type ActionInfo,
+  type Contact,
+  type Page,
+  type PlannedChange,
+  type Workflow,
+} from '../api.js';
+import {
+  addStep,
+  connect,
+  describeStep,
+  describeTrigger,
+  disconnect,
+  emptyDefinition,
+  freshId,
+  moveStep,
+  newStep,
+  outlets,
+  problems,
+  removeStep,
+  START,
+  toCanvas,
+  updateStep,
+  type Definition,
+  type Duration,
+  type Position as XY,
+  type Step,
+  type StepType,
+  type Trigger,
+} from '../flow.js';
+import {
+  Badge,
+  Card,
+  Empty,
+  ErrorNote,
+  Field,
+  Header,
+  Loading,
+  go,
+  useAction,
+  useLoad,
+} from '../ui.js';
+import { SettingsForm } from './SettingsForm.js';
+
+type Can = (op: string) => boolean;
+
+const STEP_KINDS: { type: StepType; label: string; hint: string }[] = [
+  { type: 'wait', label: 'Wait', hint: 'Pause for a while' },
+  { type: 'condition', label: 'If / otherwise', hint: 'Go one way or another' },
+  { type: 'wait_for_event', label: 'Wait for…', hint: 'Until they open, click, reply…' },
+  { type: 'split', label: 'A/B split', hint: 'Test two paths' },
+  { type: 'approval', label: 'Ask a person', hint: 'Wait for yes or no' },
+];
+
+export function Automations({ can }: { can: Can }) {
+  const list = useLoad<Workflow[]>('workflows');
+  return (
+    <>
+      <Header title="Automations">
+        {can('createWorkflow') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              go('/automations/new');
+            }}
+          >
+            New automation
+          </button>
+        ) : null}
+      </Header>
+      <p className="muted">
+        Draw what should happen, step by step. Nothing runs until you switch an automation on.
+      </p>
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        list.error === null ? (
+          <Loading what="automations" />
+        ) : null
+      ) : list.data.length === 0 ? (
+        <Empty>No automations yet. Make one here, or describe it in Ask SAM.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Starts</th>
+              <th>Status</th>
+              <th>Changed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.map((w) => (
+              <tr key={w.id}>
+                <td>
+                  <a href={`#/automations/${w.id}`}>{w.name}</a>
+                </td>
+                <td>{describeTrigger((w.definition as Definition).trigger)}</td>
+                <td>
+                  <Badge
+                    tone={w.status === 'active' ? 'good' : w.status === 'paused' ? 'warn' : 'plain'}
+                  >
+                    {w.status}
+                  </Badge>
+                </td>
+                <td>{day(w.updatedAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+// ---- The canvas ------------------------------------------------------------------------
+
+interface BoxData extends Record<string, unknown> {
+  title: string;
+  kind: string;
+  outs: { handle: string; label: string }[];
+  start: boolean;
+}
+type Box = Node<BoxData, 'box'>;
+
+const KIND_NAMES: Record<string, string> = {
+  action: 'Do',
+  wait: 'Wait',
+  condition: 'If',
+  wait_for_event: 'Wait for',
+  split: 'Split',
+  approval: 'Ask',
+  start: 'Start',
+};
+
+function StepBox({ data, selected }: NodeProps<Box>) {
+  return (
+    <div className={`box box-${data.kind} ${selected ? 'selected' : ''}`}>
+      {data.start ? null : <Handle type="target" position={Position.Top} />}
+      <span className="box-kind">{KIND_NAMES[data.kind] ?? data.kind}</span>
+      <span className="box-title">{data.title}</span>
+      <div className="box-outs">
+        {data.outs.map((o, i) => (
+          <span
+            key={o.handle}
+            className="box-out"
+            style={{ left: `${String(((i + 1) / (data.outs.length + 1)) * 100)}%` }}
+          >
+            {data.outs.length > 1 ? <span className="box-out-label">{o.label}</span> : null}
+            <Handle type="source" id={o.handle} position={Position.Bottom} />
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+const NODE_TYPES = { box: StepBox };
+
+function boxes(def: Definition, labels: Record<string, string>, startAt: XY, prev: Box[]): Box[] {
+  const old = new Map(prev.map((n) => [n.id, n]));
+  return toCanvas(def, startAt).nodes.map((n) => {
+    const keep = old.get(n.id);
+    return {
+      id: n.id,
+      type: 'box' as const,
+      position: n.position,
+      deletable: n.step !== null,
+      ...(keep?.selected === true ? { selected: true } : {}),
+      ...(keep?.measured === undefined ? {} : { measured: keep.measured }),
+      data:
+        n.step === null
+          ? {
+              title: describeTrigger(def.trigger),
+              kind: 'start',
+              outs: [{ handle: 'next', label: '' }],
+              start: true,
+            }
+          : {
+              title: describeStep(n.step, labels),
+              kind: n.step.type,
+              outs: outlets(n.step).map((o) => ({ handle: o.handle, label: o.label })),
+              start: false,
+            },
+    };
+  });
+}
+
+function arrows(def: Definition, prev: Edge[]): Edge[] {
+  const selected = new Set(prev.filter((e) => e.selected === true).map((e) => e.id));
+  return toCanvas(def).edges.map((e) => ({
+    id: e.id,
+    source: e.source,
+    sourceHandle: e.sourceHandle,
+    target: e.target,
+    label: e.label,
+    ...(selected.has(e.id) ? { selected: true } : {}),
+  }));
+}
+
+interface CanvasProps {
+  def: Definition;
+  labels: Record<string, string>;
+  editable: boolean;
+  onChange?: (change: (d: Definition) => Definition) => void;
+  selected?: string | null;
+  onSelect?: (id: string | null) => void;
+  startAt: XY;
+  onStartMoved?: (p: XY) => void;
+}
+
+function Canvas({ def, labels, editable, onChange, onSelect, startAt, onStartMoved }: CanvasProps) {
+  const [nodes, setNodes, onNodesChange] = useNodesState<Box>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const flow = useReactFlow();
+  useEffect(() => {
+    setNodes((prev) => boxes(def, labels, startAt, prev));
+    setEdges((prev) => arrows(def, prev));
+  }, [def, labels, startAt, setNodes, setEdges]);
+
+  const change = (fn: (d: Definition) => Definition) => {
+    if (editable) onChange?.(fn);
+  };
+
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    const raw = e.dataTransfer.getData('application/sam-step');
+    if (raw === '' || !editable) return;
+    const { type, action } = JSON.parse(raw) as { type: StepType; action?: string };
+    const at = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    change((d) => {
+      const id = freshId(d);
+      onSelect?.(id);
+      return addStep(d, newStep(type, id, { x: Math.round(at.x), y: Math.round(at.y) }, action));
+    });
+  };
+
+  return (
+    <div
+      className="canvas"
+      onDrop={onDrop}
+      onDragOver={(e) => {
+        e.preventDefault();
+      }}
+    >
+      <ReactFlow<Box, Edge>
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={NODE_TYPES}
+        onNodesChange={(changes) => {
+          for (const r of changes.getByType('remove')) change((d) => removeStep(d, r.id));
+          for (const s of changes.getByType('select')) if (s.selected) onSelect?.(s.id);
+          onNodesChange(changes);
+        }}
+        onEdgesChange={(changes) => {
+          for (const r of changes.getByType('remove')) {
+            const [source = '', handle = ''] = r.id.split(':');
+            change((d) => disconnect(d, source, handle));
+          }
+          onEdgesChange(changes);
+        }}
+        onConnect={(c) => {
+          change((d) => connect(d, c.source, c.sourceHandle ?? 'next', c.target));
+        }}
+        onNodeDragStop={(_e, node) => {
+          if (node.id === START) onStartMoved?.(node.position);
+          else change((d) => moveStep(d, node.id, node.position));
+        }}
+        onPaneClick={() => onSelect?.(null)}
+        nodesDraggable={editable}
+        nodesConnectable={editable}
+        elementsSelectable
+        deleteKeyCode={editable ? ['Backspace', 'Delete'] : null}
+        fitView
+        fitViewOptions={{ padding: 0.3, maxZoom: 1 }}
+        proOptions={{ hideAttribution: true }}
+      >
+        <Background />
+        <Controls showInteractive={false} />
+        {editable ? <MiniMap pannable zoomable /> : null}
+      </ReactFlow>
+    </div>
+  );
+}
+
+/** A read-only picture of an automation, e.g. one the AI has drafted. */
+export function FlowPreview({ definition }: { definition: unknown }) {
+  const def = definition as Definition;
+  return (
+    <ReactFlowProvider>
+      <div className="preview">
+        <Canvas def={def} labels={{}} editable={false} startAt={{ x: 0, y: 0 }} />
+      </div>
+    </ReactFlowProvider>
+  );
+}
+
+// ---- The editor ------------------------------------------------------------------------
+
+export function AutomationEditor({ id, can }: { id: string; can: Can }) {
+  const isNew = id === 'new';
+  const loaded = useLoad<{
+    workflow: Workflow;
+    enrollments: { id: string; status: string; contactId: string }[];
+  }>(isNew ? null : 'workflow', { id });
+  const actions = useLoad<ActionInfo[]>('actions');
+  const events = useLoad<string[]>('events');
+  const [def, setDef] = useState<Definition>(emptyDefinition);
+  const [name, setName] = useState('');
+  const [selected, setSelected] = useState<string | null>(null);
+  const [startAt, setStartAt] = useState<XY>({ x: 0, y: 0 });
+  const [dirty, setDirty] = useState(false);
+  const [saved, setSaved] = useState<string | null>(null);
+  const action = useAction();
+  const editable = can('updateWorkflow');
+
+  useEffect(() => {
+    if (loaded.data === null) return;
+    setDef(loaded.data.workflow.definition as Definition);
+    setName(loaded.data.workflow.name);
+    setDirty(false);
+  }, [loaded.data]);
+
+  const labels = useMemo(
+    () => Object.fromEntries((actions.data ?? []).map((a) => [a.name, a.label])),
+    [actions.data],
+  );
+  const step = def.nodes.find((n) => n.id === selected) ?? null;
+  const issues = problems(def);
+  const workflow = loaded.data?.workflow;
+
+  const edit = (fn: (d: Definition) => Definition) => {
+    setDef((d) => fn(d));
+    setDirty(true);
+    setSaved(null);
+  };
+
+  const addFromPalette = (type: StepType, actionName?: string) => {
+    edit((d) => {
+      const id2 = freshId(d);
+      const lowest = Math.max(0, ...d.nodes.map((n) => n.ui?.y ?? 0));
+      setSelected(id2);
+      let next = addStep(d, newStep(type, id2, { x: 0, y: lowest + 150 }, actionName));
+      // Join it to the last step if that step has a free path.
+      const last = d.nodes.at(-1);
+      const free = last === undefined ? undefined : outlets(last).find((o) => o.target === null);
+      if (last !== undefined && free !== undefined) next = connect(next, last.id, free.handle, id2);
+      return next;
+    });
+  };
+
+  const save = () =>
+    action.run(async () => {
+      if (isNew) {
+        const wf = await call<Workflow>('createWorkflow', { name, definition: def });
+        setDirty(false);
+        go(`/automations/${wf.id}`);
+        return;
+      }
+      await call('updateWorkflow', { id, name, definition: def });
+      setDirty(false);
+      setSaved('Saved.');
+      loaded.reload();
+    });
+
+  if (loaded.error !== null) return <ErrorNote error={loaded.error} />;
+  if (!isNew && loaded.data === null) return <Loading what="automation" />;
+
+  return (
+    <>
+      <Header title={isNew ? 'New automation' : name}>
+        {workflow === undefined ? null : (
+          <Badge
+            tone={
+              workflow.status === 'active'
+                ? 'good'
+                : workflow.status === 'paused'
+                  ? 'warn'
+                  : 'plain'
+            }
+          >
+            {workflow.status}
+          </Badge>
+        )}
+        {editable ? (
+          <button
+            type="button"
+            className="primary"
+            disabled={action.busy || name.trim() === '' || issues.length > 0}
+            onClick={() => void save()}
+          >
+            {isNew ? 'Create draft' : dirty ? 'Save changes' : 'Saved'}
+          </button>
+        ) : null}
+        {workflow !== undefined && can('setWorkflowStatus') ? (
+          <button
+            type="button"
+            disabled={action.busy || dirty}
+            onClick={() => {
+              void action
+                .run(() =>
+                  call('setWorkflowStatus', {
+                    id,
+                    status: workflow.status === 'active' ? 'paused' : 'active',
+                  }),
+                )
+                .then(loaded.reload);
+            }}
+          >
+            {workflow.status === 'active' ? 'Pause' : 'Switch on'}
+          </button>
+        ) : null}
+        {workflow !== undefined && can('deleteWorkflow') ? (
+          <button
+            type="button"
+            className="danger"
+            onClick={() => {
+              void action
+                .run(() => call('deleteWorkflow', { id }))
+                .then((ok) => {
+                  if (ok) go('/automations');
+                });
+            }}
+          >
+            Delete
+          </button>
+        ) : null}
+      </Header>
+      <ErrorNote error={action.error ?? actions.error} />
+      {saved === null ? null : <p className="muted">{saved}</p>}
+      {issues.length > 0 && def.nodes.length > 0 ? (
+        <ul className="issues">
+          {issues.map((i) => (
+            <li key={i}>{i}</li>
+          ))}
+        </ul>
+      ) : null}
+      {isNew && can('ask') ? (
+        <Describe
+          onDraft={(d, n) => {
+            setDef(d);
+            setName(n);
+            setDirty(true);
+          }}
+        />
+      ) : null}
+      <div className="editor">
+        {editable ? (
+          <aside className="palette" aria-label="Steps you can add">
+            <h3>Do something</h3>
+            {(actions.data ?? []).map((a) => (
+              <button
+                type="button"
+                key={a.name}
+                className="tool"
+                title={a.description}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData(
+                    'application/sam-step',
+                    JSON.stringify({ type: 'action', action: a.name }),
+                  );
+                }}
+                onClick={() => {
+                  addFromPalette('action', a.name);
+                }}
+              >
+                {a.label}
+              </button>
+            ))}
+            <h3>Flow</h3>
+            {STEP_KINDS.map((k) => (
+              <button
+                type="button"
+                key={k.type}
+                className="tool"
+                title={k.hint}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('application/sam-step', JSON.stringify({ type: k.type }));
+                }}
+                onClick={() => {
+                  addFromPalette(k.type);
+                }}
+              >
+                {k.label}
+              </button>
+            ))}
+            <p className="muted small">
+              Click or drag a step onto the canvas, then drag from a dot to join steps.
+            </p>
+          </aside>
+        ) : null}
+        <ReactFlowProvider>
+          <Canvas
+            def={def}
+            labels={labels}
+            editable={editable}
+            onChange={edit}
+            selected={selected}
+            onSelect={setSelected}
+            startAt={startAt}
+            onStartMoved={setStartAt}
+          />
+        </ReactFlowProvider>
+        <aside className="inspector" aria-label="Settings">
+          {step === null ? (
+            <>
+              <h3>Automation</h3>
+              <Field label="Name">
+                <input
+                  value={name}
+                  disabled={!editable}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setDirty(true);
+                  }}
+                />
+              </Field>
+              <TriggerEditor
+                trigger={def.trigger}
+                events={events.data ?? []}
+                disabled={!editable}
+                onChange={(t) => {
+                  edit((d) => ({ ...d, trigger: t }));
+                }}
+              />
+              <Field label="Stop when they… (optional, comma separated)">
+                <input
+                  disabled={!editable}
+                  list="sam-events"
+                  value={(def.exitOn ?? []).join(', ')}
+                  onChange={(e) => {
+                    const list = e.target.value
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    edit((d) => {
+                      const { exitOn: _x, ...rest } = d;
+                      return list.length === 0 ? rest : { ...rest, exitOn: list };
+                    });
+                  }}
+                  placeholder="email.replied"
+                />
+              </Field>
+              {workflow === undefined ? null : (
+                <TryIt workflowId={id} def={def} status={workflow.status} can={can} />
+              )}
+            </>
+          ) : (
+            <StepEditor
+              key={step.id}
+              step={step}
+              actions={actions.data ?? []}
+              events={events.data ?? []}
+              disabled={!editable}
+              onChange={(patch) => {
+                edit((d) => updateStep(d, step.id, patch));
+              }}
+              onRemove={() => {
+                edit((d) => removeStep(d, step.id));
+                setSelected(null);
+              }}
+              onClose={() => {
+                setSelected(null);
+              }}
+            />
+          )}
+        </aside>
+      </div>
+      <datalist id="sam-events">
+        {(events.data ?? []).map((e) => (
+          <option key={e} value={e} />
+        ))}
+      </datalist>
+    </>
+  );
+}
+
+function TriggerEditor({
+  trigger,
+  events,
+  disabled,
+  onChange,
+}: {
+  trigger: Trigger;
+  events: string[];
+  disabled: boolean;
+  onChange: (t: Trigger) => void;
+}) {
+  return (
+    <Field label="Starts">
+      <select
+        disabled={disabled}
+        value={trigger.type === 'manual' ? 'manual' : trigger.eventType}
+        onChange={(e) => {
+          onChange(
+            e.target.value === 'manual'
+              ? { type: 'manual' }
+              : { type: 'event', eventType: e.target.value },
+          );
+        }}
+      >
+        <option value="manual">When I start someone by hand</option>
+        {events.map((ev) => (
+          <option key={ev} value={ev}>
+            When {ev.replaceAll('.', ' ').replaceAll('_', ' ')}
+          </option>
+        ))}
+        {trigger.type === 'event' && !events.includes(trigger.eventType) ? (
+          <option value={trigger.eventType}>When {trigger.eventType}</option>
+        ) : null}
+      </select>
+    </Field>
+  );
+}
+
+function DurationInput({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: Duration | undefined;
+  onChange: (d: Duration) => void;
+  disabled: boolean;
+}) {
+  const v = value ?? {};
+  const set = (k: keyof Duration, raw: string) => {
+    const n = raw === '' ? undefined : Math.max(0, Math.floor(Number(raw)));
+    const next = { ...v };
+    if (n === undefined || n === 0) Reflect.deleteProperty(next, k);
+    else next[k] = n;
+    onChange(next);
+  };
+  return (
+    <div className="row duration">
+      {(['days', 'hours', 'minutes'] as const).map((k) => (
+        <label key={k} className="row small">
+          <input
+            type="number"
+            min="0"
+            aria-label={k}
+            disabled={disabled}
+            value={v[k] ?? ''}
+            onChange={(e) => {
+              set(k, e.target.value);
+            }}
+          />
+          {k}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function StepEditor({
+  step,
+  actions,
+  events,
+  disabled,
+  onChange,
+  onRemove,
+  onClose,
+}: {
+  step: Step;
+  actions: ActionInfo[];
+  events: string[];
+  disabled: boolean;
+  onChange: (patch: Partial<Step>) => void;
+  onRemove: () => void;
+  onClose: () => void;
+}) {
+  const [filterText, setFilterText] = useState(
+    step.type === 'condition' ? JSON.stringify(step.filter, null, 2) : '',
+  );
+  const [filterError, setFilterError] = useState<string | null>(null);
+  return (
+    <>
+      <div className="row between">
+        <h3>{KIND_NAMES[step.type]} step</h3>
+        <button type="button" className="link" onClick={onClose}>
+          Done
+        </button>
+      </div>
+      <Field label="Label on the canvas (optional)">
+        <input
+          disabled={disabled}
+          value={step.label ?? ''}
+          maxLength={100}
+          onChange={(e) => {
+            onChange({
+              label: e.target.value === '' ? undefined : e.target.value,
+            } as Partial<Step>);
+          }}
+        />
+      </Field>
+      {step.type === 'action' ? (
+        <>
+          <Field label="Do">
+            <select
+              disabled={disabled}
+              value={step.action}
+              onChange={(e) => {
+                onChange({ action: e.target.value, params: {} });
+              }}
+            >
+              {actions.map((a) => (
+                <option key={a.name} value={a.name}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <p className="muted small">{actions.find((a) => a.name === step.action)?.description}</p>
+          <SettingsForm
+            schema={actions.find((a) => a.name === step.action)?.settings ?? {}}
+            value={step.params ?? {}}
+            disabled={disabled}
+            onChange={(params) => {
+              onChange({ params });
+            }}
+          />
+        </>
+      ) : null}
+      {step.type === 'wait' ? (
+        <Field label="Wait for">
+          <DurationInput
+            disabled={disabled}
+            value={step.duration}
+            onChange={(duration) => {
+              onChange({ duration });
+            }}
+          />
+        </Field>
+      ) : null}
+      {step.type === 'wait_for_event' ? (
+        <>
+          <Field label="Until they…">
+            <input
+              disabled={disabled}
+              list="sam-events"
+              value={step.eventType}
+              onChange={(e) => {
+                onChange({ eventType: e.target.value });
+              }}
+            />
+          </Field>
+          <Field label="Give up after">
+            <DurationInput
+              disabled={disabled}
+              value={step.within}
+              onChange={(within) => {
+                onChange({ within });
+              }}
+            />
+          </Field>
+          <p className="muted small">Known events: {events.slice(0, 12).join(', ')}…</p>
+        </>
+      ) : null}
+      {step.type === 'condition' ? (
+        <Field label="Who goes the “yes” way (filter)">
+          <textarea
+            rows={8}
+            className="mono"
+            disabled={disabled}
+            value={filterText}
+            onChange={(e) => {
+              setFilterText(e.target.value);
+              try {
+                onChange({ filter: JSON.parse(e.target.value) as unknown });
+                setFilterError(null);
+              } catch {
+                setFilterError('This is not valid JSON yet.');
+              }
+            }}
+          />
+          <ErrorNote error={filterError} />
+          <span className="muted small">
+            e.g. {'{"field": "lifecycleStage", "op": "eq", "value": "lead"}'} or{' '}
+            {'{"field": "score", "op": "gte", "value": 50}'}
+          </span>
+        </Field>
+      ) : null}
+      {step.type === 'split' ? (
+        <>
+          {step.branches.map((b, i) => (
+            <div className="row" key={i}>
+              <input
+                aria-label={`Path ${String(i + 1)} name`}
+                disabled={disabled}
+                value={b.label ?? ''}
+                onChange={(e) => {
+                  onChange({
+                    branches: step.branches.map((x, n) =>
+                      n === i ? { ...x, label: e.target.value } : x,
+                    ),
+                  });
+                }}
+              />
+              <input
+                type="number"
+                min="1"
+                max="100"
+                aria-label={`Path ${String(i + 1)} percent`}
+                disabled={disabled}
+                value={b.weight}
+                onChange={(e) => {
+                  onChange({
+                    branches: step.branches.map((x, n) =>
+                      n === i ? { ...x, weight: Number(e.target.value) } : x,
+                    ),
+                  });
+                }}
+              />
+              %
+            </div>
+          ))}
+          {step.branches.length < 5 && !disabled ? (
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                onChange({
+                  branches: [
+                    ...step.branches,
+                    {
+                      label: String.fromCharCode(65 + step.branches.length),
+                      weight: 1,
+                      next: null,
+                    },
+                  ],
+                });
+              }}
+            >
+              Add a path
+            </button>
+          ) : null}
+          <p className="muted small">
+            Adds up to {step.branches.reduce((s, b) => s + b.weight, 0)}% (must be 100%).
+          </p>
+        </>
+      ) : null}
+      {step.type === 'approval' ? (
+        <>
+          <Field label="Question">
+            <input
+              disabled={disabled}
+              value={step.question}
+              maxLength={300}
+              onChange={(e) => {
+                onChange({ question: e.target.value });
+              }}
+            />
+          </Field>
+          <Field label="If nobody answers, say no after">
+            <DurationInput
+              disabled={disabled}
+              value={step.within ?? { days: 7 }}
+              onChange={(within) => {
+                onChange({ within });
+              }}
+            />
+          </Field>
+        </>
+      ) : null}
+      {disabled ? null : (
+        <button type="button" className="danger" onClick={onRemove}>
+          Remove step
+        </button>
+      )}
+    </>
+  );
+}
+
+/** Try the automation on one contact (nothing is sent), or start them in it for real. */
+function TryIt({
+  workflowId,
+  def,
+  status,
+  can,
+}: {
+  workflowId: string;
+  def: Definition;
+  status: string;
+  can: Can;
+}) {
+  const [search, setSearch] = useState('');
+  const found = useLoad<Page<Contact>>(search.trim().length < 2 ? null : 'contacts', {
+    search: search.trim(),
+    limit: 5,
+  });
+  const [contact, setContact] = useState<Contact | null>(null);
+  const [steps, setSteps] = useState<{ nodeId: string; says: string }[] | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const action = useAction();
+  return (
+    <Card title="Try it on someone">
+      <input
+        aria-label="Find a contact"
+        placeholder="Type a name or email"
+        value={search}
+        onChange={(e) => {
+          setSearch(e.target.value);
+        }}
+      />
+      <ul className="list">
+        {found.data?.items.map((c) => (
+          <li key={c.id}>
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                setContact(c);
+                setSteps(null);
+                setNote(null);
+              }}
+            >
+              {personName(c)}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {contact === null ? null : (
+        <>
+          <p>
+            For <strong>{personName(contact)}</strong>:
+          </p>
+          <div className="row">
+            <button
+              type="button"
+              onClick={() => {
+                void action.run(async () => {
+                  setSteps(
+                    (
+                      await call<{ steps: { nodeId: string; says: string }[] }>('previewWorkflow', {
+                        definition: def,
+                        contactId: contact.id,
+                      })
+                    ).steps,
+                  );
+                });
+              }}
+            >
+              Show what would happen
+            </button>
+            {status === 'active' && can('enroll') ? (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  void action.run(async () => {
+                    await call('enroll', { workflowId, contactId: contact.id });
+                    setNote(`${personName(contact)} has started.`);
+                  });
+                }}
+              >
+                Start them now
+              </button>
+            ) : null}
+          </div>
+        </>
+      )}
+      {steps === null ? null : (
+        <ol className="list">
+          {steps.map((s, i) => (
+            <li key={i}>{s.says}</li>
+          ))}
+        </ol>
+      )}
+      {note === null ? null : <p className="muted">{note}</p>}
+      <ErrorNote error={action.error} />
+    </Card>
+  );
+}
+
+/** Describe the automation in plain words and let the local AI draw it. */
+function Describe({ onDraft }: { onDraft: (d: Definition, name: string) => void }) {
+  const [text, setText] = useState('');
+  const action = useAction();
+  return (
+    <form
+      className="row add-row"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void action.run(async () => {
+          const answer = await call<{ reply: string; changes: PlannedChange[] }>('ask', {
+            request: `Make an automation: ${text}`,
+          });
+          const draft = answer.changes.find((c) => c.tool === 'draft_workflow');
+          if (draft === undefined) throw new Error(answer.reply);
+          const recipe = draft.args as { name?: string };
+          onDraft(
+            await call<Definition>('recipeToWorkflow', { recipe: draft.args }),
+            recipe.name ?? 'New automation',
+          );
+        });
+      }}
+    >
+      <input
+        aria-label="Describe the automation"
+        placeholder="Or describe it: when someone books, send a thank-you email and a task to call them in 2 days"
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+        }}
+      />
+      <button type="submit" disabled={text.trim() === '' || action.busy}>
+        {action.busy ? 'Drawing…' : 'Draw it for me'}
+      </button>
+      <ErrorNote error={action.error} />
+    </form>
+  );
+}
