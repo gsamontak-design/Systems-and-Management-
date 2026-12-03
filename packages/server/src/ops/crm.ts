@@ -1,0 +1,231 @@
+import { z } from 'zod';
+import {
+  companyTimeline,
+  contactMergeHistory,
+  countContacts,
+  createCompany,
+  createPipeline,
+  createSegment,
+  defineCustomField,
+  deleteNote,
+  deleteSegment,
+  deleteTask,
+  findDuplicateContacts,
+  getCompany,
+  getContact,
+  getSegment,
+  getSubscription,
+  importContacts,
+  listCompanies,
+  listContacts,
+  listCustomFields,
+  listSegments,
+  mergeContacts,
+  parseCsv,
+  queryContacts,
+  segmentMembers,
+  segmentSize,
+  setDealArchived,
+  setCompanyArchived,
+  subscribe,
+  suggestMapping,
+  suppressionReason,
+  unsubscribe,
+  unsuppress,
+  updateCompany,
+  updateNote,
+  updateSegment,
+  updateTask,
+  type Ctx,
+} from '@sam/core';
+import { as, bool, checked, obj, str, type Operation } from '../opkit.js';
+
+const channel = z.enum(['email', 'sms']);
+const objectType = z.enum(['contact', 'company', 'deal']);
+const csvInput = z.string().min(1).max(5_000_000);
+
+function consentFor(c: Ctx, contactId: string) {
+  const contact = getContact(c, contactId);
+  return (['email', 'sms'] as const).map((ch) => {
+    const address = ch === 'email' ? contact.email : contact.phone;
+    return {
+      channel: ch,
+      address,
+      subscription: getSubscription(c, contactId, ch),
+      suppressed: address === null ? null : suppressionReason(c, ch, address),
+    };
+  });
+}
+
+/** Companies, lists (segments), importing, duplicates, custom fields and consent. */
+export const crmOps: Record<string, Operation> = {
+  // ---- Companies ----
+  companies: { permission: 'read', reads: true, run: (c, a) => listCompanies(c, as(a)) },
+  company: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const id = str(a, 'id');
+      return {
+        company: getCompany(c, id),
+        contacts: listContacts(c, { companyId: id, limit: 200 }).items,
+        timeline: companyTimeline(c, id, { limit: 50 }),
+      };
+    },
+  },
+  createCompany: { permission: 'write', run: (c, a) => createCompany(c, as(obj(a, 'company'))) },
+  updateCompany: {
+    permission: 'write',
+    run: (c, a) => updateCompany(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  archiveCompany: {
+    permission: 'write',
+    run: (c, a) => setCompanyArchived(c, str(a, 'id'), bool(a, 'archived')),
+  },
+
+  // ---- Lists (segments) ----
+  segments: {
+    permission: 'read',
+    reads: true,
+    run: (c) => listSegments(c).map((s) => ({ ...s, size: segmentSize(c, s.id) })),
+  },
+  segment: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const id = str(a, 'id');
+      return { segment: getSegment(c, id), members: segmentMembers(c, id, { limit: 200 }) };
+    },
+  },
+  previewFilter: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => ({
+      count: countContacts(c, a.filter),
+      sample: queryContacts(c, a.filter, { limit: 10 }).items,
+    }),
+  },
+  createSegment: { permission: 'write', run: (c, a) => createSegment(c, as(obj(a, 'segment'))) },
+  updateSegment: {
+    permission: 'write',
+    run: (c, a) => updateSegment(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  deleteSegment: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteSegment(c, str(a, 'id'));
+    },
+  },
+
+  // ---- Importing ----
+  importPreview: {
+    permission: 'write',
+    reads: true,
+    run: (c, a) => {
+      const rows = parseCsv(checked(csvInput, a.csv, 'file'));
+      const headers = (rows[0] ?? []).map((h) => h.trim());
+      const custom = listCustomFields(c, 'contact').map((f) => f.key);
+      return {
+        headers,
+        mapping: suggestMapping(headers, custom),
+        rows: Math.max(0, rows.length - 1),
+        sample: rows.slice(1, 6),
+        customFields: custom,
+      };
+    },
+  },
+  importContacts: {
+    permission: 'write',
+    run: (c, a) => importContacts(c, checked(csvInput, a.csv, 'file'), as(obj(a, 'options'))),
+  },
+
+  // ---- Duplicates ----
+  duplicates: {
+    permission: 'read',
+    reads: true,
+    run: (c) =>
+      findDuplicateContacts(c)
+        .slice(0, 100)
+        .map((g) => ({ ...g, contacts: g.contactIds.map((id) => getContact(c, id)) })),
+  },
+  mergeContacts: {
+    permission: 'write',
+    run: (c, a) => mergeContacts(c, str(a, 'primaryId'), str(a, 'duplicateId')),
+  },
+  mergeHistory: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => contactMergeHistory(c, str(a, 'contactId')),
+  },
+
+  // ---- Custom fields ----
+  customFields: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => listCustomFields(c, checked(objectType, a.objectType, 'record type')),
+  },
+  defineCustomField: {
+    permission: 'configure',
+    run: (c, a) => defineCustomField(c, as(obj(a, 'field'))),
+  },
+
+  // ---- Consent ----
+  consent: { permission: 'read', reads: true, run: (c, a) => consentFor(c, str(a, 'contactId')) },
+  subscribe: {
+    permission: 'write',
+    run: (c, a) => {
+      const id = str(a, 'contactId');
+      subscribe(c, id, as(obj(a, 'subscription')));
+      return consentFor(c, id);
+    },
+  },
+  unsubscribe: {
+    permission: 'write',
+    run: (c, a) => {
+      const id = str(a, 'contactId');
+      unsubscribe(c, id, checked(channel, a.channel, 'channel'), 'Marked by staff in SAM');
+      return consentFor(c, id);
+    },
+  },
+  unsuppress: {
+    permission: 'configure',
+    run: (c, a) => {
+      const id = str(a, 'contactId');
+      const ch = checked(channel, a.channel, 'channel');
+      const contact = getContact(c, id);
+      const address = ch === 'email' ? contact.email : contact.phone;
+      if (address !== null) unsuppress(c, ch, address);
+      return consentFor(c, id);
+    },
+  },
+
+  // ---- Small edits ----
+  updateTask: {
+    permission: 'write',
+    run: (c, a) => updateTask(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  deleteTask: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteTask(c, str(a, 'id'));
+    },
+  },
+  updateNote: {
+    permission: 'write',
+    run: (c, a) => updateNote(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  deleteNote: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteNote(c, str(a, 'id'));
+    },
+  },
+  archiveDeal: {
+    permission: 'write',
+    run: (c, a) => setDealArchived(c, str(a, 'id'), bool(a, 'archived')),
+  },
+  createPipeline: {
+    permission: 'configure',
+    run: (c, a) => createPipeline(c, as(obj(a, 'pipeline'))),
+  },
+};

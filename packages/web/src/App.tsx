@@ -4,6 +4,15 @@ import { ErrorNote, Field, useAction } from './ui.js';
 import { Home } from './screens/Home.js';
 import { Ask } from './screens/Ask.js';
 import { Contacts, ContactPage } from './screens/Contacts.js';
+import {
+  Companies,
+  CompanyPage,
+  Duplicates,
+  Fields,
+  Import,
+  ListPage,
+  Lists,
+} from './screens/ContactTools.js';
 import { Deals } from './screens/Deals.js';
 import { Tasks } from './screens/Tasks.js';
 import { Tickets, TicketPage } from './screens/Tickets.js';
@@ -22,10 +31,15 @@ export interface Me {
 }
 
 /** Each screen, the operation it needs, and its place in the menu. */
-const MENU: { path: string; label: string; needs: string }[] = [
+const MENU: { path: string; label: string; needs: string; hidden?: boolean; group?: string }[] = [
   { path: 'home', label: 'Home', needs: 'overview' },
   { path: 'ask', label: 'Ask SAM', needs: 'ask' },
   { path: 'contacts', label: 'Contacts', needs: 'contacts' },
+  { path: 'companies', label: 'Companies', needs: 'companies', hidden: true, group: 'contacts' },
+  { path: 'lists', label: 'Lists', needs: 'segments', hidden: true, group: 'contacts' },
+  { path: 'import', label: 'Import', needs: 'importContacts', hidden: true, group: 'contacts' },
+  { path: 'duplicates', label: 'Duplicates', needs: 'duplicates', hidden: true, group: 'contacts' },
+  { path: 'fields', label: 'Fields', needs: 'defineCustomField', hidden: true, group: 'contacts' },
   { path: 'deals', label: 'Deals', needs: 'deals' },
   { path: 'tasks', label: 'Tasks', needs: 'tasks' },
   { path: 'tickets', label: 'Support', needs: 'tickets' },
@@ -83,6 +97,7 @@ export function App() {
   const [wanted = 'home', id] = parts;
   const screen = allowed.some((m) => m.path === wanted) ? wanted : 'home';
   const can = (op: string) => me.operations.includes(op);
+  const group = MENU.find((m) => m.path === screen)?.group;
   let page: ReactNode;
   switch (screen) {
     case 'ask':
@@ -90,6 +105,21 @@ export function App() {
       break;
     case 'contacts':
       page = id === undefined ? <Contacts can={can} /> : <ContactPage id={id} can={can} />;
+      break;
+    case 'companies':
+      page = id === undefined ? <Companies can={can} /> : <CompanyPage id={id} can={can} />;
+      break;
+    case 'lists':
+      page = id === undefined ? <Lists can={can} /> : <ListPage id={id} can={can} />;
+      break;
+    case 'import':
+      page = <Import can={can} />;
+      break;
+    case 'duplicates':
+      page = <Duplicates can={can} />;
+      break;
+    case 'fields':
+      page = <Fields can={can} />;
       break;
     case 'deals':
       page = <Deals can={can} />;
@@ -135,13 +165,18 @@ export function App() {
           <span className="logo">S</span> SAM
         </div>
         <ul>
-          {allowed.map((m) => (
-            <li key={m.path}>
-              <a href={`#/${m.path}`} aria-current={screen === m.path ? 'page' : undefined}>
-                {m.label}
-              </a>
-            </li>
-          ))}
+          {allowed
+            .filter((m) => m.hidden !== true)
+            .map((m) => (
+              <li key={m.path}>
+                <a
+                  href={`#/${m.path}`}
+                  aria-current={screen === m.path || group === m.path ? 'page' : undefined}
+                >
+                  {m.label}
+                </a>
+              </li>
+            ))}
         </ul>
         <div className="me">
           <a href="#/team">{me.user.name}</a>

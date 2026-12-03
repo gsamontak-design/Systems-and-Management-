@@ -24,18 +24,11 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { show } from '../kit.js';
+import { ConsentCard, ContactTabs, EditContact } from './ContactTools.js';
 
-export const STAGES = [
-  'subscriber',
-  'lead',
-  'marketing_qualified',
-  'sales_qualified',
-  'opportunity',
-  'customer',
-  'evangelist',
-  'other',
-];
-export const stageText = (s: string) => s.replaceAll('_', ' ');
+export { STAGES, stageText } from '../stages.js';
+import { STAGES, stageText } from '../stages.js';
 
 type Can = (op: string) => boolean;
 
@@ -86,6 +79,7 @@ export function Contacts({ can }: { can: Can }) {
           </button>
         ) : null}
       </Header>
+      <ContactTabs current="contacts" can={can} />
       {adding ? (
         <NewContact
           onDone={(id) => {
@@ -203,7 +197,8 @@ function NewContact({ onDone }: { onDone: (id: string | null) => void }) {
 }
 
 interface ContactCard {
-  contact: Contact;
+  contact: Contact & { custom?: Record<string, unknown>; companyId?: string | null };
+  company?: { id: string; name: string } | null;
   score: { score: number; breakdown: { reason?: string; points: number }[] };
   nextSteps: { action: string; why: string }[];
   notes: { id: string; body: string; createdAt: string }[];
@@ -227,6 +222,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
   const [note, setNote] = useState('');
   const [task, setTask] = useState('');
   const [summary, setSummary] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   const action = useAction();
   const reload = () => {
     card.reload();
@@ -292,16 +288,49 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
       )}
       <div className="grid2">
         <Card title="Details">
-          <dl className="details">
+          {editing ? (
+            <EditContact
+              contact={c}
+              onDone={(saved) => {
+                setEditing(false);
+                if (saved) reload();
+              }}
+            />
+          ) : null}
+          <dl className="details" hidden={editing}>
             <dt>Email</dt>
             <dd>{c.email ?? '—'}</dd>
             <dt>Phone</dt>
             <dd>{c.phone ?? '—'}</dd>
             <dt>Source</dt>
             <dd>{c.source ?? '—'}</dd>
+            <dt>Company</dt>
+            <dd>
+              {card.data.company === null || card.data.company === undefined ? (
+                '—'
+              ) : (
+                <a href={`#/companies/${card.data.company.id}`}>{card.data.company.name}</a>
+              )}
+            </dd>
+            {Object.entries(c.custom ?? {}).map(([k, v]) => (
+              <span key={k} className="contents">
+                <dt>{k.replaceAll('_', ' ')}</dt>
+                <dd>{show(v)}</dd>
+              </span>
+            ))}
             <dt>Added</dt>
             <dd>{day(c.createdAt)}</dd>
           </dl>
+          {can('updateContact') && !editing ? (
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(true);
+              }}
+            >
+              Edit details
+            </button>
+          ) : null}
           {card.data.nextSteps.length > 0 ? (
             <>
               <h3>Suggested next steps</h3>
@@ -347,7 +376,19 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
             {card.data.notes.map((n) => (
               <li key={n.id}>
                 <p className="pre">{n.body}</p>
-                <span className="muted small">{when(n.createdAt)}</span>
+                <span className="muted small">{when(n.createdAt)}</span>{' '}
+                {can('deleteNote') ? (
+                  <button
+                    type="button"
+                    className="link"
+                    aria-label={`Delete note ${n.body.slice(0, 30)}`}
+                    onClick={() => {
+                      void action.run(() => call('deleteNote', { id: n.id })).then(reload);
+                    }}
+                  >
+                    Delete
+                  </button>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -395,6 +436,18 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
                   />
                   <span className={t.status === 'done' ? 'struck' : ''}>{t.title}</span>
                 </label>
+                {can('deleteTask') ? (
+                  <button
+                    type="button"
+                    className="link"
+                    aria-label={`Delete task ${t.title}`}
+                    onClick={() => {
+                      void action.run(() => call('deleteTask', { id: t.id })).then(reload);
+                    }}
+                  >
+                    Delete
+                  </button>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -436,6 +489,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
           ) : null}
         </Card>
       </div>
+      <ConsentCard contactId={id} can={can} />
       <Card title="Timeline">
         <ErrorNote error={timeline.error} />
         <ol className="timeline">

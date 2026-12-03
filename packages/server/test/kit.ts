@@ -1,0 +1,55 @@
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { afterEach } from 'vitest';
+import { seedEvalWorkspace } from '@sam/core';
+import { createSamServer } from '../src/server.js';
+import type { AppOptions } from '../src/api.js';
+import { makeCtx } from '../../core/test/helpers.js';
+
+/** A signed-in owner talking to the app API over real HTTP, on the evaluation workspace. */
+const servers: Server[] = [];
+afterEach(async () => {
+  const running = servers.splice(0);
+  await Promise.all(running.map((s) => new Promise<void>((r) => s.close(() => r()))));
+});
+
+export interface Answer {
+  status: number;
+  body: { result?: unknown; error?: { code: string; message: string } };
+}
+
+export async function owner(app: AppOptions = {}) {
+  const ctx = makeCtx();
+  const ids = seedEvalWorkspace(ctx);
+  const server = createSamServer({ ctx, app });
+  servers.push(server);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  let cookie = '';
+  const call = async (op: string, args: Record<string, unknown> = {}): Promise<Answer> => {
+    const res = await fetch(`${base}/api/${op}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1', Cookie: cookie },
+      body: JSON.stringify(args),
+    });
+    const set = res.headers.get('set-cookie');
+    if (set !== null) cookie = set.split(';')[0] ?? '';
+    return { status: res.status, body: (await res.json()) as Answer['body'] };
+  };
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- callers name the result
+  const ok = async <T = Record<string, unknown>>(
+    op: string,
+    args: Record<string, unknown> = {},
+  ) => {
+    const r = await call(op, args);
+    if (r.status !== 200)
+      throw new Error(`${op} failed: ${String(r.status)} ${JSON.stringify(r.body)}`);
+    return r.body.result as T;
+  };
+  await call('setup', {
+    email: 'sam@bloom.example',
+    name: 'Sam',
+    password: 'correct horse battery',
+  });
+  return { ctx, ids, call, ok };
+}

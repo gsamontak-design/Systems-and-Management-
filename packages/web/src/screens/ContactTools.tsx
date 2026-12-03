@@ -1,0 +1,1247 @@
+import { useState } from 'react';
+import { call, day, personName, when, type Contact, type Page } from '../api.js';
+import { ActionButton, SpecForm, Tabs, opt, show, type FieldSpec } from '../kit.js';
+import {
+  Badge,
+  Card,
+  Empty,
+  ErrorNote,
+  Field,
+  Header,
+  Loading,
+  go,
+  useAction,
+  useLoad,
+} from '../ui.js';
+import { STAGES, stageText } from '../stages.js';
+
+type Can = (op: string) => boolean;
+
+export function ContactTabs({ current, can }: { current: string; can: Can }) {
+  return (
+    <Tabs
+      current={current}
+      tabs={[
+        { path: 'contacts', label: 'People' },
+        { path: 'companies', label: 'Companies', show: can('companies') },
+        { path: 'lists', label: 'Lists', show: can('segments') },
+        { path: 'import', label: 'Import', show: can('importContacts') },
+        { path: 'duplicates', label: 'Duplicates', show: can('duplicates') },
+        { path: 'fields', label: 'Fields', show: can('defineCustomField') },
+      ]}
+    />
+  );
+}
+
+interface Company {
+  id: string;
+  name: string;
+  domain: string | null;
+  industry: string | null;
+  createdAt: string;
+  archivedAt: string | null;
+}
+
+interface TimelineEvent {
+  id: string;
+  type: string;
+  occurredAt: string;
+  summary?: string;
+}
+
+const COMPANY_FIELDS: FieldSpec[] = [
+  { key: 'name', label: 'Company name', required: true },
+  { key: 'domain', label: 'Website domain', placeholder: 'bloom.example' },
+  { key: 'industry', label: 'Industry' },
+];
+
+// ---------------------------------------------------------------- Companies
+
+export function Companies({ can }: { can: Can }) {
+  const [search, setSearch] = useState('');
+  const [adding, setAdding] = useState(false);
+  const list = useLoad<Page<Company>>('companies', {
+    limit: 100,
+    ...(search.trim() === '' ? {} : { search: search.trim() }),
+  });
+  return (
+    <>
+      <Header title="Companies">
+        <input
+          type="search"
+          aria-label="Search companies"
+          placeholder="Search name or domain"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+          }}
+        />
+        {can('createCompany') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New company
+          </button>
+        ) : null}
+      </Header>
+      <ContactTabs current="companies" can={can} />
+      {adding ? (
+        <Card title="New company">
+          <SpecForm
+            specs={COMPANY_FIELDS}
+            submit="Add company"
+            onCancel={() => {
+              setAdding(false);
+            }}
+            onSubmit={async (company) => {
+              const made = await call<Company>('createCompany', { company });
+              go(`/companies/${made.id}`);
+            }}
+          />
+        </Card>
+      ) : null}
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        <Loading what="companies" />
+      ) : list.data.items.length === 0 ? (
+        <Empty>No companies yet. SAM also adds them from work email addresses.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Domain</th>
+              <th>Industry</th>
+              <th>Added</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.items.map((c) => (
+              <tr key={c.id}>
+                <td>
+                  <a href={`#/companies/${c.id}`}>{c.name}</a>
+                </td>
+                <td>{c.domain ?? '—'}</td>
+                <td>{c.industry ?? '—'}</td>
+                <td>{day(c.createdAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+export function CompanyPage({ id, can }: { id: string; can: Can }) {
+  const data = useLoad<{
+    company: Company;
+    contacts: Contact[];
+    timeline: { items: TimelineEvent[] };
+  }>('company', { id });
+  const [editing, setEditing] = useState(false);
+  if (data.error !== null) return <ErrorNote error={data.error} />;
+  if (data.data === null) return <Loading what="company" />;
+  const { company: c, contacts, timeline } = data.data;
+  return (
+    <>
+      <Header title={c.name}>
+        {can('updateCompany') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(!editing);
+            }}
+          >
+            Edit
+          </button>
+        ) : null}
+        {can('archiveCompany') ? (
+          <ActionButton
+            label={c.archivedAt === null ? 'Archive' : 'Restore'}
+            run={() => call('archiveCompany', { id, archived: c.archivedAt === null })}
+            done={data.reload}
+          />
+        ) : null}
+      </Header>
+      <p>
+        <a href="#/companies">← All companies</a>
+        {c.archivedAt === null ? null : <Badge tone="warn">Archived</Badge>}
+      </p>
+      {editing ? (
+        <Card title="Edit company">
+          <SpecForm
+            specs={COMPANY_FIELDS}
+            initial={{ name: c.name, domain: c.domain ?? '', industry: c.industry ?? '' }}
+            submit="Save company"
+            onCancel={() => {
+              setEditing(false);
+            }}
+            onSubmit={async (patch) => {
+              await call('updateCompany', {
+                id,
+                patch: { domain: null, industry: null, ...patch },
+              });
+              setEditing(false);
+              data.reload();
+            }}
+          />
+        </Card>
+      ) : (
+        <Card title="Details">
+          <dl className="details">
+            <dt>Domain</dt>
+            <dd>{c.domain ?? '—'}</dd>
+            <dt>Industry</dt>
+            <dd>{c.industry ?? '—'}</dd>
+            <dt>Added</dt>
+            <dd>{day(c.createdAt)}</dd>
+          </dl>
+        </Card>
+      )}
+      <Card title={`People (${String(contacts.length)})`}>
+        {contacts.length === 0 ? (
+          <Empty>Nobody at this company yet.</Empty>
+        ) : (
+          <ul className="plain">
+            {contacts.map((p) => (
+              <li key={p.id}>
+                <a href={`#/contacts/${p.id}`}>{personName(p)}</a>{' '}
+                <span className="muted">{p.email ?? ''}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+      <Card title="Timeline">
+        {timeline.items.length === 0 ? (
+          <Empty>Nothing has happened yet.</Empty>
+        ) : (
+          <ul className="plain">
+            {timeline.items.map((e) => (
+              <li key={e.id}>
+                <span className="muted">{when(e.occurredAt)}</span> {e.summary ?? e.type}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Lists (segments)
+
+interface Segment {
+  id: string;
+  name: string;
+  filter: unknown;
+  size?: number;
+  updatedAt: string;
+}
+
+interface CustomField {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'boolean' | 'date' | 'select';
+  options: string[];
+  required: boolean;
+}
+
+type Kind = 'text' | 'enum' | 'number' | 'datetime' | 'boolean' | 'date';
+
+const BUILT_IN_FIELDS: { field: string; label: string; kind: Kind; values?: string[] }[] = [
+  { field: 'lifecycleStage', label: 'Stage', kind: 'enum', values: STAGES },
+  { field: 'email', label: 'Email', kind: 'text' },
+  { field: 'firstName', label: 'First name', kind: 'text' },
+  { field: 'lastName', label: 'Last name', kind: 'text' },
+  { field: 'phone', label: 'Phone', kind: 'text' },
+  { field: 'source', label: 'Source', kind: 'text' },
+  { field: 'score', label: 'Lead score', kind: 'number' },
+  { field: 'company.name', label: 'Company name', kind: 'text' },
+  { field: 'company.industry', label: 'Company industry', kind: 'text' },
+  { field: 'createdAt', label: 'Added', kind: 'datetime' },
+  { field: 'updatedAt', label: 'Last changed', kind: 'datetime' },
+];
+
+const OPS: Record<Kind, { op: string; label: string; noValue?: boolean }[]> = {
+  text: [
+    { op: 'eq', label: 'is' },
+    { op: 'neq', label: 'is not' },
+    { op: 'contains', label: 'contains' },
+    { op: 'not_contains', label: 'does not contain' },
+    { op: 'starts_with', label: 'starts with' },
+    { op: 'ends_with', label: 'ends with' },
+    { op: 'is_empty', label: 'is empty', noValue: true },
+    { op: 'is_not_empty', label: 'is not empty', noValue: true },
+  ],
+  enum: [
+    { op: 'eq', label: 'is' },
+    { op: 'neq', label: 'is not' },
+  ],
+  number: [
+    { op: 'gte', label: 'is at least' },
+    { op: 'lte', label: 'is at most' },
+    { op: 'gt', label: 'is more than' },
+    { op: 'lt', label: 'is less than' },
+    { op: 'eq', label: 'is' },
+  ],
+  datetime: [
+    { op: 'within_last_days', label: 'in the last (days)' },
+    { op: 'before', label: 'before' },
+    { op: 'after', label: 'after' },
+  ],
+  date: [
+    { op: 'before', label: 'before' },
+    { op: 'after', label: 'after' },
+    { op: 'eq', label: 'is' },
+  ],
+  boolean: [{ op: 'eq', label: 'is' }],
+};
+
+interface Row {
+  field: string;
+  op: string;
+  value: string;
+}
+
+interface FieldInfo {
+  field: string;
+  label: string;
+  kind: Kind;
+  values?: string[];
+}
+
+function useFilterFields(): FieldInfo[] {
+  const custom = useLoad<CustomField[]>('customFields', { objectType: 'contact' });
+  return [
+    ...BUILT_IN_FIELDS,
+    ...(custom.data ?? []).map((f): FieldInfo => ({
+      field: `custom.${f.key}`,
+      label: f.label,
+      kind: f.type === 'select' ? 'enum' : f.type,
+      ...(f.type === 'select' ? { values: f.options } : {}),
+      ...(f.type === 'boolean' ? { values: ['true', 'false'] } : {}),
+    })),
+  ];
+}
+
+function rowsToFilter(rows: Row[], fields: FieldInfo[], match: 'all' | 'any'): unknown {
+  const conditions = rows.map((r) => {
+    const info = fields.find((f) => f.field === r.field);
+    const op = OPS[info?.kind ?? 'text'].find((o) => o.op === r.op);
+    if (op?.noValue === true) return { field: r.field, op: r.op };
+    let value: unknown = r.value;
+    if (info?.kind === 'number' || r.op === 'within_last_days') value = Number(r.value);
+    if (info?.kind === 'boolean') value = r.value === 'true';
+    if (info?.kind === 'datetime' && r.op !== 'within_last_days') {
+      value = new Date(r.value).toISOString();
+    }
+    return { field: r.field, op: r.op, value };
+  });
+  return { [match]: conditions };
+}
+
+function filterToRows(filter: unknown): { rows: Row[]; match: 'all' | 'any' } {
+  const f = filter as { all?: unknown[]; any?: unknown[] };
+  const list = (f.all ?? f.any ?? [filter]) as { field?: string; op?: string; value?: unknown }[];
+  return {
+    match: f.any === undefined ? 'all' : 'any',
+    rows: list
+      .filter((c) => typeof c.field === 'string')
+      .map((c) => ({
+        field: c.field ?? '',
+        op: c.op ?? 'eq',
+        value:
+          c.value === undefined
+            ? ''
+            : typeof c.value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(c.value)
+              ? c.value.slice(0, 10)
+              : String(c.value as string | number | boolean),
+      })),
+  };
+}
+
+/** "Stage is lead" rows, joined by all/any: enough for everyday lists, no code needed. */
+export function FilterBuilder({
+  initial,
+  submit,
+  onSubmit,
+  onCancel,
+}: {
+  initial?: { name: string; filter: unknown };
+  submit: string;
+  onSubmit: (name: string, filter: unknown) => Promise<unknown>;
+  onCancel: () => void;
+}) {
+  const fields = useFilterFields();
+  const start = initial === undefined ? null : filterToRows(initial.filter);
+  const [name, setName] = useState(initial?.name ?? '');
+  const [match, setMatch] = useState<'all' | 'any'>(start?.match ?? 'all');
+  const [rows, setRows] = useState<Row[]>(
+    start?.rows ?? [{ field: 'lifecycleStage', op: 'eq', value: 'lead' }],
+  );
+  const [preview, setPreview] = useState<{ count: number; sample: Contact[] } | null>(null);
+  const { busy, error, run } = useAction();
+  const filter = rowsToFilter(rows, fields, match);
+  const change = (i: number, patch: Partial<Row>) => {
+    setPreview(null);
+    setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  };
+  return (
+    <form
+      className="filter"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(() => onSubmit(name.trim(), filter));
+      }}
+    >
+      <Field label="List name">
+        <input
+          required
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+          }}
+        />
+      </Field>
+      <p>
+        People who match{' '}
+        <select
+          aria-label="Match"
+          value={match}
+          onChange={(e) => {
+            setPreview(null);
+            setMatch(e.target.value as 'all' | 'any');
+          }}
+        >
+          <option value="all">all</option>
+          <option value="any">any</option>
+        </select>{' '}
+        of these:
+      </p>
+      {rows.map((r, i) => {
+        const info = fields.find((f) => f.field === r.field) ?? BUILT_IN_FIELDS[0];
+        const ops = OPS[info?.kind ?? 'text'];
+        const op = ops.find((o) => o.op === r.op) ?? ops[0];
+        return (
+          <div className="row filter-row" key={i}>
+            <select
+              aria-label={`Field ${String(i + 1)}`}
+              value={r.field}
+              onChange={(e) => {
+                const next = fields.find((f) => f.field === e.target.value);
+                change(i, {
+                  field: e.target.value,
+                  op: OPS[next?.kind ?? 'text'][0]?.op ?? 'eq',
+                  value: next?.values?.[0] ?? '',
+                });
+              }}
+            >
+              {fields.map((f) => (
+                <option key={f.field} value={f.field}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label={`Test ${String(i + 1)}`}
+              value={op?.op}
+              onChange={(e) => {
+                change(i, { op: e.target.value });
+              }}
+            >
+              {ops.map((o) => (
+                <option key={o.op} value={o.op}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            {op?.noValue === true ? null : info?.values !== undefined ? (
+              <select
+                aria-label={`Value ${String(i + 1)}`}
+                value={r.value}
+                onChange={(e) => {
+                  change(i, { value: e.target.value });
+                }}
+              >
+                {info.values.map((v) => (
+                  <option key={v} value={v}>
+                    {stageText(v)}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                aria-label={`Value ${String(i + 1)}`}
+                required
+                type={
+                  info?.kind === 'number' || op?.op === 'within_last_days'
+                    ? 'number'
+                    : info?.kind === 'datetime' || info?.kind === 'date'
+                      ? 'date'
+                      : 'text'
+                }
+                value={r.value}
+                onChange={(e) => {
+                  change(i, { value: e.target.value });
+                }}
+              />
+            )}
+            {rows.length > 1 ? (
+              <button
+                type="button"
+                aria-label={`Remove rule ${String(i + 1)}`}
+                onClick={() => {
+                  setRows(rows.filter((_, j) => j !== i));
+                }}
+              >
+                ✕
+              </button>
+            ) : null}
+          </div>
+        );
+      })}
+      <div className="row">
+        <button
+          type="button"
+          onClick={() => {
+            setRows([...rows, { field: 'email', op: 'contains', value: '' }]);
+          }}
+        >
+          Add a rule
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            void run(async () => {
+              setPreview(await call('previewFilter', { filter }));
+            });
+          }}
+        >
+          Preview
+        </button>
+      </div>
+      {preview === null ? null : (
+        <p role="status">
+          {preview.count} {preview.count === 1 ? 'person matches' : 'people match'}
+          {preview.sample.length > 0
+            ? `: ${preview.sample.map((c) => personName(c)).join(', ')}${preview.count > preview.sample.length ? '…' : ''}`
+            : '.'}
+        </p>
+      )}
+      <ErrorNote error={error} />
+      <div className="row">
+        <button type="submit" className="primary" disabled={busy}>
+          {submit}
+        </button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function Lists({ can }: { can: Can }) {
+  const list = useLoad<Segment[]>('segments');
+  const [adding, setAdding] = useState(false);
+  return (
+    <>
+      <Header title="Lists">
+        {can('createSegment') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New list
+          </button>
+        ) : null}
+      </Header>
+      <ContactTabs current="lists" can={can} />
+      <p className="muted">
+        A list keeps itself up to date: anyone who matches its rules is in it, now and later.
+        Automations can start when someone joins a list.
+      </p>
+      {adding ? (
+        <Card title="New list">
+          <FilterBuilder
+            submit="Save list"
+            onCancel={() => {
+              setAdding(false);
+            }}
+            onSubmit={async (name, filter) => {
+              const s = await call<Segment>('createSegment', { segment: { name, filter } });
+              go(`/lists/${s.id}`);
+            }}
+          />
+        </Card>
+      ) : null}
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        <Loading what="lists" />
+      ) : list.data.length === 0 ? (
+        <Empty>No lists yet.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>List</th>
+              <th>People</th>
+              <th>Changed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.map((s) => (
+              <tr key={s.id}>
+                <td>
+                  <a href={`#/lists/${s.id}`}>{s.name}</a>
+                </td>
+                <td>{s.size ?? 0}</td>
+                <td>{day(s.updatedAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+export function ListPage({ id, can }: { id: string; can: Can }) {
+  const data = useLoad<{ segment: Segment; members: Page<Contact> }>('segment', { id });
+  const [editing, setEditing] = useState(false);
+  if (data.error !== null) return <ErrorNote error={data.error} />;
+  if (data.data === null) return <Loading what="list" />;
+  const { segment, members } = data.data;
+  return (
+    <>
+      <Header title={segment.name}>
+        {can('updateSegment') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(true);
+            }}
+          >
+            Edit rules
+          </button>
+        ) : null}
+        {can('deleteSegment') ? (
+          <ActionButton
+            label="Delete list"
+            confirm={`Delete the list "${segment.name}"? The people stay in SAM.`}
+            run={() => call('deleteSegment', { id })}
+            done={() => {
+              go('/lists');
+            }}
+          />
+        ) : null}
+      </Header>
+      <p>
+        <a href="#/lists">← All lists</a>
+      </p>
+      {editing ? (
+        <Card title="Edit list">
+          <FilterBuilder
+            initial={segment}
+            submit="Save list"
+            onCancel={() => {
+              setEditing(false);
+            }}
+            onSubmit={async (name, filter) => {
+              await call('updateSegment', { id, patch: { name, filter } });
+              setEditing(false);
+              data.reload();
+            }}
+          />
+        </Card>
+      ) : null}
+      <Card
+        title={`People in this list (${String(members.items.length)}${members.nextCursor ? '+' : ''})`}
+      >
+        {members.items.length === 0 ? (
+          <Empty>Nobody matches yet.</Empty>
+        ) : (
+          <table className="table">
+            <tbody>
+              {members.items.map((c) => (
+                <tr key={c.id}>
+                  <td>
+                    <a href={`#/contacts/${c.id}`}>{personName(c)}</a>
+                  </td>
+                  <td>{c.email ?? '—'}</td>
+                  <td>
+                    <Badge>{stageText(c.lifecycleStage)}</Badge>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Import
+
+const TARGETS = [
+  { value: 'skip', label: "Don't import" },
+  { value: 'email', label: 'Email' },
+  { value: 'firstName', label: 'First name' },
+  { value: 'lastName', label: 'Last name' },
+  { value: 'phone', label: 'Phone' },
+  { value: 'lifecycleStage', label: 'Stage' },
+  { value: 'source', label: 'Source' },
+  { value: 'company', label: 'Company name' },
+  { value: 'companyDomain', label: 'Company domain' },
+];
+
+interface ImportReport {
+  rows: number;
+  created: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  companiesCreated: number;
+  dryRun: boolean;
+  errors: { line: number; message: string }[];
+}
+
+export function Import({ can }: { can: Can }) {
+  const [csv, setCsv] = useState('');
+  const [fileName, setFileName] = useState('');
+  const [preview, setPreview] = useState<{
+    headers: string[];
+    mapping: Record<string, string>;
+    rows: number;
+    sample: string[][];
+    customFields: string[];
+  } | null>(null);
+  const [mapping, setMapping] = useState<Record<string, string>>({});
+  const [mode, setMode] = useState<'upsert' | 'create'>('upsert');
+  const [report, setReport] = useState<ImportReport | null>(null);
+  const { busy, error, run } = useAction();
+  const targets = [
+    ...TARGETS,
+    ...(preview?.customFields ?? []).map((k) => ({ value: `custom.${k}`, label: `Field: ${k}` })),
+  ];
+  const doImport = (dryRun: boolean) =>
+    run(async () => {
+      setReport(
+        await call<ImportReport>('importContacts', {
+          csv,
+          options: { mapping, mode, dryRun, source: fileName || 'import' },
+        }),
+      );
+    });
+  return (
+    <>
+      <Header title="Import contacts" />
+      <ContactTabs current="import" can={can} />
+      <Card title="1. Choose a spreadsheet (CSV)">
+        <p className="muted">
+          Save your spreadsheet as CSV (File &gt; Save As &gt; CSV). SAM matches columns like Email,
+          First name and Company for you.
+        </p>
+        <input
+          type="file"
+          accept=".csv,text/csv,text/plain"
+          aria-label="CSV file"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file === undefined) return;
+            setFileName(file.name);
+            setReport(null);
+            void file.text().then((text) => {
+              setCsv(text);
+              void run(async () => {
+                const p = await call<NonNullable<typeof preview>>('importPreview', { csv: text });
+                setPreview(p);
+                setMapping(p.mapping);
+              });
+            });
+          }}
+        />
+      </Card>
+      <ErrorNote error={error} />
+      {preview === null ? null : (
+        <Card title={`2. Check the columns (${String(preview.rows)} rows)`}>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Column</th>
+                <th>Example</th>
+                <th>Goes into</th>
+              </tr>
+            </thead>
+            <tbody>
+              {preview.headers.map((h, i) => (
+                <tr key={h}>
+                  <td>{h}</td>
+                  <td className="muted">{preview.sample[0]?.[i] ?? ''}</td>
+                  <td>
+                    <select
+                      aria-label={`Column ${h}`}
+                      value={mapping[h] ?? 'skip'}
+                      onChange={(e) => {
+                        setReport(null);
+                        setMapping({ ...mapping, [h]: e.target.value });
+                      }}
+                    >
+                      {targets.map((t) => (
+                        <option key={t.value} value={t.value}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <Field label="If someone is already in SAM (same email)">
+            <select
+              value={mode}
+              onChange={(e) => {
+                setReport(null);
+                setMode(e.target.value as 'upsert' | 'create');
+              }}
+            >
+              <option value="upsert">Update them</option>
+              <option value="create">Skip them</option>
+            </select>
+          </Field>
+          <div className="row">
+            <button type="button" disabled={busy} onClick={() => void doImport(true)}>
+              Check first
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={() => void doImport(false)}
+            >
+              Import {preview.rows} rows
+            </button>
+          </div>
+        </Card>
+      )}
+      {report === null ? null : (
+        <Card title={report.dryRun ? 'Check result (nothing saved yet)' : 'Imported'}>
+          <p role="status">
+            {report.created} new, {report.updated} updated, {report.skipped} skipped,{' '}
+            {report.failed} with problems
+            {report.companiesCreated > 0
+              ? `, ${String(report.companiesCreated)} new companies`
+              : ''}
+            .
+          </p>
+          {report.errors.length > 0 ? (
+            <ul className="plain">
+              {report.errors.slice(0, 50).map((e) => (
+                <li key={e.line} className="error">
+                  Line {e.line}: {e.message}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {report.dryRun ? null : <a href="#/contacts">See your contacts →</a>}
+        </Card>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Duplicates
+
+export function Duplicates({ can }: { can: Can }) {
+  const groups =
+    useLoad<{ contactIds: string[]; reasons: string[]; contacts: Contact[] }[]>('duplicates');
+  return (
+    <>
+      <Header title="Duplicates" />
+      <ContactTabs current="duplicates" can={can} />
+      <p className="muted">
+        People who look like the same person (same email, phone or name at the same company).
+        Merging keeps the first person and moves everything from the other onto them.
+      </p>
+      <ErrorNote error={groups.error} />
+      {groups.data === null ? (
+        <Loading what="duplicates" />
+      ) : groups.data.length === 0 ? (
+        <Empty>No duplicates found.</Empty>
+      ) : (
+        groups.data.map((g) => {
+          const [keep, ...others] = g.contacts;
+          if (keep === undefined) return null;
+          return (
+            <Card
+              key={g.contactIds.join()}
+              title={`${personName(keep)} (${g.reasons.join(', ').replaceAll('_', ' ')})`}
+            >
+              <ul className="plain">
+                {g.contacts.map((c, i) => (
+                  <li key={c.id}>
+                    <a href={`#/contacts/${c.id}`}>{personName(c)}</a>{' '}
+                    <span className="muted">
+                      {c.email ?? ''} {c.phone ?? ''} · added {day(c.createdAt)}
+                    </span>{' '}
+                    {i === 0 ? <Badge tone="good">Keep</Badge> : null}
+                  </li>
+                ))}
+              </ul>
+              {can('mergeContacts') ? (
+                <div className="row">
+                  <ActionButton
+                    primary
+                    label={`Merge into ${personName(keep)}`}
+                    run={async () => {
+                      for (const o of others) {
+                        await call('mergeContacts', { primaryId: keep.id, duplicateId: o.id });
+                      }
+                    }}
+                    done={groups.reload}
+                  />
+                </div>
+              ) : null}
+            </Card>
+          );
+        })
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Custom fields
+
+export function Fields({ can }: { can: Can }) {
+  const [objectType, setObjectType] = useState('contact');
+  const fields = useLoad<CustomField[]>('customFields', { objectType });
+  return (
+    <>
+      <Header title="Fields">
+        <select
+          aria-label="Record type"
+          value={objectType}
+          onChange={(e) => {
+            setObjectType(e.target.value);
+          }}
+        >
+          <option value="contact">Contacts</option>
+          <option value="company">Companies</option>
+          <option value="deal">Deals</option>
+        </select>
+      </Header>
+      <ContactTabs current="fields" can={can} />
+      <p className="muted">
+        Add your own fields, like "Favourite flower" or "Contract end". They show on each record, in
+        lists, imports, reports and automations.
+      </p>
+      <Card title="New field">
+        <SpecForm
+          key={objectType}
+          specs={[
+            { key: 'label', label: 'Field name', required: true },
+            {
+              key: 'type',
+              label: 'Kind',
+              type: 'select',
+              required: true,
+              options: [
+                { value: 'text', label: 'Text' },
+                { value: 'number', label: 'Number' },
+                { value: 'date', label: 'Date' },
+                { value: 'boolean', label: 'Yes / no' },
+                { value: 'select', label: 'Pick from a list' },
+              ],
+            },
+            {
+              key: 'options',
+              label: 'Choices (for "Pick from a list"), comma separated',
+              wide: true,
+            },
+            { key: 'required', label: 'Required', type: 'checkbox' },
+          ]}
+          initial={{ type: 'text' }}
+          submit="Add field"
+          onSubmit={async (v) => {
+            const label = String(v.label);
+            const key = label
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '_')
+              .replace(/^_+|_+$/g, '')
+              .replace(/^(\d)/, 'f_$1')
+              .slice(0, 60);
+            const options =
+              v.type === 'select'
+                ? (typeof v.options === 'string' ? v.options : '')
+                    .split(',')
+                    .map((o) => o.trim())
+                    .filter((o) => o !== '')
+                : undefined;
+            await call('defineCustomField', {
+              field: {
+                objectType,
+                key: key === '' ? 'field' : key,
+                label,
+                type: v.type,
+                ...(options === undefined ? {} : { options }),
+                ...(v.required === true ? { required: true } : {}),
+              },
+            });
+            fields.reload();
+          }}
+        />
+      </Card>
+      <ErrorNote error={fields.error} />
+      {fields.data === null ? (
+        <Loading what="fields" />
+      ) : fields.data.length === 0 ? (
+        <Empty>No fields of your own yet.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Field</th>
+              <th>Key</th>
+              <th>Kind</th>
+              <th>Choices</th>
+            </tr>
+          </thead>
+          <tbody>
+            {fields.data.map((f) => (
+              <tr key={f.key}>
+                <td>
+                  {f.label} {f.required ? <Badge>required</Badge> : null}
+                </td>
+                <td className="muted">{f.key}</td>
+                <td>{f.type}</td>
+                <td>{f.options.join(', ') || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- On a contact's page
+
+interface ConsentRow {
+  channel: 'email' | 'sms';
+  address: string | null;
+  subscription: {
+    status: 'subscribed' | 'unsubscribed';
+    basis: string;
+    source: string;
+    updatedAt: string;
+  } | null;
+  suppressed: string | null;
+}
+
+/** Marketing permission per channel, with the legal basis and where it came from. */
+export function ConsentCard({ contactId, can }: { contactId: string; can: Can }) {
+  const consent = useLoad<ConsentRow[]>('consent', { contactId });
+  const [basis, setBasis] = useState('consent');
+  const { error, run } = useAction();
+  if (consent.error !== null) return <ErrorNote error={consent.error} />;
+  if (consent.data === null) return null;
+  return (
+    <Card title="Marketing permission">
+      <table className="table">
+        <tbody>
+          {consent.data.map((r) => (
+            <tr key={r.channel}>
+              <td>{r.channel === 'email' ? 'Email' : 'Texts'}</td>
+              <td>
+                {r.address === null ? (
+                  <span className="muted">No {r.channel === 'email' ? 'email' : 'phone'}</span>
+                ) : r.suppressed !== null ? (
+                  <Badge tone="bad">Blocked: {r.suppressed.replaceAll('_', ' ')}</Badge>
+                ) : r.subscription?.status === 'subscribed' ? (
+                  <Badge tone="good">
+                    Subscribed ({r.subscription.basis.replaceAll('_', ' ')})
+                  </Badge>
+                ) : r.subscription?.status === 'unsubscribed' ? (
+                  <Badge tone="warn">Unsubscribed</Badge>
+                ) : (
+                  <span className="muted">Not asked yet</span>
+                )}
+                {r.subscription === null ? null : (
+                  <span className="muted">
+                    {' '}
+                    · {r.subscription.source}, {day(r.subscription.updatedAt)}
+                  </span>
+                )}
+              </td>
+              <td className="row">
+                {r.address === null || !can('subscribe') ? null : r.subscription?.status ===
+                    'subscribed' && r.suppressed === null ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void run(async () => {
+                        await call('unsubscribe', { contactId, channel: r.channel });
+                        consent.reload();
+                      });
+                    }}
+                  >
+                    Unsubscribe {r.channel === 'email' ? 'email' : 'texts'}
+                  </button>
+                ) : r.suppressed === null ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void run(async () => {
+                        await call('subscribe', {
+                          contactId,
+                          subscription: { channel: r.channel, basis, source: 'Recorded in SAM' },
+                        });
+                        consent.reload();
+                      });
+                    }}
+                  >
+                    Mark {r.channel === 'email' ? 'email' : 'texts'} subscribed
+                  </button>
+                ) : can('unsuppress') ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void run(async () => {
+                        await call('unsuppress', { contactId, channel: r.channel });
+                        consent.reload();
+                      });
+                    }}
+                  >
+                    Unblock
+                  </button>
+                ) : null}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {can('subscribe') ? (
+        <Field label="Reason we may send marketing">
+          <select
+            value={basis}
+            onChange={(e) => {
+              setBasis(e.target.value);
+            }}
+          >
+            {opt(['consent', 'legitimate_interest', 'contract'], (v) =>
+              v === 'consent'
+                ? 'They agreed (consent)'
+                : v === 'contract'
+                  ? 'They are a customer (contract)'
+                  : 'Legitimate interest',
+            ).map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+      ) : null}
+      <ErrorNote error={error} />
+    </Card>
+  );
+}
+
+const CONTACT_FIELDS: FieldSpec[] = [
+  { key: 'firstName', label: 'First name' },
+  { key: 'lastName', label: 'Last name' },
+  { key: 'email', label: 'Email', type: 'email' },
+  { key: 'phone', label: 'Phone' },
+  { key: 'source', label: 'Source' },
+];
+
+/** Edit a contact's details, company and own fields. */
+export function EditContact({
+  contact,
+  onDone,
+}: {
+  contact: Contact & {
+    custom?: Record<string, unknown>;
+    source?: string | null;
+    companyId?: string | null;
+  };
+  onDone: (saved: boolean) => void;
+}) {
+  const custom = useLoad<CustomField[]>('customFields', { objectType: 'contact' });
+  const companies = useLoad<Page<Company>>('companies', { limit: 200 });
+  if (custom.data === null || companies.data === null) return <Loading what="fields" />;
+  const customSpecs: FieldSpec[] = custom.data.map((f) => ({
+    key: `custom.${f.key}`,
+    label: f.label,
+    required: f.required,
+    type:
+      f.type === 'number'
+        ? 'number'
+        : f.type === 'date'
+          ? 'date'
+          : f.type === 'boolean'
+            ? 'checkbox'
+            : f.type === 'select'
+              ? 'select'
+              : 'text',
+    ...(f.type === 'select' ? { options: opt(f.options) } : {}),
+  }));
+  const specs: FieldSpec[] = [
+    ...CONTACT_FIELDS,
+    {
+      key: 'companyId',
+      label: 'Company',
+      type: 'select',
+      options: companies.data.items.map((c) => ({ value: c.id, label: c.name })),
+    },
+    ...customSpecs,
+  ];
+  const initial: Record<string, string | boolean> = {};
+  for (const s of CONTACT_FIELDS) {
+    const v = (contact as unknown as Record<string, unknown>)[s.key];
+    if (typeof v === 'string') initial[s.key] = v;
+  }
+  if (typeof contact.companyId === 'string') initial.companyId = contact.companyId;
+  for (const f of custom.data) {
+    const v = contact.custom?.[f.key];
+    if (typeof v === 'boolean') initial[`custom.${f.key}`] = v;
+    else if (v !== undefined && v !== null) initial[`custom.${f.key}`] = show(v);
+  }
+  return (
+    <SpecForm
+      specs={specs}
+      initial={initial}
+      submit="Save details"
+      onCancel={() => {
+        onDone(false);
+      }}
+      onSubmit={async (values) => {
+        const patch: Record<string, unknown> = {};
+        const own: Record<string, unknown> = {};
+        for (const s of specs) {
+          const v = values[s.key];
+          if (s.key.startsWith('custom.')) {
+            const f = custom.data?.find((x) => `custom.${x.key}` === s.key);
+            own[s.key.slice(7)] = f?.type === 'boolean' ? v === true : (v ?? null);
+          } else {
+            patch[s.key] = v ?? null;
+          }
+        }
+        if (customSpecs.length > 0) patch.custom = own;
+        await call('updateContact', { id: contact.id, patch });
+        onDone(true);
+      }}
+    />
+  );
+}

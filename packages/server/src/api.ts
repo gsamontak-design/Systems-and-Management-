@@ -35,6 +35,7 @@ import {
   draftEmail,
   draftTicketReply,
   forecast,
+  getCompany,
   getContact,
   getDeal,
   getInvoice,
@@ -102,10 +103,11 @@ import {
   type AnswerDeps,
   type ChatModel,
   type Ctx,
-  type Permission,
   type User,
 } from '@sam/core';
 import type { Connections } from './connections.js';
+import { as, bool, checked, obj, optStr, str, type Operation } from './opkit.js';
+import { crmOps } from './ops/crm.js';
 import { HttpError, parseJsonObject, sendJson } from './http.js';
 
 /**
@@ -127,53 +129,7 @@ export interface AppOptions {
   connections?: Connections;
 }
 
-type Args = Record<string, unknown>;
-
-interface Operation {
-  permission: Permission;
-  /** Read-only operations are not written to the activity log. */
-  reads?: boolean;
-  run: (
-    ctx: Ctx,
-    a: Args,
-    env: { user: User; options: AppOptions; registry: ActionRegistry },
-  ) => unknown;
-}
-
 const COOKIE = 'sam_session';
-
-function str(a: Args, key: string): string {
-  const v = a[key];
-  if (typeof v !== 'string' || v.trim() === '') {
-    throw new SamError('VALIDATION', `"${key}" is needed`);
-  }
-  return v;
-}
-
-function optStr(a: Args, key: string): string | undefined {
-  const v = a[key];
-  if (v === undefined || v === null) return undefined;
-  if (typeof v !== 'string') throw new SamError('VALIDATION', `"${key}" must be text`);
-  return v;
-}
-
-function bool(a: Args, key: string): boolean {
-  const v = a[key];
-  if (typeof v !== 'boolean') throw new SamError('VALIDATION', `"${key}" must be true or false`);
-  return v;
-}
-
-function obj(a: Args, key: string): Args {
-  const v = a[key];
-  if (v === undefined) return {};
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) {
-    throw new SamError('VALIDATION', `"${key}" must be an object`);
-  }
-  return v as Args;
-}
-
-/** Core functions check their own input; this only shapes it for the call. */
-const as = (v: unknown): never => v as never;
 
 const replySchema = z
   .object({
@@ -182,18 +138,6 @@ const replySchema = z
     status: z.enum(['open', 'pending', 'solved', 'closed']).optional(),
   })
   .strict();
-
-/** Checks input that core does not check itself. */
-function checked<S extends z.ZodType>(schema: S, value: unknown, what: string): z.output<S> {
-  const r = schema.safeParse(value);
-  if (!r.success) {
-    throw new SamError(
-      'VALIDATION',
-      `Invalid ${what}: ${r.error.issues.map((i) => `${i.path.join('.') || 'value'} ${i.message}`).join('; ')}`,
-    );
-  }
-  return r.data;
-}
 
 const id = z.string().min(1).max(100);
 const invoiceFilter = z
@@ -279,6 +223,7 @@ function connections(options: AppOptions): Connections {
 }
 
 const OPERATIONS: Record<string, Operation> = {
+  ...crmOps,
   // ---- You and the business ----
   me: { permission: 'read', reads: true, run: (_c, _a, { user }) => user },
   overview: {
@@ -299,6 +244,7 @@ const OPERATIONS: Record<string, Operation> = {
       const contact = getContact(c, str(a, 'id'));
       return {
         contact,
+        company: contact.companyId === null ? null : getCompany(c, contact.companyId),
         score: getScore(c, contact.id),
         nextSteps: nextBestActions(c, contact.id),
         notes: listNotes(c, { contactId: contact.id }),
