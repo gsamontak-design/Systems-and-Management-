@@ -1,0 +1,1443 @@
+import { useState } from 'react';
+import { call, day, personName, when, type Contact, type Page } from '../api.js';
+import { ActionButton, CopyBox, SpecForm, Tabs, opt, type FieldSpec } from '../kit.js';
+import {
+  Badge,
+  Card,
+  Empty,
+  ErrorNote,
+  Field,
+  Header,
+  Loading,
+  go,
+  useAction,
+  useLoad,
+} from '../ui.js';
+
+type Can = (op: string) => boolean;
+
+export function MarketingTabs({ current, can }: { current: string; can: Can }) {
+  return (
+    <Tabs
+      current={current}
+      tabs={[
+        { path: 'emails', label: 'Emails' },
+        { path: 'forms', label: 'Forms', show: can('forms') },
+        { path: 'pages', label: 'Landing pages', show: can('landingPages') },
+        { path: 'surveys', label: 'Surveys', show: can('surveyResults') },
+      ]}
+    />
+  );
+}
+
+interface Template {
+  id: string;
+  name: string;
+  subject: string;
+  body: string;
+  kind: 'marketing' | 'transactional';
+  updatedAt: string;
+}
+
+interface Segment {
+  id: string;
+  name: string;
+  size?: number;
+}
+
+const TEMPLATE_FIELDS: FieldSpec[] = [
+  { key: 'name', label: 'Name (only you see this)', required: true },
+  {
+    key: 'kind',
+    label: 'Kind',
+    type: 'select',
+    required: true,
+    options: [
+      { value: 'marketing', label: 'Marketing (needs permission, has unsubscribe link)' },
+      { value: 'transactional', label: 'Service message (receipts, bookings)' },
+    ],
+  },
+  { key: 'subject', label: 'Subject', required: true, wide: true },
+  { key: 'body', label: 'Message', type: 'textarea', required: true },
+];
+
+function FieldHelp() {
+  const fields = useLoad<string[]>('templateFields');
+  if (fields.data === null) return null;
+  return (
+    <p className="muted wide">
+      Personal touches: {fields.data.map((f) => `{{${f}}}`).join(' ')} — add a fallback like{' '}
+      {'{{firstName | there}}'}.
+    </p>
+  );
+}
+
+// ---------------------------------------------------------------- Emails
+
+export function Emails({ can }: { can: Can }) {
+  const list = useLoad<Template[]>('templates');
+  const [adding, setAdding] = useState(false);
+  return (
+    <>
+      <Header title="Marketing">
+        {can('createTemplate') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New email
+          </button>
+        ) : null}
+      </Header>
+      <MarketingTabs current="emails" can={can} />
+      {adding ? (
+        <Card title="New email">
+          <SpecForm
+            specs={TEMPLATE_FIELDS}
+            initial={{ kind: 'marketing', body: 'Hi {{firstName | there}},\n\n' }}
+            submit="Save email"
+            onCancel={() => {
+              setAdding(false);
+            }}
+            onSubmit={async (template) => {
+              const t = await call<Template>('createTemplate', { template });
+              go(`/emails/${t.id}`);
+            }}
+          >
+            <FieldHelp />
+          </SpecForm>
+        </Card>
+      ) : null}
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        <Loading what="emails" />
+      ) : list.data.length === 0 ? (
+        <Empty>No emails yet. Write one, then send it to a person or a list.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Email</th>
+              <th>Subject</th>
+              <th>Kind</th>
+              <th>Changed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.map((t) => (
+              <tr key={t.id}>
+                <td>
+                  <a href={`#/emails/${t.id}`}>{t.name}</a>
+                </td>
+                <td>{t.subject}</td>
+                <td>
+                  <Badge>{t.kind === 'marketing' ? 'marketing' : 'service'}</Badge>
+                </td>
+                <td>{day(t.updatedAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+function ContactPicker({
+  value,
+  onChange,
+  label = 'Person',
+}: {
+  value: string;
+  onChange: (id: string) => void;
+  label?: string;
+}) {
+  const [search, setSearch] = useState('');
+  const list = useLoad<Page<Contact>>('contacts', {
+    limit: 50,
+    ...(search.trim() === '' ? {} : { search: search.trim() }),
+  });
+  return (
+    <div className="row">
+      <input
+        type="search"
+        aria-label={`Find ${label.toLowerCase()}`}
+        placeholder="Search"
+        value={search}
+        onChange={(e) => {
+          setSearch(e.target.value);
+        }}
+      />
+      <select
+        aria-label={label}
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value);
+        }}
+      >
+        <option value="">Choose…</option>
+        {list.data?.items.map((c) => (
+          <option key={c.id} value={c.id}>
+            {personName(c)} {c.email === null ? '' : `<${c.email}>`}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+export function EmailPage({ id, can }: { id: string; can: Can }) {
+  const t = useLoad<Template>('template', { id });
+  const lists = useLoad<Segment[]>('segments');
+  const [editing, setEditing] = useState(false);
+  const [contactId, setContactId] = useState('');
+  const [segmentId, setSegmentId] = useState('');
+  const [preview, setPreview] = useState<{ subject: string; text: string; to: string } | null>(
+    null,
+  );
+  const [result, setResult] = useState<string | null>(null);
+  const action = useAction();
+  if (t.error !== null) return <ErrorNote error={t.error} />;
+  if (t.data === null) return <Loading what="email" />;
+  const tpl = t.data;
+  return (
+    <>
+      <Header title={tpl.name}>
+        {can('updateTemplate') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(!editing);
+            }}
+          >
+            Edit
+          </button>
+        ) : null}
+        {can('deleteTemplate') ? (
+          <ActionButton
+            label="Delete"
+            confirm={`Delete the email "${tpl.name}"?`}
+            run={() => call('deleteTemplate', { id })}
+            done={() => {
+              go('/emails');
+            }}
+          />
+        ) : null}
+      </Header>
+      <p>
+        <a href="#/emails">← All emails</a>
+      </p>
+      {editing ? (
+        <Card title="Edit email">
+          <SpecForm
+            specs={TEMPLATE_FIELDS}
+            initial={{ name: tpl.name, kind: tpl.kind, subject: tpl.subject, body: tpl.body }}
+            submit="Save email"
+            onCancel={() => {
+              setEditing(false);
+            }}
+            onSubmit={async (patch) => {
+              await call('updateTemplate', { id, patch });
+              setEditing(false);
+              t.reload();
+            }}
+          >
+            <FieldHelp />
+          </SpecForm>
+        </Card>
+      ) : (
+        <Card title={`Subject: ${tpl.subject}`}>
+          <p className="pre">{tpl.body}</p>
+        </Card>
+      )}
+      <div className="grid2">
+        <Card title="Preview and send to one person">
+          <ContactPicker
+            value={contactId}
+            onChange={(v) => {
+              setContactId(v);
+              setPreview(null);
+              setResult(null);
+            }}
+          />
+          <div className="row">
+            <button
+              type="button"
+              disabled={contactId === '' || action.busy}
+              onClick={() => {
+                void action.run(async () => {
+                  setPreview(await call('previewEmail', { templateId: id, contactId }));
+                });
+              }}
+            >
+              Preview
+            </button>
+            {can('sendEmail') ? (
+              <button
+                type="button"
+                className="primary"
+                disabled={contactId === '' || action.busy}
+                onClick={() => {
+                  void action.run(async () => {
+                    const m = await call<{ status: string; statusReason: string | null }>(
+                      'sendEmail',
+                      { templateId: id, contactId },
+                    );
+                    setResult(
+                      m.status === 'sent'
+                        ? 'Sent.'
+                        : `Not sent: ${m.statusReason ?? m.status}`.replaceAll('_', ' '),
+                    );
+                  });
+                }}
+              >
+                Send now
+              </button>
+            ) : null}
+          </div>
+          {preview === null ? null : (
+            <div className="preview" aria-label="Email preview">
+              <p>
+                <strong>To:</strong> {preview.to}
+                <br />
+                <strong>Subject:</strong> {preview.subject}
+              </p>
+              <p className="pre">{preview.text}</p>
+            </div>
+          )}
+        </Card>
+        <Card title="Send to a list">
+          {lists.data === null || lists.data.length === 0 ? (
+            <Empty>
+              Make a list under <a href="#/lists">Contacts &gt; Lists</a> first.
+            </Empty>
+          ) : (
+            <>
+              <Field label="List">
+                <select
+                  aria-label="List"
+                  value={segmentId}
+                  onChange={(e) => {
+                    setSegmentId(e.target.value);
+                    setResult(null);
+                  }}
+                >
+                  <option value="">Choose…</option>
+                  {lists.data.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.size ?? 0})
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <p className="muted">
+                SAM sends at your hourly limit and skips anyone who hasn't agreed to marketing or
+                has unsubscribed.
+              </p>
+              {can('sendCampaign') ? (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={segmentId === '' || action.busy}
+                  onClick={() => {
+                    if (!window.confirm('Send this email to everyone in the list?')) return;
+                    void action.run(async () => {
+                      const r = await call<{ enrolled: number; skipped: number }>('sendCampaign', {
+                        templateId: id,
+                        segmentId,
+                      });
+                      setResult(
+                        `Sending to ${String(r.enrolled)} ${r.enrolled === 1 ? 'person' : 'people'}${r.skipped > 0 ? ` (${String(r.skipped)} skipped)` : ''}. Follow it under Automations.`,
+                      );
+                    });
+                  }}
+                >
+                  Send to list
+                </button>
+              ) : null}
+            </>
+          )}
+        </Card>
+      </div>
+      {result === null ? null : <p role="status">{result}</p>}
+      <ErrorNote error={action.error} />
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Forms
+
+interface FormField {
+  key: string;
+  label: string;
+  type: string;
+  required?: boolean;
+  options?: string[];
+  saveTo?: string;
+}
+
+interface Form {
+  id: string;
+  name: string;
+  fields: FormField[];
+  consentLabel: string | null;
+  submitLabel: string;
+  thankYou: string;
+  updatedAt: string;
+  archivedAt: string | null;
+}
+
+const FORM_TYPES = ['email', 'text', 'textarea', 'phone', 'number', 'date', 'select', 'checkbox'];
+const SAVE_TO: Record<string, string> = {
+  email: 'email',
+  phone: 'phone',
+};
+
+const keyOf = (label: string) =>
+  label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .replace(/^(\d)/, 'f_$1')
+    .slice(0, 39) || 'field';
+
+function FormEditor({
+  initial,
+  onSave,
+  onCancel,
+}: {
+  initial?: Form;
+  onSave: (form: Record<string, unknown>) => Promise<unknown>;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState(initial?.name ?? '');
+  const [address, setAddress] = useState(initial?.id ?? '');
+  const [fields, setFields] = useState<FormField[]>(
+    initial?.fields ?? [
+      { key: 'email', label: 'Email', type: 'email', required: true, saveTo: 'email' },
+      { key: 'first_name', label: 'First name', type: 'text', saveTo: 'firstName' },
+    ],
+  );
+  const [consent, setConsent] = useState(initial?.consentLabel ?? 'Yes, send me news and offers');
+  const [submit, setSubmit] = useState(initial?.submitLabel ?? 'Send');
+  const [thanks, setThanks] = useState(initial?.thankYou ?? 'Thank you! We will be in touch.');
+  const { busy, error, run } = useAction();
+  const change = (i: number, patch: Partial<FormField>) => {
+    setFields(fields.map((f, j) => (j === i ? { ...f, ...patch } : f)));
+  };
+  return (
+    <form
+      className="form-grid"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(() =>
+          onSave({
+            ...(initial === undefined ? { id: address || keyOf(name).replaceAll('_', '-') } : {}),
+            name,
+            fields: fields.map((f) => ({
+              key: f.key,
+              label: f.label,
+              type: f.type,
+              ...(f.required === true ? { required: true } : {}),
+              ...(f.type === 'select' ? { options: f.options ?? [] } : {}),
+              ...(f.saveTo === undefined || f.saveTo === '' ? {} : { saveTo: f.saveTo }),
+            })),
+            ...(consent.trim() === '' ? {} : { consentLabel: consent }),
+            submitLabel: submit,
+            thankYou: thanks,
+          }),
+        );
+      }}
+    >
+      <Field label="Form name">
+        <input
+          required
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+          }}
+        />
+      </Field>
+      {initial === undefined ? (
+        <Field label="Web address name (optional)">
+          <input
+            placeholder="newsletter"
+            value={address}
+            onChange={(e) => {
+              setAddress(e.target.value.toLowerCase());
+            }}
+          />
+        </Field>
+      ) : null}
+      <div className="wide">
+        <strong>Questions</strong>
+        {fields.map((f, i) => (
+          <div className="row filter-row" key={i}>
+            <input
+              aria-label={`Question ${String(i + 1)}`}
+              required
+              value={f.label}
+              onChange={(e) => {
+                change(i, {
+                  label: e.target.value,
+                  ...(initial?.fields.some((x) => x.key === f.key) === true
+                    ? {}
+                    : { key: keyOf(e.target.value) }),
+                });
+              }}
+            />
+            <select
+              aria-label={`Answer type ${String(i + 1)}`}
+              value={f.type}
+              onChange={(e) => {
+                change(i, {
+                  type: e.target.value,
+                  ...(SAVE_TO[e.target.value] === undefined
+                    ? {}
+                    : { saveTo: SAVE_TO[e.target.value] }),
+                });
+              }}
+            >
+              {FORM_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+            {f.type === 'select' ? (
+              <input
+                aria-label={`Choices ${String(i + 1)}`}
+                placeholder="Choice A, Choice B"
+                value={(f.options ?? []).join(', ')}
+                onChange={(e) => {
+                  change(i, {
+                    options: e.target.value
+                      .split(',')
+                      .map((o) => o.trim())
+                      .filter((o) => o !== ''),
+                  });
+                }}
+              />
+            ) : null}
+            <select
+              aria-label={`Save answer ${String(i + 1)}`}
+              value={f.saveTo ?? ''}
+              onChange={(e) => {
+                change(i, { saveTo: e.target.value });
+              }}
+            >
+              <option value="">Keep with the answer only</option>
+              <option value="email">Save as email</option>
+              <option value="firstName">Save as first name</option>
+              <option value="lastName">Save as last name</option>
+              <option value="phone">Save as phone</option>
+            </select>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={f.required === true}
+                onChange={(e) => {
+                  change(i, { required: e.target.checked });
+                }}
+              />
+              Required
+            </label>
+            {fields.length > 1 ? (
+              <button
+                type="button"
+                aria-label={`Remove question ${String(i + 1)}`}
+                onClick={() => {
+                  setFields(fields.filter((_, j) => j !== i));
+                }}
+              >
+                ✕
+              </button>
+            ) : null}
+          </div>
+        ))}
+        <button
+          type="button"
+          onClick={() => {
+            setFields([
+              ...fields,
+              { key: `q${String(fields.length + 1)}`, label: '', type: 'text' },
+            ]);
+          }}
+        >
+          Add a question
+        </button>
+      </div>
+      <Field label="Permission box (leave empty for none)">
+        <input
+          value={consent}
+          onChange={(e) => {
+            setConsent(e.target.value);
+          }}
+        />
+      </Field>
+      <Field label="Button text">
+        <input
+          value={submit}
+          onChange={(e) => {
+            setSubmit(e.target.value);
+          }}
+        />
+      </Field>
+      <Field label="Thank-you message">
+        <input
+          value={thanks}
+          onChange={(e) => {
+            setThanks(e.target.value);
+          }}
+        />
+      </Field>
+      <ErrorNote error={error} />
+      <div className="row">
+        <button type="submit" className="primary" disabled={busy}>
+          Save form
+        </button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function Forms({ can }: { can: Can }) {
+  const list = useLoad<Form[]>('forms', { includeArchived: true });
+  const [adding, setAdding] = useState(false);
+  return (
+    <>
+      <Header title="Forms">
+        {can('createForm') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New form
+          </button>
+        ) : null}
+      </Header>
+      <MarketingTabs current="forms" can={can} />
+      {adding ? (
+        <Card title="New form">
+          <FormEditor
+            onCancel={() => {
+              setAdding(false);
+            }}
+            onSave={async (form) => {
+              const f = await call<Form>('createForm', { form });
+              go(`/forms/${f.id}`);
+            }}
+          />
+        </Card>
+      ) : null}
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        <Loading what="forms" />
+      ) : list.data.length === 0 ? (
+        <Empty>No forms yet. A form on your website adds people to SAM by itself.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Form</th>
+              <th>Questions</th>
+              <th>Changed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.map((f) => (
+              <tr key={f.id}>
+                <td>
+                  <a href={`#/forms/${f.id}`}>{f.name}</a>{' '}
+                  {f.archivedAt === null ? null : <Badge tone="warn">archived</Badge>}
+                </td>
+                <td>{f.fields.map((x) => x.label).join(', ')}</td>
+                <td>{day(f.updatedAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+export function FormPage({ id, can }: { id: string; can: Can }) {
+  const data = useLoad<{ form: Form; address: string | null; embed: string | null }>('form', {
+    id,
+  });
+  const [editing, setEditing] = useState(false);
+  if (data.error !== null) return <ErrorNote error={data.error} />;
+  if (data.data === null) return <Loading what="form" />;
+  const { form, address, embed } = data.data;
+  return (
+    <>
+      <Header title={form.name}>
+        {can('updateForm') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(!editing);
+            }}
+          >
+            Edit
+          </button>
+        ) : null}
+        {can('archiveForm') ? (
+          <ActionButton
+            label={form.archivedAt === null ? 'Archive' : 'Restore'}
+            run={() => call('archiveForm', { id, archived: form.archivedAt === null })}
+            done={data.reload}
+          />
+        ) : null}
+      </Header>
+      <p>
+        <a href="#/forms">← All forms</a>
+      </p>
+      {editing ? (
+        <Card title="Edit form">
+          <FormEditor
+            initial={form}
+            onCancel={() => {
+              setEditing(false);
+            }}
+            onSave={async (patch) => {
+              await call('updateForm', { id, patch });
+              setEditing(false);
+              data.reload();
+            }}
+          />
+        </Card>
+      ) : (
+        <Card title="Questions">
+          <ol>
+            {form.fields.map((f) => (
+              <li key={f.key}>
+                {f.label} <span className="muted">({f.type})</span>{' '}
+                {f.required === true ? <Badge>required</Badge> : null}
+              </li>
+            ))}
+          </ol>
+          {form.consentLabel === null ? null : (
+            <p className="muted">Permission box: “{form.consentLabel}”</p>
+          )}
+          <p className="muted">After sending: “{form.thankYou}”</p>
+        </Card>
+      )}
+      <Card title="Put it on your website">
+        {address === null || embed === null ? (
+          <p>
+            Connect the website relay, or set the tracking link address in{' '}
+            <a href="#/settings">Settings</a>, and SAM gives you the code to paste here.
+          </p>
+        ) : (
+          <>
+            <CopyBox label="Form address" value={address} />
+            <Field label="Code to paste into your website">
+              <textarea readOnly rows={6} value={embed} />
+            </Field>
+          </>
+        )}
+        <p className="muted">
+          Each answer creates or updates the person, and starts any automation that begins with “A
+          form is sent”.
+        </p>
+      </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Landing pages
+
+type Block =
+  | { type: 'heading'; text: string; size?: 'large' | 'medium' }
+  | { type: 'text'; text: string }
+  | { type: 'image'; url: string; alt: string }
+  | { type: 'button'; label: string; url: string }
+  | { type: 'list'; items: string[] }
+  | { type: 'form'; formId: string }
+  | { type: 'booking'; slug: string; label?: string }
+  | { type: 'divider' };
+
+interface LandingPage {
+  id: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  blocks: Block[];
+  accent: string;
+  published: boolean;
+  publishedAt: string | null;
+  updatedAt: string;
+  url?: string | null;
+  stats?: { views: number; signUps: number; conversion: number };
+}
+
+const BLOCK_NAMES: Record<Block['type'], string> = {
+  heading: 'Heading',
+  text: 'Text',
+  image: 'Picture',
+  button: 'Button',
+  list: 'Bullet list',
+  form: 'Form',
+  booking: 'Booking button',
+  divider: 'Line',
+};
+
+function newBlock(type: Block['type']): Block {
+  switch (type) {
+    case 'heading':
+      return { type, text: '' };
+    case 'text':
+      return { type, text: '' };
+    case 'image':
+      return { type, url: 'https://', alt: '' };
+    case 'button':
+      return { type, label: '', url: 'https://' };
+    case 'list':
+      return { type, items: [] };
+    case 'form':
+      return { type, formId: '' };
+    case 'booking':
+      return { type, slug: '' };
+    default:
+      return { type: 'divider' };
+  }
+}
+
+function BlockEditor({
+  block,
+  index,
+  forms,
+  onChange,
+}: {
+  block: Block;
+  index: number;
+  forms: Form[];
+  onChange: (b: Block) => void;
+}) {
+  const n = String(index + 1);
+  switch (block.type) {
+    case 'heading':
+    case 'text':
+      return block.type === 'heading' ? (
+        <input
+          aria-label={`Heading ${n}`}
+          required
+          value={block.text}
+          onChange={(e) => {
+            onChange({ ...block, text: e.target.value });
+          }}
+        />
+      ) : (
+        <textarea
+          aria-label={`Text ${n}`}
+          required
+          rows={3}
+          value={block.text}
+          onChange={(e) => {
+            onChange({ ...block, text: e.target.value });
+          }}
+        />
+      );
+    case 'image':
+      return (
+        <>
+          <input
+            aria-label={`Picture address ${n}`}
+            type="url"
+            required
+            value={block.url}
+            onChange={(e) => {
+              onChange({ ...block, url: e.target.value });
+            }}
+          />
+          <input
+            aria-label={`Picture description ${n}`}
+            placeholder="What the picture shows"
+            value={block.alt}
+            onChange={(e) => {
+              onChange({ ...block, alt: e.target.value });
+            }}
+          />
+        </>
+      );
+    case 'button':
+      return (
+        <>
+          <input
+            aria-label={`Button text ${n}`}
+            required
+            value={block.label}
+            onChange={(e) => {
+              onChange({ ...block, label: e.target.value });
+            }}
+          />
+          <input
+            aria-label={`Button link ${n}`}
+            type="url"
+            required
+            value={block.url}
+            onChange={(e) => {
+              onChange({ ...block, url: e.target.value });
+            }}
+          />
+        </>
+      );
+    case 'list':
+      return (
+        <textarea
+          aria-label={`List items ${n}`}
+          placeholder="One item per line"
+          rows={3}
+          required
+          value={block.items.join('\n')}
+          onChange={(e) => {
+            onChange({ ...block, items: e.target.value.split('\n') });
+          }}
+        />
+      );
+    case 'form':
+      return (
+        <select
+          aria-label={`Form ${n}`}
+          required
+          value={block.formId}
+          onChange={(e) => {
+            onChange({ ...block, formId: e.target.value });
+          }}
+        >
+          <option value="">Choose a form…</option>
+          {forms.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.name}
+            </option>
+          ))}
+        </select>
+      );
+    case 'booking':
+      return (
+        <input
+          aria-label={`Booking page ${n}`}
+          placeholder="intro-call"
+          required
+          value={block.slug}
+          onChange={(e) => {
+            onChange({ ...block, slug: e.target.value });
+          }}
+        />
+      );
+    default:
+      return <span className="muted">A dividing line</span>;
+  }
+}
+
+function PageEditor({
+  initial,
+  onSave,
+  onCancel,
+}: {
+  initial?: LandingPage;
+  onSave: (page: Record<string, unknown>) => Promise<unknown>;
+  onCancel: () => void;
+}) {
+  const forms = useLoad<Form[]>('forms');
+  const [title, setTitle] = useState(initial?.title ?? '');
+  const [description, setDescription] = useState(initial?.description ?? '');
+  const [accent, setAccent] = useState(initial?.accent ?? '#1f6f5c');
+  const [blocks, setBlocks] = useState<Block[]>(
+    initial?.blocks ?? [
+      { type: 'heading', text: '', size: 'large' },
+      { type: 'text', text: '' },
+    ],
+  );
+  const [adding, setAdding] = useState<Block['type']>('button');
+  const { busy, error, run } = useAction();
+  const move = (i: number, by: number) => {
+    const next = [...blocks];
+    const [b] = next.splice(i, 1);
+    if (b === undefined) return;
+    next.splice(Math.max(0, Math.min(next.length, i + by)), 0, b);
+    setBlocks(next);
+  };
+  return (
+    <form
+      className="form-grid"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(() =>
+          onSave({
+            title,
+            description: description.trim() === '' ? null : description,
+            accent,
+            blocks: blocks.map((b) =>
+              b.type === 'list'
+                ? { ...b, items: b.items.map((x) => x.trim()).filter((x) => x !== '') }
+                : b,
+            ),
+          }),
+        );
+      }}
+    >
+      <Field label="Page title">
+        <input
+          required
+          value={title}
+          onChange={(e) => {
+            setTitle(e.target.value);
+          }}
+        />
+      </Field>
+      <Field label="Short description (for search and sharing)">
+        <input
+          value={description}
+          onChange={(e) => {
+            setDescription(e.target.value);
+          }}
+        />
+      </Field>
+      <Field label="Button colour">
+        <input
+          type="color"
+          value={accent}
+          onChange={(e) => {
+            setAccent(e.target.value);
+          }}
+        />
+      </Field>
+      <div className="wide">
+        <strong>Page content</strong>
+        {blocks.map((b, i) => (
+          <div className="row filter-row block-row" key={i}>
+            <span className="muted block-kind">{BLOCK_NAMES[b.type]}</span>
+            <BlockEditor
+              block={b}
+              index={i}
+              forms={forms.data ?? []}
+              onChange={(nb) => {
+                setBlocks(blocks.map((x, j) => (j === i ? nb : x)));
+              }}
+            />
+            <button
+              type="button"
+              aria-label={`Move up ${String(i + 1)}`}
+              onClick={() => {
+                move(i, -1);
+              }}
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              aria-label={`Move down ${String(i + 1)}`}
+              onClick={() => {
+                move(i, 1);
+              }}
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              aria-label={`Remove block ${String(i + 1)}`}
+              onClick={() => {
+                setBlocks(blocks.filter((_, j) => j !== i));
+              }}
+            >
+              ✕
+            </button>
+          </div>
+        ))}
+        <div className="row">
+          <select
+            aria-label="Block to add"
+            value={adding}
+            onChange={(e) => {
+              setAdding(e.target.value as Block['type']);
+            }}
+          >
+            {Object.entries(BLOCK_NAMES).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => {
+              setBlocks([...blocks, newBlock(adding)]);
+            }}
+          >
+            Add block
+          </button>
+        </div>
+      </div>
+      <ErrorNote error={error} />
+      <div className="row">
+        <button type="submit" className="primary" disabled={busy}>
+          Save page
+        </button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function LandingPages({ can }: { can: Can }) {
+  const list = useLoad<LandingPage[]>('landingPages');
+  const [adding, setAdding] = useState(false);
+  return (
+    <>
+      <Header title="Landing pages">
+        {can('createLandingPage') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New page
+          </button>
+        ) : null}
+      </Header>
+      <MarketingTabs current="pages" can={can} />
+      {adding ? (
+        <Card title="New page">
+          <PageEditor
+            onCancel={() => {
+              setAdding(false);
+            }}
+            onSave={async (page) => {
+              const p = await call<LandingPage>('createLandingPage', { page });
+              go(`/pages/${p.id}`);
+            }}
+          />
+        </Card>
+      ) : null}
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        <Loading what="pages" />
+      ) : list.data.length === 0 ? (
+        <Empty>No pages yet. A page with a form turns visitors into contacts.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Page</th>
+              <th>State</th>
+              <th>Visits</th>
+              <th>Sign-ups</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.map((p) => (
+              <tr key={p.id}>
+                <td>
+                  <a href={`#/pages/${p.id}`}>{p.title}</a> <span className="muted">/{p.slug}</span>
+                </td>
+                <td>
+                  <Badge tone={p.published ? 'good' : 'plain'}>
+                    {p.published ? 'live' : 'draft'}
+                  </Badge>
+                </td>
+                <td>{p.stats?.views ?? 0}</td>
+                <td>
+                  {p.stats?.signUps ?? 0}{' '}
+                  <span className="muted">({Math.round((p.stats?.conversion ?? 0) * 100)}%)</span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+export function LandingPageView({ id, can }: { id: string; can: Can }) {
+  const data = useLoad<{
+    page: LandingPage;
+    url: string | null;
+    stats: {
+      views: number;
+      signUps: number;
+      conversion: number;
+      bySource: { source: string; views: number }[];
+    };
+    html: string;
+  }>('landingPage', { id });
+  const [editing, setEditing] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  if (data.error !== null) return <ErrorNote error={data.error} />;
+  if (data.data === null) return <Loading what="page" />;
+  const { page, url, stats, html } = data.data;
+  return (
+    <>
+      <Header title={page.title}>
+        <Badge tone={page.published ? 'good' : 'plain'}>{page.published ? 'live' : 'draft'}</Badge>
+        {can('updateLandingPage') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(!editing);
+            }}
+          >
+            Edit
+          </button>
+        ) : null}
+        {can('publishLandingPage') ? (
+          <ActionButton
+            primary={!page.published}
+            label={page.published ? 'Unpublish' : 'Publish'}
+            run={async () => {
+              const r = await call<{ live: boolean }>('publishLandingPage', {
+                id,
+                published: !page.published,
+              });
+              setNote(
+                r.live
+                  ? 'Updated on the internet.'
+                  : 'Saved. It goes on the internet once the website relay is connected.',
+              );
+            }}
+            done={data.reload}
+          />
+        ) : null}
+        {can('deleteLandingPage') ? (
+          <ActionButton
+            label="Delete"
+            confirm={`Delete the page "${page.title}"?`}
+            run={() => call('deleteLandingPage', { id })}
+            done={() => {
+              go('/pages');
+            }}
+          />
+        ) : null}
+      </Header>
+      <p>
+        <a href="#/pages">← All pages</a>
+      </p>
+      {note === null ? null : <p role="status">{note}</p>}
+      {editing ? (
+        <Card title="Edit page">
+          <PageEditor
+            initial={page}
+            onCancel={() => {
+              setEditing(false);
+            }}
+            onSave={async (patch) => {
+              await call('updateLandingPage', { id, patch });
+              setEditing(false);
+              data.reload();
+            }}
+          />
+        </Card>
+      ) : null}
+      <div className="grid2">
+        <Card title="Results">
+          <p>
+            {stats.views} visits · {stats.signUps} sign-ups · {Math.round(stats.conversion * 100)}%
+          </p>
+          {stats.bySource.length > 0 ? (
+            <ul className="plain">
+              {stats.bySource.map((s) => (
+                <li key={s.source}>
+                  {s.source}: {s.views}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {url === null ? (
+            <p className="muted">The page's address appears once the website relay is connected.</p>
+          ) : (
+            <CopyBox label="Page address" value={url} />
+          )}
+          <p className="muted">
+            Add ?utm_source=facebook to links to see where visitors come from.
+          </p>
+        </Card>
+        <Card title="Preview">
+          <iframe title="Page preview" className="page-preview" sandbox="" srcDoc={html} />
+        </Card>
+      </div>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Surveys
+
+interface SurveyResults {
+  responses: number;
+  average: number | null;
+  nps?: number | null;
+  promoters?: number;
+  passives?: number;
+  detractors?: number;
+  satisfied?: number | null;
+}
+
+export function Surveys({ can }: { can: Can }) {
+  const results = useLoad<{ csat: SurveyResults; nps: SurveyResults }>('surveyResults');
+  const [contactId, setContactId] = useState('');
+  const [kind, setKind] = useState('csat');
+  const [sent, setSent] = useState<string | null>(null);
+  const action = useAction();
+  return (
+    <>
+      <Header title="Surveys" />
+      <MarketingTabs current="surveys" can={can} />
+      <ErrorNote error={results.error} />
+      {results.data === null ? (
+        <Loading what="results" />
+      ) : (
+        <div className="grid2">
+          <Card title="Customer satisfaction (CSAT)">
+            <p className="big-number">
+              {results.data.csat.satisfied === null || results.data.csat.satisfied === undefined
+                ? '—'
+                : `${String(Math.round(results.data.csat.satisfied))}%`}
+            </p>
+            <p className="muted">
+              satisfied (4 or 5 out of 5), from {results.data.csat.responses} answers
+            </p>
+          </Card>
+          <Card title="Would recommend (NPS)">
+            <p className="big-number">{results.data.nps.nps ?? '—'}</p>
+            <p className="muted">
+              {results.data.nps.promoters ?? 0} promoters, {results.data.nps.passives ?? 0}{' '}
+              passives, {results.data.nps.detractors ?? 0} detractors ({results.data.nps.responses}{' '}
+              answers)
+            </p>
+          </Card>
+        </div>
+      )}
+      {can('sendSurvey') ? (
+        <Card title="Ask someone now">
+          <ContactPicker value={contactId} onChange={setContactId} />
+          <Field label="Question">
+            <select
+              value={kind}
+              onChange={(e) => {
+                setKind(e.target.value);
+              }}
+            >
+              {opt(['csat', 'nps'], (v) =>
+                v === 'csat' ? 'How satisfied were you? (1-5)' : 'Would you recommend us? (0-10)',
+              ).map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <button
+            type="button"
+            className="primary"
+            disabled={contactId === '' || action.busy}
+            onClick={() => {
+              void action.run(async () => {
+                const m = await call<{ status: string; statusReason: string | null }>(
+                  'sendSurvey',
+                  {
+                    contactId,
+                    survey: kind,
+                  },
+                );
+                setSent(
+                  m.status === 'sent' ? 'Survey sent.' : `Not sent: ${m.statusReason ?? m.status}`,
+                );
+              });
+            }}
+          >
+            Send survey
+          </button>
+          {sent === null ? null : <p role="status">{sent}</p>}
+          <ErrorNote error={action.error} />
+          <p className="muted">
+            Automations can also send surveys, e.g. a day after a ticket is solved.
+          </p>
+        </Card>
+      ) : null}
+    </>
+  );
+}
+
+/** On a contact's page: the emails sent to them, and sending one now. */
+export function ContactEmails({ contactId, can }: { contactId: string; can: Can }) {
+  const messages = useLoad<
+    {
+      id: string;
+      channel: string;
+      subject: string | null;
+      status: string;
+      statusReason: string | null;
+      createdAt: string;
+    }[]
+  >('messages', { contactId });
+  const templates = useLoad<Template[]>('templates');
+  const [templateId, setTemplateId] = useState('');
+  const action = useAction();
+  return (
+    <Card title="Emails and texts">
+      {can('sendEmail') && templates.data !== null && templates.data.length > 0 ? (
+        <div className="row">
+          <select
+            aria-label="Email to send"
+            value={templateId}
+            onChange={(e) => {
+              setTemplateId(e.target.value);
+            }}
+          >
+            <option value="">Choose an email…</option>
+            {templates.data.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={templateId === '' || action.busy}
+            onClick={() => {
+              void action
+                .run(() => call('sendEmail', { templateId, contactId }))
+                .then(messages.reload);
+            }}
+          >
+            Send email
+          </button>
+        </div>
+      ) : null}
+      <ErrorNote error={action.error ?? messages.error} />
+      {messages.data === null || messages.data.length === 0 ? (
+        <Empty>Nothing sent yet.</Empty>
+      ) : (
+        <ul className="plain">
+          {messages.data.map((m) => (
+            <li key={m.id}>
+              <span className="muted">{when(m.createdAt)}</span>{' '}
+              {m.channel === 'sms' ? 'Text' : 'Email'} {m.subject ?? ''}{' '}
+              <Badge tone={m.status === 'sent' ? 'good' : m.status === 'failed' ? 'bad' : 'plain'}>
+                {m.status}
+              </Badge>{' '}
+              {m.statusReason === null ? null : (
+                <span className="muted">{m.statusReason.replaceAll('_', ' ')}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}

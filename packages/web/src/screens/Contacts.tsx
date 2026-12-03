@@ -25,6 +25,7 @@ import {
   useLoad,
 } from '../ui.js';
 import { show } from '../kit.js';
+import { ContactEmails } from './Marketing.js';
 import { ConsentCard, ContactTabs, EditContact } from './ContactTools.js';
 
 export { STAGES, stageText } from '../stages.js';
@@ -490,6 +491,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
         </Card>
       </div>
       <ConsentCard contactId={id} can={can} />
+      <ContactEmails contactId={id} can={can} />
       <Card title="Timeline">
         <ErrorNote error={timeline.error} />
         <ol className="timeline">

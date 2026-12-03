@@ -10,7 +10,16 @@ import { makeCtx } from '../../core/test/helpers.js';
 const servers: Server[] = [];
 afterEach(async () => {
   const running = servers.splice(0);
-  await Promise.all(running.map((s) => new Promise<void>((r) => s.close(() => r()))));
+  await Promise.all(
+    running.map(
+      (s) =>
+        new Promise<void>((r) =>
+          s.close(() => {
+            r();
+          }),
+        ),
+    ),
+  );
 });
 
 export interface Answer {
@@ -36,7 +45,7 @@ export async function owner(app: AppOptions = {}) {
     if (set !== null) cookie = set.split(';')[0] ?? '';
     return { status: res.status, body: (await res.json()) as Answer['body'] };
   };
-  // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- callers name the result
+
   const ok = async <T = Record<string, unknown>>(
     op: string,
     args: Record<string, unknown> = {},

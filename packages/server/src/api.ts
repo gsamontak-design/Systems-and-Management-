@@ -108,6 +108,7 @@ import {
 import type { Connections } from './connections.js';
 import { as, bool, checked, obj, optStr, str, type Operation } from './opkit.js';
 import { crmOps } from './ops/crm.js';
+import { marketingOps } from './ops/marketing.js';
 import { HttpError, parseJsonObject, sendJson } from './http.js';
 
 /**
@@ -224,6 +225,7 @@ function connections(options: AppOptions): Connections {
 
 const OPERATIONS: Record<string, Operation> = {
   ...crmOps,
+  ...marketingOps,
   // ---- You and the business ----
   me: { permission: 'read', reads: true, run: (_c, _a, { user }) => user },
   overview: {

@@ -1,0 +1,172 @@
+import { describe, expect, it } from 'vitest';
+import {
+  builtInActions,
+  registerEmailActions,
+  saveRelayConnection,
+  saveSettings,
+  tick,
+  type EmailTransport,
+  type OutgoingEmail,
+} from '@sam/core';
+import { owner } from './kit.js';
+
+function fakeMail() {
+  const sent: OutgoingEmail[] = [];
+  const email: EmailTransport = {
+    send: (e) => {
+      sent.push(e);
+      return Promise.resolve({ providerMessageId: `p${String(sent.length)}` });
+    },
+  };
+  const registry = registerEmailActions(builtInActions(), email);
+  return { sent, email, registry };
+}
+
+describe('app API: marketing area', () => {
+  it('emails: write, preview, send to one person and to a list', async () => {
+    const mail = fakeMail();
+    const { ok, call, ids, ctx } = await owner({
+      channels: { email: mail.email },
+      registry: mail.registry,
+    });
+    expect(await ok<string[]>('templateFields')).toContain('firstName');
+    const t = await ok<{ id: string }>('createTemplate', {
+      template: {
+        name: 'Spring',
+        subject: 'Hello {{firstName}}',
+        body: 'Hi {{firstName | there}}',
+        kind: 'transactional',
+      },
+    });
+    expect(await ok('template', { id: t.id })).toMatchObject({ name: 'Spring' });
+    await ok('updateTemplate', { id: t.id, patch: { subject: 'Hi {{firstName}}' } });
+    const preview = await ok<{ subject: string; to: string }>('previewEmail', {
+      templateId: t.id,
+      contactId: ids.ann,
+    });
+    expect(preview).toMatchObject({ subject: 'Hi Ann', to: 'ann@lee.example' });
+    const m = await ok<{ status: string }>('sendEmail', { templateId: t.id, contactId: ids.ann });
+    expect(m.status).toBe('sent');
+    expect(mail.sent).toHaveLength(1);
+    expect(await ok<unknown[]>('messages', { contactId: ids.ann })).toHaveLength(1);
+
+    const seg = await ok<{ id: string }>('createSegment', {
+      segment: { name: 'Everyone', filter: { all: [{ field: 'email', op: 'is_not_empty' }] } },
+    });
+    const run = await ok<{ enrolled: number; workflowId: string }>('sendCampaign', {
+      templateId: t.id,
+      segmentId: seg.id,
+    });
+    expect(run.enrolled).toBeGreaterThan(1);
+    await tick(ctx, mail.registry);
+    expect(mail.sent.length).toBe(1 + run.enrolled);
+    const empty = await ok<{ id: string }>('createSegment', {
+      segment: {
+        name: 'Nobody',
+        filter: { all: [{ field: 'email', op: 'eq', value: 'no@no.example' }] },
+      },
+    });
+    expect((await call('sendCampaign', { templateId: t.id, segmentId: empty.id })).status).toBe(
+      400,
+    );
+    await ok('deleteTemplate', { id: t.id });
+  });
+
+  it('sending needs a connected mailbox', async () => {
+    const { ok, call, ids } = await owner();
+    const t = await ok<{ id: string }>('createTemplate', {
+      template: { name: 'X', subject: 'X', body: 'X' },
+    });
+    const r = await call('sendEmail', { templateId: t.id, contactId: ids.ann });
+    expect(r.status).toBe(409);
+    expect(r.body.error?.message).toContain('Connect your mailbox');
+    expect((await call('sendSurvey', { contactId: ids.ann, survey: 'nps' })).status).toBe(409);
+  });
+
+  it('forms: create, show the code once there is a public address, edit, archive', async () => {
+    const { ok, ctx } = await owner();
+    const form = {
+      id: 'newsletter',
+      name: 'Newsletter',
+      fields: [{ key: 'email', label: 'Email', type: 'email', required: true, saveTo: 'email' }],
+      consentLabel: 'Yes please',
+    };
+    await ok('createForm', { form });
+    const before = await ok<{ address: string | null; embed: string | null }>('form', {
+      id: 'newsletter',
+    });
+    expect(before).toMatchObject({ address: null, embed: null });
+    saveSettings(ctx, { publicBaseUrl: 'https://bloom.example' });
+    const after = await ok<{ address: string; embed: string }>('form', { id: 'newsletter' });
+    expect(after.address).toBe('https://bloom.example/f/newsletter');
+    expect(after.embed).toContain('<form');
+    saveRelayConnection(ctx, {
+      url: 'https://relay.example.workers.dev',
+      siteId: 'site_abcdefghijklmnop',
+      pullKey: 'k'.repeat(32),
+    });
+    expect((await ok<{ address: string }>('form', { id: 'newsletter' })).address).toContain(
+      'relay.example.workers.dev',
+    );
+    await ok('updateForm', { id: 'newsletter', patch: { name: 'News' } });
+    await ok('archiveForm', { id: 'newsletter', archived: true });
+    expect(await ok<unknown[]>('forms')).toHaveLength(0);
+    expect(await ok<unknown[]>('forms', { includeArchived: true })).toHaveLength(1);
+  });
+
+  it('landing pages: create, preview, publish (offline and with the relay), delete', async () => {
+    const { ok, call, ctx } = await owner();
+    const page = await ok<{ id: string; slug: string }>('createLandingPage', {
+      page: {
+        title: 'Spring Sale',
+        blocks: [
+          { type: 'heading', text: 'Spring Sale' },
+          { type: 'button', label: 'Shop', url: 'https://bloom.example/shop' },
+        ],
+      },
+    });
+    expect(page.slug).toBe('spring-sale');
+    const one = await ok<{ html: string; url: string | null; stats: { views: number } }>(
+      'landingPage',
+      {
+        id: page.id,
+      },
+    );
+    expect(one.html).toContain('Spring Sale');
+    expect(one.url).toBeNull();
+    const list = await ok<{ stats: { views: number } }[]>('landingPages');
+    expect(list[0]?.stats.views).toBe(0);
+    await ok('updateLandingPage', { id: page.id, patch: { description: 'Flowers' } });
+    expect(await ok('publishLandingPage', { id: page.id, published: true })).toMatchObject({
+      live: false,
+    });
+    saveRelayConnection(ctx, {
+      url: 'https://relay.invalid',
+      siteId: 'site_abcdefghijklmnop',
+      pullKey: 'k'.repeat(32),
+    });
+    // The relay can't be reached here, so publishing reports the problem.
+    expect((await call('publishLandingPage', { id: page.id, published: true })).status).not.toBe(
+      200,
+    );
+    await ok('deleteLandingPage', { id: page.id });
+  });
+
+  it('surveys: results and sending', async () => {
+    const mail = fakeMail();
+    const { ok, call, ids, ctx } = await owner({ channels: { email: mail.email } });
+    saveSettings(ctx, { publicBaseUrl: 'https://bloom.example' });
+    const r = await ok<{ csat: { responses: number }; nps: { responses: number } }>(
+      'surveyResults',
+    );
+    expect(r.csat.responses).toBe(0);
+    await ok('subscribe', {
+      contactId: ids.ann,
+      subscription: { channel: 'email', basis: 'consent', source: 'test' },
+    });
+    const m = await ok<{ status: string }>('sendSurvey', { contactId: ids.ann, survey: 'csat' });
+    expect(m.status).toBe('sent');
+    expect(mail.sent).toHaveLength(1);
+    expect((await call('sendSurvey', { contactId: ids.ann, survey: 'xyz' })).status).toBe(400);
+  });
+});

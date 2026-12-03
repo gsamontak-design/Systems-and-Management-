@@ -170,7 +170,141 @@ describe('contacts area', () => {
     await see('No duplicates found.');
     await h.shot('duplicates');
   });
+});
 
+describe('marketing area', () => {
+  it('needs business details and a mailbox first', async () => {
+    const { page, go, see } = h;
+    await go('settings', 'Settings');
+    await page.getByLabel('Business name').fill('Bloom Florist');
+    await page.getByLabel('Emails come from (name)').fill('Bloom');
+    await page.getByLabel('Emails come from (address)').fill('hi@bloom.example');
+    await page.getByLabel(/Postal address/).fill('1 Market St, Town');
+    await page.getByLabel('Tracking link address (optional)').fill('https://bloom.example');
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await see('Saved.');
+    await page.getByRole('button', { name: 'Connect mailbox' }).click();
+    await page.getByLabel('Email address').fill('hi@bloom.example');
+    await page.getByLabel('App password').fill('app-password');
+    await page.getByRole('button', { name: 'Connect mailbox' }).click();
+    await see(/Sending as hi@bloom.example/);
+  });
+
+  it('emails: write one, preview it for a person, send it, see it on their page', async () => {
+    const { page, nav, see } = h;
+    await nav('Marketing');
+    await page.getByRole('button', { name: 'New email' }).click();
+    await page.getByLabel('Name (only you see this)').fill('Spring offer');
+    await page
+      .getByLabel('Subject', { exact: true })
+      .fill('Spring flowers for {{firstName | you}}');
+    await page.locator('textarea').first().fill('Hi {{firstName | there}},\n\nTulips are in!');
+    await see('{{company.name}}');
+    await page.getByRole('button', { name: 'Save email' }).click();
+    await page.locator('h1').filter({ hasText: 'Spring offer' }).waitFor();
+    await page.getByLabel('Find person').fill('Ann');
+    await page
+      .getByLabel('Person', { exact: true })
+      .selectOption({ label: 'Ann Lee <ann@bloom.example>' });
+    await page.getByRole('button', { name: 'Preview' }).click();
+    await see('Spring flowers for Ann');
+    await page.getByRole('button', { name: 'Send now' }).click();
+    await see(/Sent\.|Not sent/);
+    await h.shot('email');
+  });
+
+  it('emails: send to a list through an automation', async () => {
+    const { page, go, see } = h;
+    await go('lists', 'Lists');
+    await page.getByRole('button', { name: 'New list' }).click();
+    await page.getByLabel('List name').fill('Customers');
+    await page.getByLabel('Value 1').selectOption('customer');
+    await page.getByRole('button', { name: 'Save list' }).click();
+    await page.locator('h1').filter({ hasText: 'Customers' }).waitFor();
+    await go('emails', 'Marketing');
+    await page.getByRole('link', { name: 'Spring offer' }).click();
+    await page.getByLabel('List', { exact: true }).selectOption({ label: 'Customers (1)' });
+    await page.getByRole('button', { name: 'Send to list' }).click();
+    await see(/Sending to 1 person/);
+    await go('automations', 'Automations');
+    await see(/Email "Spring offer" to Customers/);
+  });
+
+  it('forms: build one with questions, get the code', async () => {
+    const { page, go, see } = h;
+    await go('forms', 'Forms');
+    await page.getByRole('button', { name: 'New form' }).click();
+    await page.getByLabel('Form name').fill('Wedding enquiry');
+    await page.getByRole('button', { name: 'Add a question' }).click();
+    await page.getByLabel('Question 3', { exact: true }).fill('Wedding date');
+    await page.getByLabel('Answer type 3', { exact: true }).selectOption('date');
+    await page.getByRole('button', { name: 'Add a question' }).click();
+    await page.getByLabel('Question 4', { exact: true }).fill('Style');
+    await page.getByLabel('Answer type 4', { exact: true }).selectOption('select');
+    await page.getByLabel('Choices 4', { exact: true }).fill('Classic, Wild');
+    await page.getByRole('button', { name: 'Save form' }).click();
+    await page.locator('h1').filter({ hasText: 'Wedding enquiry' }).waitFor();
+    await see('https://bloom.example/f/wedding-enquiry');
+    await see('Wedding date');
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await page.getByLabel('Thank-you message').fill('Thanks, we will call you!');
+    await page.getByRole('button', { name: 'Save form' }).click();
+    await see('Thanks, we will call you!');
+    await h.shot('form');
+  });
+
+  it('landing pages: build with blocks, preview, publish', async () => {
+    const { page, go, see } = h;
+    await go('pages', 'Landing pages');
+    await page.getByRole('button', { name: 'New page' }).click();
+    await page.getByLabel('Page title').fill('Wedding flowers');
+    await page.getByLabel('Heading 1', { exact: true }).fill('Flowers for your big day');
+    await page.getByLabel('Text 2', { exact: true }).fill('Tell us about your wedding.');
+    await page.getByLabel('Block to add').selectOption('form');
+    await page.getByRole('button', { name: 'Add block' }).click();
+    await page.getByLabel('Form 3', { exact: true }).selectOption({ label: 'Wedding enquiry' });
+    await page.getByRole('button', { name: 'Move up 3' }).click();
+    await page.getByRole('button', { name: 'Save page' }).click();
+    await page.locator('h1').filter({ hasText: 'Wedding flowers' }).waitFor();
+    await see('0 visits');
+    await page.getByRole('button', { name: 'Publish' }).click();
+    await see(/goes on the internet once the website relay is connected/);
+    await page.getByRole('button', { name: 'Unpublish' }).waitFor();
+    await go('pages', 'Landing pages');
+    await see('live');
+    await h.shot('pages');
+  });
+
+  it('surveys: results and asking someone', async () => {
+    const { page, go, see } = h;
+    await go('surveys', 'Surveys');
+    await see('Customer satisfaction (CSAT)');
+    await page.getByLabel('Find person').fill('Bob');
+    await page
+      .getByLabel('Person', { exact: true })
+      .selectOption({ label: 'Bob Ray <bob@bloom.example>' });
+    await page.getByLabel('Question').selectOption('nps');
+    await page.getByRole('button', { name: 'Send survey' }).click();
+    await see(/Survey sent\.|Not sent/);
+  });
+
+  it('a contact page lists the emails sent', async () => {
+    const { page, go, see } = h;
+    await go('contacts', 'Contacts');
+    await page.getByRole('link', { name: 'Ann Lee' }).click();
+    await see('Emails and texts');
+    // Ann withdrew email permission earlier, so SAM did not send.
+    await see("the contact hasn't agreed to email marketing");
+    await page.getByRole('button', { name: 'Mark email subscribed' }).click();
+    await see(/Subscribed \(consent\)/);
+    await page.getByLabel('Email to send').selectOption({ label: 'Spring offer' });
+    await page.getByRole('button', { name: 'Send email' }).click();
+    await page.getByText('sent', { exact: true }).first().waitFor();
+    await h.shot('contact-emails');
+  });
+});
+
+describe('no problems', () => {
   it('had no errors in the page', () => {
     expect(h.errors).toEqual([]);
   });

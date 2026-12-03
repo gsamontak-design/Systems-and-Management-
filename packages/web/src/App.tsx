@@ -14,6 +14,15 @@ import {
   Lists,
 } from './screens/ContactTools.js';
 import { Deals } from './screens/Deals.js';
+import {
+  EmailPage,
+  Emails,
+  FormPage,
+  Forms,
+  LandingPageView,
+  LandingPages,
+  Surveys,
+} from './screens/Marketing.js';
 import { Tasks } from './screens/Tasks.js';
 import { Tickets, TicketPage } from './screens/Tickets.js';
 import { Money } from './screens/Money.js';
@@ -40,6 +49,10 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'import', label: 'Import', needs: 'importContacts', hidden: true, group: 'contacts' },
   { path: 'duplicates', label: 'Duplicates', needs: 'duplicates', hidden: true, group: 'contacts' },
   { path: 'fields', label: 'Fields', needs: 'defineCustomField', hidden: true, group: 'contacts' },
+  { path: 'emails', label: 'Marketing', needs: 'templates' },
+  { path: 'forms', label: 'Forms', needs: 'forms', hidden: true, group: 'emails' },
+  { path: 'pages', label: 'Pages', needs: 'landingPages', hidden: true, group: 'emails' },
+  { path: 'surveys', label: 'Surveys', needs: 'surveyResults', hidden: true, group: 'emails' },
   { path: 'deals', label: 'Deals', needs: 'deals' },
   { path: 'tasks', label: 'Tasks', needs: 'tasks' },
   { path: 'tickets', label: 'Support', needs: 'tickets' },
@@ -120,6 +133,18 @@ export function App() {
       break;
     case 'fields':
       page = <Fields can={can} />;
+      break;
+    case 'emails':
+      page = id === undefined ? <Emails can={can} /> : <EmailPage id={id} can={can} />;
+      break;
+    case 'forms':
+      page = id === undefined ? <Forms can={can} /> : <FormPage id={id} can={can} />;
+      break;
+    case 'pages':
+      page = id === undefined ? <LandingPages can={can} /> : <LandingPageView id={id} can={can} />;
+      break;
+    case 'surveys':
+      page = <Surveys can={can} />;
       break;
     case 'deals':
       page = <Deals can={can} />;

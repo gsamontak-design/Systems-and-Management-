@@ -17,9 +17,11 @@ describe('app API: contacts area', () => {
     expect(await ok('updateCompany', { id: co.id, patch: { industry: 'Art' } })).toMatchObject({
       industry: 'Art',
     });
-    expect(await ok('archiveCompany', { id: co.id, archived: true })).toMatchObject({
-      archivedAt: expect.any(String),
+    const archived = await ok<{ archivedAt: string | null }>('archiveCompany', {
+      id: co.id,
+      archived: true,
     });
+    expect(archived.archivedAt).not.toBeNull();
     const contact = await ok<{ company: { id: string } | null }>('contact', { id: ids.ann });
     expect(contact.company?.id).toBe(co.id);
     expect((await call('createCompany', { company: {} })).status).toBe(400);
@@ -90,11 +92,11 @@ describe('app API: contacts area', () => {
 
   it('consent: subscribe, unsubscribe, unblock', async () => {
     const { ok, call, ids } = await owner();
-    type Row = {
+    interface Row {
       channel: string;
       subscription: { status: string } | null;
       suppressed: string | null;
-    };
+    }
     const email = (rows: Row[]) => rows.find((r) => r.channel === 'email');
     expect(email(await ok<Row[]>('consent', { contactId: ids.ann }))?.subscription).toBeNull();
     const on = await ok<Row[]>('subscribe', {
@@ -131,9 +133,11 @@ describe('app API: contacts area', () => {
     const deals = await ok<{ items: { id: string }[] }>('deals', {});
     const deal = deals.items[0];
     if (deal !== undefined) {
-      expect(await ok('archiveDeal', { id: deal.id, archived: true })).toMatchObject({
-        archivedAt: expect.any(String),
+      const gone = await ok<{ archivedAt: string | null }>('archiveDeal', {
+        id: deal.id,
+        archived: true,
       });
+      expect(gone.archivedAt).not.toBeNull();
     }
     const p = await ok<{ name: string }>('createPipeline', {
       pipeline: {

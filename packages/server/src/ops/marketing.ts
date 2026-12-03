@@ -1,0 +1,248 @@
+import { z } from 'zod';
+import {
+  composeEmail,
+  createForm,
+  createLandingPage,
+  createTemplate,
+  createWorkflow,
+  deleteLandingPage,
+  deleteTemplate,
+  enrollContact,
+  formEmbedHtml,
+  getForm,
+  getLandingPage,
+  getRelayConnection,
+  getSegment,
+  getSettings,
+  getTemplate,
+  isSamError,
+  landingPageStats,
+  landingPageUrl,
+  listForms,
+  listLandingPages,
+  listMessages,
+  publishLandingPages,
+  relayPublicBaseUrl,
+  renderLandingPage,
+  SamError,
+  segmentMembers,
+  sendEmail,
+  sendSurvey,
+  setFormArchived,
+  setLandingPagePublished,
+  setWorkflowStatus,
+  surveyResults,
+  templateFields,
+  updateForm,
+  updateLandingPage,
+  updateTemplate,
+  type Contact,
+  type Ctx,
+  type EmailTransport,
+} from '@sam/core';
+import type { AppOptions } from '../api.js';
+import { as, bool, checked, obj, str, type Operation } from '../opkit.js';
+
+function emailTransport(options: AppOptions): EmailTransport {
+  const email = options.channels?.email;
+  if (email === undefined) {
+    throw new SamError('CONFLICT', 'Connect your mailbox in Settings > Connections first');
+  }
+  return email;
+}
+
+/** Where people reach forms and pages: the relay, else the business's own address. */
+function publicBase(c: Ctx): string | null {
+  const conn = getRelayConnection(c);
+  if (conn !== null) return relayPublicBaseUrl(conn);
+  return getSettings(c)?.publicBaseUrl ?? null;
+}
+
+const MAX_CAMPAIGN = 5000;
+
+/** Emails a template to everyone in a list, through a one-step automation, so the hourly
+ * limit, consent and quiet sending are handled the same way as any automation. */
+function sendCampaign(c: Ctx, a: Record<string, unknown>, env: Parameters<Operation['run']>[2]) {
+  const template = getTemplate(c, str(a, 'templateId'));
+  const segment = getSegment(c, str(a, 'segmentId'));
+  emailTransport(env.options);
+  const people: Contact[] = [];
+  let after: string | undefined;
+  do {
+    const page = segmentMembers(c, segment.id, {
+      limit: 500,
+      ...(after === undefined ? {} : { after }),
+    });
+    people.push(...page.items);
+    after = page.nextCursor ?? undefined;
+  } while (after !== undefined && people.length < MAX_CAMPAIGN);
+  if (people.length === 0) throw new SamError('VALIDATION', `Nobody is in "${segment.name}" yet`);
+  const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const wf = createWorkflow(c, env.registry, {
+    name: `Email "${template.name}" to ${segment.name} (${stamp})`.slice(0, 100),
+    definition: {
+      trigger: { type: 'manual' },
+      entry: 'send',
+      nodes: [
+        {
+          id: 'send',
+          type: 'action',
+          action: 'send_email',
+          params: { templateId: template.id },
+          next: null,
+        },
+      ],
+    },
+  });
+  setWorkflowStatus(c, env.registry, wf.id, 'active');
+  let enrolled = 0;
+  let skipped = 0;
+  for (const p of people.slice(0, MAX_CAMPAIGN)) {
+    try {
+      enrollContact(c, wf.id, p.id);
+      enrolled += 1;
+    } catch (error) {
+      if (!isSamError(error)) throw error;
+      skipped += 1;
+    }
+  }
+  return { workflowId: wf.id, enrolled, skipped };
+}
+
+const surveyKind = z.enum(['csat', 'nps']);
+
+/** Email templates and sending, forms, landing pages and surveys. */
+export const marketingOps: Record<string, Operation> = {
+  // ---- Emails ----
+  templateFields: { permission: 'read', reads: true, run: (c) => templateFields(c) },
+  template: { permission: 'read', reads: true, run: (c, a) => getTemplate(c, str(a, 'id')) },
+  createTemplate: { permission: 'write', run: (c, a) => createTemplate(c, as(obj(a, 'template'))) },
+  updateTemplate: {
+    permission: 'write',
+    run: (c, a) => updateTemplate(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  deleteTemplate: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteTemplate(c, str(a, 'id'));
+    },
+  },
+  previewEmail: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const e = composeEmail(c, str(a, 'templateId'), str(a, 'contactId'), 'preview');
+      return { from: e.from, to: e.to, subject: e.subject, text: e.text };
+    },
+  },
+  sendEmail: {
+    permission: 'write',
+    run: (c, a, { options }) =>
+      sendEmail(c, emailTransport(options), {
+        contactId: str(a, 'contactId'),
+        templateId: str(a, 'templateId'),
+      }),
+  },
+  sendCampaign: { permission: 'write', run: sendCampaign },
+  messages: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => listMessages(c, str(a, 'contactId')),
+  },
+
+  // ---- Forms ----
+  forms: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => listForms(c, { includeArchived: a.includeArchived === true }),
+  },
+  form: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const form = getForm(c, str(a, 'id'));
+      const base = publicBase(c);
+      return {
+        form,
+        address: base === null ? null : `${base.replace(/\/+$/, '')}/f/${form.id}`,
+        embed: base === null ? null : formEmbedHtml(form, base),
+      };
+    },
+  },
+  createForm: { permission: 'write', run: (c, a) => createForm(c, as(obj(a, 'form'))) },
+  updateForm: {
+    permission: 'write',
+    run: (c, a) => updateForm(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  archiveForm: {
+    permission: 'write',
+    run: (c, a) => setFormArchived(c, str(a, 'id'), bool(a, 'archived')),
+  },
+
+  // ---- Landing pages ----
+  landingPages: {
+    permission: 'read',
+    reads: true,
+    run: (c) =>
+      listLandingPages(c).map((p) => ({
+        ...p,
+        url: landingPageUrl(c, p),
+        stats: landingPageStats(c, p.id),
+      })),
+  },
+  landingPage: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const page = getLandingPage(c, str(a, 'id'));
+      return {
+        page,
+        url: landingPageUrl(c, page),
+        stats: landingPageStats(c, page.id),
+        html: renderLandingPage(c, page, publicBase(c) ?? 'https://example.invalid'),
+      };
+    },
+  },
+  createLandingPage: {
+    permission: 'write',
+    run: (c, a) => createLandingPage(c, as(obj(a, 'page'))),
+  },
+  updateLandingPage: {
+    permission: 'write',
+    run: (c, a) => updateLandingPage(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  publishLandingPage: {
+    permission: 'write',
+    run: async (c, a) => {
+      const page = setLandingPagePublished(c, str(a, 'id'), bool(a, 'published'));
+      // With the relay connected, the change goes live at once.
+      let live = false;
+      if (getRelayConnection(c) !== null) {
+        await publishLandingPages(c);
+        live = true;
+      }
+      return { page, live };
+    },
+  },
+  deleteLandingPage: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteLandingPage(c, str(a, 'id'));
+    },
+  },
+
+  // ---- Surveys ----
+  surveyResults: {
+    permission: 'read',
+    reads: true,
+    run: (c) => ({ csat: surveyResults(c, 'csat'), nps: surveyResults(c, 'nps') }),
+  },
+  sendSurvey: {
+    permission: 'write',
+    run: (c, a, { options }) =>
+      sendSurvey(c, emailTransport(options), {
+        contactId: str(a, 'contactId'),
+        survey: checked(surveyKind, a.survey, 'survey'),
+      }),
+  },
+};

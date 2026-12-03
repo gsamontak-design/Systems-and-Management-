@@ -828,3 +828,24 @@ ul.plain li {
 .contents {
   display: contents;
 }
+.preview {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 12px;
+}
+.page-preview {
+  width: 100%;
+  height: 420px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+}
+.block-kind {
+  min-width: 90px;
+}
+.big-number {
+  font-size: 2.4rem;
+  font-weight: 700;
+  margin: 0;
+}

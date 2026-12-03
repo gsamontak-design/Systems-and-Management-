@@ -101,14 +101,14 @@ export async function startHarness(
     webDir: outDir,
     tickMs: 200,
     deps: {
-      makeSmtp: (() => ({
+      makeSmtp: () => ({
         send: () => Promise.resolve({ providerMessageId: 'p1' }),
         verify: () => Promise.resolve(),
         close: () => undefined,
-      })),
+      }),
       checkMailbox: (() => Promise.resolve({ checked: 0, counts: {} })) as never,
-      ollama: { fetch: (() => Promise.reject(new Error('ECONNREFUSED'))) },
-      fetch: (() => Promise.reject(new Error('offline in tests'))),
+      ollama: { fetch: () => Promise.reject(new Error('ECONNREFUSED')) },
+      fetch: () => Promise.reject(new Error('offline in tests')),
       ...options.deps,
     },
   });
