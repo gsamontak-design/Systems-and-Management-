@@ -76,7 +76,9 @@ describe('tracking tokens', () => {
       JSON.stringify({ kind: 'open', contactId: 'c2', messageId: 'm1' }),
     ).toString('base64url');
     expect(verifyTrackingToken(ctx, `${forgedBody}.${sig}`)).toBeNull();
-    expect(verifyTrackingToken(ctx, `${body}.${sig.slice(0, -1)}0`)).toBeNull();
+    // Change the last character to a different one (the secret is random, so it may be "0").
+    const flipped = sig.endsWith('0') ? '1' : '0';
+    expect(verifyTrackingToken(ctx, `${body}.${sig.slice(0, -1)}${flipped}`)).toBeNull();
     expect(verifyTrackingToken(makeCtx(), token)).toBeNull();
     expect(verifyTrackingToken(ctx, 'garbage')).toBeNull();
     expect(verifyTrackingToken(ctx, '.abc')).toBeNull();
