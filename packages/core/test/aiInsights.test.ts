@@ -81,7 +81,10 @@ describe('AI tools for numbers, leads, forecasts and custom records', () => {
 
   it('lists the hottest leads and why', () => {
     const { ctx, ids, run } = setup();
-    expect(run('hot_leads', {})).toEqual([]);
+    expect(run('hot_leads', {})).toEqual({
+      leads: [],
+      note: 'No lead has a score yet. To list the leads, use find_contacts {"stage": "lead"}.',
+    });
     addStarterScoreRules(ctx);
     recordEvent(ctx, { type: 'form.submitted', contactId: ids.ann ?? '' });
     recordEvent(ctx, { type: 'email.clicked', contactId: ids.ann ?? '' });

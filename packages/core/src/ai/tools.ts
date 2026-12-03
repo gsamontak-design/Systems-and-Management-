@@ -234,30 +234,59 @@ export function aiTools(): AiTool[] {
     }),
     define({
       name: 'list_tasks',
-      description: 'To-dos: open or done, only overdue ones, or only for one contact.',
+      description:
+        'To-dos: open or done, only overdue ones, only for one contact, or about something (words in the title, e.g. "brochure").',
       kind: 'read',
       params: z
         .object({
           status: z.enum(['open', 'done']).optional(),
           overdue: z.boolean().optional(),
           contact: contactRef.optional(),
+          about: z.string().trim().min(1).max(100).optional(),
         })
         .strict(),
       run: (ctx, p) => {
-        const contact = p.contact === undefined ? null : resolveContact(ctx, p.contact);
-        const page = listTasks(ctx, {
-          limit: 20,
-          status: p.overdue === true ? 'open' : (p.status ?? 'open'),
-          ...(p.overdue === true ? { dueBefore: ctx.now().toISOString() } : {}),
-          ...(contact === null ? {} : { contactId: contact.id }),
-        });
+        let about = p.about?.toLowerCase();
+        let contact: { id: string } | null = null;
+        if (p.contact !== undefined) {
+          try {
+            contact = resolveContact(ctx, p.contact);
+          } catch (error) {
+            // Small models put the task's subject in "contact": match it in titles instead.
+            if (!(error instanceof SamError) || error.code !== 'NOT_FOUND' || about !== undefined) {
+              throw error;
+            }
+            about = p.contact.toLowerCase();
+          }
+        }
+        const statuses: ('open' | 'done')[] =
+          p.overdue === true
+            ? ['open']
+            : p.status !== undefined
+              ? [p.status]
+              : about === undefined
+                ? ['open']
+                : ['open', 'done'];
+        const tasks = statuses.flatMap(
+          (status) =>
+            listTasks(ctx, {
+              limit: about === undefined ? 20 : 500,
+              status,
+              ...(p.overdue === true ? { dueBefore: ctx.now().toISOString() } : {}),
+              ...(contact === null ? {} : { contactId: contact.id }),
+            }).items,
+        );
         return {
-          tasks: page.items.map((t) => ({
-            id: t.id,
-            title: t.title,
-            due: t.dueAt?.slice(0, 10) ?? null,
-            priority: t.priority,
-          })),
+          tasks: tasks
+            .filter((t) => about === undefined || t.title.toLowerCase().includes(about))
+            .slice(0, 20)
+            .map((t) => ({
+              id: t.id,
+              title: t.title,
+              due: t.dueAt?.slice(0, 10) ?? null,
+              priority: t.priority,
+              ...(statuses.length > 1 ? { done: t.status === 'done' } : {}),
+            })),
         };
       },
     }),
@@ -389,15 +418,24 @@ export function aiTools(): AiTool[] {
     }),
     define({
       name: 'hot_leads',
-      description: 'The leads with the highest lead score (most interested), and why.',
+      description:
+        'The leads with the highest lead score (most interested), and why. To list who the leads are, use find_contacts with stage "lead".',
       kind: 'read',
       params: z.object({ limit: z.number().int().min(1).max(25).optional() }).strict(),
-      run: (ctx, p) =>
-        hottestLeads(ctx, { limit: p.limit ?? 10 }).map((h) => ({
+      run: (ctx, p) => {
+        const hot = hottestLeads(ctx, { limit: p.limit ?? 10 });
+        if (hot.length === 0) {
+          return {
+            leads: [],
+            note: 'No lead has a score yet. To list the leads, use find_contacts {"stage": "lead"}.',
+          };
+        }
+        return hot.map((h) => ({
           contact: h.email === null ? h.name : `${h.name} (${h.email})`,
           score: h.score,
           why: h.breakdown.map((b) => `${b.rule} ${b.points > 0 ? '+' : ''}${String(b.points)}`),
-        })),
+        }));
+      },
     }),
     define({
       name: 'sales_forecast',

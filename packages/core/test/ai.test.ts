@@ -391,6 +391,26 @@ describe('the assistant’s tools', () => {
       tasks: [{ title: 'Send the wedding brochure' }],
     });
     expect(run('list_tasks', { contact: 'Ann Lee', status: 'done' })).toEqual({ tasks: [] });
+    // "About" finds tasks by title, open or done; a subject put in "contact" works the same.
+    expect(run('list_tasks', { about: 'BROCHURE' })).toEqual({
+      tasks: [
+        expect.objectContaining({
+          title: 'Send the wedding brochure',
+          due: '2026-12-02',
+          done: false,
+        }),
+      ],
+    });
+    expect(run('list_tasks', { contact: 'brochure' })).toEqual(
+      run('list_tasks', { about: 'brochure' }),
+    );
+    expect(run('list_tasks', { about: 'vases', status: 'open' })).toMatchObject({
+      tasks: [{ title: 'Order more vases' }],
+    });
+    expect(run('list_tasks', { about: 'nothing like this' })).toEqual({ tasks: [] });
+    expect(() => run('list_tasks', { contact: 'nobody', about: 'vases' })).toThrow(
+      'No contact is called',
+    );
     expect(run('list_tasks', {})).toMatchObject({
       tasks: [{ title: 'Send the wedding brochure' }, { title: 'Order more vases' }],
     });
