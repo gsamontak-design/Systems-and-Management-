@@ -4,6 +4,8 @@ import {
   registerEmailActions,
   saveRelayConnection,
   saveSettings,
+  subscribe,
+  type OutgoingSms,
   tick,
   type EmailTransport,
   type OutgoingEmail,
@@ -168,5 +170,37 @@ describe('app API: marketing area', () => {
     expect(m.status).toBe('sent');
     expect(mail.sent).toHaveLength(1);
     expect((await call('sendSurvey', { contactId: ids.ann, survey: 'xyz' })).status).toBe(400);
+  });
+
+  it('texts: one person by SMS or WhatsApp, with consent and quiet hours', async () => {
+    const sent: OutgoingSms[] = [];
+    const sms = {
+      send: (m: OutgoingSms) => {
+        sent.push(m);
+        return Promise.resolve({ providerMessageId: `s${String(sent.length)}` });
+      },
+    };
+    const none = await owner();
+    expect(
+      (await none.call('sendText', { contactId: none.ids.ann, text: 'Hi' })).body.error?.message,
+    ).toBe('Connect Twilio in Settings > Connections first');
+    const { ok, call, ids, ctx } = await owner({ channels: { sms } });
+    const m = await ok<{ status: string; channel: string }>('sendText', {
+      contactId: ids.ann,
+      text: 'Hi {{firstName}}, your flowers are ready',
+      via: 'whatsapp',
+    });
+    expect(m).toMatchObject({ status: 'sent', channel: 'sms' });
+    expect(sent[0]).toMatchObject({ text: 'Hi Ann, your flowers are ready', via: 'whatsapp' });
+    const blocked = await ok<{ status: string }>('sendText', {
+      contactId: ids.ann,
+      text: 'Sale on!',
+      marketing: true,
+    });
+    expect(blocked.status).toBe('suppressed');
+    subscribe(ctx, ids.ann ?? '', { channel: 'sms', basis: 'consent', source: 'test' });
+    const night = await call('sendText', { contactId: ids.ann, text: 'Sale on!', marketing: true });
+    expect(night.body.error?.message).toMatch(/^It's night-time for your customers/);
+    expect((await call('sendText', { contactId: ids.ann, text: '' })).status).toBe(400);
   });
 });

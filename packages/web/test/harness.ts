@@ -107,6 +107,7 @@ export async function startHarness(
         close: () => undefined,
       }),
       checkMailbox: (() => Promise.resolve({ checked: 0, counts: {} })) as never,
+      makeSms: () => ({ send: () => Promise.resolve({ providerMessageId: 't1' }) }),
       ollama: { fetch: () => Promise.reject(new Error('ECONNREFUSED')) },
       fetch: () => Promise.reject(new Error('offline in tests')),
       ...options.deps,

@@ -24,9 +24,11 @@ import {
   publishLandingPages,
   relayPublicBaseUrl,
   renderLandingPage,
+  RetryLater,
   SamError,
   segmentMembers,
   sendEmail,
+  sendSms,
   sendSurvey,
   setFormArchived,
   setLandingPagePublished,
@@ -110,6 +112,39 @@ function sendCampaign(c: Ctx, a: Record<string, unknown>, env: Parameters<Operat
 }
 
 const surveyKind = z.enum(['csat', 'nps']);
+const textInput = z
+  .object({
+    contactId: z.string().min(1),
+    text: z.string().trim().min(1).max(1600),
+    via: z.enum(['sms', 'whatsapp']).optional(),
+    marketing: z.boolean().optional(),
+  })
+  .strict();
+
+/** A text or WhatsApp message to one person, typed by someone on the team. */
+async function sendText(c: Ctx, a: Record<string, unknown>, env: Parameters<Operation['run']>[2]) {
+  const sms = env.options.channels?.sms;
+  if (sms === undefined) {
+    throw new SamError('CONFLICT', 'Connect Twilio in Settings > Connections first');
+  }
+  const v = checked(textInput, a, 'text');
+  try {
+    return await sendSms(c, sms, {
+      contactId: v.contactId,
+      text: v.text,
+      kind: v.marketing === true ? 'marketing' : 'transactional',
+      ...(v.via === undefined ? {} : { via: v.via }),
+    });
+  } catch (error) {
+    if (error instanceof RetryLater) {
+      throw new SamError(
+        'CONFLICT',
+        `It's night-time for your customers, so marketing texts wait until ${error.retryAt.toISOString().slice(11, 16)} UTC. Try then.`,
+      );
+    }
+    throw error;
+  }
+}
 
 /** Email templates and sending, forms, landing pages and surveys. */
 export const marketingOps: Record<string, Operation> = {
@@ -144,6 +179,7 @@ export const marketingOps: Record<string, Operation> = {
       }),
   },
   sendCampaign: { permission: 'write', run: sendCampaign },
+  sendText: { permission: 'write', run: sendText },
   messages: {
     permission: 'read',
     reads: true,

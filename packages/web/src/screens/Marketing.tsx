@@ -1387,6 +1387,9 @@ export function ContactEmails({ contactId, can }: { contactId: string; can: Can 
   >('messages', { contactId });
   const templates = useLoad<Template[]>('templates');
   const [templateId, setTemplateId] = useState('');
+  const [text, setText] = useState('');
+  const [via, setVia] = useState<'sms' | 'whatsapp'>('sms');
+  const [marketing, setMarketing] = useState(false);
   const action = useAction();
   return (
     <Card title="Emails and texts">
@@ -1418,6 +1421,63 @@ export function ContactEmails({ contactId, can }: { contactId: string; can: Can 
             Send email
           </button>
         </div>
+      ) : null}
+      {can('sendText') ? (
+        <form
+          className="text-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void action
+              .run(() =>
+                call('sendText', {
+                  contactId,
+                  text,
+                  via,
+                  ...(marketing ? { marketing: true } : {}),
+                }),
+              )
+              .then((ok) => {
+                if (ok) setText('');
+                messages.reload();
+              });
+          }}
+        >
+          <textarea
+            aria-label="Text message"
+            rows={2}
+            maxLength={1600}
+            placeholder="Write a text… ({{firstName}} works here too)"
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+            }}
+          />
+          <div className="row">
+            <select
+              aria-label="Send by"
+              value={via}
+              onChange={(e) => {
+                setVia(e.target.value === 'whatsapp' ? 'whatsapp' : 'sms');
+              }}
+            >
+              <option value="sms">SMS</option>
+              <option value="whatsapp">WhatsApp</option>
+            </select>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={marketing}
+                onChange={(e) => {
+                  setMarketing(e.target.checked);
+                }}
+              />
+              Marketing (needs their OK, adds "Reply STOP")
+            </label>
+            <button type="submit" disabled={text.trim() === '' || action.busy}>
+              Send text
+            </button>
+          </div>
+        </form>
       ) : null}
       <ErrorNote error={action.error ?? messages.error} />
       {messages.data === null || messages.data.length === 0 ? (

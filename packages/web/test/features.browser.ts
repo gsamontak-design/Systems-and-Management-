@@ -520,6 +520,36 @@ describe('money area', () => {
   });
 });
 
+describe('texts', () => {
+  it('connect Twilio, then text a contact by SMS or WhatsApp from their page', async () => {
+    const { page, go, see } = h;
+    await go('contacts', 'Contacts');
+    await page.getByRole('link', { name: 'Ann Lee' }).click();
+    await page.getByLabel('Text message').fill('Hi {{firstName}}, your flowers are ready');
+    await page.getByRole('button', { name: 'Send text' }).click();
+    await see(/Connect your Twilio account/);
+    await go('settings', 'Settings');
+    await page.getByRole('button', { name: 'Connect text messages' }).click();
+    await page.getByLabel('Twilio Account SID').fill(`AC${'a'.repeat(32)}`);
+    await page.getByLabel('Twilio Auth Token').fill('b'.repeat(32));
+    await page.getByLabel('Send texts from').fill('+447700900000');
+    await page.getByRole('button', { name: 'Connect Twilio' }).click();
+    await see(/Texting from \+447700900000/);
+    await go('contacts', 'Contacts');
+    await page.getByRole('link', { name: 'Ann Lee' }).click();
+    await page.getByLabel('Text message').fill('Hi {{firstName}}, your flowers are ready');
+    await page.getByLabel('Send by').selectOption('whatsapp');
+    await page.getByRole('button', { name: 'Send text' }).click();
+    await page
+      .locator('li')
+      .filter({ hasText: /Text Hi Ann, your flowers are ready\s*sent/ })
+      .first()
+      .waitFor();
+    expect(await page.getByLabel('Text message').inputValue()).toBe('');
+    await h.shot('text');
+  });
+});
+
 describe('admin area', () => {
   it('pipelines: make a new one and see it on the deals board', async () => {
     const { page, go, see } = h;
