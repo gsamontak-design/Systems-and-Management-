@@ -319,7 +319,7 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
   const isNew = id === 'new';
   const loaded = useLoad<{
     workflow: Workflow;
-    enrollments: { id: string; status: string; contactId: string }[];
+    enrollments: Run[];
   }>(isNew ? null : 'workflow', { id });
   const actions = useLoad<ActionInfo[]>('actions');
   const events = useLoad<string[]>('events');
@@ -563,6 +563,9 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
               </Field>
               {workflow === undefined ? null : (
                 <TryIt workflowId={id} def={def} status={workflow.status} can={can} />
+              )}
+              {loaded.data === null ? null : (
+                <RunHistory runs={loaded.data.enrollments} reload={loaded.reload} can={can} />
               )}
             </>
           ) : (
@@ -1027,5 +1030,91 @@ function Describe({ onDraft }: { onDraft: (d: Definition, name: string) => void 
       </button>
       <ErrorNote error={action.error} />
     </form>
+  );
+}
+
+interface Run {
+  id: string;
+  status: string;
+  contactId: string;
+  contactName: string;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+interface RunStep {
+  id: string;
+  nodeId: string | null;
+  outcome: string;
+  detail: Record<string, unknown>;
+  at: string;
+}
+
+const RUN_TONE: Record<string, string> = { completed: 'good', failed: 'bad', active: 'plain' };
+
+/** Who went through this automation, what happened at each step, and a retry for failures. */
+function RunHistory({ runs, reload, can }: { runs: Run[]; reload: () => void; can: Can }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const steps = useLoad<{ steps: RunStep[] }>(open === null ? null : 'enrollment', { id: open });
+  const action = useAction();
+  return (
+    <Card title={`Runs (${String(runs.length)})`}>
+      {runs.length === 0 ? (
+        <Empty>Nobody has gone through it yet.</Empty>
+      ) : (
+        <ul className="plain">
+          {runs.map((r) => (
+            <li key={r.id}>
+              <div className="row spread">
+                <span>
+                  <a href={`#/contacts/${r.contactId}`}>{r.contactName}</a>{' '}
+                  <Badge tone={RUN_TONE[r.status] ?? 'plain'}>{r.status}</Badge>{' '}
+                  <span className="muted">{day(r.startedAt)}</span>
+                </span>
+                <span className="row">
+                  <button
+                    type="button"
+                    className="small"
+                    aria-label={`Steps for ${r.contactName}`}
+                    onClick={() => {
+                      setOpen(open === r.id ? null : r.id);
+                    }}
+                  >
+                    {open === r.id ? 'Hide' : 'Steps'}
+                  </button>
+                  {r.status === 'failed' && can('retryEnrollment') ? (
+                    <button
+                      type="button"
+                      className="small"
+                      disabled={action.busy}
+                      onClick={() => {
+                        void action
+                          .run(() => call('retryEnrollment', { id: r.id }))
+                          .then((ok) => {
+                            if (ok) reload();
+                          });
+                      }}
+                    >
+                      Retry
+                    </button>
+                  ) : null}
+                </span>
+              </div>
+              {open === r.id && steps.data !== null ? (
+                <ol className="list">
+                  {steps.data.steps.map((s) => (
+                    <li key={s.id}>
+                      {s.nodeId ?? 'Run'}: {s.outcome}
+                      {typeof s.detail.error === 'string' ? ` (${s.detail.error})` : ''}
+                    </li>
+                  ))}
+                </ol>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      <ErrorNote error={action.error} />
+    </Card>
   );
 }

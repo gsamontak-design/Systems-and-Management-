@@ -8,6 +8,7 @@ import {
 import {
   createInboundWebhook,
   getInboundWebhook,
+  listInboundWebhooks,
   setInboundWebhookDisabled,
   signWebhookBody,
   verifyInboundWebhook,
@@ -121,6 +122,7 @@ describe('inbound webhooks', () => {
     const ctx = makeCtx();
     const hook = createInboundWebhook(ctx, { name: 'Shop', eventType: 'shop.order_placed' });
     expect(getInboundWebhook(ctx, hook.id)).toEqual(hook);
+    expect(listInboundWebhooks(ctx)).toEqual([hook]);
     const body = '{"email":"a@b.co"}';
     expect(verifyInboundWebhook(ctx, hook.id, body, signWebhookBody(hook.secret, body)).id).toBe(
       hook.id,

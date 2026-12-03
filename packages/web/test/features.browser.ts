@@ -437,7 +437,10 @@ describe('money area', () => {
     await page.getByLabel('Line 2 item').fill('Delivery');
     await page.getByLabel('Line 2 price').fill('10');
     await page.getByRole('button', { name: 'Save quote' }).click();
-    await page.locator('h1').filter({ hasText: /^Q-\d+ Wedding flowers/ }).waitFor();
+    await page
+      .locator('h1')
+      .filter({ hasText: /^Q-\d+ Wedding flowers/ })
+      .waitFor();
     await see('Delivery');
     await see(/130\.00/);
     await page.getByRole('button', { name: 'Send by email' }).click();
@@ -447,7 +450,10 @@ describe('money area', () => {
     await see('Marked accepted.');
     await h.shot('quote');
     await page.getByRole('button', { name: 'Make invoice' }).click();
-    await page.locator('h1').filter({ hasText: /^INV-\d+$/ }).waitFor();
+    await page
+      .locator('h1')
+      .filter({ hasText: /^INV-\d+$/ })
+      .waitFor();
     await see('From quote');
   });
 
@@ -476,13 +482,19 @@ describe('money area', () => {
     await page.getByLabel('Line 1 item').fill('Vase');
     await page.getByLabel('Line 1 price').fill('12');
     await page.getByRole('button', { name: 'Save invoice' }).click();
-    await page.locator('h1').filter({ hasText: /^INV-\d+$/ }).waitFor();
+    await page
+      .locator('h1')
+      .filter({ hasText: /^INV-\d+$/ })
+      .waitFor();
     await page.getByRole('button', { name: 'Edit' }).click();
     await page.getByLabel('Line 1 quantity').fill('3');
     await page.getByRole('button', { name: 'Save invoice' }).click();
     await see(/36\.00/);
     await page.getByRole('button', { name: 'Delete' }).click();
-    await page.locator('h1').filter({ hasText: /^Money$/ }).waitFor();
+    await page
+      .locator('h1')
+      .filter({ hasText: /^Money$/ })
+      .waitFor();
     await page.getByLabel('Invoices to show').selectOption('paid');
     await page.getByRole('link', { name: /^INV-/ }).first().waitFor();
   });
@@ -505,6 +517,95 @@ describe('money area', () => {
     await page.getByRole('button', { name: 'Stop' }).click();
     await page.locator('.badge').filter({ hasText: 'cancelled' }).waitFor();
     await h.shot('repeat');
+  });
+});
+
+describe('admin area', () => {
+  it('pipelines: make a new one and see it on the deals board', async () => {
+    const { page, go, see } = h;
+    await go('pipelines', 'Pipelines');
+    await page.getByRole('button', { name: 'New pipeline' }).click();
+    await page.getByLabel('Pipeline name').fill('Weddings');
+    await page.locator('textarea').first().fill('Enquiry\nTasting\nQuote sent');
+    await page.getByRole('button', { name: 'Save pipeline' }).click();
+    await see('Tasting');
+    await go('deals', 'Deals');
+    await page.locator('select').first().selectOption({ label: 'Weddings' });
+    await see('Quote sent');
+  });
+
+  it('lead scoring: starter rules, own rules, recalculate', async () => {
+    const { page, go, see } = h;
+    await go('scoring', 'Lead scoring');
+    const starter = page.getByRole('button', { name: 'Add starter rules' });
+    if (await starter.isVisible()) await starter.click();
+    await page.getByRole('button', { name: 'Points for what they do' }).click();
+    await page.getByLabel('Rule name').fill('Asked for a quote');
+    await page.getByLabel('When they').selectOption('form.submitted');
+    await page.getByLabel(/^Points/).fill('25');
+    await page.getByRole('button', { name: 'Save rule' }).click();
+    await page.getByRole('cell', { name: 'Asked for a quote', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Points for who they are' }).click();
+    await page.getByLabel('Rule name').fill('Customers');
+    await page.getByLabel('Value 1').selectOption('customer');
+    await page.getByLabel(/^Points/).fill('15');
+    await page.getByRole('button', { name: 'Save rule' }).click();
+    await page.getByRole('cell', { name: 'Customers', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Delete Customers' }).click();
+    await page.getByRole('cell', { name: 'Customers', exact: true }).waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Recalculate scores' }).click();
+    await see('Scores updated.');
+    await h.shot('scoring');
+  });
+
+  it('API keys: make one, see it once, stop it', async () => {
+    const { page, go, see } = h;
+    await go('keys', 'API keys');
+    await page.getByLabel('Key name').fill('Website');
+    await page.getByRole('button', { name: 'Make key' }).click();
+    await see("copy it now, it won't be shown again");
+    expect(await page.locator('input[readonly]').first().inputValue()).toMatch(/^sam_/);
+    await page.getByRole('button', { name: 'Stop Website' }).click();
+    await see('stopped');
+  });
+
+  it('webhooks: make one with an address and secret, turn it off', async () => {
+    const { page, go, see } = h;
+    await go('hooks', 'Webhooks');
+    await page.getByRole('button', { name: 'New webhook' }).click();
+    await page.getByLabel('Webhook name').fill('Shop');
+    await page.getByRole('button', { name: 'Make webhook' }).click();
+    await see('shop.order_placed');
+    expect(await page.getByLabel('Shop address').inputValue()).toMatch(/\/hooks\/\w+$/);
+    await page.getByRole('button', { name: 'Turn off Shop' }).click();
+    await page.getByRole('button', { name: 'Turn on Shop' }).waitFor();
+  });
+
+  it('automations: see who went through and each step', async () => {
+    const { page, go, see } = h;
+    await go('automations', 'Automations');
+    await page.getByRole('link', { name: /Email "Spring offer" to Customers/ }).click();
+    await see(/Runs \(1\)/);
+    await page.getByRole('button', { name: /^Steps for/ }).click();
+    await see(/^send: /);
+    await h.shot('runs');
+  });
+
+  it('website relay: explains a failure, then saves an existing site', async () => {
+    const { page, go, see } = h;
+    await go('settings', 'Settings');
+    await page.getByLabel('Relay address').fill('https://relay.example');
+    await page.getByLabel('Relay admin token').fill('t'.repeat(40));
+    await page.getByRole('button', { name: 'Connect website' }).click();
+    await see("Couldn't reach the relay at https://relay.example");
+    await page.getByLabel('I already have a site ID and pull key').check();
+    await page.getByLabel('Site ID', { exact: true }).fill('site_abcdefghijklmnop');
+    await page.getByLabel('Pull key', { exact: true }).fill('k'.repeat(32));
+    await page.getByRole('button', { name: 'Connect website' }).click();
+    await see('Your public address');
+    expect(await page.getByLabel('Your public address').inputValue()).toBe(
+      'https://relay.example/s/site_abcdefghijklmnop',
+    );
   });
 });
 

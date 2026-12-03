@@ -69,6 +69,12 @@ export function getInboundWebhook(ctx: Ctx, id: string): InboundWebhook {
   return fromRow(row);
 }
 
+export function listInboundWebhooks(ctx: Ctx): InboundWebhook[] {
+  return (
+    ctx.db.prepare('SELECT * FROM inbound_webhooks ORDER BY created_at, id').all() as HookRow[]
+  ).map(fromRow);
+}
+
 export function setInboundWebhookDisabled(ctx: Ctx, id: string, disabled: boolean): InboundWebhook {
   getInboundWebhook(ctx, id);
   ctx.db

@@ -48,6 +48,9 @@ import {
   listDashboards,
   listDeals,
   listEnrollments,
+  getEnrollment,
+  enrollmentSteps,
+  retryEnrollment,
   listInvoices,
   listNotes,
   listObjects,
@@ -104,6 +107,7 @@ import type { Connections } from './connections.js';
 import { as, bool, checked, obj, optStr, str, type Operation } from './opkit.js';
 import { crmOps } from './ops/crm.js';
 import { marketingOps } from './ops/marketing.js';
+import { adminOps } from './ops/admin.js';
 import { moneyOps } from './ops/money.js';
 import { serviceOps } from './ops/service.js';
 import { HttpError, parseJsonObject, sendJson } from './http.js';
@@ -213,6 +217,7 @@ const OPERATIONS: Record<string, Operation> = {
   ...marketingOps,
   ...serviceOps,
   ...moneyOps,
+  ...adminOps,
   // ---- You and the business ----
   me: { permission: 'read', reads: true, run: (_c, _a, { user }) => user },
   overview: {
@@ -412,7 +417,16 @@ const OPERATIONS: Record<string, Operation> = {
     reads: true,
     run: (c, a) => {
       const wf = getWorkflow(c, str(a, 'id'));
-      return { workflow: wf, enrollments: listEnrollments(c, { workflowId: wf.id }).slice(0, 100) };
+      return {
+        workflow: wf,
+        enrollments: listEnrollments(c, { workflowId: wf.id })
+          .slice(0, 100)
+          .map((e) => {
+            const p = getContact(c, e.contactId);
+            const name = [p.firstName, p.lastName].filter((x) => x !== null).join(' ');
+            return { ...e, contactName: name === '' ? (p.email ?? 'Someone') : name };
+          }),
+      };
     },
   },
   actions: {
@@ -467,6 +481,15 @@ const OPERATIONS: Record<string, Operation> = {
     permission: 'write',
     run: (c, a) => enrollContact(c, str(a, 'workflowId'), str(a, 'contactId')),
   },
+  enrollment: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const run = getEnrollment(c, str(a, 'id'));
+      return { enrollment: run, steps: enrollmentSteps(c, run.id) };
+    },
+  },
+  retryEnrollment: { permission: 'automate', run: (c, a) => retryEnrollment(c, str(a, 'id')) },
   approvals: { permission: 'read', reads: true, run: (c) => listPendingApprovals(c) },
   decideApproval: {
     permission: 'automate',

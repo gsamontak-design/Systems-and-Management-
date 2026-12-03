@@ -1,0 +1,110 @@
+import { z } from 'zod';
+import {
+  addStarterScoreRules,
+  createApiKey,
+  createInboundWebhook,
+  getRelayConnection,
+  listApiKeys,
+  listInboundWebhooks,
+  relayPublicBaseUrl,
+  relaySetupRequest,
+  revokeApiKey,
+  SamError,
+  saveRelayConnection,
+  setInboundWebhookDisabled,
+  type Ctx,
+} from '@sam/core';
+import { as, bool, checked, obj, str, type Args, type Operation } from '../opkit.js';
+
+const relayInput = z.union([
+  z
+    .object({ url: z.url({ protocol: /^https?$/ }), adminToken: z.string().min(32).max(500) })
+    .strict(),
+  z
+    .object({
+      url: z.url({ protocol: /^https?$/ }),
+      siteId: z.string().min(1),
+      pullKey: z.string().min(1),
+    })
+    .strict(),
+]);
+
+function relayStatus(c: Ctx) {
+  const conn = getRelayConnection(c);
+  return conn === null
+    ? { connected: false as const }
+    : { connected: true as const, url: conn.url, address: relayPublicBaseUrl(conn) };
+}
+
+/** Registers this business on the website relay (or saves an existing site's keys). */
+async function connectRelay(c: Ctx, a: Args, fetchImpl: typeof fetch) {
+  const input = checked(relayInput, a, 'relay connection');
+  const url = input.url.replace(/\/+$/, '');
+  if ('siteId' in input) {
+    saveRelayConnection(c, { url, siteId: input.siteId, pullKey: input.pullKey });
+    return relayStatus(c);
+  }
+  const setup = relaySetupRequest(c);
+  let res: Response;
+  try {
+    res = await fetchImpl(`${url}/v1/sites`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${input.adminToken}` },
+      body: JSON.stringify(setup),
+    });
+  } catch (error) {
+    throw new SamError('VALIDATION', `Couldn't reach the relay at ${url}`, { cause: error });
+  }
+  const body = (await res.json().catch(() => ({}))) as {
+    siteId?: unknown;
+    pullKey?: unknown;
+    error?: { message?: string };
+  };
+  if (res.status === 401) throw new SamError('VALIDATION', 'The relay did not accept that token');
+  if (!res.ok || typeof body.siteId !== 'string' || typeof body.pullKey !== 'string') {
+    throw new SamError(
+      'VALIDATION',
+      `The relay said no: ${body.error?.message ?? `status ${String(res.status)}`}`,
+    );
+  }
+  saveRelayConnection(c, { url, siteId: body.siteId, pullKey: body.pullKey });
+  return relayStatus(c);
+}
+
+/** API keys, inbound webhooks, lead scoring starters and the website relay. */
+export const adminOps: Record<string, Operation> = {
+  apiKeys: { permission: 'configure', reads: true, run: (c) => listApiKeys(c) },
+  createApiKey: {
+    permission: 'configure',
+    run: (c, a) => createApiKey(c, { name: str(a, 'name') }),
+  },
+  revokeApiKey: { permission: 'configure', run: (c, a) => revokeApiKey(c, str(a, 'id')) },
+
+  inboundWebhooks: {
+    permission: 'configure',
+    reads: true,
+    run: (c) => {
+      const conn = getRelayConnection(c);
+      return {
+        hooks: listInboundWebhooks(c),
+        relayAddress: conn === null ? null : relayPublicBaseUrl(conn),
+      };
+    },
+  },
+  createInboundWebhook: {
+    permission: 'configure',
+    run: (c, a) => createInboundWebhook(c, as(obj(a, 'hook'))),
+  },
+  setInboundWebhookDisabled: {
+    permission: 'configure',
+    run: (c, a) => setInboundWebhookDisabled(c, str(a, 'id'), bool(a, 'disabled')),
+  },
+
+  addStarterScoreRules: { permission: 'configure', run: (c) => addStarterScoreRules(c) },
+
+  relay: { permission: 'configure', reads: true, run: (c) => relayStatus(c) },
+  connectRelay: {
+    permission: 'configure',
+    run: (c, a, { options }) => connectRelay(c, a, options.fetch ?? globalThis.fetch),
+  },
+};

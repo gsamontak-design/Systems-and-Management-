@@ -1,0 +1,172 @@
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { builtInActions, drain, getRelayConnection, saveRelayConnection } from '@sam/core';
+import { owner } from './kit.js';
+
+describe('app API: admin area', () => {
+  it('API keys: make one, it works once shown, stop it', async () => {
+    const { ok } = await owner();
+    const made = await ok<{ key: string; apiKey: { id: string } }>('createApiKey', {
+      name: 'Website',
+    });
+    expect(made.key).toMatch(/^sam_/);
+    expect(await ok('apiKeys')).toEqual([
+      expect.objectContaining({ id: made.apiKey.id, revokedAt: null }),
+    ]);
+    const stopped = await ok<{ revokedAt: string | null }>('revokeApiKey', {
+      id: made.apiKey.id,
+    });
+    expect(stopped.revokedAt).not.toBeNull();
+  });
+
+  it('webhooks: make, list with the relay address, turn off and on', async () => {
+    const { ok, call, ctx } = await owner();
+    const hook = await ok<{ id: string; secret: string }>('createInboundWebhook', {
+      hook: { name: 'Shop', eventType: 'shop.order_placed' },
+    });
+    expect(hook.secret.length).toBeGreaterThan(20);
+    expect(await ok('inboundWebhooks')).toEqual({
+      hooks: [expect.objectContaining({ id: hook.id })],
+      relayAddress: null,
+    });
+    saveRelayConnection(ctx, {
+      url: 'https://relay.invalid',
+      siteId: 'site_abcdefghijklmnop',
+      pullKey: 'k'.repeat(32),
+    });
+    expect(await ok('inboundWebhooks')).toMatchObject({
+      relayAddress: 'https://relay.invalid/s/site_abcdefghijklmnop',
+    });
+    const off = await ok<{ disabledAt: string | null }>('setInboundWebhookDisabled', {
+      id: hook.id,
+      disabled: true,
+    });
+    expect(off.disabledAt).not.toBeNull();
+    expect(
+      (await call('createInboundWebhook', { hook: { name: 'x', eventType: 'Bad Name' } })).status,
+    ).toBe(400);
+  });
+
+  it('pipelines and starter scoring rules', async () => {
+    const { ok, call } = await owner();
+    const p = await ok<{ stages: unknown[] }>('createPipeline', {
+      pipeline: {
+        name: 'Weddings',
+        stages: [
+          { name: 'Enquiry' },
+          { name: 'Booked', outcome: 'won' },
+          { name: 'No', outcome: 'lost' },
+        ],
+      },
+    });
+    expect(p.stages).toHaveLength(3);
+    const existing = await ok<{ id: string }[]>('scoreRules');
+    for (const r of existing) await ok('deleteScoreRule', { id: r.id });
+    expect((await ok<unknown[]>('addStarterScoreRules')).length).toBeGreaterThan(2);
+    expect((await call('addStarterScoreRules')).status).toBe(409);
+  });
+
+  it('website relay: register with an admin token, or save an existing site', async () => {
+    const seen: { url: string; auth: string | null; body: unknown }[] = [];
+    let answer = new Response(
+      JSON.stringify({ siteId: 'site_0123456789abcdef', pullKey: 'samr_x'.padEnd(40, 'y') }),
+      { status: 201 },
+    );
+    const fetchImpl = ((url: string, init: RequestInit) => {
+      seen.push({
+        url,
+        auth: new Headers(init.headers).get('authorization'),
+        body: JSON.parse(init.body as string),
+      });
+      return Promise.resolve(answer);
+    }) as typeof fetch;
+    const { ok, call, ctx } = await owner({ fetch: fetchImpl });
+    expect(await ok('relay')).toEqual({ connected: false });
+    const token = 't'.repeat(40);
+    const r = await ok('connectRelay', { url: 'https://relay.example/', adminToken: token });
+    expect(r).toEqual({
+      connected: true,
+      url: 'https://relay.example',
+      address: 'https://relay.example/s/site_0123456789abcdef',
+    });
+    expect(seen[0]).toMatchObject({
+      url: 'https://relay.example/v1/sites',
+      auth: `Bearer ${token}`,
+    });
+    expect(typeof (seen[0]?.body as { trackingKey?: unknown }).trackingKey).toBe('string');
+
+    answer = new Response('{}', { status: 401 });
+    const refused = await call('connectRelay', { url: 'https://relay.example', adminToken: token });
+    expect(refused.body.error?.message).toBe('The relay did not accept that token');
+    answer = new Response(JSON.stringify({ error: { message: 'busy' } }), { status: 500 });
+    expect(
+      (await call('connectRelay', { url: 'https://relay.example', adminToken: token })).body.error
+        ?.message,
+    ).toBe('The relay said no: busy');
+    answer = new Response('nope', { status: 502 });
+    expect(
+      (await call('connectRelay', { url: 'https://relay.example', adminToken: token })).body.error
+        ?.message,
+    ).toBe('The relay said no: status 502');
+
+    await ok('connectRelay', {
+      url: 'https://other.example',
+      siteId: 'site_fedcba9876543210',
+      pullKey: 'p'.repeat(32),
+    });
+    expect(getRelayConnection(ctx)?.siteId).toBe('site_fedcba9876543210');
+    expect((await call('connectRelay', { url: 'ftp://x', adminToken: token })).status).toBe(400);
+  });
+
+  it('website relay: an unreachable relay is explained', async () => {
+    const { call } = await owner({ fetch: () => Promise.reject(new Error('offline')) });
+    const r = await call('connectRelay', {
+      url: 'https://relay.example',
+      adminToken: 't'.repeat(40),
+    });
+    expect(r.body.error?.message).toBe("Couldn't reach the relay at https://relay.example");
+  });
+
+  it('automation runs: see the steps and retry a failed one', async () => {
+    let broken = true;
+    const registry = builtInActions().register({
+      name: 'flaky',
+      label: 'Flaky',
+      description: 'Fails until fixed',
+      params: z.object({}).strict(),
+      run: () => {
+        if (broken) throw new Error('password wrong');
+        return { ok: true };
+      },
+    });
+    const { ok, call, ctx, ids } = await owner({ registry });
+    const wf = await ok<{ id: string }>('createWorkflow', {
+      name: 'Flaky one',
+      definition: {
+        trigger: { type: 'manual' },
+        entry: 'flaky',
+        nodes: [{ id: 'flaky', type: 'action', action: 'flaky', next: null }],
+      },
+    });
+    await ok('setWorkflowStatus', { id: wf.id, status: 'active' });
+    const run = await ok<{ id: string }>('enroll', { workflowId: wf.id, contactId: ids.ann });
+    for (let i = 0; i < 3; i++) {
+      await drain(ctx, registry);
+      ctx.advance(11 * 60_000);
+    }
+    const loaded = await ok<{ enrollments: { id: string; status: string; contactName: string }[] }>(
+      'workflow',
+      { id: wf.id },
+    );
+    expect(loaded.enrollments[0]).toMatchObject({
+      id: run.id,
+      status: 'failed',
+      contactName: 'Ann Lee',
+    });
+    const steps = await ok<{ steps: { outcome: string }[] }>('enrollment', { id: run.id });
+    expect(steps.steps.map((s) => s.outcome)).toContain('failed');
+    broken = false;
+    expect(await ok('retryEnrollment', { id: run.id })).toMatchObject({ status: 'active' });
+    expect((await call('retryEnrollment', { id: run.id })).status).toBe(409);
+  });
+});

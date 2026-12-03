@@ -47,6 +47,7 @@ import { Automations, AutomationEditor } from './screens/Automations.js';
 import { Approvals } from './screens/Approvals.js';
 import { Records } from './screens/Records.js';
 import { Team } from './screens/Team.js';
+import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
 import { Settings } from './screens/Settings.js';
 import { Activity } from './screens/Activity.js';
 
@@ -86,6 +87,22 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'records', label: 'Records', needs: 'objects' },
   { path: 'team', label: 'Team', needs: 'users' },
   { path: 'settings', label: 'Settings', needs: 'settings' },
+  {
+    path: 'pipelines',
+    label: 'Pipelines',
+    needs: 'createPipeline',
+    hidden: true,
+    group: 'settings',
+  },
+  {
+    path: 'scoring',
+    label: 'Lead scoring',
+    needs: 'createScoreRule',
+    hidden: true,
+    group: 'settings',
+  },
+  { path: 'keys', label: 'API keys', needs: 'apiKeys', hidden: true, group: 'settings' },
+  { path: 'hooks', label: 'Webhooks', needs: 'inboundWebhooks', hidden: true, group: 'settings' },
   { path: 'activity', label: 'Activity', needs: 'activity' },
 ];
 
@@ -218,7 +235,19 @@ export function App() {
       page = <Team me={me.user} />;
       break;
     case 'settings':
-      page = <Settings />;
+      page = <Settings can={can} />;
+      break;
+    case 'pipelines':
+      page = <Pipelines can={can} />;
+      break;
+    case 'scoring':
+      page = <Scoring can={can} />;
+      break;
+    case 'keys':
+      page = <ApiKeys can={can} />;
+      break;
+    case 'hooks':
+      page = <Webhooks can={can} />;
       break;
     case 'activity':
       page = <Activity />;

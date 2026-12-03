@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { call, day, personName, when, type Contact, type Page } from '../api.js';
 import { ActionButton, SpecForm, Tabs, opt, show, type FieldSpec } from '../kit.js';
 import {
@@ -372,11 +372,15 @@ export function FilterBuilder({
   submit,
   onSubmit,
   onCancel,
+  nameLabel = 'List name',
+  children,
 }: {
   initial?: { name: string; filter: unknown };
   submit: string;
   onSubmit: (name: string, filter: unknown) => Promise<unknown>;
   onCancel: () => void;
+  nameLabel?: string;
+  children?: ReactNode;
 }) {
   const fields = useFilterFields();
   const start = initial === undefined ? null : filterToRows(initial.filter);
@@ -400,7 +404,7 @@ export function FilterBuilder({
         void run(() => onSubmit(name.trim(), filter));
       }}
     >
-      <Field label="List name">
+      <Field label={nameLabel}>
         <input
           required
           value={name}
@@ -409,6 +413,7 @@ export function FilterBuilder({
           }}
         />
       </Field>
+      {children}
       <p>
         People who match{' '}
         <select

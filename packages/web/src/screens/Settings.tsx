@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { call } from '../api.js';
 import { Connections, LocalAi } from './Connections.js';
+import { RelayCard, SettingsTabs } from './Admin.js';
 import { Card, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 
 interface SettingsData {
@@ -27,7 +28,7 @@ const TEXT_FIELDS: { key: keyof SettingsData; label: string; type?: string; hint
   { key: 'publicBaseUrl', label: 'Tracking link address (optional)', type: 'url' },
 ];
 
-export function Settings() {
+export function Settings({ can }: { can: (op: string) => boolean }) {
   const loaded = useLoad<SettingsData | null>('settings');
   const [form, setForm] = useState<SettingsData>({});
   const [saved, setSaved] = useState(false);
@@ -39,6 +40,7 @@ export function Settings() {
   return (
     <>
       <Header title="Settings" />
+      <SettingsTabs current="settings" can={can} />
       <Card title="Your business">
         <form
           className="form-grid"
@@ -90,6 +92,7 @@ export function Settings() {
         </form>
       </Card>
       <Connections />
+      {can('connectRelay') ? <RelayCard /> : null}
       <LocalAi />
     </>
   );
