@@ -244,7 +244,7 @@ export function aiTools(): AiTool[] {
 
     define({
       name: 'create_contact',
-      description: 'Add a new contact.',
+      description: 'Add a new contact (needs a name or an email).',
       kind: 'write',
       params: z
         .object({
@@ -447,9 +447,25 @@ export function checkToolArgs(tool: AiTool, args: unknown): unknown {
 
 /** The tools in the format AI models read (JSON Schema). */
 export function toolSpecs(tools: AiTool[]) {
-  return tools.map((t) => ({
-    name: t.name,
-    description: t.kind === 'write' ? `${t.description} (needs the user's OK)` : t.description,
-    parameters: z.toJSONSchema(t.params, { io: 'input' }),
-  }));
+  return tools.map((t) => {
+    const parameters = z.toJSONSchema(t.params, { io: 'input' }) as {
+      properties?: Record<string, unknown>;
+      required?: string[];
+    };
+    const all = Object.keys(parameters.properties ?? {});
+    const needed = parameters.required ?? [];
+    // Small models tend to ask for every field; say plainly which ones can be left out.
+    const optional =
+      t.kind === 'write' && all.length > needed.length
+        ? needed.length === 0
+          ? ' Every field is optional.'
+          : ` Needed: ${needed.join(', ')}. Leave out the rest unless the user gave them.`
+        : '';
+    return {
+      name: t.name,
+      description:
+        t.kind === 'write' ? `${t.description}${optional} (needs the user's OK)` : t.description,
+      parameters,
+    };
+  });
 }

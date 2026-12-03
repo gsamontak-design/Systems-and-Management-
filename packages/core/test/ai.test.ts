@@ -329,6 +329,13 @@ describe('the assistant’s tools', () => {
     expect(specs.find((s) => s.name === 'create_task')?.description).toContain(
       "needs the user's OK",
     );
+    expect(specs.find((s) => s.name === 'create_task')?.description).toContain(
+      'Needed: title. Leave out the rest',
+    );
+    expect(specs.find((s) => s.name === 'add_note')?.description).not.toContain('Needed');
+    expect(specs.find((s) => s.name === 'create_contact')?.description).toContain(
+      'Every field is optional.',
+    );
     expect(specs.find((s) => s.name === 'find_contacts')?.parameters).toMatchObject({
       type: 'object',
     });
