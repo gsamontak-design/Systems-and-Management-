@@ -13,6 +13,15 @@ import {
   billRecurringInvoices,
   builtInActions,
   checkOverdueInvoices,
+  checkServiceTargets,
+  expireQuotes,
+  getCalendarFeeds,
+  publishBookingPages,
+  publishHelpCentre,
+  publishLandingPages,
+  publishPortal,
+  sendBookingEmails,
+  syncBusyTimes,
   getRelayConnection,
   getSmsAccount,
   ollamaStatus,
@@ -200,7 +209,10 @@ const JOBS = {
   mailbox: { label: 'Reading your mailbox', everyMs: 120_000 },
   relay: { label: 'Website visits, forms and chat', everyMs: 60_000 },
   stripe: { label: 'Card payments from Stripe', everyMs: 300_000 },
-  invoices: { label: 'Repeat invoices and overdue checks', everyMs: 3_600_000 },
+  invoices: { label: 'Repeat invoices, overdue and expired quotes', everyMs: 3_600_000 },
+  bookings: { label: 'Booking emails and your calendars', everyMs: 300_000 },
+  service: { label: 'Ticket response targets', everyMs: 300_000 },
+  publish: { label: 'Pages, help centre and bookings on your website', everyMs: 600_000 },
   scores: { label: 'Lead scores', everyMs: 3_600_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
@@ -281,6 +293,9 @@ export function createBackground(
     stripe: () => stripeStatus(ctx).connected,
     invoices: () => true,
     scores: () => true,
+    bookings: () => readMailbox(ctx) !== null || getCalendarFeeds(ctx).length > 0,
+    service: () => true,
+    publish: () => getRelayConnection(ctx) !== null,
   };
 
   const work: Record<JobName, () => Promise<unknown>> = {
@@ -298,6 +313,18 @@ export function createBackground(
     invoices: async () => {
       await billRecurringInvoices(ctx, readMailbox(ctx) === null ? null : email);
       checkOverdueInvoices(ctx);
+      expireQuotes(ctx);
+    },
+    bookings: async () => {
+      if (getCalendarFeeds(ctx).length > 0) await syncBusyTimes(ctx, fetchImpl);
+      if (readMailbox(ctx) !== null) await sendBookingEmails(ctx, email);
+    },
+    service: () => Promise.resolve(checkServiceTargets(ctx)),
+    publish: async () => {
+      await publishLandingPages(ctx, fetchImpl);
+      await publishHelpCentre(ctx, fetchImpl);
+      await publishBookingPages(ctx, fetchImpl);
+      await publishPortal(ctx, fetchImpl);
     },
     scores: () => Promise.resolve(recomputeScores(ctx)),
   };

@@ -15,6 +15,15 @@ import {
 } from './screens/ContactTools.js';
 import { Deals } from './screens/Deals.js';
 import {
+  ArticlePage,
+  BookingPageView,
+  Bookings,
+  ChatPage,
+  Chats,
+  HelpCentre,
+  Targets,
+} from './screens/Service.js';
+import {
   EmailPage,
   Emails,
   FormPage,
@@ -56,6 +65,10 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'deals', label: 'Deals', needs: 'deals' },
   { path: 'tasks', label: 'Tasks', needs: 'tasks' },
   { path: 'tickets', label: 'Support', needs: 'tickets' },
+  { path: 'chats', label: 'Chat', needs: 'chats', hidden: true, group: 'tickets' },
+  { path: 'help', label: 'Help centre', needs: 'articles', hidden: true, group: 'tickets' },
+  { path: 'bookings', label: 'Bookings', needs: 'bookingPages', hidden: true, group: 'tickets' },
+  { path: 'targets', label: 'Targets', needs: 'servicePolicy', hidden: true, group: 'tickets' },
   { path: 'money', label: 'Money', needs: 'invoices' },
   { path: 'reports', label: 'Reports', needs: 'report' },
   { path: 'automations', label: 'Automations', needs: 'workflows' },
@@ -154,6 +167,18 @@ export function App() {
       break;
     case 'tickets':
       page = id === undefined ? <Tickets can={can} /> : <TicketPage id={id} can={can} />;
+      break;
+    case 'chats':
+      page = id === undefined ? <Chats can={can} /> : <ChatPage id={id} can={can} />;
+      break;
+    case 'help':
+      page = id === undefined ? <HelpCentre can={can} /> : <ArticlePage id={id} can={can} />;
+      break;
+    case 'bookings':
+      page = id === undefined ? <Bookings can={can} /> : <BookingPageView id={id} can={can} />;
+      break;
+    case 'targets':
+      page = <Targets can={can} />;
       break;
     case 'money':
       page = <Money can={can} />;

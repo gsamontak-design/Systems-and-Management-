@@ -1,0 +1,248 @@
+import { z } from 'zod';
+import {
+  availableSlots,
+  bookSlot,
+  cancelBooking,
+  chatMessages,
+  chatWidgetSnippet,
+  checkServiceTargets,
+  createArticle,
+  createBookingPage,
+  createPortalLink,
+  deleteArticle,
+  deleteBookingPage,
+  getArticle,
+  getBookingPage,
+  getCalendarFeeds,
+  getChat,
+  getRelayConnection,
+  getServicePolicy,
+  listArticles,
+  listBookingPages,
+  listBookings,
+  listChats,
+  listPortalLinks,
+  listTickets,
+  markChatRead,
+  publishBookingPages,
+  publishHelpCentre,
+  publishPortal,
+  relayPublicBaseUrl,
+  replyToChat,
+  rescheduleBooking,
+  revokePortalLink,
+  saveCalendarFeeds,
+  saveServicePolicy,
+  searchArticles,
+  SamError,
+  sendPortalLink,
+  setArticlePublished,
+  setChatStatus,
+  ticketFromChat,
+  updateArticle,
+  updateBookingPage,
+} from '@sam/core';
+import { as, bool, checked, goLive, obj, optNum, str, type Operation } from '../opkit.js';
+
+const chatStatus = z.enum(['open', 'closed']);
+const bookingStatus = z.enum(['confirmed', 'cancelled']);
+const isoTime = z.iso.datetime({ offset: true });
+
+/** Chats, the help centre, booking pages, service targets and the customer portal. */
+export const serviceOps: Record<string, Operation> = {
+  // ---- Website chat ----
+  chats: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) =>
+      listChats(
+        c,
+        a.status === undefined ? {} : { status: checked(chatStatus, a.status, 'status') },
+      ),
+  },
+  chat: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const id = str(a, 'id');
+      return { chat: getChat(c, id), messages: chatMessages(c, id) };
+    },
+  },
+  replyToChat: { permission: 'write', run: (c, a) => replyToChat(c, str(a, 'id'), str(a, 'text')) },
+  markChatRead: { permission: 'write', run: (c, a) => markChatRead(c, str(a, 'id')) },
+  setChatStatus: {
+    permission: 'write',
+    run: (c, a) => setChatStatus(c, str(a, 'id'), checked(chatStatus, a.status, 'status')),
+  },
+  ticketFromChat: {
+    permission: 'write',
+    run: (c, a) => ticketFromChat(c, str(a, 'id'), as(obj(a, 'ticket'))),
+  },
+  chatSnippet: {
+    permission: 'read',
+    reads: true,
+    run: (c) => (getRelayConnection(c) === null ? null : chatWidgetSnippet(c)),
+  },
+
+  // ---- Help centre ----
+  articles: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const text = typeof a.search === 'string' ? a.search.trim() : '';
+      if (text !== '') return searchArticles(c, text, { limit: 50 }).map((m) => m.article);
+      return listArticles(c);
+    },
+  },
+  article: { permission: 'read', reads: true, run: (c, a) => getArticle(c, str(a, 'id')) },
+  createArticle: { permission: 'write', run: (c, a) => createArticle(c, as(obj(a, 'article'))) },
+  updateArticle: {
+    permission: 'write',
+    run: (c, a) => updateArticle(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  publishArticle: {
+    permission: 'write',
+    run: async (c, a) => {
+      const article = setArticlePublished(c, str(a, 'id'), bool(a, 'published'));
+      return { article, live: await goLive(c, (x) => publishHelpCentre(x)) };
+    },
+  },
+  deleteArticle: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteArticle(c, str(a, 'id'));
+    },
+  },
+  helpCentreAddress: {
+    permission: 'read',
+    reads: true,
+    run: (c) => {
+      const conn = getRelayConnection(c);
+      return conn === null ? null : `${relayPublicBaseUrl(conn)}/help`;
+    },
+  },
+
+  // ---- Bookings ----
+  bookingPages: { permission: 'read', reads: true, run: (c) => listBookingPages(c) },
+  bookingPage: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const page = getBookingPage(c, str(a, 'id'));
+      const conn = getRelayConnection(c);
+      return {
+        page,
+        slots: availableSlots(c, page.id).slice(0, 40),
+        address: conn === null ? null : `${relayPublicBaseUrl(conn)}/b/${page.slug}`,
+      };
+    },
+  },
+  createBookingPage: {
+    permission: 'write',
+    run: (c, a) => createBookingPage(c, as(obj(a, 'page'))),
+  },
+  updateBookingPage: {
+    permission: 'write',
+    run: (c, a) => updateBookingPage(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  deleteBookingPage: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteBookingPage(c, str(a, 'id'));
+    },
+  },
+  publishBookingPages: {
+    permission: 'write',
+    run: async (c) => ({ live: await goLive(c, (x) => publishBookingPages(x)) }),
+  },
+  bookings: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const days = optNum(a, 'days') ?? 60;
+      const now = c.now().getTime();
+      return listBookings(c, {
+        from: new Date(now - 86_400_000),
+        to: new Date(now + days * 86_400_000),
+        ...(a.status === undefined ? {} : { status: checked(bookingStatus, a.status, 'status') }),
+        ...(typeof a.contactId === 'string' ? { contactId: a.contactId } : {}),
+      });
+    },
+  },
+  book: {
+    permission: 'write',
+    run: (c, a) => bookSlot(c, as(obj(a, 'booking'))),
+  },
+  cancelBooking: {
+    permission: 'write',
+    run: (c, a) =>
+      cancelBooking(c, str(a, 'id'), {
+        by: 'team',
+        ...(typeof a.reason === 'string' && a.reason.trim() !== '' ? { reason: a.reason } : {}),
+      }),
+  },
+  rescheduleBooking: {
+    permission: 'write',
+    run: (c, a) => rescheduleBooking(c, str(a, 'id'), checked(isoTime, a.start, 'new time')),
+  },
+  calendarFeeds: { permission: 'configure', reads: true, run: (c) => getCalendarFeeds(c) },
+  saveCalendarFeeds: {
+    permission: 'configure',
+    run: (c, a) => {
+      if (!Array.isArray(a.urls)) throw new SamError('VALIDATION', '"urls" must be a list');
+      return saveCalendarFeeds(c, a.urls as string[]);
+    },
+  },
+
+  // ---- Service targets ----
+  servicePolicy: { permission: 'read', reads: true, run: (c) => getServicePolicy(c) },
+  saveServicePolicy: {
+    permission: 'configure',
+    run: (c, a) => saveServicePolicy(c, as(obj(a, 'policy'))),
+  },
+  lateTickets: {
+    permission: 'read',
+    reads: true,
+    run: (c) => {
+      checkServiceTargets(c);
+      return listTickets(c, { status: ['new', 'open', 'pending'], limit: 500 }).items.filter(
+        (t) => t.firstResponseBreachedAt !== null || t.resolutionBreachedAt !== null,
+      );
+    },
+  },
+
+  // ---- Customer portal ----
+  portalLinks: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => listPortalLinks(c, str(a, 'contactId')),
+  },
+  createPortalLink: {
+    permission: 'write',
+    run: async (c, a) => {
+      const days = optNum(a, 'days');
+      const link = createPortalLink(c, str(a, 'contactId'), days === undefined ? {} : { days });
+      return { link, live: await goLive(c, (x) => publishPortal(x)) };
+    },
+  },
+  sendPortalLink: {
+    permission: 'write',
+    run: async (c, a, { options }) => {
+      const email = options.channels?.email;
+      if (email === undefined) {
+        throw new SamError('CONFLICT', 'Connect your mailbox in Settings > Connections first');
+      }
+      const message = await sendPortalLink(c, email, str(a, 'contactId'));
+      await goLive(c, (x) => publishPortal(x));
+      return message;
+    },
+  },
+  revokePortalLink: {
+    permission: 'write',
+    run: async (c, a) => {
+      const link = revokePortalLink(c, str(a, 'id'));
+      await goLive(c, (x) => publishPortal(x));
+      return link;
+    },
+  },
+};

@@ -41,7 +41,7 @@ import {
   type EmailTransport,
 } from '@sam/core';
 import type { AppOptions } from '../api.js';
-import { as, bool, checked, obj, str, type Operation } from '../opkit.js';
+import { as, bool, checked, goLive, obj, str, type Operation } from '../opkit.js';
 
 function emailTransport(options: AppOptions): EmailTransport {
   const email = options.channels?.email;
@@ -215,12 +215,7 @@ export const marketingOps: Record<string, Operation> = {
     permission: 'write',
     run: async (c, a) => {
       const page = setLandingPagePublished(c, str(a, 'id'), bool(a, 'published'));
-      // With the relay connected, the change goes live at once.
-      let live = false;
-      if (getRelayConnection(c) !== null) {
-        await publishLandingPages(c);
-        live = true;
-      }
+      const live = await goLive(c, (x) => publishLandingPages(x));
       return { page, live };
     },
   },

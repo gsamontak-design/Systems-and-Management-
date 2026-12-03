@@ -9,6 +9,7 @@ import {
   SamError,
   type ActionRegistry,
   type ChatModel,
+  type Ctx,
 } from '@sam/core';
 import { createBackground, type Background, type ConnectionDeps } from './connections.js';
 import { createSamServer } from './server.js';
@@ -57,6 +58,8 @@ export function parseAppArgs(
 export interface RunningApp {
   url: string;
   server: Server;
+  /** The open workspace (for tests and tools running in the same process). */
+  ctx: Ctx;
   background: Background;
   /** Stops the server and the background work, and closes the database. */
   stop: () => Promise<void>;
@@ -142,6 +145,7 @@ export async function startApp(
   return {
     url: `http://127.0.0.1:${String(port)}`,
     server,
+    ctx,
     background,
     stop: () =>
       new Promise<void>((resolve) => {

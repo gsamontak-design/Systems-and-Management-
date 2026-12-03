@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { SupportTabs } from './Service.js';
 import { call, when, type Page, type Ticket, type TicketMessage } from '../api.js';
 import {
   Badge,
@@ -39,6 +40,7 @@ export function Tickets({ can }: { can: (op: string) => boolean }) {
           <option value="all">All tickets</option>
         </select>
       </Header>
+      <SupportTabs current="tickets" can={can} />
       {can('createTicket') ? (
         <form
           className="row add-row"

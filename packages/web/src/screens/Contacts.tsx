@@ -26,6 +26,7 @@ import {
 } from '../ui.js';
 import { show } from '../kit.js';
 import { ContactEmails } from './Marketing.js';
+import { PortalCard } from './Service.js';
 import { ConsentCard, ContactTabs, EditContact } from './ContactTools.js';
 
 export { STAGES, stageText } from '../stages.js';
@@ -492,6 +493,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
       </div>
       <ConsentCard contactId={id} can={can} />
       <ContactEmails contactId={id} can={can} />
+      {can('portalLinks') ? <PortalCard contactId={id} can={can} /> : null}
       <Card title="Timeline">
         <ErrorNote error={timeline.error} />
         <ol className="timeline">

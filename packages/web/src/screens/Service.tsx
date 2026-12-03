@@ -1,0 +1,911 @@
+import { useState } from 'react';
+import { call, day, when } from '../api.js';
+import { ActionButton, CopyBox, SpecForm, Tabs, type FieldSpec } from '../kit.js';
+import { Badge, Card, Empty, ErrorNote, Header, Loading, go, useAction, useLoad } from '../ui.js';
+
+type Can = (op: string) => boolean;
+
+export function SupportTabs({ current, can }: { current: string; can: Can }) {
+  return (
+    <Tabs
+      current={current}
+      tabs={[
+        { path: 'tickets', label: 'Tickets' },
+        { path: 'chats', label: 'Website chat', show: can('chats') },
+        { path: 'help', label: 'Help centre', show: can('articles') },
+        { path: 'bookings', label: 'Bookings', show: can('bookingPages') },
+        { path: 'targets', label: 'Response targets', show: can('servicePolicy') },
+      ]}
+    />
+  );
+}
+
+// ---------------------------------------------------------------- Chats
+
+interface Chat {
+  id: string;
+  contactId: string | null;
+  visitorEmail: string | null;
+  visitorName: string | null;
+  page: string | null;
+  status: 'open' | 'closed';
+  unread: number;
+  lastMessageAt: string;
+}
+
+interface ChatMessage {
+  id: string;
+  direction: 'in' | 'out';
+  text: string;
+  status: string;
+  statusReason: string | null;
+  createdAt: string;
+}
+
+const visitor = (c: Chat) => c.visitorName ?? c.visitorEmail ?? 'Website visitor';
+
+export function Chats({ can }: { can: Can }) {
+  const [status, setStatus] = useState('open');
+  const list = useLoad<Chat[]>('chats', status === '' ? {} : { status });
+  const snippet = useLoad<string | null>('chatSnippet');
+  return (
+    <>
+      <Header title="Website chat">
+        <select
+          aria-label="Show chats"
+          value={status}
+          onChange={(e) => {
+            setStatus(e.target.value);
+          }}
+        >
+          <option value="open">Open</option>
+          <option value="closed">Closed</option>
+          <option value="">All</option>
+        </select>
+      </Header>
+      <SupportTabs current="chats" can={can} />
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        <Loading what="chats" />
+      ) : list.data.length === 0 ? (
+        <Empty>No chats here. Visitors write to you from the chat bubble on your website.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Visitor</th>
+              <th>Page</th>
+              <th>Last message</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.map((c) => (
+              <tr key={c.id}>
+                <td>
+                  <a href={`#/chats/${c.id}`}>{visitor(c)}</a>
+                </td>
+                <td className="muted">{c.page ?? '—'}</td>
+                <td>{when(c.lastMessageAt)}</td>
+                <td>{c.unread > 0 ? <Badge tone="warn">{c.unread} new</Badge> : null}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <Card title="Chat bubble for your website">
+        {snippet.data === null ? (
+          <p className="muted">Connect the website relay in Settings to get the code.</p>
+        ) : (
+          <CopyBox label="Paste before </body> on your website" value={snippet.data} />
+        )}
+      </Card>
+    </>
+  );
+}
+
+export function ChatPage({ id, can }: { id: string; can: Can }) {
+  const data = useLoad<{ chat: Chat; messages: ChatMessage[] }>('chat', { id });
+  const [text, setText] = useState('');
+  const action = useAction();
+  if (data.error !== null) return <ErrorNote error={data.error} />;
+  if (data.data === null) return <Loading what="chat" />;
+  const { chat, messages } = data.data;
+  if (chat.unread > 0 && can('markChatRead')) void call('markChatRead', { id });
+  return (
+    <>
+      <Header title={visitor(chat)}>
+        <Badge tone={chat.status === 'open' ? 'good' : 'plain'}>{chat.status}</Badge>
+        {can('ticketFromChat') ? (
+          <ActionButton
+            label="Make a ticket"
+            run={async () => {
+              const t = await call<{ id: string }>('ticketFromChat', { id, ticket: {} });
+              go(`/tickets/${t.id}`);
+            }}
+          />
+        ) : null}
+        {can('setChatStatus') ? (
+          <ActionButton
+            label={chat.status === 'open' ? 'Close chat' : 'Reopen'}
+            run={() =>
+              call('setChatStatus', { id, status: chat.status === 'open' ? 'closed' : 'open' })
+            }
+            done={data.reload}
+          />
+        ) : null}
+      </Header>
+      <p>
+        <a href="#/chats">← All chats</a>
+        {chat.contactId === null ? null : (
+          <>
+            {' · '}
+            <a href={`#/contacts/${chat.contactId}`}>Open contact</a>
+          </>
+        )}
+      </p>
+      <Card>
+        <ol className="chat">
+          {messages.map((m) => (
+            <li key={m.id} className={m.direction === 'in' ? 'in' : 'out'}>
+              <p className="pre">{m.text}</p>
+              <span className="muted small">
+                {when(m.createdAt)}
+                {m.direction === 'out' && m.status !== 'sent' ? ` · ${m.status}` : ''}
+              </span>
+            </li>
+          ))}
+        </ol>
+        {can('replyToChat') ? (
+          <form
+            className="row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void action
+                .run(() => call('replyToChat', { id, text }))
+                .then((ok) => {
+                  if (ok) setText('');
+                  data.reload();
+                });
+            }}
+          >
+            <input
+              aria-label="Reply"
+              placeholder="Write a reply"
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+              }}
+            />
+            <button type="submit" className="primary" disabled={text.trim() === '' || action.busy}>
+              Send
+            </button>
+          </form>
+        ) : null}
+        <ErrorNote error={action.error} />
+      </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Help centre
+
+interface Article {
+  id: string;
+  slug: string;
+  title: string;
+  body: string;
+  category: string | null;
+  tags: string[];
+  status: 'draft' | 'published';
+  helpfulYes: number;
+  helpfulNo: number;
+  views: number;
+  updatedAt: string;
+}
+
+const ARTICLE_FIELDS: FieldSpec[] = [
+  { key: 'title', label: 'Question or title', required: true, wide: true },
+  { key: 'category', label: 'Category' },
+  { key: 'tags', label: 'Tags (comma separated)' },
+  { key: 'body', label: 'Answer', type: 'textarea', required: true },
+];
+
+const articleInput = (v: Record<string, unknown>) => ({
+  title: v.title,
+  body: v.body,
+  category: typeof v.category === 'string' ? v.category : null,
+  tags:
+    typeof v.tags === 'string'
+      ? v.tags
+          .split(',')
+          .map((t) => t.trim())
+          .filter((t) => t !== '')
+      : [],
+});
+
+export function HelpCentre({ can }: { can: Can }) {
+  const [search, setSearch] = useState('');
+  const list = useLoad<Article[]>(
+    'articles',
+    search.trim() === '' ? {} : { search: search.trim() },
+  );
+  const address = useLoad<string | null>('helpCentreAddress');
+  const [adding, setAdding] = useState(false);
+  return (
+    <>
+      <Header title="Help centre">
+        <input
+          type="search"
+          aria-label="Search articles"
+          placeholder="Search"
+          value={search}
+          onChange={(e) => {
+            setSearch(e.target.value);
+          }}
+        />
+        {can('createArticle') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New article
+          </button>
+        ) : null}
+      </Header>
+      <SupportTabs current="help" can={can} />
+      <p className="muted">
+        Answers your customers can read themselves. The local AI also uses them to draft ticket
+        replies.
+        {address.data === null ? '' : ` Live at ${address.data}`}
+      </p>
+      {adding ? (
+        <Card title="New article">
+          <SpecForm
+            specs={ARTICLE_FIELDS}
+            submit="Save article"
+            onCancel={() => {
+              setAdding(false);
+            }}
+            onSubmit={async (v) => {
+              const a = await call<Article>('createArticle', { article: articleInput(v) });
+              go(`/help/${a.id}`);
+            }}
+          />
+        </Card>
+      ) : null}
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        <Loading what="articles" />
+      ) : list.data.length === 0 ? (
+        <Empty>No articles {search === '' ? 'yet' : 'match'}.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Article</th>
+              <th>Category</th>
+              <th>State</th>
+              <th>Views</th>
+              <th>Helpful</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.map((a) => (
+              <tr key={a.id}>
+                <td>
+                  <a href={`#/help/${a.id}`}>{a.title}</a>
+                </td>
+                <td>{a.category ?? '—'}</td>
+                <td>
+                  <Badge tone={a.status === 'published' ? 'good' : 'plain'}>{a.status}</Badge>
+                </td>
+                <td>{a.views}</td>
+                <td>
+                  👍 {a.helpfulYes} 👎 {a.helpfulNo}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+export function ArticlePage({ id, can }: { id: string; can: Can }) {
+  const data = useLoad<Article>('article', { id });
+  const [editing, setEditing] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  if (data.error !== null) return <ErrorNote error={data.error} />;
+  if (data.data === null) return <Loading what="article" />;
+  const a = data.data;
+  return (
+    <>
+      <Header title={a.title}>
+        <Badge tone={a.status === 'published' ? 'good' : 'plain'}>{a.status}</Badge>
+        {can('updateArticle') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(!editing);
+            }}
+          >
+            Edit
+          </button>
+        ) : null}
+        {can('publishArticle') ? (
+          <ActionButton
+            primary={a.status !== 'published'}
+            label={a.status === 'published' ? 'Unpublish' : 'Publish'}
+            run={async () => {
+              const r = await call<{ live: boolean }>('publishArticle', {
+                id,
+                published: a.status !== 'published',
+              });
+              setNote(
+                r.live
+                  ? 'Updated on the internet.'
+                  : 'Saved. It goes online once the website relay is connected.',
+              );
+            }}
+            done={data.reload}
+          />
+        ) : null}
+        {can('deleteArticle') ? (
+          <ActionButton
+            label="Delete"
+            confirm={`Delete "${a.title}"?`}
+            run={() => call('deleteArticle', { id })}
+            done={() => {
+              go('/help');
+            }}
+          />
+        ) : null}
+      </Header>
+      <p>
+        <a href="#/help">← Help centre</a>
+      </p>
+      {note === null ? null : <p role="status">{note}</p>}
+      {editing ? (
+        <Card title="Edit article">
+          <SpecForm
+            specs={ARTICLE_FIELDS}
+            initial={{
+              title: a.title,
+              body: a.body,
+              category: a.category ?? '',
+              tags: a.tags.join(', '),
+            }}
+            submit="Save article"
+            onCancel={() => {
+              setEditing(false);
+            }}
+            onSubmit={async (v) => {
+              await call('updateArticle', { id, patch: articleInput(v) });
+              setEditing(false);
+              data.reload();
+            }}
+          />
+        </Card>
+      ) : (
+        <Card>
+          <p className="pre">{a.body}</p>
+          <p className="muted">
+            {a.category ?? 'No category'} · {a.tags.join(', ') || 'no tags'} · changed{' '}
+            {day(a.updatedAt)}
+          </p>
+        </Card>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Bookings
+
+interface BookingPage {
+  id: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  durationMinutes: number;
+  bufferMinutes: number;
+  noticeMinutes: number;
+  daysAhead: number;
+  availability: { days: number[]; start: string; end: string } | null;
+  location: string | null;
+  active: boolean;
+}
+
+interface Booking {
+  id: string;
+  title: string;
+  name: string;
+  email: string;
+  note: string | null;
+  startsAt: string;
+  endsAt: string;
+  status: 'confirmed' | 'cancelled';
+  clash: boolean;
+  notifyError: string | null;
+  contactId: string | null;
+}
+
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function BookingPageForm({
+  initial,
+  onSave,
+  onCancel,
+}: {
+  initial?: BookingPage;
+  onSave: (page: Record<string, unknown>) => Promise<unknown>;
+  onCancel: () => void;
+}) {
+  const [days, setDays] = useState<number[]>(initial?.availability?.days ?? [1, 2, 3, 4, 5]);
+  const [start, setStart] = useState(initial?.availability?.start ?? '09:00');
+  const [end, setEnd] = useState(initial?.availability?.end ?? '17:00');
+  return (
+    <SpecForm
+      specs={[
+        { key: 'title', label: 'Name of the meeting', required: true },
+        { key: 'durationMinutes', label: 'Length (minutes)', type: 'number', required: true },
+        { key: 'bufferMinutes', label: 'Break between meetings (minutes)', type: 'number' },
+        { key: 'noticeMinutes', label: 'Earliest booking, minutes from now', type: 'number' },
+        { key: 'daysAhead', label: 'Bookable up to (days ahead)', type: 'number' },
+        { key: 'location', label: 'Where (address or video link)' },
+        { key: 'description', label: 'Description', type: 'textarea' },
+      ]}
+      initial={{
+        title: initial?.title ?? '',
+        durationMinutes: String(initial?.durationMinutes ?? 30),
+        bufferMinutes: String(initial?.bufferMinutes ?? 0),
+        noticeMinutes: String(initial?.noticeMinutes ?? 240),
+        daysAhead: String(initial?.daysAhead ?? 30),
+        location: initial?.location ?? '',
+        description: initial?.description ?? '',
+      }}
+      submit="Save booking page"
+      onCancel={onCancel}
+      onSubmit={(v) =>
+        onSave({
+          ...v,
+          location: v.location ?? null,
+          description: v.description ?? null,
+          availability: { days: [...days].sort(), start, end },
+        })
+      }
+    >
+      <div className="wide">
+        <span>Days and hours</span>
+        <div className="row">
+          {DAYS.map((d, i) => (
+            <label key={d} className="check">
+              <input
+                type="checkbox"
+                checked={days.includes(i)}
+                onChange={(e) => {
+                  setDays(e.target.checked ? [...days, i] : days.filter((x) => x !== i));
+                }}
+              />
+              {d}
+            </label>
+          ))}
+          <input
+            aria-label="From"
+            type="time"
+            value={start}
+            onChange={(e) => {
+              setStart(e.target.value);
+            }}
+          />
+          <input
+            aria-label="Until"
+            type="time"
+            value={end}
+            onChange={(e) => {
+              setEnd(e.target.value);
+            }}
+          />
+        </div>
+      </div>
+    </SpecForm>
+  );
+}
+
+export function Bookings({ can }: { can: Can }) {
+  const pages = useLoad<BookingPage[]>('bookingPages');
+  const bookings = useLoad<Booking[]>('bookings', { status: 'confirmed' });
+  const feeds = useLoad<string[]>(can('calendarFeeds') ? 'calendarFeeds' : null);
+  const [adding, setAdding] = useState(false);
+  const [feedText, setFeedText] = useState<string | null>(null);
+  const action = useAction();
+  return (
+    <>
+      <Header title="Bookings">
+        {can('createBookingPage') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New booking page
+          </button>
+        ) : null}
+      </Header>
+      <SupportTabs current="bookings" can={can} />
+      {adding ? (
+        <Card title="New booking page">
+          <BookingPageForm
+            onCancel={() => {
+              setAdding(false);
+            }}
+            onSave={async (page) => {
+              const p = await call<BookingPage>('createBookingPage', { page });
+              go(`/bookings/${p.id}`);
+            }}
+          />
+        </Card>
+      ) : null}
+      <ErrorNote error={pages.error ?? bookings.error} />
+      <Card title="Coming up">
+        {bookings.data === null ? (
+          <Loading what="bookings" />
+        ) : bookings.data.length === 0 ? (
+          <Empty>No bookings coming up.</Empty>
+        ) : (
+          <table className="table">
+            <tbody>
+              {bookings.data.map((b) => (
+                <tr key={b.id}>
+                  <td>{when(b.startsAt)}</td>
+                  <td>
+                    {b.title} with{' '}
+                    {b.contactId === null ? (
+                      b.name
+                    ) : (
+                      <a href={`#/contacts/${b.contactId}`}>{b.name}</a>
+                    )}
+                    {b.clash ? <Badge tone="bad">clashes with your calendar</Badge> : null}
+                  </td>
+                  <td>
+                    {can('cancelBooking') ? (
+                      <ActionButton
+                        label="Cancel"
+                        confirm={`Cancel ${b.name}'s booking? They get an email.`}
+                        run={() => call('cancelBooking', { id: b.id })}
+                        done={bookings.reload}
+                      />
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+      <Card title="Booking pages">
+        {pages.data === null ? null : pages.data.length === 0 ? (
+          <Empty>No booking pages yet. Customers pick a free time from one.</Empty>
+        ) : (
+          <ul className="plain">
+            {pages.data.map((p) => (
+              <li key={p.id}>
+                <a href={`#/bookings/${p.id}`}>{p.title}</a>{' '}
+                <span className="muted">
+                  {p.durationMinutes} min · /{p.slug}
+                </span>{' '}
+                {p.active ? null : <Badge>off</Badge>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+      {feeds.data === null ? null : (
+        <Card title="Your calendars">
+          <p className="muted">
+            Paste your calendar's private address (iCal/ICS link from Google, Outlook or Apple) so
+            busy times are never offered.
+          </p>
+          <textarea
+            aria-label="Calendar links"
+            rows={3}
+            placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"
+            value={feedText ?? feeds.data.join('\n')}
+            onChange={(e) => {
+              setFeedText(e.target.value);
+            }}
+          />
+          <div className="row">
+            <button
+              type="button"
+              disabled={action.busy}
+              onClick={() => {
+                const urls = (feedText ?? '')
+                  .split('\n')
+                  .map((u) => u.trim())
+                  .filter((u) => u !== '');
+                void action
+                  .run(() => call('saveCalendarFeeds', { urls }))
+                  .then((ok) => {
+                    if (ok) {
+                      setFeedText(null);
+                      feeds.reload();
+                    }
+                  });
+              }}
+            >
+              Save calendars
+            </button>
+          </div>
+          <ErrorNote error={action.error} />
+        </Card>
+      )}
+    </>
+  );
+}
+
+export function BookingPageView({ id, can }: { id: string; can: Can }) {
+  const data = useLoad<{
+    page: BookingPage;
+    slots: { start: string; end: string }[];
+    address: string | null;
+  }>('bookingPage', { id });
+  const [editing, setEditing] = useState(false);
+  const [booking, setBooking] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  if (data.error !== null) return <ErrorNote error={data.error} />;
+  if (data.data === null) return <Loading what="booking page" />;
+  const { page, slots, address } = data.data;
+  return (
+    <>
+      <Header title={page.title}>
+        {can('updateBookingPage') ? (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(!editing);
+              }}
+            >
+              Edit
+            </button>
+            <ActionButton
+              label={page.active ? 'Turn off' : 'Turn on'}
+              run={() => call('updateBookingPage', { id, patch: { active: !page.active } })}
+              done={data.reload}
+            />
+          </>
+        ) : null}
+        {can('deleteBookingPage') ? (
+          <ActionButton
+            label="Delete"
+            confirm={`Delete "${page.title}"? Existing bookings stay.`}
+            run={() => call('deleteBookingPage', { id })}
+            done={() => {
+              go('/bookings');
+            }}
+          />
+        ) : null}
+      </Header>
+      <p>
+        <a href="#/bookings">← Bookings</a>
+      </p>
+      {editing ? (
+        <Card title="Edit booking page">
+          <BookingPageForm
+            initial={page}
+            onCancel={() => {
+              setEditing(false);
+            }}
+            onSave={async (patch) => {
+              await call('updateBookingPage', { id, patch });
+              setEditing(false);
+              data.reload();
+            }}
+          />
+        </Card>
+      ) : null}
+      {address === null ? (
+        <p className="muted">The booking link appears once the website relay is connected.</p>
+      ) : (
+        <CopyBox label="Booking link for customers" value={address} />
+      )}
+      <Card title="Free times">
+        {slots.length === 0 ? (
+          <Empty>No free times in the coming days.</Empty>
+        ) : (
+          <div className="slots">
+            {slots.map((s) => (
+              <button
+                key={s.start}
+                type="button"
+                className={booking === s.start ? 'primary' : undefined}
+                onClick={() => {
+                  setBooking(s.start);
+                  setDone(null);
+                }}
+              >
+                {when(s.start)}
+              </button>
+            ))}
+          </div>
+        )}
+        {booking === null || !can('book') ? null : (
+          <SpecForm
+            key={booking}
+            specs={[
+              { key: 'name', label: 'Customer name', required: true },
+              { key: 'email', label: 'Customer email', type: 'email', required: true },
+              { key: 'note', label: 'Note' },
+            ]}
+            submit={`Book ${when(booking)}`}
+            onSubmit={async (v) => {
+              await call('book', { booking: { page: page.id, start: booking, ...v } });
+              setDone(`Booked ${when(booking)}. The invitation email goes out shortly.`);
+              setBooking(null);
+              data.reload();
+            }}
+          />
+        )}
+        {done === null ? null : <p role="status">{done}</p>}
+      </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Response targets
+
+type Policy = Record<
+  'urgent' | 'high' | 'normal' | 'low',
+  { firstResponseHours: number; resolutionHours: number }
+>;
+
+export function Targets({ can }: { can: Can }) {
+  const policy = useLoad<Policy>('servicePolicy');
+  const late =
+    useLoad<{ id: string; number: number; subject: string; priority: string }[]>('lateTickets');
+  const [saved, setSaved] = useState(false);
+  if (policy.error !== null) return <ErrorNote error={policy.error} />;
+  if (policy.data === null) return <Loading what="targets" />;
+  const p = policy.data;
+  const levels = ['urgent', 'high', 'normal', 'low'] as const;
+  const specs: FieldSpec[] = levels.flatMap((l) => [
+    {
+      key: `${l}.first`,
+      label: `${l}: first reply within (hours)`,
+      type: 'number' as const,
+      required: true,
+    },
+    {
+      key: `${l}.done`,
+      label: `${l}: solved within (hours)`,
+      type: 'number' as const,
+      required: true,
+    },
+  ]);
+  return (
+    <>
+      <Header title="Response targets" />
+      <SupportTabs current="targets" can={can} />
+      <Card title="Late tickets">
+        {late.data === null || late.data.length === 0 ? (
+          <Empty>Nothing is late.</Empty>
+        ) : (
+          <ul className="plain">
+            {late.data.map((t) => (
+              <li key={t.id}>
+                <a href={`#/tickets/${t.id}`}>
+                  #{t.number} {t.subject}
+                </a>{' '}
+                <Badge tone="bad">{t.priority}</Badge>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+      <Card title="Targets by priority">
+        <p className="muted">Counted in your business hours. Late tickets show on Home and here.</p>
+        <SpecForm
+          specs={specs}
+          initial={Object.fromEntries(
+            levels.flatMap((l) => [
+              [`${l}.first`, String(p[l].firstResponseHours)],
+              [`${l}.done`, String(p[l].resolutionHours)],
+            ]),
+          )}
+          submit="Save targets"
+          onSubmit={async (v) => {
+            const policyIn = Object.fromEntries(
+              levels.map((l) => [
+                l,
+                {
+                  firstResponseHours: Number(v[`${l}.first`]),
+                  resolutionHours: Number(v[`${l}.done`]),
+                },
+              ]),
+            );
+            await call('saveServicePolicy', { policy: policyIn });
+            setSaved(true);
+            late.reload();
+          }}
+        >
+          {saved ? <p className="muted">Saved.</p> : null}
+        </SpecForm>
+      </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Portal (on a contact's page)
+
+interface PortalLink {
+  id: string;
+  url: string | null;
+  expiresAt: string;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export function PortalCard({ contactId, can }: { contactId: string; can: Can }) {
+  const links = useLoad<PortalLink[]>('portalLinks', { contactId });
+  const [note, setNote] = useState<string | null>(null);
+  if (links.error !== null) return <ErrorNote error={links.error} />;
+  const live = (links.data ?? []).filter(
+    (l) => l.revokedAt === null && l.expiresAt > new Date().toISOString(),
+  );
+  return (
+    <Card title="Customer portal">
+      <p className="muted">
+        A private link where this customer sees their tickets, invoices and quotes, and can write to
+        you.
+      </p>
+      {live.map((l) => (
+        <div key={l.id} className="row">
+          {l.url === null ? (
+            <span className="muted">Link made; it works once the website relay is connected.</span>
+          ) : (
+            <CopyBox label={`Link (until ${day(l.expiresAt)})`} value={l.url} />
+          )}
+          {can('revokePortalLink') ? (
+            <ActionButton
+              label="Stop this link"
+              run={() => call('revokePortalLink', { id: l.id })}
+              done={links.reload}
+            />
+          ) : null}
+        </div>
+      ))}
+      <div className="row">
+        {can('createPortalLink') ? (
+          <ActionButton
+            label="Make a link"
+            run={() => call('createPortalLink', { contactId })}
+            done={links.reload}
+          />
+        ) : null}
+        {can('sendPortalLink') ? (
+          <ActionButton
+            label="Email them a link"
+            run={async () => {
+              const m = await call<{ status: string; statusReason: string | null }>(
+                'sendPortalLink',
+                { contactId },
+              );
+              setNote(
+                m.status === 'sent' ? 'Link emailed.' : `Not sent: ${m.statusReason ?? m.status}`,
+              );
+            }}
+            done={links.reload}
+          />
+        ) : null}
+      </div>
+      {note === null ? null : <p role="status">{note}</p>}
+    </Card>
+  );
+}

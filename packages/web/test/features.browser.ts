@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { receiveChatMessage } from '@sam/core';
 import { startHarness, type Harness } from './harness.js';
 
 /**
@@ -301,6 +302,96 @@ describe('marketing area', () => {
     await page.getByRole('button', { name: 'Send email' }).click();
     await page.getByText('sent', { exact: true }).first().waitFor();
     await h.shot('contact-emails');
+  });
+});
+
+describe('service area', () => {
+  it('website chat: answer a visitor and make a ticket', async () => {
+    const { page, go, see } = h;
+    receiveChatMessage(h.app.ctx, {
+      chat: 'chat_visitor_000001',
+      text: 'Do you deliver on Sundays?',
+      email: 'vic@visitor.example',
+      name: 'Vic',
+      page: '/shop',
+      key: 'k1',
+    });
+    await go('chats', 'Website chat');
+    await see('1 new');
+    await page.getByRole('link', { name: 'Vic' }).click();
+    await see('Do you deliver on Sundays?');
+    await page.getByLabel('Reply').fill('Yes, until noon!');
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await see('Yes, until noon!');
+    await h.shot('chat');
+    await page.getByRole('button', { name: 'Make a ticket' }).click();
+    await page
+      .locator('h1')
+      .filter({ hasText: /Sundays/ })
+      .waitFor();
+  });
+
+  it('help centre: write, search, publish', async () => {
+    const { page, go, see } = h;
+    await go('help', 'Help centre');
+    await page.getByRole('button', { name: 'New article' }).click();
+    await page.getByLabel('Question or title').fill('Do you deliver on Sundays?');
+    await page.getByLabel('Category').fill('Delivery');
+    await page.locator('textarea').first().fill('Yes, Sunday deliveries run until noon.');
+    await page.getByRole('button', { name: 'Save article' }).click();
+    await page.locator('h1').filter({ hasText: 'Do you deliver on Sundays?' }).waitFor();
+    await page.getByRole('button', { name: 'Publish' }).click();
+    await see(/goes online once the website relay is connected/);
+    await go('help', 'Help centre');
+    await page.getByLabel('Search articles').fill('noon');
+    await see('published');
+  });
+
+  it('bookings: a page with hours, book a free time, cancel it', async () => {
+    const { page, go, see } = h;
+    await go('bookings', 'Bookings');
+    await page.getByRole('button', { name: 'New booking page' }).click();
+    await page.getByLabel('Name of the meeting').fill('Wedding consultation');
+    await page.getByLabel('Length (minutes)').fill('45');
+    await page.getByLabel('Earliest booking, minutes from now').fill('0');
+    for (const d of ['Sat', 'Sun']) await page.getByLabel(d, { exact: true }).click();
+    await page.getByRole('button', { name: 'Save booking page' }).click();
+    await page.locator('h1').filter({ hasText: 'Wedding consultation' }).waitFor();
+    await page.locator('.slots button').first().click();
+    await page.getByLabel('Customer name').fill('Ann Lee');
+    await page.getByLabel('Customer email').fill('ann@bloom.example');
+    await page.getByRole('button', { name: /^Book / }).click();
+    await see(/The invitation email goes out shortly/);
+    await h.shot('booking');
+    await go('bookings', 'Bookings');
+    await see(/Wedding consultation with/);
+    await page.getByRole('button', { name: 'Cancel' }).first().click();
+    await see('No bookings coming up.');
+    await page.getByLabel('Calendar links').fill('https://calendar.example/basic.ics');
+    await page.getByRole('button', { name: 'Save calendars' }).click();
+    await see('Your calendars');
+  });
+
+  it('response targets: change and save', async () => {
+    const { page, go, see } = h;
+    await go('targets', 'Response targets');
+    await see('Nothing is late.');
+    await page.getByLabel('low: first reply within (hours)').fill('36');
+    await page.getByRole('button', { name: 'Save targets' }).click();
+    await see('Saved.');
+  });
+
+  it('customer portal link from a contact page', async () => {
+    const { page, go, see } = h;
+    await go('contacts', 'Contacts');
+    await page.getByRole('link', { name: 'Ann Lee' }).click();
+    await see('Customer portal');
+    await page.getByRole('button', { name: 'Make a link' }).click();
+    await see(/it works once the website relay is connected/);
+    await page.getByRole('button', { name: 'Stop this link' }).click();
+    await page
+      .getByText(/it works once the website relay is connected/)
+      .waitFor({ state: 'hidden' });
   });
 });
 

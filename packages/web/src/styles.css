@@ -849,3 +849,26 @@ ul.plain li {
   font-weight: 700;
   margin: 0;
 }
+ol.chat {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+ol.chat li {
+  max-width: 70%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+}
+ol.chat li.out {
+  align-self: flex-end;
+  background: color-mix(in srgb, var(--accent, #1f6f5c) 12%, transparent);
+}
+.slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}

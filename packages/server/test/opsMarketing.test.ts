@@ -115,7 +115,7 @@ describe('app API: marketing area', () => {
   });
 
   it('landing pages: create, preview, publish (offline and with the relay), delete', async () => {
-    const { ok, call, ctx } = await owner();
+    const { ok, ctx } = await owner();
     const page = await ok<{ id: string; slug: string }>('createLandingPage', {
       page: {
         title: 'Spring Sale',
@@ -146,9 +146,9 @@ describe('app API: marketing area', () => {
       pullKey: 'k'.repeat(32),
     });
     // The relay can't be reached here, so publishing reports the problem.
-    expect((await call('publishLandingPage', { id: page.id, published: true })).status).not.toBe(
-      200,
-    );
+    expect(await ok('publishLandingPage', { id: page.id, published: true })).toMatchObject({
+      live: false,
+    });
     await ok('deleteLandingPage', { id: page.id });
   });
 

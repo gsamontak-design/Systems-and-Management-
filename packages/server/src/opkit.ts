@@ -1,5 +1,12 @@
 import { z } from 'zod';
-import { SamError, type ActionRegistry, type Ctx, type Permission, type User } from '@sam/core';
+import {
+  getRelayConnection,
+  SamError,
+  type ActionRegistry,
+  type Ctx,
+  type Permission,
+  type User,
+} from '@sam/core';
 import type { AppOptions } from './api.js';
 
 /** Small helpers shared by the app API's operations. */
@@ -71,4 +78,19 @@ export function num(a: Args, key: string): number {
 
 export function optNum(a: Args, key: string): number | undefined {
   return a[key] === undefined || a[key] === null ? undefined : num(a, key);
+}
+
+/**
+ * Sends a change to the website relay at once when it is connected. If the relay can't be
+ * reached now, the change is still saved here and the background job sends it later, so
+ * this only reports whether it is live yet.
+ */
+export async function goLive(c: Ctx, push: (c: Ctx) => Promise<unknown>): Promise<boolean> {
+  if (getRelayConnection(c) === null) return false;
+  try {
+    await push(c);
+    return true;
+  } catch {
+    return false;
+  }
 }
