@@ -166,4 +166,63 @@ export const migrations: readonly Migration[] = [
     `,
     down: 'DROP TABLE segments;',
   },
+  {
+    version: 6,
+    name: 'events_timeline',
+    up: `
+      CREATE TABLE events (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        anonymous_id TEXT,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL,
+        occurred_at TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        source TEXT NOT NULL CHECK (source IN ('system', 'api', 'tracking', 'workflow', 'import', 'user')),
+        properties TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(properties)),
+        idempotency_key TEXT UNIQUE,
+        CHECK (coalesce(contact_id, anonymous_id, company_id, deal_id) IS NOT NULL)
+      ) STRICT;
+      CREATE INDEX events_contact_time ON events(contact_id, occurred_at, id);
+      CREATE INDEX events_company_time ON events(company_id, occurred_at, id);
+      CREATE INDEX events_deal_time ON events(deal_id, occurred_at, id);
+      CREATE INDEX events_anonymous ON events(anonymous_id);
+      CREATE INDEX events_type_time ON events(type, occurred_at);
+
+      -- Events are a permanent record: only who they belong to may change
+      -- (when an anonymous visitor is identified or contacts are merged).
+      CREATE TRIGGER events_append_only BEFORE UPDATE ON events
+      WHEN NEW.id IS NOT OLD.id OR NEW.type IS NOT OLD.type
+        OR NEW.occurred_at IS NOT OLD.occurred_at OR NEW.recorded_at IS NOT OLD.recorded_at
+        OR NEW.source IS NOT OLD.source OR NEW.properties IS NOT OLD.properties
+        OR NEW.idempotency_key IS NOT OLD.idempotency_key
+      BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+
+      -- Deleting a company or deal removes events that belonged only to it; events that
+      -- also belong to someone else stay, with the link cleared.
+      CREATE TRIGGER events_company_delete BEFORE DELETE ON companies BEGIN
+        DELETE FROM events WHERE company_id = OLD.id
+          AND contact_id IS NULL AND anonymous_id IS NULL AND deal_id IS NULL;
+      END;
+      CREATE TRIGGER events_deal_delete BEFORE DELETE ON deals BEGIN
+        DELETE FROM events WHERE deal_id = OLD.id
+          AND contact_id IS NULL AND anonymous_id IS NULL AND company_id IS NULL;
+      END;
+
+      CREATE TABLE identities (
+        anonymous_id TEXT PRIMARY KEY,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        identified_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX identities_contact ON identities(contact_id);
+    `,
+    down: `
+      DROP TABLE identities;
+      DROP TRIGGER events_deal_delete;
+      DROP TRIGGER events_company_delete;
+      DROP TRIGGER events_append_only;
+      DROP TABLE events;
+    `,
+  },
 ];

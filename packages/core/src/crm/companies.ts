@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from './context.js';
+import { recordEvent } from '../events/events.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
 import { normalizeDomain } from './normalize.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
@@ -110,12 +111,20 @@ export function createCompany(ctx: Ctx, input: CompanyInput): Company {
     updated_at: at,
     archived_at: null,
   };
-  ctx.db
-    .prepare(
-      `INSERT INTO companies (id, name, domain, industry, custom, created_at, updated_at, archived_at)
-       VALUES (@id, @name, @domain, @industry, @custom, @created_at, @updated_at, @archived_at)`,
-    )
-    .run(row);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        `INSERT INTO companies (id, name, domain, industry, custom, created_at, updated_at, archived_at)
+         VALUES (@id, @name, @domain, @industry, @custom, @created_at, @updated_at, @archived_at)`,
+      )
+      .run(row);
+    recordEvent(ctx, {
+      type: 'company.created',
+      companyId: row.id,
+      source: 'system',
+      properties: { name: row.name, domain: row.domain },
+    });
+  })();
   return fromRow(row);
 }
 

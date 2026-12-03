@@ -1,6 +1,7 @@
 import { SamError } from '../errors.js';
 import { getContact, LIFECYCLE_STAGES, type Contact, type LifecycleStage } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
+import { recordEvent, reassignContactEvents } from '../events/events.js';
 
 export type DuplicateReason = 'same_phone' | 'same_email_alias' | 'same_name_and_company';
 
@@ -107,6 +108,7 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
     const d = getContact(ctx, duplicateId);
     const at = timestamp(ctx);
     ctx.db.prepare('UPDATE deals SET contact_id = ? WHERE contact_id = ?').run(p.id, d.id);
+    reassignContactEvents(ctx, d.id, p.id);
     ctx.db
       .prepare(
         `INSERT INTO contact_merges (id, primary_id, merged_id, merged_snapshot, merged_at)
@@ -131,6 +133,12 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
         at,
         p.id,
       );
+    recordEvent(ctx, {
+      type: 'contact.merged',
+      contactId: p.id,
+      source: 'system',
+      properties: { mergedId: d.id, mergedEmail: d.email },
+    });
     return getContact(ctx, p.id);
   })();
 }

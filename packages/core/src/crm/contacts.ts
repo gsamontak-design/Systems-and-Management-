@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { findCompanyByDomain, getCompany } from './companies.js';
 import { timestamp, type Ctx } from './context.js';
+import { recordEvent } from '../events/events.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
 import { companyDomainFromEmail, normalizeEmail, normalizePhone } from './normalize.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
@@ -186,14 +187,22 @@ export function createContact(
   };
   assertIdentifiable(row);
   assertEmailFree(ctx, email);
-  ctx.db
-    .prepare(
-      `INSERT INTO contacts (id, email, first_name, last_name, phone, company_id, lifecycle_stage,
-         source, custom, created_at, updated_at, archived_at)
-       VALUES (@id, @email, @first_name, @last_name, @phone, @company_id, @lifecycle_stage,
-         @source, @custom, @created_at, @updated_at, @archived_at)`,
-    )
-    .run(row);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        `INSERT INTO contacts (id, email, first_name, last_name, phone, company_id, lifecycle_stage,
+           source, custom, created_at, updated_at, archived_at)
+         VALUES (@id, @email, @first_name, @last_name, @phone, @company_id, @lifecycle_stage,
+           @source, @custom, @created_at, @updated_at, @archived_at)`,
+      )
+      .run(row);
+    recordEvent(ctx, {
+      type: 'contact.created',
+      contactId: row.id,
+      source: 'system',
+      properties: { source: row.source, lifecycleStage: row.lifecycle_stage },
+    });
+  })();
   return fromRow(row);
 }
 
@@ -222,24 +231,77 @@ export function updateContact(ctx: Ctx, id: string, patch: ContactPatch): Contac
   };
   assertIdentifiable(row);
   assertEmailFree(ctx, email, id);
-  ctx.db
-    .prepare(
-      `UPDATE contacts SET email = @email, first_name = @first_name, last_name = @last_name,
-         phone = @phone, company_id = @company_id, lifecycle_stage = @lifecycle_stage,
-         source = @source, custom = @custom, updated_at = @updated_at
-       WHERE id = @id`,
-    )
-    .run(row);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        `UPDATE contacts SET email = @email, first_name = @first_name, last_name = @last_name,
+           phone = @phone, company_id = @company_id, lifecycle_stage = @lifecycle_stage,
+           source = @source, custom = @custom, updated_at = @updated_at
+         WHERE id = @id`,
+      )
+      .run(row);
+    recordChanges(ctx, c, getContact(ctx, id));
+  })();
   return getContact(ctx, id);
 }
 
 export function setContactArchived(ctx: Ctx, id: string, archived: boolean): Contact {
-  getContact(ctx, id);
+  const current = getContact(ctx, id);
+  if ((current.archivedAt !== null) === archived) return current;
   const at = timestamp(ctx);
-  ctx.db
-    .prepare('UPDATE contacts SET archived_at = ?, updated_at = ? WHERE id = ?')
-    .run(archived ? at : null, at, id);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare('UPDATE contacts SET archived_at = ?, updated_at = ? WHERE id = ?')
+      .run(archived ? at : null, at, id);
+    recordEvent(ctx, {
+      type: archived ? 'contact.archived' : 'contact.restored',
+      contactId: id,
+      source: 'system',
+    });
+  })();
   return getContact(ctx, id);
+}
+
+const TRACKED_FIELDS = [
+  'email',
+  'firstName',
+  'lastName',
+  'phone',
+  'companyId',
+  'lifecycleStage',
+  'source',
+] as const;
+
+/** Writes what changed to the timeline: one `contact.updated`, plus `contact.lifecycle_changed`. */
+function recordChanges(ctx: Ctx, before: Contact, after: Contact): void {
+  const changes: Record<string, { from: unknown; to: unknown }> = {};
+  for (const field of TRACKED_FIELDS) {
+    if (before[field] !== after[field]) changes[field] = { from: before[field], to: after[field] };
+  }
+  const keys = new Set([...Object.keys(before.custom), ...Object.keys(after.custom)]);
+  for (const key of keys) {
+    if (before.custom[key] !== after.custom[key]) {
+      changes[`custom.${key}`] = {
+        from: before.custom[key] ?? null,
+        to: after.custom[key] ?? null,
+      };
+    }
+  }
+  if (Object.keys(changes).length === 0) return;
+  recordEvent(ctx, {
+    type: 'contact.updated',
+    contactId: after.id,
+    source: 'system',
+    properties: { changes },
+  });
+  if (before.lifecycleStage !== after.lifecycleStage) {
+    recordEvent(ctx, {
+      type: 'contact.lifecycle_changed',
+      contactId: after.id,
+      source: 'system',
+      properties: { from: before.lifecycleStage, to: after.lifecycleStage },
+    });
+  }
 }
 
 const listSchema = z

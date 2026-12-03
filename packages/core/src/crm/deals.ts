@@ -3,6 +3,7 @@ import { SamError } from '../errors.js';
 import { getCompany } from './companies.js';
 import { getContact } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
+import { recordEvent } from '../events/events.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
 import {
@@ -181,6 +182,20 @@ export function createDeal(ctx: Ctx, input: DealInput): Deal {
       )
       .run(row);
     recordStage(ctx, row.id, null, stage.id, at);
+    recordEvent(ctx, {
+      type: 'deal.created',
+      dealId: row.id,
+      ...(row.contact_id === null ? {} : { contactId: row.contact_id }),
+      ...(row.company_id === null ? {} : { companyId: row.company_id }),
+      source: 'system',
+      properties: {
+        name: row.name,
+        amountCents: row.amount_cents,
+        currency: row.currency,
+        stageId: stage.id,
+        outcome: stage.outcome,
+      },
+    });
   })();
   return fromRow(row);
 }
@@ -227,6 +242,24 @@ export function moveDeal(ctx: Ctx, id: string, stageId: string): Deal {
       )
       .run(stage.pipelineId, stage.id, closedAtFor(stage, at), at, id);
     recordStage(ctx, id, d.stageId, stage.id, at);
+    const base = {
+      dealId: id,
+      ...(d.contactId === null ? {} : { contactId: d.contactId }),
+      ...(d.companyId === null ? {} : { companyId: d.companyId }),
+      source: 'system' as const,
+    };
+    recordEvent(ctx, {
+      ...base,
+      type: 'deal.stage_changed',
+      properties: { fromStageId: d.stageId, toStageId: stage.id, outcome: stage.outcome },
+    });
+    if (stage.outcome !== 'open') {
+      recordEvent(ctx, {
+        ...base,
+        type: stage.outcome === 'won' ? 'deal.won' : 'deal.lost',
+        properties: { amountCents: d.amountCents, currency: d.currency },
+      });
+    }
   })();
   return getDeal(ctx, id);
 }

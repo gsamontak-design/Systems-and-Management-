@@ -35,3 +35,4 @@ export * from './crm/import.js';
 export * from './crm/duplicates.js';
 export * from './crm/filters.js';
 export * from './crm/segments.js';
+export * from './events/events.js';
