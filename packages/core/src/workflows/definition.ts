@@ -161,6 +161,11 @@ export const definitionSchema = z
     reenroll: z.object({ after: durationSchema }).strict().optional(),
     /** Contacts leave the workflow as soon as they match this filter (the goal). */
     exitWhen: z.unknown().optional(),
+    /**
+     * Contacts also leave as soon as one of these happens to them after they joined, like
+     * a sequence that stops when the person replies ("email.replied", "sms.received").
+     */
+    exitOn: z.array(eventPattern).min(1).max(20).optional(),
   })
   .strict();
 

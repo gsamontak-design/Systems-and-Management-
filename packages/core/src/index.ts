@@ -55,6 +55,7 @@ export * from './channels/email.js';
 export * from './channels/sms.js';
 export * from './channels/smsAccount.js';
 export * from './channels/chat.js';
+export * from './channels/replies.js';
 export * from './channels/actions.js';
 export * from './forms/forms.js';
 export * from './inbound/inbound.js';

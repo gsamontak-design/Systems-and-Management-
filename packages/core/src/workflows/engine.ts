@@ -296,6 +296,14 @@ function moveTo(
     );
 }
 
+/** The first event matching `patterns` (e.g. "email.replied", "sms.*") since the contact joined. */
+function exitEvent(ctx: Ctx, e: Row, patterns: string[]): string | null {
+  const types = ctx.db
+    .prepare('SELECT DISTINCT type FROM events WHERE contact_id = ? AND occurred_at >= ? LIMIT 500')
+    .all(e.contact_id, e.started_at) as { type: string }[];
+  return types.find((t) => patterns.some((p) => eventMatches(p, t.type)))?.type ?? null;
+}
+
 function reload(ctx: Ctx, id: string): Row {
   return ctx.db.prepare('SELECT * FROM enrollments WHERE id = ?').get(id) as Row;
 }
@@ -319,6 +327,13 @@ async function advance(ctx: Ctx, registry: ActionRegistry, enrollmentId: string)
     if (def.exitWhen !== undefined && contactMatches(ctx, e.contact_id, def.exitWhen)) {
       ctx.db.transaction(() => {
         finish(ctx, e, 'exited', 'reached the goal');
+      })();
+      return;
+    }
+    const stopper = def.exitOn === undefined ? null : exitEvent(ctx, e, def.exitOn);
+    if (stopper !== null) {
+      ctx.db.transaction(() => {
+        finish(ctx, e, 'exited', `stopped: ${stopper}`);
       })();
       return;
     }

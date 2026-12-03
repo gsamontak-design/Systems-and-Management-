@@ -466,6 +466,27 @@ describe('workflow engine', () => {
     expect(outcomes(ctx, e?.id ?? '').at(-1)).toBe('check:exited');
   });
 
+  it('stops for a contact when something listed in exitOn happens to them', async () => {
+    const ctx = makeCtx();
+    active(ctx, { ...demoFlow, exitOn: ['email.replied', 'sms.*'] });
+    const a = createContact(ctx, { email: 'a@acme.io' });
+    const b = createContact(ctx, { email: 'b@acme.io' });
+    // A reply from before they joined doesn't count.
+    recordEvent(ctx, { type: 'email.replied', contactId: b.id });
+    ctx.advance(1000);
+    for (const c of [a, b]) {
+      recordEvent(ctx, { type: 'form.submitted', contactId: c.id, properties: { form: 'demo' } });
+    }
+    await drain(ctx, registry);
+    recordEvent(ctx, { type: 'sms.received', contactId: a.id });
+    ctx.advance(2 * DAY);
+    await drain(ctx, registry);
+    const byContact = Object.fromEntries(listEnrollments(ctx).map((e) => [e.contactId, e]));
+    expect(byContact[a.id]).toMatchObject({ status: 'exited' });
+    expect(byContact[b.id]?.status).not.toBe('exited');
+    expect(outcomes(ctx, byContact[a.id]?.id ?? '').at(-1)).toBe('check:exited');
+  });
+
   it('splits contacts by percentage, consistently', async () => {
     const ctx = makeCtx();
     const wf = active(ctx, {
