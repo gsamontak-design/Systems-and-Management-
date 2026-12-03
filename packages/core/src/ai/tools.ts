@@ -558,7 +558,18 @@ export function aiTools(): AiTool[] {
             })),
           };
         }
-        const o = findObject(ctx, p.kind);
+        const kind = p.kind;
+        const o = listObjects(ctx).some((x) =>
+          [x.key, x.label.toLowerCase(), x.plural.toLowerCase()].includes(kind.toLowerCase()),
+        )
+          ? findObject(ctx, kind)
+          : null;
+        if (o === null) {
+          return {
+            records: [],
+            note: `There is no kind of record called "${kind}". For the user's own jobs ("did I order…?") use list_tasks; for products, quotes and invoices use money_owed or ask.`,
+          };
+        }
         return listRecords(ctx, o.key, {
           limit: 20,
           ...(p.search === undefined ? {} : { search: p.search }),

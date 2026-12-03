@@ -806,6 +806,11 @@ describe('the assistant', () => {
     expect(getInvoice(ctx, invoice ?? '')).toMatchObject({ status: 'draft', dueDays: 7 });
     expect(getInvoice(ctx, invoice2 ?? '').totalCents).toBe(1440);
     expect(getSegment(ctx, list ?? '').name).toBe('Leads');
+    const findRecords = aiTools().find((x) => x.name === 'find_records');
+    expect(findRecords?.run(ctx, { kind: 'order' })).toMatchObject({
+      records: [],
+      note: expect.stringContaining('list_tasks') as unknown,
+    });
   });
 });
 
