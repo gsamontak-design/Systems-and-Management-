@@ -1,0 +1,293 @@
+import { z } from 'zod';
+import { SamError } from '../errors.js';
+import type { Ctx } from './context.js';
+import { LIFECYCLE_STAGES } from './contacts.js';
+import { listCustomFields, type FieldType } from './customFields.js';
+import { STAGE_OUTCOMES } from './pipelines.js';
+import { parseInput } from './validation.js';
+
+/**
+ * A contact filter is plain JSON, so people, the canvas and the local AI can all write one.
+ * It is validated against the real fields, then compiled to parameterized SQL: values never
+ * become SQL text, which keeps AI-written filters safe.
+ *
+ *   { "all": [ { "field": "lifecycleStage", "op": "eq", "value": "lead" },
+ *              { "any": [ { "field": "custom.plan", "op": "in", "value": ["pro"] },
+ *                         { "hasDeal": { "outcome": "won" } } ] } ] }
+ */
+export const FILTER_OPS = [
+  'eq',
+  'neq',
+  'contains',
+  'not_contains',
+  'starts_with',
+  'ends_with',
+  'in',
+  'is_empty',
+  'is_not_empty',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+  'before',
+  'after',
+  'within_last_days',
+] as const;
+export type FilterOp = (typeof FILTER_OPS)[number];
+
+export interface Condition {
+  field: string;
+  op: FilterOp;
+  value?: unknown;
+}
+export interface HasDeal {
+  hasDeal: {
+    outcome?: (typeof STAGE_OUTCOMES)[number] | undefined;
+    pipelineId?: string | undefined;
+    minAmount?: number | undefined;
+  };
+}
+export type Filter = Condition | HasDeal | { all: Filter[] } | { any: Filter[] } | { not: Filter };
+
+const MAX_DEPTH = 5;
+const MAX_CONDITIONS = 100;
+
+const conditionSchema = z
+  .object({
+    field: z.string().min(1).max(100),
+    op: z.enum(FILTER_OPS),
+    value: z.unknown().optional(),
+  })
+  .strict();
+const hasDealSchema = z
+  .object({
+    hasDeal: z
+      .object({
+        outcome: z.enum(STAGE_OUTCOMES).optional(),
+        pipelineId: z.string().min(1).optional(),
+        minAmount: z.number().nonnegative().optional(),
+      })
+      .strict(),
+  })
+  .strict();
+const filterSchema: z.ZodType<Filter> = z.lazy(() =>
+  z.union([
+    conditionSchema,
+    hasDealSchema,
+    z.object({ all: z.array(filterSchema).min(1).max(MAX_CONDITIONS) }).strict(),
+    z.object({ any: z.array(filterSchema).min(1).max(MAX_CONDITIONS) }).strict(),
+    z.object({ not: filterSchema }).strict(),
+  ]),
+);
+
+type Kind = 'text' | 'enum' | 'id' | 'datetime' | FieldType;
+
+interface FieldInfo {
+  kind: Kind;
+  /** SQL expression for the field; only ever built from fixed strings and validated keys. */
+  sql: string;
+  values?: readonly string[];
+}
+
+const BUILT_IN: Record<string, FieldInfo> = {
+  email: { kind: 'text', sql: 'c.email' },
+  firstName: { kind: 'text', sql: 'c.first_name' },
+  lastName: { kind: 'text', sql: 'c.last_name' },
+  phone: { kind: 'text', sql: 'c.phone' },
+  source: { kind: 'text', sql: 'c.source' },
+  lifecycleStage: { kind: 'enum', sql: 'c.lifecycle_stage', values: LIFECYCLE_STAGES },
+  companyId: { kind: 'id', sql: 'c.company_id' },
+  createdAt: { kind: 'datetime', sql: 'c.created_at' },
+  updatedAt: { kind: 'datetime', sql: 'c.updated_at' },
+  'company.name': {
+    kind: 'text',
+    sql: '(SELECT co.name FROM companies co WHERE co.id = c.company_id)',
+  },
+  'company.domain': {
+    kind: 'text',
+    sql: '(SELECT co.domain FROM companies co WHERE co.id = c.company_id)',
+  },
+  'company.industry': {
+    kind: 'text',
+    sql: '(SELECT co.industry FROM companies co WHERE co.id = c.company_id)',
+  },
+};
+
+const OPS_BY_KIND: Record<Kind, readonly FilterOp[]> = {
+  text: [
+    'eq',
+    'neq',
+    'contains',
+    'not_contains',
+    'starts_with',
+    'ends_with',
+    'in',
+    'is_empty',
+    'is_not_empty',
+  ],
+  enum: ['eq', 'neq', 'in'],
+  id: ['eq', 'neq', 'in', 'is_empty', 'is_not_empty'],
+  datetime: ['before', 'after', 'within_last_days'],
+  number: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'is_empty', 'is_not_empty'],
+  boolean: ['eq', 'is_empty', 'is_not_empty'],
+  date: ['eq', 'before', 'after', 'within_last_days', 'is_empty', 'is_not_empty'],
+  select: ['eq', 'neq', 'in', 'is_empty', 'is_not_empty'],
+};
+
+export interface CompiledFilter {
+  sql: string;
+  params: unknown[];
+}
+
+function bad(message: string): SamError {
+  return new SamError('VALIDATION', `Invalid filter: ${message}`);
+}
+
+function escapeLike(s: string): string {
+  return s.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+class Compiler {
+  readonly params: unknown[] = [];
+  private conditions = 0;
+  private readonly custom: Map<string, FieldInfo>;
+
+  constructor(private readonly ctx: Ctx) {
+    this.custom = new Map(
+      listCustomFields(ctx, 'contact').map((d) => [
+        `custom.${d.key}`,
+        { kind: d.type, sql: `json_extract(c.custom, '$.${d.key}')`, values: d.options },
+      ]),
+    );
+  }
+
+  compile(f: Filter, depth: number): string {
+    if (depth > MAX_DEPTH) throw bad(`groups can be nested at most ${MAX_DEPTH} deep`);
+    if ('all' in f) return `(${f.all.map((x) => this.compile(x, depth + 1)).join(' AND ')})`;
+    if ('any' in f) return `(${f.any.map((x) => this.compile(x, depth + 1)).join(' OR ')})`;
+    if ('not' in f) return `(NOT ${this.compile(f.not, depth + 1)})`;
+    if (++this.conditions > MAX_CONDITIONS) throw bad(`at most ${MAX_CONDITIONS} conditions`);
+    if ('hasDeal' in f) return this.hasDeal(f.hasDeal);
+    return this.condition(f);
+  }
+
+  private p(value: unknown): string {
+    this.params.push(value);
+    return '?';
+  }
+
+  private hasDeal(h: HasDeal['hasDeal']): string {
+    const parts = ['d.contact_id = c.id', 'd.archived_at IS NULL'];
+    if (h.outcome !== undefined) parts.push(`s.outcome = ${this.p(h.outcome)}`);
+    if (h.pipelineId !== undefined) parts.push(`d.pipeline_id = ${this.p(h.pipelineId)}`);
+    if (h.minAmount !== undefined)
+      parts.push(`d.amount_cents >= ${this.p(Math.round(h.minAmount * 100))}`);
+    return `EXISTS (SELECT 1 FROM deals d JOIN pipeline_stages s ON s.id = d.stage_id WHERE ${parts.join(' AND ')})`;
+  }
+
+  private condition(c: Condition): string {
+    const info = BUILT_IN[c.field] ?? this.custom.get(c.field);
+    if (info === undefined) throw bad(`unknown field "${c.field}"`);
+    if (!OPS_BY_KIND[info.kind].includes(c.op)) {
+      throw bad(`"${c.op}" can't be used with ${c.field} (${info.kind})`);
+    }
+    const col = info.sql;
+    const v = c.value;
+    const needs = (ok: boolean, what: string) => {
+      if (!ok) throw bad(`${c.field} ${c.op} needs ${what}`);
+    };
+    switch (c.op) {
+      case 'is_empty':
+        return info.kind === 'text' ? `(${col} IS NULL OR ${col} = '')` : `${col} IS NULL`;
+      case 'is_not_empty':
+        return info.kind === 'text'
+          ? `(${col} IS NOT NULL AND ${col} <> '')`
+          : `${col} IS NOT NULL`;
+      case 'in': {
+        needs(Array.isArray(v) && v.length > 0 && v.length <= 500, 'a list of 1 to 500 values');
+        const list = (v as unknown[]).map((x) => this.scalar(info, c, x));
+        return `${this.cmp(info, col)} IN (${list.map((x) => this.p(x)).join(', ')})`;
+      }
+      case 'eq':
+        return `${this.cmp(info, col)} = ${this.p(this.scalar(info, c, v))}`;
+      case 'neq':
+        return `(${col} IS NULL OR ${this.cmp(info, col)} <> ${this.p(this.scalar(info, c, v))})`;
+      case 'contains':
+      case 'not_contains':
+      case 'starts_with':
+      case 'ends_with': {
+        needs(typeof v === 'string' && v.length > 0, 'some text');
+        const s = escapeLike((v as string).toLowerCase());
+        const pattern =
+          c.op === 'starts_with' ? `${s}%` : c.op === 'ends_with' ? `%${s}` : `%${s}%`;
+        const like = `lower(${col}) LIKE ${this.p(pattern)} ESCAPE '\\'`;
+        return c.op === 'not_contains' ? `(${col} IS NULL OR NOT ${like})` : like;
+      }
+      case 'gt':
+      case 'gte':
+      case 'lt':
+      case 'lte': {
+        needs(typeof v === 'number' && Number.isFinite(v), 'a number');
+        const sym = { gt: '>', gte: '>=', lt: '<', lte: '<=' }[c.op];
+        return `${col} ${sym} ${this.p(v)}`;
+      }
+      case 'before':
+      case 'after':
+        return `${col} ${c.op === 'before' ? '<' : '>'} ${this.p(this.dateValue(info, c, v))}`;
+      case 'within_last_days': {
+        needs(
+          typeof v === 'number' && Number.isInteger(v) && v > 0 && v <= 36_500,
+          'a whole number of days',
+        );
+        const since = new Date(this.ctx.now().getTime() - (v as number) * 86_400_000).toISOString();
+        return `${col} >= ${this.p(info.kind === 'date' ? since.slice(0, 10) : since)}`;
+      }
+    }
+  }
+
+  /** Text and enum comparisons ignore case. */
+  private cmp(info: FieldInfo, col: string): string {
+    return info.kind === 'text' ? `lower(${col})` : col;
+  }
+
+  private scalar(info: FieldInfo, c: Condition, v: unknown): unknown {
+    switch (info.kind) {
+      case 'number':
+        if (typeof v === 'number' && Number.isFinite(v)) return v;
+        break;
+      case 'boolean':
+        // json_extract returns 1/0 for JSON booleans.
+        if (typeof v === 'boolean') return v ? 1 : 0;
+        break;
+      case 'date':
+        return this.dateValue(info, c, v);
+      case 'enum':
+      case 'select':
+        if (typeof v === 'string' && (info.values ?? []).includes(v)) return v;
+        throw bad(`${c.field} must be one of: ${(info.values ?? []).join(', ')}`);
+      default:
+        if (typeof v === 'string' && v.length > 0)
+          return info.kind === 'text' ? v.toLowerCase() : v;
+    }
+    throw bad(`${c.field} ${c.op} has a value of the wrong type`);
+  }
+
+  private dateValue(info: FieldInfo, c: Condition, v: unknown): string {
+    const ok =
+      typeof v === 'string' &&
+      (info.kind === 'date' ? /^\d{4}-\d{2}-\d{2}$/.test(v) : !Number.isNaN(Date.parse(v)));
+    if (!ok)
+      throw bad(
+        `${c.field} ${c.op} needs a ${info.kind === 'date' ? 'YYYY-MM-DD date' : 'date and time'}`,
+      );
+    return info.kind === 'date' ? v : new Date(v).toISOString();
+  }
+}
+
+/** Validates a filter and turns it into a SQL condition over contacts aliased `c`. */
+export function compileFilter(ctx: Ctx, filter: unknown): CompiledFilter {
+  const f = parseInput(filterSchema, filter, 'filter');
+  const compiler = new Compiler(ctx);
+  const sql = compiler.compile(f, 1);
+  return { sql, params: compiler.params };
+}

@@ -136,4 +136,34 @@ export const migrations: readonly Migration[] = [
       DROP TABLE pipelines;
     `,
   },
+  {
+    version: 4,
+    name: 'crm_contact_merges',
+    up: `
+      CREATE TABLE contact_merges (
+        id TEXT PRIMARY KEY,
+        primary_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        merged_id TEXT NOT NULL,
+        merged_snapshot TEXT NOT NULL CHECK (json_valid(merged_snapshot)),
+        merged_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX contact_merges_primary ON contact_merges(primary_id);
+      CREATE INDEX contact_merges_merged ON contact_merges(merged_id);
+    `,
+    down: 'DROP TABLE contact_merges;',
+  },
+  {
+    version: 5,
+    name: 'crm_segments',
+    up: `
+      CREATE TABLE segments (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+        filter TEXT NOT NULL CHECK (json_valid(filter)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: 'DROP TABLE segments;',
+  },
 ];
