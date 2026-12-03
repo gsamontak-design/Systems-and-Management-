@@ -225,4 +225,32 @@ export const migrations: readonly Migration[] = [
       DROP TABLE events;
     `,
   },
+  {
+    version: 7,
+    name: 'api_keys_and_inbound_webhooks',
+    up: `
+      CREATE TABLE api_keys (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        prefix TEXT NOT NULL,
+        key_hash TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT,
+        revoked_at TEXT
+      ) STRICT;
+
+      CREATE TABLE inbound_webhooks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        event_type TEXT NOT NULL,
+        secret TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        disabled_at TEXT
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE inbound_webhooks;
+      DROP TABLE api_keys;
+    `,
+  },
 ];

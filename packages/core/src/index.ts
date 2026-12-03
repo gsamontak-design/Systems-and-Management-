@@ -36,3 +36,7 @@ export * from './crm/duplicates.js';
 export * from './crm/filters.js';
 export * from './crm/segments.js';
 export * from './events/events.js';
+export * from './security/secrets.js';
+export * from './security/apiKeys.js';
+export * from './security/tracking.js';
+export * from './security/inboundWebhooks.js';

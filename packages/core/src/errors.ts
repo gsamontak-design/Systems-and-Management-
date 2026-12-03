@@ -9,7 +9,8 @@ export type SamErrorCode =
   | 'ID_OVERFLOW'
   | 'VALIDATION'
   | 'NOT_FOUND'
-  | 'CONFLICT';
+  | 'CONFLICT'
+  | 'UNAUTHORIZED';
 
 export class SamError extends Error {
   override readonly name = 'SamError';

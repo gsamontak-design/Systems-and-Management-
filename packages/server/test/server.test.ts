@@ -1,0 +1,333 @@
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  contactTimeline,
+  createApiKey,
+  createContact,
+  createInboundWebhook,
+  findContactByEmail,
+  recordEvent,
+  signTrackingToken,
+  signWebhookBody,
+} from '@sam/core';
+import { createSamServer } from '../src/server.js';
+import { makeCtx, type TestCtx } from '../../core/test/helpers.js';
+
+let server: Server | undefined;
+
+afterEach(async () => {
+  const running = server;
+  server = undefined;
+  if (running === undefined) return;
+  await new Promise<void>((resolve) => {
+    running.close(() => {
+      resolve();
+    });
+  });
+});
+
+async function start(ctx: TestCtx, maxBodyBytes?: number): Promise<string> {
+  server = createSamServer({ ctx, ...(maxBodyBytes === undefined ? {} : { maxBodyBytes }) });
+  await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return `http://127.0.0.1:${port}`;
+}
+
+function setup() {
+  const ctx = makeCtx();
+  const { key } = createApiKey(ctx, { name: 'test' });
+  return { ctx, key, auth: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' } };
+}
+
+const types = (ctx: TestCtx, contactId: string) =>
+  contactTimeline(ctx, contactId).items.map((e) => e.type);
+
+describe('server basics', () => {
+  it('answers health, 404 and 405 with safe headers', async () => {
+    const { ctx } = setup();
+    const base = await start(ctx);
+    const health = await fetch(`${base}/health`);
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ ok: true });
+    expect(health.headers.get('x-content-type-options')).toBe('nosniff');
+    expect((await fetch(`${base}/nope`)).status).toBe(404);
+    const wrong = await fetch(`${base}/v1/events`);
+    expect(wrong.status).toBe(405);
+    expect(wrong.headers.get('allow')).toBe('POST');
+  });
+});
+
+describe('POST /v1/events', () => {
+  it('requires a valid API key', async () => {
+    const { ctx } = setup();
+    const base = await start(ctx);
+    const res = await fetch(`${base}/v1/events`, { method: 'POST', body: '{}' });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({
+      error: { code: 'UNAUTHORIZED', message: 'A valid API key is required' },
+    });
+    const bad = await fetch(`${base}/v1/events`, {
+      method: 'POST',
+      body: '{}',
+      headers: { Authorization: 'Bearer sam_nope' },
+    });
+    expect(bad.status).toBe(401);
+  });
+
+  it('records an event for an email, creating the contact if new, once per idempotency key', async () => {
+    const { ctx, auth } = setup();
+    const base = await start(ctx);
+    const body = JSON.stringify({
+      type: 'app.trial_started',
+      email: 'New@Acme.io',
+      properties: { plan: 'pro' },
+      idempotencyKey: 'evt-1',
+    });
+    const res = await fetch(`${base}/v1/events`, { method: 'POST', headers: auth, body });
+    expect(res.status).toBe(201);
+    const { event } = (await res.json()) as { event: { type: string; contactId: string } };
+    const contact = findContactByEmail(ctx, 'new@acme.io');
+    expect(contact?.source).toBe('api');
+    expect(event).toMatchObject({ type: 'app.trial_started', contactId: contact?.id });
+    await fetch(`${base}/v1/events`, { method: 'POST', headers: auth, body });
+    expect(types(ctx, contact?.id ?? '').filter((t) => t === 'app.trial_started')).toHaveLength(1);
+  });
+
+  it('accepts a contact id or an anonymous visitor', async () => {
+    const { ctx, auth } = setup();
+    const base = await start(ctx);
+    const c = createContact(ctx, { email: 'a@b.co' });
+    const r1 = await fetch(`${base}/v1/events`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        type: 'page.viewed',
+        contactId: c.id,
+        occurredAt: '2026-12-02T10:00:00Z',
+      }),
+    });
+    expect(r1.status).toBe(201);
+    const r2 = await fetch(`${base}/v1/events`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ type: 'page.viewed', anonymousId: 'v1' }),
+    });
+    expect(r2.status).toBe(201);
+  });
+
+  it.each([
+    ['not JSON', 'nope', 400],
+    ['a JSON array', '[]', 400],
+    ['unknown keys', JSON.stringify({ type: 'a.b', anonymousId: 'v', admin: true }), 400],
+    ['a bad event type', JSON.stringify({ type: 'bad', anonymousId: 'v' }), 400],
+    ['no subject', JSON.stringify({ type: 'a.b' }), 400],
+    ['an unknown contact', JSON.stringify({ type: 'a.b', contactId: 'missing' }), 404],
+    ['a bad email', JSON.stringify({ type: 'a.b', email: 'nope' }), 400],
+  ])('rejects %s', async (_label, body, status) => {
+    const { ctx, auth } = setup();
+    const base = await start(ctx);
+    const res = await fetch(`${base}/v1/events`, { method: 'POST', headers: auth, body });
+    expect(res.status).toBe(status);
+  });
+
+  it('refuses bodies over the size limit', async () => {
+    const { ctx, auth } = setup();
+    const base = await start(ctx, 100);
+    const body = JSON.stringify({
+      type: 'a.b',
+      anonymousId: 'v',
+      properties: { x: 'y'.repeat(200) },
+    });
+    expect((await fetch(`${base}/v1/events`, { method: 'POST', headers: auth, body })).status).toBe(
+      413,
+    );
+    const chunked = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(body));
+        controller.close();
+      },
+    });
+    const res = await fetch(`${base}/v1/events`, {
+      method: 'POST',
+      headers: auth,
+      body: chunked,
+      duplex: 'half',
+    });
+    expect(res.status).toBe(413);
+  });
+});
+
+describe('POST /v1/identify', () => {
+  it('creates or finds the contact and links the visitor history', async () => {
+    const { ctx, key } = setup();
+    recordEvent(ctx, { type: 'page.viewed', anonymousId: 'v9' });
+    const base = await start(ctx);
+    const res = await fetch(`${base}/v1/identify`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        anonymousId: 'v9',
+        email: 'sam@acme.io',
+        traits: { firstName: 'Sam' },
+      }),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      contact: { id: string; firstName: string };
+      linkedEvents: number;
+    };
+    expect(json).toMatchObject({ contact: { firstName: 'Sam' }, linkedEvents: 1 });
+    expect(types(ctx, json.contact.id)).toContain('page.viewed');
+    const again = await fetch(`${base}/v1/identify`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ anonymousId: 'v9', email: 'other@acme.io' }),
+    });
+    expect(again.status).toBe(409);
+    const noKey = await fetch(`${base}/v1/identify`, { method: 'POST', body: '{}' });
+    expect(noKey.status).toBe(401);
+    const bad = await fetch(`${base}/v1/identify`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ email: 'x@y.co' }),
+    });
+    expect(bad.status).toBe(400);
+  });
+});
+
+describe('email tracking', () => {
+  it('records an open and always returns the pixel', async () => {
+    const { ctx } = setup();
+    const c = createContact(ctx, { email: 'a@b.co' });
+    const base = await start(ctx);
+    const token = signTrackingToken(ctx, { kind: 'open', contactId: c.id, messageId: 'm1' });
+    const res = await fetch(`${base}/t/o/${token}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/gif');
+    expect(
+      Buffer.from(await res.arrayBuffer())
+        .subarray(0, 6)
+        .toString(),
+    ).toBe('GIF89a');
+    await fetch(`${base}/t/o/${token}`);
+    expect(types(ctx, c.id).filter((t) => t === 'email.opened')).toHaveLength(1);
+    ctx.advance(60_000);
+    await fetch(`${base}/t/o/${token}`);
+    expect(types(ctx, c.id).filter((t) => t === 'email.opened')).toHaveLength(2);
+    const forged = await fetch(`${base}/t/o/abc.def`);
+    expect(forged.status).toBe(200);
+    expect(types(ctx, c.id).filter((t) => t === 'email.opened')).toHaveLength(2);
+  });
+
+  it('records a click and redirects only to the signed URL', async () => {
+    const { ctx } = setup();
+    const c = createContact(ctx, { email: 'a@b.co' });
+    const base = await start(ctx);
+    const token = signTrackingToken(ctx, {
+      kind: 'click',
+      contactId: c.id,
+      messageId: 'm1',
+      url: 'https://acme.io/offer',
+    });
+    const res = await fetch(`${base}/t/c/${token}`, { redirect: 'manual' });
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('https://acme.io/offer');
+    expect(contactTimeline(ctx, c.id).items[0]).toMatchObject({
+      type: 'email.clicked',
+      source: 'tracking',
+      properties: { messageId: 'm1', url: 'https://acme.io/offer' },
+    });
+    expect((await fetch(`${base}/t/c/abc.def`, { redirect: 'manual' })).status).toBe(400);
+    const openToken = signTrackingToken(ctx, { kind: 'open', contactId: c.id, messageId: 'm1' });
+    expect((await fetch(`${base}/t/c/${openToken}`, { redirect: 'manual' })).status).toBe(400);
+  });
+
+  it('still redirects when the contact has been deleted', async () => {
+    const { ctx } = setup();
+    const c = createContact(ctx, { email: 'a@b.co' });
+    const base = await start(ctx);
+    const token = signTrackingToken(ctx, {
+      kind: 'click',
+      contactId: c.id,
+      messageId: 'm',
+      url: 'https://acme.io/',
+    });
+    ctx.db.prepare('DELETE FROM contacts WHERE id = ?').run(c.id);
+    const res = await fetch(`${base}/t/c/${token}`, { redirect: 'manual' });
+    expect(res.status).toBe(302);
+  });
+});
+
+describe('inbound webhooks', () => {
+  it('records a signed delivery once, finding or creating the contact', async () => {
+    const { ctx } = setup();
+    const hook = createInboundWebhook(ctx, { name: 'Shop', eventType: 'shop.order_placed' });
+    const base = await start(ctx);
+    const body = JSON.stringify({ email: 'buyer@x.io', total: 49.5, items: 2 });
+    const headers = {
+      'X-SAM-Signature': signWebhookBody(hook.secret, body),
+      'X-SAM-Delivery': 'd1',
+    };
+    const res = await fetch(`${base}/hooks/${hook.id}`, { method: 'POST', headers, body });
+    expect(res.status).toBe(202);
+    await fetch(`${base}/hooks/${hook.id}`, { method: 'POST', headers, body });
+    const buyer = findContactByEmail(ctx, 'buyer@x.io');
+    const orders = contactTimeline(ctx, buyer?.id ?? '', { types: ['shop.*'] }).items;
+    expect(orders).toHaveLength(1);
+    expect(orders[0]?.properties).toEqual({ total: 49.5, items: 2, webhookId: hook.id });
+  });
+
+  it('accepts a contact id and deliveries without an id', async () => {
+    const { ctx } = setup();
+    const c = createContact(ctx, { email: 'a@b.co' });
+    const hook = createInboundWebhook(ctx, { name: 'Bookings', eventType: 'meeting.booked' });
+    const base = await start(ctx);
+    const body = JSON.stringify({ contactId: c.id, when: 'tomorrow' });
+    const res = await fetch(`${base}/hooks/${hook.id}`, {
+      method: 'POST',
+      headers: { 'X-SAM-Signature': signWebhookBody(hook.secret, body) },
+      body,
+    });
+    expect(res.status).toBe(202);
+    expect(types(ctx, c.id)).toContain('meeting.booked');
+  });
+
+  it('refuses unsigned, wrongly signed and subject-less deliveries', async () => {
+    const { ctx } = setup();
+    const hook = createInboundWebhook(ctx, { name: 'Shop', eventType: 'shop.order_placed' });
+    const base = await start(ctx);
+    const body = JSON.stringify({ email: 'a@b.co' });
+    expect((await fetch(`${base}/hooks/${hook.id}`, { method: 'POST', body })).status).toBe(401);
+    const wrong = await fetch(`${base}/hooks/${hook.id}`, {
+      method: 'POST',
+      headers: { 'X-SAM-Signature': signWebhookBody('nope', body) },
+      body,
+    });
+    expect(wrong.status).toBe(401);
+    const noSubject = JSON.stringify({ total: 1 });
+    const res = await fetch(`${base}/hooks/${hook.id}`, {
+      method: 'POST',
+      headers: { 'X-SAM-Signature': signWebhookBody(hook.secret, noSubject) },
+      body: noSubject,
+    });
+    expect(res.status).toBe(400);
+  });
+});
+
+describe('unexpected errors', () => {
+  it('returns a generic 500 without internal details', async () => {
+    const { ctx, auth } = setup();
+    const base = await start(ctx);
+    ctx.db.exec('DROP TRIGGER events_append_only; DROP TABLE identities; DROP TABLE events;');
+    const res = await fetch(`${base}/v1/events`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ type: 'a.b', anonymousId: 'v' }),
+    });
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({
+      error: { code: 'INTERNAL', message: 'Something went wrong' },
+    });
+  });
+});
