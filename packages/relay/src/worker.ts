@@ -26,12 +26,14 @@ export interface Env {
 
 const MAX_BODY = 128 * 1024;
 const SCOPE_HEADER = 'x-sam-relay-scope';
+const URL_HEADER = 'x-sam-relay-url';
 
 async function forward(env: Env, siteId: string, scope: Scope, path: string, request: Request) {
   const declared = Number(request.headers.get('content-length') ?? '0');
   if (declared > MAX_BODY) return json(413, { error: { message: 'Too big' } });
   const headers = new Headers(request.headers);
   headers.set(SCOPE_HEADER, scope); // set here, so callers can never choose their own scope
+  headers.set(URL_HEADER, request.url); // the public address, which Twilio's signature covers
   const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
   const url = new URL(request.url);
   const inner = new Request(`https://site${path}${url.search}`, {

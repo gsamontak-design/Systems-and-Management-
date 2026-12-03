@@ -14,6 +14,8 @@ import {
   saveSettings,
   signTrackingToken,
   signWebhookBody,
+  saveSmsAccount,
+  twilioSignature,
   subscribe,
   findContactByEmail,
   openSealed,
@@ -403,6 +405,49 @@ describe('forms and webhooks through the relay', () => {
     expect(
       contactTimeline(ctx, buyer?.id ?? '').items.filter((e) => e.type === 'shop.order_placed'),
     ).toHaveLength(1);
+  });
+
+  it('passes texts from Twilio to the app, which checks Twilio signed them', async () => {
+    const { ctx, env, fetchImpl, base } = await connected();
+    const token = 'f'.repeat(32);
+    saveSmsAccount(ctx, {
+      provider: 'twilio',
+      accountSid: `AC${'a'.repeat(32)}`,
+      authToken: token,
+      from: '+447700900000',
+    });
+    const ann = createContact(ctx, { phone: '+447700900123' });
+    subscribe(ctx, ann.id, { channel: 'sms', basis: 'consent', source: 'shop' });
+    const url = `${base}/sms`;
+    const text = (params: Record<string, string>, signature: string, extra = {}) =>
+      call(env, url.slice(RELAY.length), {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          'x-twilio-signature': signature,
+          ...extra,
+        },
+        body: new URLSearchParams(params).toString(),
+      });
+    const stop = { MessageSid: 'SM1', From: '+447700900123', Body: 'STOP' };
+    const res = await text(stop, twilioSignature(token, url, stop), {
+      'x-sam-relay-url': 'https://evil.example/sms',
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/xml');
+    expect(await res.text()).toContain('<Response></Response>');
+    const hi = { MessageSid: 'SM2', From: 'whatsapp:+447700900123', Body: 'Hi there' };
+    await text(hi, twilioSignature(token, url, hi));
+    await text({ ...hi, MessageSid: 'SM3' }, twilioSignature(token, url, hi)); // forged
+    await text({ ...hi, MessageSid: 'SM4' }, '');
+    const result = await pullRelay(ctx, fetchImpl);
+    expect(result.saved).toBe(2);
+    expect(result.rejected.map((r) => r.reason)).toEqual([
+      'The text did not come from Twilio',
+      'The text did not come from Twilio',
+    ]);
+    expect(getSubscription(ctx, ann.id, 'sms')?.status).toBe('unsubscribed');
+    expect(types(ctx, ann.id)).toContain('whatsapp.received');
   });
 });
 

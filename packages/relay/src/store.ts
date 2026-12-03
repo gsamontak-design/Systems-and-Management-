@@ -21,7 +21,7 @@ export interface SiteConfig {
   createdAt: string;
 }
 
-export const ITEM_KINDS = ['open', 'click', 'unsubscribe', 'form', 'hook'] as const;
+export const ITEM_KINDS = ['open', 'click', 'unsubscribe', 'form', 'hook', 'sms'] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
 export interface InboxItem {

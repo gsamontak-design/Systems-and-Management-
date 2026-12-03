@@ -272,6 +272,32 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       return json(202, { ok: true });
     },
   },
+  {
+    // Texts sent to the business's number (Twilio). The app checks Twilio's signature, which
+    // covers this exact address, when it collects the text.
+    method: 'POST',
+    pattern: /^\/sms$/,
+    run: async ({ request, store, now }, config) => {
+      const body = await readLimited(request, MAX_HOOK_BYTES);
+      if (body === null) return fail(413, 'Too big');
+      const sealed = await seal(
+        config.publicKey,
+        JSON.stringify({
+          url: request.headers.get('x-sam-relay-url') ?? request.url,
+          body,
+          signature: request.headers.get('x-twilio-signature'),
+        }),
+      );
+      if (!store.push('sms', JSON.stringify(sealed), now().toISOString())) {
+        return fail(503, 'Please try again later');
+      }
+      // An empty answer: no automatic reply text.
+      return new Response('<?xml version="1.0" encoding="UTF-8"?><Response></Response>', {
+        status: 200,
+        headers: { ...BASE_HEADERS, 'Content-Type': 'text/xml; charset=utf-8' },
+      });
+    },
+  },
 ];
 
 async function ownerRoute(

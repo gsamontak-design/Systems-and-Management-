@@ -14,6 +14,7 @@ import { parseInput } from '../crm/validation.js';
 import { getSettings } from '../settings/settings.js';
 import { workspaceSecret } from '../security/secrets.js';
 import { receiveFormSubmission, receiveWebhook, recordTrackingHit } from '../inbound/inbound.js';
+import { receiveTwilioSms } from '../channels/smsAccount.js';
 
 /**
  * The relay is a small free service on the internet (Cloudflare Workers) that receives email
@@ -132,7 +133,7 @@ function parseJson(text: string): unknown {
 export interface RelayItem {
   id: number;
   at: string;
-  kind: 'open' | 'click' | 'unsubscribe' | 'form' | 'hook';
+  kind: 'open' | 'click' | 'unsubscribe' | 'form' | 'hook' | 'sms';
   data: string;
 }
 
@@ -174,6 +175,15 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
         at,
         fallbackKey: key,
       });
+      return;
+    }
+    case 'sms': {
+      const sms = parseJson(openSealed(ctx, parseJson(item.data))) as {
+        url: string;
+        body: string;
+        signature: string | null;
+      };
+      receiveTwilioSms(ctx, { url: sms.url, body: sms.body, signature: sms.signature, at });
       return;
     }
   }
