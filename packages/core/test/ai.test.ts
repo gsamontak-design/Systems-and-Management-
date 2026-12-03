@@ -333,6 +333,9 @@ describe('the assistant’s tools', () => {
       'Needed: title. Leave out the rest',
     );
     expect(specs.find((s) => s.name === 'add_note')?.description).not.toContain('Needed');
+    expect(specs.find((s) => s.name === 'list_tickets')?.description).toContain(
+      'Leave out filters the user did not ask for.',
+    );
     expect(specs.find((s) => s.name === 'create_contact')?.description).toContain(
       'Every field is optional.',
     );

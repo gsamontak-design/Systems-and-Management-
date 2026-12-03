@@ -456,15 +456,19 @@ export function toolSpecs(tools: AiTool[]) {
     const needed = parameters.required ?? [];
     // Small models tend to ask for every field; say plainly which ones can be left out.
     const optional =
-      t.kind === 'write' && all.length > needed.length
-        ? needed.length === 0
-          ? ' Every field is optional.'
-          : ` Needed: ${needed.join(', ')}. Leave out the rest unless the user gave them.`
-        : '';
+      all.length === needed.length
+        ? ''
+        : t.kind === 'read'
+          ? ' Leave out filters the user did not ask for.'
+          : needed.length === 0
+            ? ' Every field is optional.'
+            : ` Needed: ${needed.join(', ')}. Leave out the rest unless the user gave them.`;
     return {
       name: t.name,
       description:
-        t.kind === 'write' ? `${t.description}${optional} (needs the user's OK)` : t.description,
+        t.kind === 'write'
+          ? `${t.description}${optional} (needs the user's OK)`
+          : `${t.description}${optional}`,
       parameters,
     };
   });
