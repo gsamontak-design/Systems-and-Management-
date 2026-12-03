@@ -39,6 +39,9 @@ export interface Invoice {
   number: number;
   status: InvoiceStatus;
   quoteId: string | null;
+  /** Set when a subscription made it, with the billing period's start date. */
+  subscriptionId: string | null;
+  period: string | null;
   dealId: string | null;
   contactId: string | null;
   companyId: string | null;
@@ -70,6 +73,8 @@ interface InvoiceRow {
   number: number;
   status: InvoiceStatus;
   quote_id: string | null;
+  subscription_id: string | null;
+  period: string | null;
   deal_id: string | null;
   contact_id: string | null;
   company_id: string | null;
@@ -107,6 +112,8 @@ const fromRow = (ctx: Ctx, r: InvoiceRow): Invoice => ({
   number: r.number,
   status: r.status,
   quoteId: r.quote_id,
+  subscriptionId: r.subscription_id,
+  period: r.period,
   dealId: r.deal_id,
   contactId: r.contact_id,
   companyId: r.company_id,
@@ -390,6 +397,52 @@ export async function sendInvoice(
     contactId: contact.id,
     source: 'system',
     properties: eventProps(inv),
+  });
+  return message;
+}
+
+/** Emails a friendly reminder for an open invoice, with the amount left and the pay link. */
+export async function sendPaymentReminder(
+  ctx: Ctx,
+  transport: EmailTransport,
+  id: string,
+): Promise<Message> {
+  const settings = needSettings(ctx);
+  const inv = getInvoice(ctx, id);
+  if (inv.status !== 'open') {
+    throw new SamError(
+      'CONFLICT',
+      `${invoiceLabel(inv)} is ${inv.status}, so there is nothing to remind about`,
+    );
+  }
+  if (inv.contactId === null) {
+    throw new SamError('VALIDATION', 'The invoice has no contact to send it to');
+  }
+  const contact = getContact(ctx, inv.contactId);
+  const money = (c: number) => formatMoney(c, inv.currency);
+  const when = inv.overdue
+    ? `was due on ${formatDate(inv.dueDate ?? '')}`
+    : `is due on ${formatDate(inv.dueDate ?? '')}`;
+  const message = await sendDocumentEmail(ctx, transport, {
+    contactId: contact.id,
+    subject: `Reminder: invoice ${invoiceLabel(inv)} from ${settings.businessName}`,
+    intro: [
+      `Hi ${contact.firstName ?? 'there'},`,
+      `A friendly reminder that invoice ${invoiceLabel(inv)} ${when}. ${money(inv.balanceCents)} is still to pay.`,
+    ],
+    table: linesForEmail(inv.lines, inv, inv.currency),
+    outro: [
+      ...(inv.paymentLinkUrl === null
+        ? []
+        : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }]),
+      'If you have already paid, thank you, and please ignore this email.',
+    ],
+  });
+  recordEvent(ctx, {
+    type: 'invoice.reminded',
+    contactId: contact.id,
+    source: 'system',
+    properties: { ...eventProps(inv), balance: inv.balanceCents / 100 },
   });
   return message;
 }

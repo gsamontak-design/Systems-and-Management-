@@ -755,4 +755,45 @@ export const migrations: readonly Migration[] = [
       DROP TABLE products;
     `,
   },
+  {
+    version: 18,
+    name: 'recurring_invoices',
+    up: `
+      CREATE TABLE recurring_invoices (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('active', 'paused', 'cancelled', 'ended')),
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL,
+        currency TEXT NOT NULL,
+        -- The line inputs, priced again from the products each time it bills.
+        lines TEXT NOT NULL,
+        unit TEXT NOT NULL CHECK (unit IN ('week', 'month', 'year')),
+        every INTEGER NOT NULL CHECK (every BETWEEN 1 AND 52),
+        anchor_date TEXT NOT NULL,
+        -- Which period bills next (0 = the first, on anchor_date).
+        next_period INTEGER NOT NULL DEFAULT 0,
+        next_date TEXT,
+        end_date TEXT,
+        due_days INTEGER NOT NULL CHECK (due_days BETWEEN 0 AND 365),
+        auto_send INTEGER NOT NULL CHECK (auto_send IN (0, 1)),
+        notes TEXT,
+        cancelled_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX recurring_invoices_due ON recurring_invoices(status, next_date);
+      CREATE INDEX recurring_invoices_contact ON recurring_invoices(contact_id);
+      ALTER TABLE invoices ADD COLUMN subscription_id TEXT;
+      ALTER TABLE invoices ADD COLUMN period TEXT;
+      CREATE UNIQUE INDEX invoices_subscription_period ON invoices(subscription_id, period)
+        WHERE subscription_id IS NOT NULL;
+    `,
+    down: `
+      DROP INDEX invoices_subscription_period;
+      ALTER TABLE invoices DROP COLUMN period;
+      ALTER TABLE invoices DROP COLUMN subscription_id;
+      DROP TABLE recurring_invoices;
+    `,
+  },
 ];

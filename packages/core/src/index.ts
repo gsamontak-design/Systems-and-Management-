@@ -70,6 +70,7 @@ export * from './revenue/documents.js';
 export * from './revenue/quotes.js';
 export * from './revenue/invoices.js';
 export * from './revenue/stripe.js';
+export * from './revenue/recurring.js';
 export * from './channels/actions.js';
 export * from './forms/forms.js';
 export * from './inbound/inbound.js';

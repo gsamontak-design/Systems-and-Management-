@@ -1,6 +1,15 @@
 import { z } from 'zod';
 import type { ActionRegistry } from '../workflows/actions.js';
 import { sendSurvey } from '../service/surveys.js';
+import { SamError } from '../errors.js';
+import {
+  invoiceFromQuote,
+  invoiceLabel,
+  issueInvoice,
+  listInvoices,
+  sendInvoice,
+  sendPaymentReminder,
+} from '../revenue/invoices.js';
 import { sendEmail, type EmailTransport } from './email.js';
 import { sendSms, type SmsTransport } from './sms.js';
 
@@ -32,6 +41,55 @@ export function registerEmailActions(
         status: message.status,
         ...(message.statusReason === null ? {} : { reason: message.statusReason }),
       };
+    },
+  });
+  registry.register({
+    name: 'invoice_accepted_quote',
+    label: 'Invoice the accepted quote',
+    description:
+      "Turn the contact's latest accepted quote into an invoice (once), issue it and, unless send is false, email it.",
+    params: z
+      .object({
+        send: z.boolean().optional(),
+        dueDays: z.number().int().min(0).max(365).optional(),
+      })
+      .strict(),
+    run: async ({ ctx, contactId }, params) => {
+      const quote = ctx.db
+        .prepare(
+          `SELECT q.id FROM quotes q WHERE q.contact_id = ? AND q.status = 'accepted'
+           ORDER BY q.decided_at DESC, q.number DESC LIMIT 1`,
+        )
+        .get(contactId) as { id: string } | undefined;
+      if (quote === undefined) {
+        throw new SamError('NOT_FOUND', 'This contact has no accepted quote');
+      }
+      const draft = invoiceFromQuote(
+        ctx,
+        quote.id,
+        params.dueDays === undefined ? {} : { dueDays: params.dueDays },
+      );
+      const invoice = issueInvoice(ctx, draft.id);
+      if (params.send !== false && invoice.sentAt === null && invoice.status === 'open') {
+        await sendInvoice(ctx, transport, invoice.id);
+      }
+      return { invoiceId: invoice.id, number: invoiceLabel(invoice) };
+    },
+  });
+  registry.register({
+    name: 'remind_unpaid_invoices',
+    label: 'Remind about unpaid invoices',
+    description:
+      'Email the contact a reminder for each of their overdue invoices (or every open one if overdueOnly is false), with the pay link.',
+    params: z.object({ overdueOnly: z.boolean().optional() }).strict(),
+    run: async ({ ctx, contactId }, params) => {
+      const invoices = listInvoices(ctx, {
+        status: 'open',
+        contactId,
+        ...(params.overdueOnly === false ? {} : { overdue: true }),
+      });
+      for (const inv of invoices) await sendPaymentReminder(ctx, transport, inv.id);
+      return { reminded: invoices.map(invoiceLabel) };
     },
   });
   return registry.register({
