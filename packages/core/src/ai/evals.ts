@@ -236,8 +236,11 @@ export function judge(c: EvalCase, answer: AssistantAnswer): string[] {
     const match = answer.changes.find(
       (ch) =>
         ch.tool === want.tool &&
-        Object.entries(want.args ?? {}).every(([k, v]) =>
-          has((ch.args as Record<string, unknown>)[k], v),
+        Object.entries(want.args ?? {}).every(
+          ([k, v]) =>
+            has((ch.args as Record<string, unknown>)[k], v) ||
+            // The contact can also be worked out by the tool (e.g. from a task title).
+            (k === 'contact' && has(ch.summary, v)),
         ),
     );
     if (match === undefined) {

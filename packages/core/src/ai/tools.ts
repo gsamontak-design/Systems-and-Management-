@@ -103,6 +103,33 @@ export function resolveContact(ctx: Ctx, ref: string): Contact {
   );
 }
 
+/**
+ * The contact a task title names ("Call Ann Lee"), for when the AI forgot to say who it is
+ * for. A full name wins; a first name alone must belong to just one contact, otherwise the
+ * AI is told to ask which one is meant.
+ */
+export function contactNamedIn(ctx: Ctx, title: string): Contact | null {
+  const words = new Set(title.match(/\p{Lu}[\p{L}'-]+/gu) ?? []);
+  if (words.size === 0) return null;
+  const rows = ctx.db
+    .prepare(
+      `SELECT id, first_name AS f, last_name AS l FROM contacts
+       WHERE first_name IN (SELECT value FROM json_each(?)) LIMIT 20`,
+    )
+    .all(JSON.stringify([...words])) as { id: string; f: string; l: string | null }[];
+  const lower = title.toLowerCase();
+  const full = rows.filter((r) => r.l !== null && lower.includes(`${r.f} ${r.l}`.toLowerCase()));
+  const pick = full.length > 0 ? full : rows;
+  if (pick.length === 0) return null;
+  const only = pick[0];
+  if (pick.length === 1 && only !== undefined) return getContact(ctx, only.id);
+  const people = pick.map((r) => getContact(ctx, r.id));
+  throw new SamError(
+    'CONFLICT',
+    `"${title}" could mean ${people.map(label).join('; ')}. Ask which one, or use the email.`,
+  );
+}
+
 const contactView = (c: Contact) => ({
   name: nameOf(c),
   email: c.email,
@@ -324,7 +351,8 @@ export function aiTools(): AiTool[] {
         })
         .strict(),
       run: (ctx, p): PreparedWrite => {
-        const c = p.contact === undefined ? null : resolveContact(ctx, p.contact);
+        const c =
+          p.contact === undefined ? contactNamedIn(ctx, p.title) : resolveContact(ctx, p.contact);
         const due = p.dueInDays === undefined ? null : dayLater(ctx, p.dueInDays);
         return {
           summary:

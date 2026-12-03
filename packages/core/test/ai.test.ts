@@ -583,6 +583,19 @@ describe('the assistant', () => {
       }),
     ).toBe('Update Ann Lee (ann@lee.example): first name to Anne, last name to Li, phone to +44');
     expect(planOf('create_task', { title: 'T', dueInDays: 0 })).toBe('Create task “T”, due today');
+    expect(planOf('create_task', { title: 'Call Ann Lee' })).toBe(
+      'Create task “Call Ann Lee” for Ann Lee (ann@lee.example)',
+    );
+    expect(planOf('create_task', { title: 'Thank Bo' })).toBe(
+      'Create task “Thank Bo” for Bo Chen (bo@chen.example)',
+    );
+    expect(planOf('create_task', { title: 'Call Sam Patel' })).toContain('sam.two@example.com');
+    expect(() => planOf('create_task', { title: 'Call Sam' })).toThrow(
+      '"Call Sam" could mean Sam Ortiz (sam.one@example.com); Sam Patel (sam.two@example.com)',
+    );
+    expect(planOf('create_task', { title: 'Call Sam', contact: 'sam.one@example.com' })).toContain(
+      'Sam Ortiz',
+    );
     expect(planOf('create_task', { title: 'T', dueInDays: 1, priority: 'high' })).toBe(
       'Create task “T”, due in 1 day',
     );
@@ -791,6 +804,12 @@ describe('measuring the assistant', () => {
           changes: [{ tool: 'create_task', args: { contact: 'ann', dueInDays: 3 } }],
         },
         answer,
+      ),
+    ).toEqual([]);
+    expect(
+      judge(
+        { id: 'f', request: '', changes: [{ tool: 'create_task', args: { contact: 'bo' } }] },
+        { ...answer, changes: [{ ...answer.changes[0], summary: 'Task for Bo Chen' } as never] },
       ),
     ).toEqual([]);
     expect(
