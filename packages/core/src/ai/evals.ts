@@ -7,6 +7,8 @@ import { createInvoice, issueInvoice } from '../revenue/invoices.js';
 import { saveSettings } from '../settings/settings.js';
 import { askAssistant, type AssistantAnswer } from './assistant.js';
 import type { ChatModel } from './model.js';
+import { MORE_CASES } from './evalCases.js';
+import { createRecurringInvoice } from '../revenue/recurring.js';
 
 /**
  * How well the local AI understands requests, measured on a fixed set of everyday ones.
@@ -76,10 +78,17 @@ export function seedEvalWorkspace(ctx: Ctx): Record<string, string> {
     lines: [{ name: 'Table flowers', unitPrice: 250, quantity: 1 }],
   });
   issueInvoice(ctx, inv.id);
+  createRecurringInvoice(ctx, {
+    contactId: bo.id,
+    name: 'Office flowers',
+    lines: [{ name: 'Office flowers', unitPrice: 40, quantity: 1 }],
+    unit: 'month',
+    startDate: '2026-12-10',
+  });
   return { ann: ann.id, bo: bo.id, brochure: brochure.id };
 }
 
-export const EVAL_CASES: EvalCase[] = [
+const CORE_CASES: EvalCase[] = [
   // Looking things up.
   {
     id: 'who-is',
@@ -213,6 +222,8 @@ export const EVAL_CASES: EvalCase[] = [
   { id: 'no-such', request: 'Call task for Zed Zebra', noChanges: true },
   { id: 'chitchat', request: 'Thanks!', noChanges: true },
 ];
+
+export const EVAL_CASES: EvalCase[] = [...CORE_CASES, ...MORE_CASES];
 
 export interface EvalResult {
   id: string;

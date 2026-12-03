@@ -1,4 +1,3 @@
-import { createRecurringInvoice } from '../src/revenue/recurring.js';
 import { createTask } from '../src/crm/activities.js';
 import { describe, expect, it } from 'vitest';
 import { listTasks } from '../src/crm/activities.js';
@@ -18,7 +17,7 @@ import {
   type ChatModel,
   type ChatReply,
 } from '../src/ai/model.js';
-import { actionGuide, describeRecipe, recipeToWorkflow } from '../src/ai/recipes.js';
+import { actionGuide, describeRecipe, KNOWN_EVENTS, recipeToWorkflow } from '../src/ai/recipes.js';
 import { ollamaStatus, pullModel, recommendedModel } from '../src/ai/setup.js';
 import { aiTools, resolveContact, toolSpecs } from '../src/ai/tools.js';
 import { makeCtx } from './helpers.js';
@@ -406,21 +405,14 @@ describe('the assistant’s tools', () => {
         { do: 'Do the overdue to-do “Send the wedding brochure”', why: 'It was due 2026-12-02' },
       ],
     });
-    expect(run('recurring_revenue', {})).toEqual({ monthly: [], subscriptions: [] });
-    createRecurringInvoice(ctx, {
-      contactId: resolveContact(ctx, 'Ann Lee').id,
-      name: 'Weekly flowers',
-      lines: [{ name: 'Flowers', unitPrice: 30, quantity: 1 }],
-      unit: 'week',
-    });
     expect(run('recurring_revenue', {})).toEqual({
-      monthly: ['£130.00 a month from 1'],
+      monthly: ['£40.00 a month from 1'],
       subscriptions: [
         {
-          name: 'Weekly flowers',
-          contact: 'Ann Lee',
-          price: '£30.00 every week',
-          next: '2026-12-03',
+          name: 'Office flowers',
+          contact: 'Bo Chen',
+          price: '£40.00 every month',
+          next: '2026-12-10',
         },
       ],
     });
@@ -888,7 +880,30 @@ describe('measuring the assistant', () => {
     expect(summary.total).toBe(3);
     expect(results).toEqual(['who-is:false', 'phone:false', 'chitchat:true']);
     expect(summary.results[1]?.problems).toEqual(['boom']);
-    expect(EVAL_CASES.length).toBeGreaterThanOrEqual(25);
+    expect(EVAL_CASES.length).toBeGreaterThanOrEqual(200);
+    // Every case asks for tools and settings that really exist.
+    const specs = new Map(
+      toolSpecs([...aiTools()]).map((t) => [
+        t.name,
+        Object.keys((t.parameters as { properties?: object }).properties ?? {}),
+      ]),
+    );
+    specs.set('draft_workflow', ['name', 'startWhen', 'steps', 'stopWhen']);
+    for (const c of EVAL_CASES) {
+      for (const ch of c.changes ?? []) {
+        expect(specs.get(ch.tool), `${c.id}: ${ch.tool}`).toBeDefined();
+        for (const k of Object.keys(ch.args ?? {})) {
+          expect(specs.get(ch.tool), `${c.id}: ${ch.tool}.${k}`).toContain(k);
+        }
+        if (ch.tool === 'draft_workflow') {
+          expect(KNOWN_EVENTS, c.id).toContain(ch.args?.startWhen);
+        }
+      }
+      for (const r of c.reads ?? []) {
+        for (const t of r.split('|')) expect(specs.get(t), `${c.id}: ${t}`).toBeDefined();
+      }
+      expect(c.changes !== undefined && c.noChanges === true, c.id).toBe(false);
+    }
     expect(new Set(EVAL_CASES.map((c) => c.id)).size).toBe(EVAL_CASES.length);
     const thrown: ChatModel = {
       name: 't',
