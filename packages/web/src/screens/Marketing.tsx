@@ -26,6 +26,7 @@ export function MarketingTabs({ current, can }: { current: string; can: Can }) {
         { path: 'forms', label: 'Forms', show: can('forms') },
         { path: 'pages', label: 'Landing pages', show: can('landingPages') },
         { path: 'surveys', label: 'Surveys', show: can('surveyResults') },
+        { path: 'calendar', label: 'Calendar', show: can('marketingCalendar') },
       ]}
     />
   );

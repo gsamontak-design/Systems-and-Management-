@@ -380,6 +380,20 @@ describe('the app API: the screens’ operations', () => {
     expect(Array.isArray(await sam.ok('readyMade'))).toBe(true);
     expect(await sam.ok('notifications', { limit: 5 })).toHaveProperty('newCount');
     expect(await sam.ok('notifications')).toHaveProperty('items');
+    const post = await sam.ok<{ id: string }>('createSocialPost', {
+      post: { channel: 'facebook', text: 'Hello', plannedFor: new Date().toISOString() },
+    });
+    await sam.ok('updateSocialPost', { id: post.id, patch: { text: 'Hello all' } });
+    expect(await sam.ok('socialPost', { id: post.id })).toMatchObject({ text: 'Hello all' });
+    await sam.ok('markPosted', { id: post.id });
+    const now = Date.now();
+    expect(
+      await sam.ok<unknown[]>('marketingCalendar', {
+        from: new Date(now - 86_400_000).toISOString(),
+        to: new Date(now + 86_400_000).toISOString(),
+      }),
+    ).toContainEqual(expect.objectContaining({ kind: 'post', done: true }));
+    await sam.ok('deleteSocialPost', { id: post.id });
     await sam.ok('seenNotifications');
     expect(await sam.ok('notifications')).toMatchObject({ newCount: 0 });
     await sam.ok('setWorkflowStatus', { id: wf.id, status: 'paused' });
@@ -432,6 +446,9 @@ describe('the app API: the screens’ operations', () => {
     });
     expect(email.body).toContain('sorry');
     expect((await sam.call('draftEmail', { input: {} })).status).toBe(400);
+    expect(
+      await sam.ok<{ text: string }>('draftSocialPost', { about: 'tulips', channel: 'x' }),
+    ).toHaveProperty('text');
     expect(
       (await sam.ok<{ items: unknown[] }>('pendingChanges', { status: 'waiting' })).items,
     ).toEqual([]);

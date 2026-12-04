@@ -1059,4 +1059,26 @@ export const migrations: readonly Migration[] = [
       DROP TABLE email_topics;
     `,
   },
+  {
+    version: 26,
+    name: 'social_posts',
+    up: `
+      -- Social media posts planned on the marketing calendar (posted by a person).
+      CREATE TABLE social_posts (
+        id TEXT PRIMARY KEY,
+        channel TEXT NOT NULL,
+        text TEXT NOT NULL,
+        link TEXT,
+        planned_for TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('planned', 'posted')),
+        posted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX social_posts_when ON social_posts(planned_for);
+    `,
+    down: `
+      DROP TABLE social_posts;
+    `,
+  },
 ];

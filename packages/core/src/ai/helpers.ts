@@ -188,6 +188,28 @@ export async function draftEmail(
     : { subject: (m[1] ?? '').trim().slice(0, 200), body: (m[2] ?? '').trim() };
 }
 
+const POST_LIMITS: Record<string, number> = { x: 270, google: 1400, instagram: 2000 };
+
+/** Drafts a social media post for one channel (the person checks it and posts it). */
+export async function draftSocialPost(
+  ctx: Ctx,
+  model: ChatModel,
+  input: { about: string; channel: string },
+): Promise<{ text: string }> {
+  const about = input.about.trim();
+  if (about === '' || about.length > 2000) {
+    throw new SamError('VALIDATION', 'Say what the post is about (up to 2000 characters)');
+  }
+  const limit = POST_LIMITS[input.channel] ?? 1200;
+  const text = await write(
+    model,
+    `Write one ${input.channel} post for a small business, friendly and plain, at most ${String(limit)} characters. ` +
+      'Add up to three hashtags at the end where they fit the channel. Reply with the post only.',
+    { business: getSettings(ctx)?.businessName ?? null, about },
+  );
+  return { text: text.trim().replace(/^"|"$/g, '').slice(0, limit) };
+}
+
 export interface Suggestion {
   /** Most urgent first. */
   priority: number;

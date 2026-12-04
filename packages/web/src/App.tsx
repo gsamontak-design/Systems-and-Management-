@@ -50,6 +50,7 @@ import { Team } from './screens/Team.js';
 import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
 import { Settings } from './screens/Settings.js';
 import { Activity } from './screens/Activity.js';
+import { MarketingCalendar } from './screens/Calendar.js';
 import { Notifications, type NotificationList } from './screens/Notifications.js';
 
 export interface Me {
@@ -72,6 +73,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'forms', label: 'Forms', needs: 'forms', hidden: true, group: 'emails' },
   { path: 'pages', label: 'Pages', needs: 'landingPages', hidden: true, group: 'emails' },
   { path: 'surveys', label: 'Surveys', needs: 'surveyResults', hidden: true, group: 'emails' },
+  {
+    path: 'calendar',
+    label: 'Calendar',
+    needs: 'marketingCalendar',
+    hidden: true,
+    group: 'emails',
+  },
   { path: 'deals', label: 'Deals', needs: 'deals' },
   { path: 'tasks', label: 'Tasks', needs: 'tasks' },
   { path: 'tickets', label: 'Support', needs: 'tickets' },
@@ -193,6 +201,9 @@ export function App() {
       break;
     case 'surveys':
       page = <Surveys can={can} />;
+      break;
+    case 'calendar':
+      page = <MarketingCalendar can={can} />;
       break;
     case 'deals':
       page = <Deals can={can} />;

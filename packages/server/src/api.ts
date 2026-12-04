@@ -48,6 +48,13 @@ import {
   listDashboards,
   listDeals,
   listEnrollments,
+  createSocialPost,
+  deleteSocialPost,
+  draftSocialPost,
+  getSocialPost,
+  markPosted,
+  marketingCalendar,
+  updateSocialPost,
   listNotifications,
   markNotificationsSeen,
   contactRuns,
@@ -574,6 +581,33 @@ const OPERATIONS: Record<string, Operation> = {
     reads: true,
     run: (c, a, { options }) =>
       draftEmail(c, model(options), as(checked(emailInput, obj(a, 'input'), 'email request'))),
+  },
+  draftSocialPost: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) =>
+      draftSocialPost(c, model(options), { about: str(a, 'about'), channel: str(a, 'channel') }),
+  },
+  marketingCalendar: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => marketingCalendar(c, str(a, 'from'), str(a, 'to')),
+  },
+  socialPost: { permission: 'read', reads: true, run: (c, a) => getSocialPost(c, str(a, 'id')) },
+  createSocialPost: {
+    permission: 'write',
+    run: (c, a) => createSocialPost(c, as(obj(a, 'post'))),
+  },
+  updateSocialPost: {
+    permission: 'write',
+    run: (c, a) => updateSocialPost(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  markPosted: { permission: 'write', run: (c, a) => markPosted(c, str(a, 'id')) },
+  deleteSocialPost: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteSocialPost(c, str(a, 'id'));
+    },
   },
   pendingChanges: {
     permission: 'read',

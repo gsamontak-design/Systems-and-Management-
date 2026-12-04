@@ -740,6 +740,29 @@ describe('admin area', () => {
     await page.getByRole('cell', { name: /marketing\s*Newsletter/ }).waitFor();
   });
 
+  it('calendar: plan a social post with the AI, see it with planned emails, mark it posted', async () => {
+    const { page, go, see } = h;
+    await go('calendar', 'Marketing');
+    await page.getByLabel('Where').selectOption('instagram');
+    const at = new Date();
+    at.setHours(18, 0, 0, 0);
+    const local = new Date(at.getTime() - at.getTimezoneOffset() * 60_000)
+      .toISOString()
+      .slice(0, 16);
+    await page.getByLabel('When').fill(local);
+    await page.getByLabel('What the post is about').fill('new tulips');
+    await page.getByRole('button', { name: 'Write it for me' }).click();
+    await expect.poll(() => page.getByLabel('Post text').inputValue()).toBe('Thanks!');
+    await page.getByLabel('Post text').fill('Tulips are in! #flowers');
+    await page.getByRole('button', { name: 'Plan post' }).click();
+    await see('instagram: Tulips are in! #flowers');
+    await h.shot('marketing-calendar');
+    await page
+      .getByRole('button', { name: 'Mark posted: instagram: Tulips are in! #flowers' })
+      .click();
+    await page.locator('.calendar-item.post.done').waitFor();
+  });
+
   it('emails: plan a send for later with an A/B test of the subject line', async () => {
     const { page, go, see } = h;
     await go('emails', 'Marketing');

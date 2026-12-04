@@ -57,6 +57,7 @@ export * from './workflows/schedule.js';
 export * from './workflows/branch.js';
 export * from './workflows/library.js';
 export * from './team/notifications.js';
+export * from './marketing/calendar.js';
 export * from './settings/settings.js';
 export * from './channels/consent.js';
 export * from './channels/templates.js';
