@@ -45,6 +45,9 @@ describe('app API: contacts area', () => {
       playbook: { name: 'Intro', questions: [{ key: 'need', label: 'Need', type: 'long' }] },
     });
     await ok('deletePlaybook', { id: p.id });
+    const file = await ok<{ filename: string; rows: number }>('exportCsv', { kind: 'contacts' });
+    expect(file.rows).toBeGreaterThan(0);
+    expect(file.filename).toMatch(/^contacts-/);
     expect(await ok('stageRules')).toEqual({});
     expect(await ok('saveStageRules', { rules: {} })).toEqual({});
   });

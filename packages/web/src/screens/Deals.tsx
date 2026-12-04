@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { call, day, money, type Deal, type Page, type Pipeline } from '../api.js';
+import { call, day, downloadExport, money, type Deal, type Page, type Pipeline } from '../api.js';
+import { ActionButton } from '../kit.js';
 import { Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 
@@ -25,6 +26,9 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
   return (
     <>
       <Header title="Deals">
+        {can('exportCsv') ? (
+          <ActionButton label="Export" run={() => downloadExport('deals')} />
+        ) : null}
         {(pipelines.data?.length ?? 0) > 1 ? (
           <select
             aria-label="Pipeline"

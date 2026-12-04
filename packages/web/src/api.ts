@@ -217,3 +217,22 @@ export function personName(c: {
   const name = [c.firstName, c.lastName].filter((p) => p !== null && p !== '').join(' ');
   return name !== '' ? name : (c.email ?? 'No name');
 }
+
+/** Downloads contacts, companies or deals as a CSV file (opens in Excel or Google Sheets). */
+export async function downloadExport(
+  kind: 'contacts' | 'companies' | 'deals',
+  segmentId?: string,
+): Promise<void> {
+  const r = await call<{ filename: string; csv: string }>('exportCsv', {
+    kind,
+    ...(segmentId === undefined ? {} : { segmentId }),
+  });
+  const url = URL.createObjectURL(new Blob([r.csv], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = r.filename;
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
+}

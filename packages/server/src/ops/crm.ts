@@ -6,6 +6,8 @@ import {
   createCompany,
   createPipeline,
   createPlaybook,
+  EXPORT_KINDS,
+  exportCsv,
   getStageRules,
   saveStageRules,
   deletePlaybook,
@@ -69,6 +71,18 @@ function consentFor(c: Ctx, contactId: string) {
 
 /** Companies, lists (segments), importing, duplicates, custom fields and consent. */
 export const crmOps: Record<string, Operation> = {
+  // ---- Export to a spreadsheet (admins only: it is all the business's data) ----
+  exportCsv: {
+    permission: 'configure',
+    reads: true,
+    run: (c, a) =>
+      exportCsv(
+        c,
+        checked(z.enum(EXPORT_KINDS), a.kind, 'kind'),
+        typeof a.segmentId === 'string' ? { segmentId: a.segmentId } : {},
+      ),
+  },
+
   // ---- What deals need before each stage ----
   stageRules: { permission: 'read', reads: true, run: (c) => getStageRules(c) },
   saveStageRules: {

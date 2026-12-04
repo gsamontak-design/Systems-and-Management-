@@ -11,6 +11,7 @@ import {
   type Page,
   type Task,
   type Ticket,
+  downloadExport,
 } from '../api.js';
 import {
   Badge,
@@ -24,7 +25,7 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
-import { show } from '../kit.js';
+import { ActionButton, show } from '../kit.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam } from '../owners.js';
 import { ContactEmails } from './Marketing.js';
 import { PortalCard } from './Service.js';
@@ -52,6 +53,9 @@ export function Contacts({ can }: { can: Can }) {
   return (
     <>
       <Header title="Contacts">
+        {can('exportCsv') ? (
+          <ActionButton label="Export" run={() => downloadExport('contacts')} />
+        ) : null}
         <input
           type="search"
           aria-label="Search contacts"

@@ -45,6 +45,9 @@ export interface Page extends Locator {
     }) => void,
   ) => void;
   waitForTimeout: (ms: number) => Promise<void>;
+  waitForEvent: (
+    event: 'download',
+  ) => Promise<{ suggestedFilename: () => string; path: () => Promise<string | null> }>;
   evaluate: <T>(fn: () => T) => Promise<T>;
   setViewportSize: (s: { width: number; height: number }) => Promise<void>;
   mouse: {

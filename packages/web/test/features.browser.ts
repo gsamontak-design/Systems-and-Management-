@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { answerVisitor, receiveChatMessage, recordEvent } from '@sam/core';
 import { startHarness, type Harness } from './harness.js';
@@ -1145,6 +1146,25 @@ describe('admin area', () => {
     await page.getByRole('button', { name: 'Done' }).click();
     await page.locator('.box').filter({ hasText: 'Start another automation' }).first().waitFor();
     await h.shot('flow-steps');
+  });
+
+  it('contacts: export everyone, and deals, to a spreadsheet file', async () => {
+    const { page, nav } = h;
+    await nav('Contacts');
+    const [file] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Export' }).click(),
+    ]);
+    expect(file.suggestedFilename()).toMatch(/^contacts-\d{4}-\d{2}-\d{2}\.csv$/);
+    const text = await readFile((await file.path()) ?? '', 'utf8');
+    expect(text).toContain('Email,First name,Last name');
+    expect(text).toContain('ann@bloom.example');
+    await nav('Deals');
+    const [deals] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Export' }).click(),
+    ]);
+    expect(deals.suggestedFilename()).toMatch(/^deals-/);
   });
 
   it('website relay: explains a failure, then saves an existing site', async () => {

@@ -33,6 +33,7 @@ export * from './crm/pipelines.js';
 export * from './crm/deals.js';
 export * from './crm/owners.js';
 export * from './crm/playbooks.js';
+export * from './crm/export.js';
 export * from './crm/stageRules.js';
 export * from './crm/activities.js';
 export { parseCsv, detectDelimiter } from './util/csv.js';

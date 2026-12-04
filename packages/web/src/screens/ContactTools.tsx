@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { call, day, personName, when, type Contact, type Page } from '../api.js';
+import { call, day, downloadExport, personName, when, type Contact, type Page } from '../api.js';
 import { ActionButton, SpecForm, Tabs, opt, show, type FieldSpec } from '../kit.js';
 import {
   Badge,
@@ -70,6 +70,9 @@ export function Companies({ can }: { can: Can }) {
   return (
     <>
       <Header title="Companies">
+        {can('exportCsv') ? (
+          <ActionButton label="Export" run={() => downloadExport('companies')} />
+        ) : null}
         <input
           type="search"
           aria-label="Search companies"
@@ -645,6 +648,9 @@ export function ListPage({ id, can }: { id: string; can: Can }) {
   return (
     <>
       <Header title={segment.name}>
+        {can('exportCsv') ? (
+          <ActionButton label="Export" run={() => downloadExport('contacts', id)} />
+        ) : null}
         {can('updateSegment') ? (
           <button
             type="button"
