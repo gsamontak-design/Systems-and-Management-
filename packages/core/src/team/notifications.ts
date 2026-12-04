@@ -1,0 +1,104 @@
+import type { Ctx } from '../crm/context.js';
+
+/**
+ * Team notifications (like HubSpot's bell): the things someone on the team should hear about,
+ * such as a new form enquiry, a reply, a won deal, a late ticket or an automation's
+ * "Notify the team" step. Each person sees what concerns their own contacts and contacts
+ * with no owner, and the ones since they last looked are marked new.
+ */
+export interface Notification {
+  id: string;
+  type: string;
+  text: string;
+  contactId: string | null;
+  at: string;
+  isNew: boolean;
+}
+
+const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string> = {
+  'team.notified': (who, p) =>
+    (typeof p.message === 'string' ? p.message.trim() : '') || `A note about ${who}`,
+  'form.submitted': (who, p) =>
+    `${who} filled in ${typeof p.formName === 'string' ? `“${p.formName}”` : 'a form'}`,
+  'email.replied': (who) => `${who} replied to an email`,
+  'chat.received': (who) => `${who} sent a chat message`,
+  'sms.received': (who) => `${who} sent a text`,
+  'booking.created': (who) => `${who} booked an appointment`,
+  'booking.cancelled': (who) => `${who} cancelled an appointment`,
+  'quote.accepted': (who) => `${who} accepted a quote`,
+  'quote.declined': (who) => `${who} declined a quote`,
+  'invoice.paid': (who) => `${who} paid an invoice`,
+  'deal.won': (who) => `A deal with ${who} was won`,
+  'ticket.created': (who) => `${who} opened a support ticket`,
+  'ticket.sla_breached': (who) => `A ticket from ${who} is overdue`,
+  'workflow.failed': (who) => `An automation failed for ${who}`,
+};
+export const NOTIFY_TYPES = Object.keys(WORDS);
+
+const seenKey = (userId: string) => `notifications_seen:${userId}`;
+
+function lastSeen(ctx: Ctx, userId: string): string {
+  const row = ctx.db
+    .prepare('SELECT value FROM workspace_meta WHERE key = ?')
+    .get(seenKey(userId)) as { value: string } | undefined;
+  return row?.value ?? '';
+}
+
+export function listNotifications(
+  ctx: Ctx,
+  userId: string,
+  limit = 50,
+): { items: Notification[]; newCount: number } {
+  const seen = lastSeen(ctx, userId);
+  const types = NOTIFY_TYPES.map(() => '?').join(', ');
+  const mine = `(c.id IS NULL OR c.owner_id IS NULL OR c.owner_id = ?)`;
+  const rows = ctx.db
+    .prepare(
+      `SELECT e.id, e.type, e.contact_id, e.recorded_at, e.properties,
+              trim(coalesce(c.first_name, '') || ' ' || coalesce(c.last_name, '')) AS name, c.email
+       FROM events e LEFT JOIN contacts c ON c.id = e.contact_id
+       WHERE e.type IN (${types}) AND ${mine}
+       ORDER BY e.recorded_at DESC, e.id DESC LIMIT ?`,
+    )
+    .all(...NOTIFY_TYPES, userId, Math.min(Math.max(limit, 1), 200)) as {
+    id: string;
+    type: string;
+    contact_id: string | null;
+    recorded_at: string;
+    properties: string;
+    name: string | null;
+    email: string | null;
+  }[];
+  const newCount = (
+    ctx.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM events e LEFT JOIN contacts c ON c.id = e.contact_id
+         WHERE e.type IN (${types}) AND ${mine} AND e.recorded_at > ?`,
+      )
+      .get(...NOTIFY_TYPES, userId, seen) as { n: number }
+  ).n;
+  return {
+    newCount,
+    items: rows.map((r) => {
+      const who = r.name !== null && r.name !== '' ? r.name : (r.email ?? 'Someone');
+      const words = WORDS[r.type] ?? (() => r.type);
+      return {
+        id: r.id,
+        type: r.type,
+        text: words(who, JSON.parse(r.properties) as Record<string, unknown>).slice(0, 300),
+        contactId: r.contact_id,
+        at: r.recorded_at,
+        isNew: r.recorded_at > seen,
+      };
+    }),
+  };
+}
+
+/** Marks everything up to now as seen for this person. */
+export function markNotificationsSeen(ctx: Ctx, userId: string): void {
+  ctx.db
+    .prepare(
+      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    )
+    .run(seenKey(userId), ctx.now().toISOString());
+}

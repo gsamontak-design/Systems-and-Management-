@@ -48,6 +48,8 @@ import {
   listDashboards,
   listDeals,
   listEnrollments,
+  listNotifications,
+  markNotificationsSeen,
   contactRuns,
   stopEnrollment,
   getEnrollment,
@@ -643,6 +645,18 @@ const OPERATIONS: Record<string, Operation> = {
   },
 
   activity: { permission: 'configure', reads: true, run: (c, a) => listAudit(c, as(a)) },
+  notifications: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { user }) =>
+      listNotifications(c, user.id, typeof a.limit === 'number' ? a.limit : 50),
+  },
+  seenNotifications: {
+    permission: 'read',
+    run: (c, _a, { user }) => {
+      markNotificationsSeen(c, user.id);
+    },
+  },
 };
 
 /** The operations a role may use (the screens hide the rest). */

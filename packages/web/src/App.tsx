@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ApiError, call, type User } from './api.js';
-import { ErrorNote, Field, useAction } from './ui.js';
+import { ErrorNote, Field, useAction, useLoad } from './ui.js';
 import { Home } from './screens/Home.js';
 import { Ask } from './screens/Ask.js';
 import { Contacts, ContactPage } from './screens/Contacts.js';
@@ -50,6 +50,7 @@ import { Team } from './screens/Team.js';
 import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
 import { Settings } from './screens/Settings.js';
 import { Activity } from './screens/Activity.js';
+import { Notifications, type NotificationList } from './screens/Notifications.js';
 
 export interface Me {
   user: User;
@@ -60,6 +61,7 @@ export interface Me {
 const MENU: { path: string; label: string; needs: string; hidden?: boolean; group?: string }[] = [
   { path: 'home', label: 'Home', needs: 'overview' },
   { path: 'ask', label: 'Ask SAM', needs: 'ask' },
+  { path: 'notifications', label: 'Notifications', needs: 'notifications' },
   { path: 'contacts', label: 'Contacts', needs: 'contacts' },
   { path: 'companies', label: 'Companies', needs: 'companies', hidden: true, group: 'contacts' },
   { path: 'lists', label: 'Lists', needs: 'segments', hidden: true, group: 'contacts' },
@@ -139,6 +141,12 @@ export function App() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  // The count of new notifications in the menu, checked again on each move.
+  const notes = useLoad<NotificationList>(
+    state === 'in' && me?.operations.includes('notifications') === true ? 'notifications' : null,
+    { limit: 1 },
+    [parts.join('/')],
+  );
 
   if (state === 'loading') return <p className="muted center">Opening SAM…</p>;
   if (state !== 'in' || me === null) {
@@ -252,6 +260,9 @@ export function App() {
     case 'activity':
       page = <Activity />;
       break;
+    case 'notifications':
+      page = <Notifications onSeen={notes.reload} />;
+      break;
     default:
       page = <Home can={can} />;
   }
@@ -272,6 +283,11 @@ export function App() {
                   aria-current={screen === m.path || group === m.path ? 'page' : undefined}
                 >
                   {m.label}
+                  {m.path === 'notifications' && (notes.data?.newCount ?? 0) > 0 ? (
+                    <span className="count" aria-label={`${String(notes.data?.newCount)} new`}>
+                      {notes.data?.newCount}
+                    </span>
+                  ) : null}
                 </a>
               </li>
             ))}

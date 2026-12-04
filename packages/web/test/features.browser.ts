@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { receiveChatMessage } from '@sam/core';
+import { receiveChatMessage, recordEvent } from '@sam/core';
 import { startHarness, type Harness } from './harness.js';
 
 /**
@@ -902,6 +902,21 @@ describe('admin area', () => {
     await h.shot('contact-sequence');
     await page.getByRole('button', { name: 'Take out of Sales follow-up sequence' }).click();
     await see('stopped');
+  });
+
+  it('notifications: new ones are counted in the menu, then marked seen', async () => {
+    const { page, nav, see } = h;
+    recordEvent(h.app.ctx, {
+      type: 'team.notified',
+      anonymousId: 'note',
+      properties: { message: 'The van is booked for Friday' },
+    });
+    await nav('Tasks');
+    await page.locator('nav .count').waitFor();
+    await page.getByRole('link', { name: /^Notifications/ }).click();
+    await see('The van is booked for Friday');
+    await h.shot('notifications');
+    await page.locator('nav .count').waitFor({ state: 'hidden' });
   });
 
   it('automations: run on a schedule for a list, or for the whole list now', async () => {

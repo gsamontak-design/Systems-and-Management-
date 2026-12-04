@@ -955,3 +955,26 @@ fieldset.choices legend {
 .ready-made p {
   margin: 0.15rem 0;
 }
+.side .count {
+  display: inline-block;
+  margin-left: 0.4rem;
+  min-width: 1.2rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: var(--bad);
+  color: #fff;
+  font-size: 0.7rem;
+  text-align: center;
+  line-height: 1.2rem;
+}
+.notifications li.new {
+  font-weight: 600;
+}
+.notifications .dot {
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--bad);
+  margin-right: 0.4rem;
+}

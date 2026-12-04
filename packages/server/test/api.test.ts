@@ -378,6 +378,10 @@ describe('the app API: the screens’ operations', () => {
     expect(runs[0]?.status).toBe('active');
     expect(await sam.ok('stopRun', { id: runs[0]?.id })).toMatchObject({ status: 'exited' });
     expect(Array.isArray(await sam.ok('readyMade'))).toBe(true);
+    expect(await sam.ok('notifications', { limit: 5 })).toHaveProperty('newCount');
+    expect(await sam.ok('notifications')).toHaveProperty('items');
+    await sam.ok('seenNotifications');
+    expect(await sam.ok('notifications')).toMatchObject({ newCount: 0 });
     await sam.ok('setWorkflowStatus', { id: wf.id, status: 'paused' });
     await sam.ok('deleteWorkflow', { id: wf.id });
 
