@@ -1,7 +1,18 @@
 import { useState } from 'react';
 import { call, day, when } from '../api.js';
 import { ActionButton, CopyBox, SpecForm, Tabs, type FieldSpec } from '../kit.js';
-import { Badge, Card, Empty, ErrorNote, Header, Loading, go, useAction, useLoad } from '../ui.js';
+import {
+  Badge,
+  Card,
+  Empty,
+  ErrorNote,
+  Field,
+  Header,
+  Loading,
+  go,
+  useAction,
+  useLoad,
+} from '../ui.js';
 
 type Can = (op: string) => boolean;
 
@@ -93,6 +104,7 @@ export function Chats({ can }: { can: Can }) {
           </tbody>
         </table>
       )}
+      <ChatHelper can={can} />
       <Card title="Chat bubble for your website">
         {snippet.data === null ? (
           <p className="muted">Connect the website relay in Settings to get the code.</p>
@@ -101,6 +113,101 @@ export function Chats({ can }: { can: Can }) {
         )}
       </Card>
     </>
+  );
+}
+
+interface ChatBot {
+  on: boolean;
+  fallback?: string;
+  bookingPage?: string;
+}
+
+/** Instant answers for visitors: matching help articles and a booking link. */
+function ChatHelper({ can }: { can: Can }) {
+  const saved = useLoad<ChatBot>('chatBot');
+  const pages = useLoad<{ id: string; title: string; active: boolean }[]>(
+    can('bookingPages') ? 'bookingPages' : null,
+  );
+  const [draft, setDraft] = useState<ChatBot | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const action = useAction();
+  const bot = draft ?? saved.data;
+  if (bot === null) return <ErrorNote error={saved.error} />;
+  const editable = can('saveChatBot');
+  const change = (patch: Partial<ChatBot>) => {
+    setDraft({ ...bot, ...patch });
+    setNote(null);
+  };
+  return (
+    <Card title="Instant answers">
+      <p className="muted">
+        Answers a visitor straight away with the help-centre articles that match their message, and
+        a link to book a time when they ask to meet. It only sends those links and your own words,
+        never text made up by the AI, and stays quiet once someone on the team has answered.
+      </p>
+      <label className="check">
+        <input
+          type="checkbox"
+          disabled={!editable}
+          checked={bot.on}
+          onChange={(e) => {
+            change({ on: e.target.checked });
+          }}
+        />
+        Answer visitors straight away
+      </label>
+      <Field label="When nothing matches, say (first message only)">
+        <input
+          disabled={!editable}
+          maxLength={500}
+          placeholder="Thanks for your message! Someone will reply soon."
+          value={bot.fallback ?? ''}
+          onChange={(e) => {
+            const { fallback: _f, ...rest } = bot;
+            setDraft(e.target.value === '' ? rest : { ...bot, fallback: e.target.value });
+            setNote(null);
+          }}
+        />
+      </Field>
+      {pages.data === null || pages.data.length === 0 ? null : (
+        <Field label="Booking page to offer">
+          <select
+            disabled={!editable}
+            value={bot.bookingPage ?? ''}
+            onChange={(e) => {
+              const { bookingPage: _b, ...rest } = bot;
+              setDraft(e.target.value === '' ? rest : { ...bot, bookingPage: e.target.value });
+              setNote(null);
+            }}
+          >
+            <option value="">None</option>
+            {pages.data.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.title}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      {editable ? (
+        <button
+          type="button"
+          disabled={draft === null || action.busy}
+          onClick={() => {
+            void action.run(async () => {
+              await call('saveChatBot', { ...bot });
+              setDraft(null);
+              setNote('Saved.');
+              saved.reload();
+            });
+          }}
+        >
+          Save instant answers
+        </button>
+      ) : null}
+      {note === null ? null : <p role="status">{note}</p>}
+      <ErrorNote error={action.error} />
+    </Card>
   );
 }
 

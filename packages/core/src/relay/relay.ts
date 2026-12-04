@@ -16,6 +16,7 @@ import { workspaceSecret } from '../security/secrets.js';
 import { receiveFormSubmission, receiveWebhook, recordTrackingHit } from '../inbound/inbound.js';
 import { receiveTwilioSms } from '../channels/smsAccount.js';
 import { receiveChatMessage } from '../channels/chat.js';
+import { answerVisitor } from '../channels/chatBot.js';
 import { recordSurveyAnswer } from '../service/surveys.js';
 import { recordArticleFeedback } from '../service/knowledge.js';
 import { receiveRelayBooking } from '../service/booking.js';
@@ -214,7 +215,7 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
         name: string | null;
         page: string | null;
       };
-      receiveChatMessage(ctx, { ...chat, key, at });
+      answerVisitor(ctx, receiveChatMessage(ctx, { ...chat, key, at }));
       return;
     }
     case 'survey': {

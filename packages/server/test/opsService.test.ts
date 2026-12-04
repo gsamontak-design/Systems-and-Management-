@@ -35,6 +35,12 @@ describe('app API: service area', () => {
     expect(await ok('setChatStatus', { id, status: 'closed' })).toMatchObject({ status: 'closed' });
     expect(await ok('chats', { status: 'open' })).toEqual([]);
     expect(await ok<unknown[]>('chats')).toHaveLength(1);
+    expect(await ok('chatBot')).toEqual({ on: false });
+    expect(await ok('saveChatBot', { on: true, fallback: 'Hi!' })).toEqual({
+      on: true,
+      fallback: 'Hi!',
+    });
+    expect((await call('saveChatBot', { on: 'yes' })).status).toBe(400);
     expect((await call('setChatStatus', { id, status: 'maybe' })).status).toBe(400);
     expect(await ok('chatSnippet')).toBeNull();
     saveRelayConnection(ctx, relay);

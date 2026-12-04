@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { receiveChatMessage, recordEvent } from '@sam/core';
+import { answerVisitor, receiveChatMessage, recordEvent } from '@sam/core';
 import { startHarness, type Harness } from './harness.js';
 
 /**
@@ -426,6 +426,32 @@ describe('service area', () => {
     await go('help', 'Help centre');
     await page.getByLabel('Search articles').fill('noon');
     await see('published');
+  });
+
+  it('website chat: turn on instant answers, and a visitor gets the matching article', async () => {
+    const { page, go, see } = h;
+    await go('chats', 'Website chat');
+    await page.getByLabel('Answer visitors straight away').check();
+    await page
+      .getByLabel('When nothing matches, say (first message only)')
+      .fill('We reply within the hour.');
+    await page.getByRole('button', { name: 'Save instant answers' }).click();
+    await see('Saved.');
+    await h.shot('instant-answers');
+    answerVisitor(
+      h.app.ctx,
+      receiveChatMessage(h.app.ctx, {
+        chat: 'chat_visitor_000002',
+        text: 'Hello, is Sunday delivery possible before noon?',
+        name: 'Wes',
+        key: 'k2',
+      }),
+    );
+    await go('help', 'Help centre');
+    await go('chats', 'Website chat');
+    await page.getByRole('link', { name: 'Wes' }).click();
+    await see(/These might help/);
+    await see(/Do you deliver on Sundays\?/);
   });
 
   it('bookings: a page with hours, book a free time, cancel it', async () => {

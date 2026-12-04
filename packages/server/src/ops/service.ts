@@ -29,6 +29,8 @@ import {
   publishPortal,
   relayPublicBaseUrl,
   replyToChat,
+  getChatBot,
+  saveChatBot,
   rescheduleBooking,
   revokePortalLink,
   saveCalendarFeeds,
@@ -69,6 +71,8 @@ export const serviceOps: Record<string, Operation> = {
     },
   },
   replyToChat: { permission: 'write', run: (c, a) => replyToChat(c, str(a, 'id'), str(a, 'text')) },
+  chatBot: { permission: 'read', reads: true, run: (c) => getChatBot(c) },
+  saveChatBot: { permission: 'configure', run: (c, a) => saveChatBot(c, as(a)) },
   markChatRead: { permission: 'write', run: (c, a) => markChatRead(c, str(a, 'id')) },
   setChatStatus: {
     permission: 'write',
