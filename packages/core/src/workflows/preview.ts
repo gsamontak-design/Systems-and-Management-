@@ -1,6 +1,9 @@
 import type { Ctx } from '../crm/context.js';
 import { compileFilter } from '../crm/filters.js';
 import { getContact } from '../crm/contacts.js';
+import { fieldValues, fillFields } from '../channels/templates.js';
+import { getSettings } from '../settings/settings.js';
+import { describeCase, pickCase } from './branch.js';
 import type { ActionRegistry } from './actions.js';
 import { durationMinutes, eventMatches, validateDefinition } from './definition.js';
 
@@ -43,7 +46,11 @@ export function previewWorkflow(
   options: { assumeEvents?: string[]; splitBranch?: number; assumeRejected?: boolean } = {},
 ): PreviewResult {
   const def = validateDefinition(ctx, definition, registry);
-  getContact(ctx, contactId);
+  const contactValues = fieldValues(
+    ctx,
+    getContact(ctx, contactId),
+    getSettings(ctx)?.businessName ?? '',
+  );
   const matches = (filter: unknown) => {
     const { sql, params } = compileFilter(ctx, filter);
     return (
@@ -100,6 +107,18 @@ export function previewWorkflow(
             : `Waits ${within} for ${node.eventType}, which doesn't happen`,
         });
         id = happens ? node.happened : node.timeout;
+        break;
+      }
+      case 'branch': {
+        // A preview has no run yet: it fills in what it can (the contact) and leaves the rest empty.
+        const value = fillFields(node.value, contactValues);
+        const i = pickCase(value, node.cases);
+        steps.push({
+          nodeId: node.id,
+          type: node.type,
+          says: `Chooses a path by ${node.value}: ${i === -1 ? 'otherwise' : `it ${describeCase(node.cases[i] ?? { op: 'equals' })}`}`,
+        });
+        id = i === -1 ? node.otherwise : (node.cases[i]?.next ?? null);
         break;
       }
       case 'split': {

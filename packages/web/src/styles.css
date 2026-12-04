@@ -672,6 +672,7 @@ ol.list {
   border-left-color: var(--warn);
 }
 .box-condition,
+.box-branch,
 .box-split {
   border-left-color: #6b5bd2;
 }

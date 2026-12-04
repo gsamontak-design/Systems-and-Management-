@@ -746,6 +746,41 @@ describe('admin area', () => {
     await see('Agent said: Thanks!');
   });
 
+  it('automations: choose a path by a value, with an otherwise path', async () => {
+    const { page, nav, see } = h;
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByLabel('Name').fill('Route by name');
+    await page.getByLabel('Starts').selectOption('contact.created');
+    await page.getByRole('button', { name: 'Choose a path' }).click();
+    await page.getByLabel('Look at').fill('{{firstName}}');
+    await page.getByLabel('Path 1 value').fill('rose');
+    // With the step open, a new step joins its first free path.
+    await page.getByRole('button', { name: 'Create a task' }).click();
+    await page.getByLabel('title *').fill('Flower person {{firstName}}');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.getByText('Choose a path by {{firstName}}').click();
+    await page.getByRole('button', { name: 'Create a task' }).click();
+    await page.getByLabel('title *').fill('Someone else {{firstName}}');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await see('otherwise');
+    await h.shot('choose-path');
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await page.getByRole('button', { name: 'Switch on' }).click();
+    await page.getByRole('button', { name: 'Pause' }).waitFor();
+    for (const name of ['Rose', 'Tom']) {
+      await nav('Contacts');
+      await page.getByRole('button', { name: 'New contact' }).click();
+      await page.getByLabel('First name').fill(name);
+      await page.getByRole('button', { name: 'Add contact' }).click();
+      await page.getByRole('heading', { name, exact: true }).waitFor();
+    }
+    await page.waitForTimeout(1500);
+    await nav('Tasks');
+    await see('Flower person Rose');
+    await see('Someone else Tom');
+  });
+
   it('automations: run on a schedule for a list, or for the whole list now', async () => {
     const { page, nav, see } = h;
     await nav('Automations');

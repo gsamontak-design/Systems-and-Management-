@@ -47,6 +47,8 @@ import {
   type Step,
   type StepType,
   type Trigger,
+  BRANCH_OPS,
+  type BranchOp,
 } from '../flow.js';
 import {
   Badge,
@@ -68,6 +70,7 @@ const STEP_KINDS: { type: StepType; label: string; hint: string }[] = [
   { type: 'wait', label: 'Wait', hint: 'Pause for a while' },
   { type: 'condition', label: 'If / otherwise', hint: 'Go one way or another' },
   { type: 'wait_for_event', label: 'Wait for…', hint: 'Until they open, click, reply…' },
+  { type: 'branch', label: 'Choose a path', hint: 'By a value, e.g. what the AI sorted' },
   { type: 'split', label: 'A/B split', hint: 'Test two paths' },
   { type: 'approval', label: 'Ask a person', hint: 'Wait for yes or no' },
 ];
@@ -149,6 +152,7 @@ const KIND_NAMES: Record<string, string> = {
   condition: 'If',
   wait_for_event: 'Wait for',
   split: 'Split',
+  branch: 'Choose',
   approval: 'Ask',
   start: 'Start',
 };
@@ -358,13 +362,34 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
   const addFromPalette = (type: StepType, actionName?: string) => {
     edit((d) => {
       const id2 = freshId(d);
-      const lowest = Math.max(0, ...d.nodes.map((n) => n.ui?.y ?? 0));
       setSelected(id2);
-      let next = addStep(d, newStep(type, id2, { x: 0, y: lowest + 150 }, actionName));
-      // Join it to the last step if that step has a free path.
-      const last = d.nodes.at(-1);
-      const free = last === undefined ? undefined : outlets(last).find((o) => o.target === null);
-      if (last !== undefined && free !== undefined) next = connect(next, last.id, free.handle, id2);
+      // Join it to the open step if it has a free path, otherwise to the last step.
+      const open = d.nodes.find((n) => n.id === selected);
+      const freeOf = (n: Step | undefined) =>
+        n === undefined ? undefined : outlets(n).find((o) => o.target === null);
+      const from = freeOf(open) === undefined ? d.nodes.at(-1) : open;
+      const free = freeOf(from);
+      // Put it under the path it hangs from, side by side with that step's other paths.
+      const lowest = Math.max(0, ...d.nodes.map((n) => n.ui?.y ?? 0));
+      const pathIndex =
+        from === undefined || free === undefined
+          ? 0
+          : outlets(from).findIndex((o) => o.handle === free.handle);
+      const spot = {
+        x: from?.ui === undefined ? 0 : from.ui.x + pathIndex * 260,
+        y: from?.ui === undefined ? lowest + 150 : from.ui.y + 150,
+      };
+      while (
+        d.nodes.some(
+          (n) =>
+            n.ui !== undefined &&
+            Math.abs(n.ui.x - spot.x) < 200 &&
+            Math.abs(n.ui.y - spot.y) < 100,
+        )
+      )
+        spot.y += 120;
+      let next = addStep(d, newStep(type, id2, spot, actionName));
+      if (from !== undefined && free !== undefined) next = connect(next, from.id, free.handle, id2);
       return next;
     });
   };
@@ -964,6 +989,87 @@ function StepEditor({
           <p className="muted small">
             Adds up to {step.branches.reduce((s, b) => s + b.weight, 0)}% (must be 100%).
           </p>
+        </>
+      ) : null}
+      {step.type === 'branch' ? (
+        <>
+          <Field label="Look at">
+            <input
+              disabled={disabled}
+              value={step.value}
+              maxLength={500}
+              placeholder="{{steps.step-1.category}}"
+              onChange={(e) => {
+                onChange({ value: e.target.value });
+              }}
+            />
+          </Field>
+          <p className="muted small">
+            A value with tags, e.g. what an earlier step decided ({'{{steps.<step id>.category}}'})
+            or a form answer ({'{{trigger.answers.budget}}'}). The first path whose rule matches is
+            taken; text is compared without caring about capitals.
+          </p>
+          {step.cases.map((c, i) => (
+            <div className="row" key={i}>
+              <select
+                aria-label={`Path ${String(i + 1)} rule`}
+                disabled={disabled}
+                value={c.op}
+                onChange={(e) => {
+                  onChange({
+                    cases: step.cases.map((x, n) =>
+                      n === i ? { ...x, op: e.target.value as BranchOp } : x,
+                    ),
+                  });
+                }}
+              >
+                {BRANCH_OPS.map(([op, words]) => (
+                  <option key={op} value={op}>
+                    {words}
+                  </option>
+                ))}
+              </select>
+              {c.op === 'is_empty' || c.op === 'not_empty' ? null : (
+                <input
+                  aria-label={`Path ${String(i + 1)} value`}
+                  disabled={disabled}
+                  value={c.compare ?? ''}
+                  maxLength={200}
+                  onChange={(e) => {
+                    onChange({
+                      cases: step.cases.map((x, n) =>
+                        n === i ? { ...x, compare: e.target.value } : x,
+                      ),
+                    });
+                  }}
+                />
+              )}
+              {step.cases.length > 1 && !disabled ? (
+                <button
+                  type="button"
+                  className="link"
+                  aria-label={`Remove path ${String(i + 1)}`}
+                  onClick={() => {
+                    onChange({ cases: step.cases.filter((_x, n) => n !== i) });
+                  }}
+                >
+                  Remove
+                </button>
+              ) : null}
+            </div>
+          ))}
+          {step.cases.length < 10 && !disabled ? (
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                onChange({ cases: [...step.cases, { op: 'equals', compare: '', next: null }] });
+              }}
+            >
+              Add a path
+            </button>
+          ) : null}
+          <p className="muted small">Anyone who matches no rule goes the “otherwise” way.</p>
         </>
       ) : null}
       {step.type === 'approval' ? (

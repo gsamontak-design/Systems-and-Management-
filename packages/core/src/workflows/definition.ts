@@ -5,6 +5,7 @@ import { compileFilter } from '../crm/filters.js';
 import { parseInput } from '../crm/validation.js';
 import type { ActionRegistry } from './actions.js';
 import { scheduleTrigger } from './schedule.js';
+import { BRANCH_OPS } from './branch.js';
 
 /**
  * A workflow is plain JSON: a trigger, then a graph of steps. The drag-and-drop canvas and
@@ -17,6 +18,7 @@ import { scheduleTrigger } from './schedule.js';
  *   wait_for_event  wait until they do something (open, click, buy), or give up after a while
  *   split           A/B test: send people down different paths by percentage
  *   approval        wait for a person to say yes or no (e.g. before a big discount goes out)
+ *   branch          choose a path by a value, e.g. what an AI step decided (like a switch)
  */
 const MAX_NODES = 200;
 const MAX_WAIT_MINUTES = 365 * 24 * 60;
@@ -117,6 +119,32 @@ const splitNode = z
     path: ['branches'],
   });
 
+const branchNode = z
+  .object({
+    id: nodeId,
+    type: z.literal('branch'),
+    /** The value to look at, with {{tags}}, e.g. "{{steps.s1.category}}". */
+    value: z.string().trim().min(1).max(500),
+    cases: z
+      .array(
+        z
+          .object({
+            op: z.enum(BRANCH_OPS),
+            compare: z.string().max(200).optional(),
+            label,
+            next: nextId,
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(10),
+    /** Where to go when no rule matches. */
+    otherwise: nextId,
+    label,
+    ui,
+  })
+  .strict();
+
 const approvalNode = z
   .object({
     id: nodeId,
@@ -139,6 +167,7 @@ const nodeSchema = z.union([
   waitForEventNode,
   splitNode,
   approvalNode,
+  branchNode,
 ]);
 
 const triggerSchema = z.union([
@@ -189,6 +218,8 @@ export function successors(node: WorkflowNode): (string | null)[] {
       return node.branches.map((b) => b.next);
     case 'approval':
       return [node.approved, node.rejected];
+    case 'branch':
+      return [...node.cases.map((c) => c.next), node.otherwise];
   }
 }
 

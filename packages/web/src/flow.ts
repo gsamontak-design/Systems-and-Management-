@@ -43,6 +43,12 @@ export type Step =
       branches: { label?: string; weight: number; next: string | null }[];
     })
   | (Base & {
+      type: 'branch';
+      value: string;
+      cases: BranchCase[];
+      otherwise: string | null;
+    })
+  | (Base & {
       type: 'approval';
       question: string;
       within?: Duration;
@@ -50,6 +56,29 @@ export type Step =
       rejected: string | null;
     });
 export type StepType = Step['type'];
+
+export const BRANCH_OPS = [
+  ['equals', 'is'],
+  ['contains', 'contains'],
+  ['is_empty', 'is empty'],
+  ['not_empty', 'is not empty'],
+  ['more_than', 'is more than'],
+  ['less_than', 'is less than'],
+] as const;
+export type BranchOp = (typeof BRANCH_OPS)[number][0];
+export interface BranchCase {
+  op: BranchOp;
+  compare?: string;
+  label?: string;
+  next: string | null;
+}
+
+/** "is "Wedding"", for a path's label. */
+export function describeCase(c: BranchCase): string {
+  if (c.label !== undefined && c.label !== '') return c.label;
+  const words = BRANCH_OPS.find(([op]) => op === c.op)?.[1] ?? c.op;
+  return c.op === 'is_empty' || c.op === 'not_empty' ? words : `${words} ${c.compare ?? ''}`.trim();
+}
 
 export type Trigger =
   | { type: 'manual' }
@@ -104,6 +133,15 @@ export function outlets(step: Step): Outlet[] {
         label: `${b.label ?? String.fromCharCode(65 + i)} ${String(b.weight)}%`,
         target: b.next,
       }));
+    case 'branch':
+      return [
+        ...step.cases.map((c, i) => ({
+          handle: `case-${String(i)}`,
+          label: describeCase(c),
+          target: c.next,
+        })),
+        { handle: 'otherwise', label: 'otherwise', target: step.otherwise },
+      ];
     case 'approval':
       return [
         { handle: 'approved', label: 'approved', target: step.approved },
@@ -124,6 +162,15 @@ export function setOutlet(step: Step, handle: string, target: string | null): St
       return handle === 'happened' || handle === 'timeout' ? { ...step, [handle]: target } : step;
     case 'approval':
       return handle === 'approved' || handle === 'rejected' ? { ...step, [handle]: target } : step;
+    case 'branch': {
+      if (handle === 'otherwise') return { ...step, otherwise: target };
+      const i = /^case-(\d+)$/.exec(handle)?.[1];
+      if (i === undefined || step.cases[Number(i)] === undefined) return step;
+      return {
+        ...step,
+        cases: step.cases.map((c, n) => (n === Number(i) ? { ...c, next: target } : c)),
+      };
+    }
     case 'split': {
       const i = /^branch-(\d+)$/.exec(handle)?.[1];
       if (i === undefined || step.branches[Number(i)] === undefined) return step;
@@ -290,6 +337,15 @@ function makeStep(type: StepType, id: string, ui: Position, action?: string): St
         ],
         ui,
       };
+    case 'branch':
+      return {
+        id,
+        type,
+        value: '',
+        cases: [{ op: 'equals', compare: '', next: null }],
+        otherwise: null,
+        ui,
+      };
     case 'approval':
       return { id, type, question: 'Go ahead?', approved: null, rejected: null, ui };
   }
@@ -356,6 +412,8 @@ export function describeStep(step: Step, actionLabels: Record<string, string> = 
       return `Wait up to ${durationText(step.within)} for ${step.eventType}`;
     case 'split':
       return `A/B split (${step.branches.map((b) => `${String(b.weight)}%`).join(' / ')})`;
+    case 'branch':
+      return `Choose a path by ${step.value === '' ? '…' : step.value}`;
     case 'approval':
       return `Ask: ${step.question}`;
   }

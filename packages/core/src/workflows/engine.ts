@@ -13,6 +13,8 @@ import {
 } from './definition.js';
 import { getWorkflow, getWorkflowVersion } from './store.js';
 import { runValues } from './values.js';
+import { describeCase, pickCase } from './branch.js';
+import { fillFields } from '../channels/templates.js';
 import { nextRun } from './schedule.js';
 import { segmentMembers } from '../crm/segments.js';
 import { getSettings } from '../settings/settings.js';
@@ -473,6 +475,21 @@ async function advance(ctx: Ctx, registry: ActionRegistry, enrollmentId: string)
         ctx.db.transaction(() => {
           moveTo(ctx, e, yes ? node.yes : node.no, now);
           logStep(ctx, e.id, node.id, yes ? 'yes' : 'no');
+        })();
+        break;
+      }
+      case 'branch': {
+        const value = fillFields(node.value, runValues(ctx, e.id, e.contact_id));
+        const i = pickCase(value, node.cases);
+        ctx.db.transaction(() => {
+          moveTo(ctx, e, i === -1 ? node.otherwise : (node.cases[i]?.next ?? null), now);
+          logStep(ctx, e.id, node.id, 'branch', {
+            value: value.slice(0, 200),
+            path:
+              i === -1
+                ? 'otherwise'
+                : (node.cases[i]?.label ?? describeCase(node.cases[i] ?? { op: 'equals' })),
+          });
         })();
         break;
       }

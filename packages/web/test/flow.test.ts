@@ -3,6 +3,7 @@ import { builtInActions, validateDefinition } from '@sam/core';
 import {
   addStep,
   connect,
+  describeCase,
   describeStep,
   describeTrigger,
   disconnect,
@@ -59,12 +60,17 @@ describe('the workflow canvas', () => {
       'condition',
       'wait_for_event',
       'split',
+      'branch',
       'approval',
     ];
     for (const kind of kinds) {
       const one = addStep(emptyDefinition(), newStep(kind, 'only', at));
       const fixed =
-        kind === 'action' ? updateStep(one, 'only', { params: { title: 'Hello' } }) : one;
+        kind === 'action'
+          ? updateStep(one, 'only', { params: { title: 'Hello' } })
+          : kind === 'branch'
+            ? updateStep(one, 'only', { value: '{{lastName}}' })
+            : one;
       expect(() => validateDefinition(makeCtx(), fixed, builtInActions())).not.toThrow();
     }
   });
@@ -128,6 +134,21 @@ describe('the workflow canvas', () => {
       branches: split.branches.map(({ weight, next }) => ({ weight, next })),
     };
     expect(outlets(unnamed).map((o) => o.label)).toEqual(['A 50%', 'B 50%']);
+    const branch = newStep('branch', 'b', at);
+    const two = {
+      ...branch,
+      cases: [
+        ...branch.cases,
+        { op: 'is_empty' as const, next: null },
+        { op: 'more_than' as const, compare: '5', label: 'Big', next: null },
+      ],
+    };
+    expect(outlets(two).map((o) => o.label)).toEqual(['is', 'is empty', 'Big', 'otherwise']);
+    expect(outlets(setOutlet(two, 'case-1', 'x'))[1]?.target).toBe('x');
+    expect(outlets(setOutlet(two, 'otherwise', 'y')).at(-1)?.target).toBe('y');
+    expect(setOutlet(two, 'case-9', 'x')).toBe(two);
+    expect(setOutlet(two, 'next', 'x')).toBe(two);
+    expect(describeCase({ op: 'weird' as never, compare: 'x', next: null })).toBe('weird x');
     for (const [kind, handles] of [
       ['action', ['next']],
       ['wait', ['next']],
@@ -160,6 +181,10 @@ describe('the workflow canvas', () => {
     );
     expect(describeStep(newStep('split', 's', at))).toBe('A/B split (50% / 50%)');
     expect(describeStep(newStep('approval', 'p', at))).toBe('Ask: Go ahead?');
+    expect(describeStep(newStep('branch', 'b', at))).toBe('Choose a path by …');
+    expect(describeStep({ ...newStep('branch', 'b', at), value: '{{x}}' })).toBe(
+      'Choose a path by {{x}}',
+    );
     expect(durationText({ days: 2, hours: 1, minutes: 5 })).toBe('2 days 1 hour 5 minutes');
     expect(durationText({ hours: 3 })).toBe('3 hours');
     expect(durationText({ minutes: 1 })).toBe('1 minute');
