@@ -935,3 +935,23 @@ fieldset.choices legend {
   font-size: 0.9em;
   padding: 0 4px;
 }
+.ready-made {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.5rem 0.9rem;
+  margin: 0 0 0.75rem;
+}
+.ready-made summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.ready-made li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+}
+.ready-made p {
+  margin: 0.15rem 0;
+}

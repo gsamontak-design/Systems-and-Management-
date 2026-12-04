@@ -134,6 +134,11 @@ describe('the workflow canvas', () => {
       branches: split.branches.map(({ weight, next }) => ({ weight, next })),
     };
     expect(outlets(unnamed).map((o) => o.label)).toEqual(['A 50%', 'B 50%']);
+    const act = { ...newStep('action', 'a', at), onError: null };
+    expect(outlets(act).map((o) => o.label)).toEqual(['then', 'if it fails']);
+    expect(outlets(setOutlet(act, 'onError', 'z'))[1]?.target).toBe('z');
+    const plainAct = newStep('action', 'p', at);
+    expect(setOutlet(plainAct, 'onError', 'z')).toBe(plainAct);
     const branch = newStep('branch', 'b', at);
     const two = {
       ...branch,

@@ -613,6 +613,15 @@ async function advance(ctx: Ctx, registry: ActionRegistry, enrollmentId: string)
           const attempts = e.attempts + 1;
           ctx.db.transaction(() => {
             if (attempts >= MAX_ATTEMPTS) {
+              if (node.onError !== undefined && node.onError !== null) {
+                // The "if it fails" path: carry on there, with the error for later steps.
+                moveTo(ctx, e, node.onError, ctx.now());
+                logStep(ctx, e.id, node.id, 'failed_path', {
+                  action: node.action,
+                  error: message.slice(0, 500),
+                });
+                return;
+              }
               finish(ctx, e, 'failed', `action "${node.action}" failed ${MAX_ATTEMPTS} times`, {
                 error: message,
               });

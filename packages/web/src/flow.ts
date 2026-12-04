@@ -28,6 +28,8 @@ export type Step =
       action: string;
       params?: Record<string, unknown>;
       next: string | null;
+      /** The "if it fails" path; left out, a failure ends the run. */
+      onError?: string | null | undefined;
     })
   | (Base & { type: 'wait'; duration: Duration; next: string | null })
   | (Base & { type: 'condition'; filter: unknown; yes: string | null; no: string | null })
@@ -115,6 +117,12 @@ export interface Outlet {
 export function outlets(step: Step): Outlet[] {
   switch (step.type) {
     case 'action':
+      return [
+        { handle: 'next', label: 'then', target: step.next },
+        ...(step.onError === undefined
+          ? []
+          : [{ handle: 'onError', label: 'if it fails', target: step.onError }]),
+      ];
     case 'wait':
       return [{ handle: 'next', label: 'then', target: step.next }];
     case 'condition':
@@ -154,6 +162,9 @@ export function outlets(step: Step): Outlet[] {
 export function setOutlet(step: Step, handle: string, target: string | null): Step {
   switch (step.type) {
     case 'action':
+      return handle === 'next' || (handle === 'onError' && step.onError !== undefined)
+        ? { ...step, [handle]: target }
+        : step;
     case 'wait':
       return handle === 'next' ? { ...step, next: target } : step;
     case 'condition':

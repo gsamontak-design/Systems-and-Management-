@@ -129,6 +129,8 @@ export const KNOWN_EVENTS = [
   'chat.received',
   'deal.created',
   'deal.stage_changed',
+  'deal.won',
+  'deal.lost',
   'booking.created',
   'booking.cancelled',
   'quote.sent',

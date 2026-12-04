@@ -71,6 +71,7 @@ import {
   nextBestActions,
   overview,
   previewWorkflow,
+  readyMade,
   recipeToWorkflow,
   recomputeScores,
   answerTicket,
@@ -478,6 +479,11 @@ const OPERATIONS: Record<string, Operation> = {
     permission: 'read',
     reads: true,
     run: (c, a, { registry }) => recipeToWorkflow(c, as(obj(a, 'recipe')), registry),
+  },
+  readyMade: {
+    permission: 'read',
+    reads: true,
+    run: (c, _a, { registry }) => readyMade(c, registry),
   },
   workflowNeeds: {
     permission: 'read',

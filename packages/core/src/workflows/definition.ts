@@ -65,6 +65,11 @@ const actionNode = z
     action: z.string().min(1),
     params: z.record(z.string(), z.unknown()).optional(),
     next: nextId,
+    /**
+     * Where to go if the step still fails after its tries (like n8n's error output); the
+     * error is {{steps.<id>.error}}. Left out, a failure ends the run.
+     */
+    onError: nextId.optional(),
     label,
     ui,
   })
@@ -208,6 +213,7 @@ export type WorkflowTrigger = WorkflowDefinition['trigger'];
 export function successors(node: WorkflowNode): (string | null)[] {
   switch (node.type) {
     case 'action':
+      return node.onError === undefined ? [node.next] : [node.next, node.onError];
     case 'wait':
       return [node.next];
     case 'condition':

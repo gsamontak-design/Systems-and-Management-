@@ -62,7 +62,7 @@ export function runValues(
   const steps = ctx.db
     .prepare(
       `SELECT node_id, detail FROM enrollment_steps
-       WHERE enrollment_id = ? AND outcome = 'done' AND node_id IS NOT NULL ORDER BY id`,
+       WHERE enrollment_id = ? AND outcome IN ('done', 'failed_path') AND node_id IS NOT NULL ORDER BY id`,
     )
     .all(enrollmentId) as { node_id: string; detail: string }[];
   for (const s of steps) {

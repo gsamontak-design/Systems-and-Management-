@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { listTasks } from '../src/crm/activities.js';
 import { createContact } from '../src/crm/contacts.js';
 import { builtInActions } from '../src/workflows/actions.js';
 import { caseMatches, describeCase, pickCase } from '../src/workflows/branch.js';
 import type { WorkflowDefinition } from '../src/workflows/definition.js';
-import { drain, enrollContact, enrollmentSteps } from '../src/workflows/engine.js';
+import { drain, enrollContact, enrollmentSteps, getEnrollment } from '../src/workflows/engine.js';
 import { previewWorkflow } from '../src/workflows/preview.js';
 import { createWorkflow, setWorkflowStatus } from '../src/workflows/store.js';
 import { makeCtx } from './helpers.js';
@@ -89,5 +90,58 @@ describe('the choose-a-path step', () => {
     expect(previewWorkflow(ctx, registry, def('{{lastName}}'), cy.id).steps[0]?.says).toBe(
       'Chooses a path by {{lastName}}: otherwise',
     );
+  });
+
+  it('takes the "if it fails" path after the last try, with the error', async () => {
+    const ctx = makeCtx();
+    const registry = builtInActions().register({
+      name: 'flaky',
+      label: 'Flaky',
+      description: 'Always fails',
+      params: z.object({}).strict(),
+      run: () => {
+        throw new Error('the shop is closed');
+      },
+    });
+    const wf = createWorkflow(ctx, registry, {
+      name: 'Careful',
+      definition: {
+        trigger: { type: 'manual' },
+        entry: 'f',
+        nodes: [
+          { id: 'f', type: 'action', action: 'flaky', next: 'ok', onError: 'oops' },
+          task('ok', 'All good'),
+          task('oops', 'Failed: {{steps.f.error}}'),
+        ],
+      },
+    });
+    setWorkflowStatus(ctx, registry, wf.id, 'active');
+    const c = createContact(ctx, { email: 'ann@mail.example' });
+    const run = enrollContact(ctx, wf.id, c.id);
+    for (let i = 0; i < 3; i += 1) {
+      await drain(ctx, registry);
+      ctx.advance(11 * 60_000);
+    }
+    await drain(ctx, registry);
+    expect(listTasks(ctx, {}).items.map((t) => t.title)).toEqual(['Failed: the shop is closed']);
+    expect(enrollmentSteps(ctx, run.id).map((s) => s.outcome)).toContain('failed_path');
+    expect(getEnrollment(ctx, run.id).status).toBe('completed');
+
+    // With the "if it fails" path joined to nothing, the run still stops as failed.
+    const plain = createWorkflow(ctx, registry, {
+      name: 'Plain',
+      definition: {
+        trigger: { type: 'manual' },
+        entry: 'f',
+        nodes: [{ id: 'f', type: 'action', action: 'flaky', next: null, onError: null }],
+      },
+    });
+    setWorkflowStatus(ctx, registry, plain.id, 'active');
+    const run2 = enrollContact(ctx, plain.id, c.id);
+    for (let i = 0; i < 3; i += 1) {
+      await drain(ctx, registry);
+      ctx.advance(11 * 60_000);
+    }
+    expect(getEnrollment(ctx, run2.id).status).toBe('failed');
   });
 });

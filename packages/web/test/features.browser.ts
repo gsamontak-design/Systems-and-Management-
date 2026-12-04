@@ -796,6 +796,12 @@ describe('admin area', () => {
     await page.getByRole('button', { name: 'Done' }).click();
     await see('otherwise');
     await h.shot('choose-path');
+    // Any action can have an "if it fails" path.
+    await page.getByText('Create a task: Someone else {{firstName}}').click();
+    await page.getByLabel('If it still fails after 3 tries, go another way').check();
+    await see('if it fails');
+    await page.getByLabel('If it still fails after 3 tries, go another way').uncheck();
+    await page.getByRole('button', { name: 'Done' }).click();
     await page.getByRole('button', { name: 'Create draft' }).click();
     await page.getByRole('button', { name: 'Switch on' }).click();
     await page.getByRole('button', { name: 'Pause' }).waitFor();
@@ -825,6 +831,20 @@ describe('admin area', () => {
     await see('Before it can run: Connect Slack in Settings > Connections');
     await h.shot('drawn-flow');
     expect(await page.getByLabel('Name').inputValue()).toBe('Chat triage');
+  });
+
+  it('automations: start from a ready-made automation', async () => {
+    const { page, nav, see } = h;
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByText(/Or start from a ready-made automation/).click();
+    await see('Sort website chats with AI');
+    await h.shot('ready-made');
+    await page.getByRole('button', { name: 'Use “Chase quotes”' }).click();
+    await see('Wait 3 days');
+    expect(await page.getByLabel('Name').inputValue()).toBe('Chase quotes');
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await page.getByRole('button', { name: 'Switch on' }).waitFor();
   });
 
   it('automations: run on a schedule for a list, or for the whole list now', async () => {

@@ -240,6 +240,16 @@ function Canvas({ def, labels, editable, onChange, onSelect, startAt, onStartMov
     setNodes((prev) => boxes(def, labels, startAt, prev));
     setEdges((prev) => arrows(def, prev));
   }, [def, labels, startAt, setNodes, setEdges]);
+  // Keep every step in view as steps are added or drawn, so none hide under the map.
+  const count = def.nodes.length;
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void flow.fitView({ padding: 0.3, maxZoom: 1 });
+    }, 50);
+    return () => {
+      clearTimeout(t);
+    };
+  }, [count, flow]);
 
   const change = (fn: (d: Definition) => Definition) => {
     if (editable) onChange?.(fn);
@@ -483,6 +493,15 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
       <Needs def={def} />
       {isNew && can('ask') ? (
         <Describe
+          onDraft={(d, n) => {
+            setDef(d);
+            setName(n);
+            setDirty(true);
+          }}
+        />
+      ) : null}
+      {isNew && def.nodes.length === 0 ? (
+        <ReadyMade
           onDraft={(d, n) => {
             setDef(d);
             setName(n);
@@ -872,6 +891,23 @@ function StepEditor({
               onChange({ params });
             }}
           />
+          <label className="check">
+            <input
+              type="checkbox"
+              disabled={disabled}
+              checked={step.onError !== undefined}
+              onChange={(e) => {
+                onChange({ onError: e.target.checked ? null : undefined });
+              }}
+            />
+            If it still fails after 3 tries, go another way
+          </label>
+          {step.onError === undefined ? null : (
+            <p className="muted small">
+              Join the “if it fails” path to the steps to take instead (left unjoined, the run
+              stops). They can use {`{{steps.${step.id}.error}}`} to say what went wrong.
+            </p>
+          )}
         </>
       ) : null}
       {step.type === 'wait' ? (
@@ -1203,6 +1239,56 @@ function TryIt({
       {note === null ? null : <p className="muted">{note}</p>}
       <ErrorNote error={action.error} />
     </Card>
+  );
+}
+
+interface ReadyMadeInfo {
+  id: string;
+  area: string;
+  why: string;
+  says: string;
+  needs: string[];
+  recipe: { name: string };
+}
+
+/** Ready-made automations to start from. */
+function ReadyMade({ onDraft }: { onDraft: (d: Definition, name: string) => void }) {
+  const list = useLoad<ReadyMadeInfo[]>('readyMade');
+  const action = useAction();
+  if (list.data === null || list.data.length === 0) return null;
+  return (
+    <details className="ready-made">
+      <summary>Or start from a ready-made automation ({list.data.length})</summary>
+      <ul className="list">
+        {list.data.map((r) => (
+          <li key={r.id}>
+            <div>
+              <strong>{r.recipe.name}</strong> <Badge>{r.area}</Badge>
+              <p className="muted small">{r.why}</p>
+              {r.needs.length === 0 ? null : (
+                <p className="muted small">Needs: {r.needs.join('; ')}</p>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={action.busy}
+              aria-label={`Use “${r.recipe.name}”`}
+              onClick={() => {
+                void action.run(async () => {
+                  onDraft(
+                    await call<Definition>('recipeToWorkflow', { recipe: r.recipe }),
+                    r.recipe.name,
+                  );
+                });
+              }}
+            >
+              Use this
+            </button>
+          </li>
+        ))}
+      </ul>
+      <ErrorNote error={action.error ?? list.error} />
+    </details>
   );
 }
 
