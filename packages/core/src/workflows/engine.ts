@@ -291,12 +291,19 @@ function startList(
 const MAX_LIST = 10_000;
 const scheduleKey = (workflowId: string) => `schedule:${workflowId}`;
 
-/** When a scheduled automation runs next, or null if it isn't scheduled and on. */
+/** When a scheduled automation runs next, or null if it isn't a schedule. */
 export function nextScheduledRun(ctx: Ctx, workflowId: string): string | null {
+  const wf = getWorkflow(ctx, workflowId);
+  if (wf.definition.trigger.type !== 'schedule') return null;
   const row = ctx.db
     .prepare('SELECT value FROM workspace_meta WHERE key = ?')
     .get(scheduleKey(workflowId)) as { value: string } | undefined;
-  return row === undefined ? null : (JSON.parse(row.value) as { next: string }).next;
+  const stored =
+    row === undefined ? null : (JSON.parse(row.value) as { version: number; next: string });
+  // Not picked up by the background work yet: when it will be.
+  return stored?.version === wf.version
+    ? stored.next
+    : iso(nextRun(wf.definition.trigger, ctx.now(), getSettings(ctx)?.timezone));
 }
 
 /** Starts the scheduled automations whose time has come, and sets their next time. */

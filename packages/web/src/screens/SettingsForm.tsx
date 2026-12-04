@@ -14,6 +14,7 @@ function kind(s: JsonSchema): string {
   if (s.type === 'array' && s.items?.type === 'string' && s.items.enum === undefined) {
     return 'lines';
   }
+  if (s.type === 'array' && s.items?.enum !== undefined) return 'choices';
   const t = Array.isArray(s.type) ? s.type.find((x) => x !== 'null') : s.type;
   return t ?? 'json';
 }
@@ -94,6 +95,33 @@ export function SettingsForm({
                 />
               </Field>
             );
+          case 'choices': {
+            const picked = Array.isArray(current) ? current.map(String) : [];
+            return (
+              <fieldset key={key} className="choices">
+                <legend>{label}</legend>
+                {(s.items?.enum ?? []).map((o) => {
+                  const v = String(o);
+                  return (
+                    <label key={v} className="check">
+                      <input
+                        type="checkbox"
+                        disabled={disabled}
+                        checked={picked.includes(v)}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? [...picked, v]
+                            : picked.filter((x) => x !== v);
+                          set(key, next.length === 0 ? undefined : next);
+                        }}
+                      />
+                      {words(v)}
+                    </label>
+                  );
+                })}
+              </fieldset>
+            );
+          }
           case 'lines':
             return (
               <Field key={key} label={`${label} (one per line)`}>

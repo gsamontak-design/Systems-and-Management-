@@ -921,3 +921,16 @@ ol.blocks .block.dragging {
   border-radius: 8px;
   background: #fff;
 }
+
+fieldset.choices {
+  border: 1px solid var(--line, #ddd);
+  border-radius: 8px;
+  padding: 8px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+fieldset.choices legend {
+  font-size: 0.9em;
+  padding: 0 4px;
+}

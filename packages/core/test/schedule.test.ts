@@ -105,7 +105,7 @@ describe('schedules', () => {
         ],
       },
     });
-    expect(nextScheduledRun(ctx, wf.id)).toBeNull();
+    expect(nextScheduledRun(ctx, wf.id)).toBe('2026-12-04T12:00:00.000Z');
     setWorkflowStatus(ctx, registry, wf.id, 'active');
     // Switching on only sets the first time; nobody starts yet.
     await drain(ctx, registry);
@@ -168,6 +168,7 @@ describe('schedules', () => {
     setWorkflowStatus(ctx, registry, wf.id, 'active');
     expect(enrollSegment(ctx, wf.id, list.id)).toEqual({ enrolled: 2, skipped: 0 });
     expect(enrollSegment(ctx, wf.id, list.id)).toEqual({ enrolled: 0, skipped: 2 });
+    expect(nextScheduledRun(ctx, wf.id)).toBeNull();
     await drain(ctx, registry);
   });
 });

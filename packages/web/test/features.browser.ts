@@ -701,7 +701,7 @@ describe('admin area', () => {
     await page.getByRole('button', { name: 'AI: sort into a category' }).click();
     await page.getByLabel('text *').fill('{{firstName}} asked about wedding flowers');
     await page.getByLabel('categories * (one per line)').fill('Wedding\nOther');
-    const sortId = (await page.locator('.step-panel code, aside code').first().textContent()) ?? '';
+    const sortId = (await page.locator('aside code').first().textContent()) ?? '';
     await page.getByRole('button', { name: 'Done' }).click();
     await page.getByRole('button', { name: 'Create a task' }).click();
     await page.getByLabel('title *').fill(`Sorted as {{steps.${sortId}.category}}`);
@@ -717,6 +717,33 @@ describe('admin area', () => {
     await page.waitForTimeout(1500);
     await nav('Tasks');
     await see('Sorted as Wedding');
+  });
+
+  it('automations: an AI agent step works on a goal and passes its answer on', async () => {
+    const { page, nav, see } = h;
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByLabel('Name').fill('Agent follow-up');
+    await page.getByLabel('Starts').selectOption('contact.created');
+    await page.getByRole('button', { name: 'AI agent: work towards a goal' }).click();
+    await page.getByLabel('goal *').fill('Check who {{firstName}} is and suggest a next step.');
+    await page.getByRole('checkbox', { name: 'create deal' }).check();
+    const agentId = (await page.locator('aside code').first().textContent()) ?? '';
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'Create a task' }).click();
+    await page.getByLabel('title *').fill(`Agent said: {{steps.${agentId}.answer}}`);
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await page.getByRole('button', { name: 'Switch on' }).click();
+    await page.getByRole('button', { name: 'Pause' }).waitFor();
+    await nav('Contacts');
+    await page.getByRole('button', { name: 'New contact' }).click();
+    await page.getByLabel('First name').fill('Ivy');
+    await page.getByRole('button', { name: 'Add contact' }).click();
+    await page.getByRole('heading', { name: 'Ivy' }).waitFor();
+    await page.waitForTimeout(1500);
+    await nav('Tasks');
+    await see('Agent said: Thanks!');
   });
 
   it('automations: run on a schedule for a list, or for the whole list now', async () => {
