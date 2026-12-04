@@ -20,6 +20,8 @@ export interface EmailTemplate {
   subject: string;
   body: string;
   kind: 'marketing' | 'transactional';
+  /** The email topic it belongs to, if any (see topics.ts). */
+  topic: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -30,6 +32,7 @@ interface Row {
   subject: string;
   body: string;
   kind: 'marketing' | 'transactional';
+  topic: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -40,6 +43,7 @@ const fromRow = (r: Row): EmailTemplate => ({
   subject: r.subject,
   body: r.body,
   kind: r.kind,
+  topic: r.topic,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -83,6 +87,7 @@ const templateInput = z
       .refine((s) => !/[\r\n]/.test(s), 'must be one line'),
     body: z.string().trim().min(1).max(50_000),
     kind: z.enum(['marketing', 'transactional']).optional(),
+    topic: z.string().min(1).nullable().optional(),
   })
   .strict();
 export type TemplateInput = z.input<typeof templateInput>;
@@ -100,6 +105,13 @@ function checkTags(ctx: Ctx, subject: string, body: string): void {
   }
 }
 
+function checkTopic(ctx: Ctx, topic: string | null | undefined): void {
+  if (topic === null || topic === undefined) return;
+  if (ctx.db.prepare('SELECT 1 FROM email_topics WHERE key = ?').get(topic) === undefined) {
+    throw new SamError('VALIDATION', `There is no email topic "${topic}"`);
+  }
+}
+
 function assertNameFree(ctx: Ctx, name: string, selfId?: string): void {
   const row = ctx.db.prepare('SELECT id FROM email_templates WHERE name = ?').get(name) as
     { id: string } | undefined;
@@ -113,6 +125,7 @@ function assertNameFree(ctx: Ctx, name: string, selfId?: string): void {
 export function createTemplate(ctx: Ctx, input: TemplateInput): EmailTemplate {
   const v = parseInput(templateInput, input, 'email template');
   checkTags(ctx, v.subject, v.body);
+  checkTopic(ctx, v.topic);
   assertNameFree(ctx, v.name);
   const at = timestamp(ctx);
   const row: Row = {
@@ -121,12 +134,13 @@ export function createTemplate(ctx: Ctx, input: TemplateInput): EmailTemplate {
     subject: v.subject,
     body: v.body,
     kind: v.kind ?? 'marketing',
+    topic: v.topic ?? null,
     created_at: at,
     updated_at: at,
   };
   ctx.db
     .prepare(
-      'INSERT INTO email_templates (id, name, subject, body, kind, created_at, updated_at) VALUES (@id, @name, @subject, @body, @kind, @created_at, @updated_at)',
+      'INSERT INTO email_templates (id, name, subject, body, kind, topic, created_at, updated_at) VALUES (@id, @name, @subject, @body, @kind, @topic, @created_at, @updated_at)',
     )
     .run(row);
   return fromRow(row);
@@ -154,17 +168,19 @@ export function updateTemplate(ctx: Ctx, id: string, patch: Partial<TemplateInpu
       subject: current.subject,
       body: current.body,
       kind: current.kind,
+      topic: current.topic,
       ...patch,
     },
     'email template',
   );
   checkTags(ctx, v.subject, v.body);
+  checkTopic(ctx, v.topic);
   assertNameFree(ctx, v.name, id);
   ctx.db
     .prepare(
-      'UPDATE email_templates SET name = ?, subject = ?, body = ?, kind = ?, updated_at = ? WHERE id = ?',
+      'UPDATE email_templates SET name = ?, subject = ?, body = ?, kind = ?, topic = ?, updated_at = ? WHERE id = ?',
     )
-    .run(v.name, v.subject, v.body, v.kind ?? current.kind, timestamp(ctx), id);
+    .run(v.name, v.subject, v.body, v.kind ?? current.kind, v.topic ?? null, timestamp(ctx), id);
   return getTemplate(ctx, id);
 }
 

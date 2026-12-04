@@ -119,6 +119,17 @@ describe('app API: marketing area', () => {
         (await call('sendCampaign', { templateId: t.id, segmentId: seg.id, ...bad })).status,
       ).toBe(400);
     }
+    // Email topics.
+    const topic = await ok<{ key: string }>('createEmailTopic', { topic: { name: 'Offers' } });
+    expect(await ok<unknown[]>('emailTopics')).toHaveLength(1);
+    expect(
+      await ok<{ wanted: boolean }[]>('saveContactTopics', { contactId: ids.ann, wanted: [] }),
+    ).toEqual([expect.objectContaining({ key: topic.key, wanted: false })]);
+    expect(await ok('contactTopics', { contactId: ids.ann })).toEqual([
+      expect.objectContaining({ wanted: false }),
+    ]);
+    expect((await call('saveContactTopics', { contactId: ids.ann, wanted: 'x' })).status).toBe(400);
+    await ok('deleteEmailTopic', { key: topic.key });
     await ok('deleteTemplate', { id: t.id });
   });
 

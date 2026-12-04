@@ -59,6 +59,7 @@ export * from './workflows/library.js';
 export * from './settings/settings.js';
 export * from './channels/consent.js';
 export * from './channels/templates.js';
+export * from './channels/topics.js';
 export * from './channels/email.js';
 export * from './channels/sms.js';
 export * from './channels/smsAccount.js';

@@ -723,6 +723,23 @@ describe('admin area', () => {
     await h.shot('runs');
   });
 
+  it('emails: add email topics and put an email in one', async () => {
+    const { page, go, see } = h;
+    await go('emails', 'Marketing');
+    await page.getByLabel('Topic name').fill('Newsletter');
+    await page.getByLabel('What it is (optional)').fill('Monthly news');
+    await page.getByRole('button', { name: 'Add topic' }).click();
+    await see('Monthly news');
+    await h.shot('email-topics');
+    await page.getByRole('link', { name: 'Spring offer' }).click();
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await page.getByLabel('Topic (people can turn topics off)').selectOption('newsletter');
+    await page.getByRole('button', { name: 'Save email' }).click();
+    await page.getByRole('button', { name: 'Edit' }).waitFor();
+    await go('emails', 'Marketing');
+    await page.getByRole('cell', { name: /marketing\s*Newsletter/ }).waitFor();
+  });
+
   it('emails: plan a send for later with an A/B test of the subject line', async () => {
     const { page, go, see } = h;
     await go('emails', 'Marketing');

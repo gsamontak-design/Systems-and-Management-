@@ -3,7 +3,12 @@ import {
   composeEmail,
   createForm,
   createLandingPage,
+  contactTopics,
   createTemplate,
+  createTopic,
+  deleteTopic,
+  listTopics,
+  saveTopicChoices,
   createWorkflow,
   deleteLandingPage,
   deleteTemplate,
@@ -236,6 +241,30 @@ export const marketingOps: Record<string, Operation> = {
     permission: 'read',
     reads: true,
     run: (c, a) => emailResults(c, str(a, 'id')),
+  },
+  emailTopics: { permission: 'read', reads: true, run: (c) => listTopics(c) },
+  createEmailTopic: { permission: 'write', run: (c, a) => createTopic(c, as(obj(a, 'topic'))) },
+  deleteEmailTopic: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteTopic(c, str(a, 'key'));
+    },
+  },
+  contactTopics: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => contactTopics(c, str(a, 'contactId')),
+  },
+  saveContactTopics: {
+    permission: 'write',
+    run: (c, a) => {
+      const wanted = a.wanted;
+      if (!Array.isArray(wanted) || wanted.some((w) => typeof w !== 'string')) {
+        throw new SamError('VALIDATION', '"wanted" must be a list of topics');
+      }
+      saveTopicChoices(c, str(a, 'contactId'), wanted as string[], 'team');
+      return contactTopics(c, str(a, 'contactId'));
+    },
   },
   createTemplate: { permission: 'write', run: (c, a) => createTemplate(c, as(obj(a, 'template'))) },
   updateTemplate: {

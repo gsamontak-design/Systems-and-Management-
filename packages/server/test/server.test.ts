@@ -7,6 +7,8 @@ import {
   createContact,
   createInboundWebhook,
   findContactByEmail,
+  contactTopics,
+  createTopic,
   getSubscription,
   recordEvent,
   saveSettings,
@@ -323,6 +325,44 @@ describe('unsubscribe', () => {
     expect(await (await fetch(`${base}/u/${token}`)).text()).toContain('this sender');
     ctx.db.prepare('DELETE FROM contacts WHERE id = ?').run(c.id);
     expect((await fetch(`${base}/u/${token}`, { method: 'POST' })).status).toBe(200);
+  });
+});
+
+describe('email preferences page', () => {
+  it('lets people keep the email topics they want, or leave them all', async () => {
+    const { ctx } = setup();
+    saveSettings(ctx, {
+      businessName: 'Bloom',
+      fromName: 'Bloom',
+      fromEmail: 'hi@bloom.example',
+      postalAddress: '1 Market St',
+    });
+    createTopic(ctx, { name: 'Newsletter', description: 'Monthly <news>' });
+    createTopic(ctx, { name: 'Offers' });
+    const c = createContact(ctx, { email: 'a@b.co' });
+    subscribe(ctx, c.id, { channel: 'email', basis: 'consent', source: 'form' });
+    const base = await start(ctx);
+    const token = signTrackingToken(ctx, { kind: 'unsubscribe', contactId: c.id, messageId: 'm1' });
+    const html = await (await fetch(`${base}/u/${token}`)).text();
+    expect(html).toContain('Your email preferences');
+    expect(html).toContain('Monthly &lt;news&gt;');
+    expect(html).toContain('Unsubscribe from all');
+    const saved = await fetch(`${base}/u/${token}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'choice=topics&topic=newsletter',
+    });
+    expect(await saved.text()).toContain('choices are saved');
+    expect(contactTopics(ctx, c.id).map((t) => t.wanted)).toEqual([true, false]);
+    expect(getSubscription(ctx, c.id, 'email')?.status).toBe('subscribed');
+    expect(await (await fetch(`${base}/u/${token}`)).text()).not.toContain(
+      'value="offers" checked',
+    );
+    await fetch(`${base}/u/${token}`, { method: 'POST' });
+    expect(getSubscription(ctx, c.id, 'email')?.status).toBe('unsubscribed');
+    // A link for someone since deleted shows the plain page.
+    ctx.db.prepare('DELETE FROM contacts WHERE id = ?').run(c.id);
+    expect(await (await fetch(`${base}/u/${token}`)).text()).toContain('Unsubscribe?');
   });
 });
 

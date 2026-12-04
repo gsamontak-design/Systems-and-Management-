@@ -6,6 +6,7 @@ import { getSettings, type Settings } from '../settings/settings.js';
 import { signTrackingToken } from '../security/tracking.js';
 import { RetryLater } from '../workflows/actions.js';
 import { sendBlocker } from './consent.js';
+import { listTopics, topicBlocker } from './topics.js';
 import { escapeHtml, fieldValues, fillFields, getTemplate, renderBody } from './templates.js';
 
 /** One email ready to hand to a provider. */
@@ -137,12 +138,15 @@ export function composeEmail(
     if (unsubscribeUrl !== null) headers['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
     const how =
       unsubscribeUrl ?? `reply with "unsubscribe" to ${settings.replyTo ?? settings.fromEmail}`;
-    text += `\n\n--\n${settings.businessName}, ${settings.postalAddress}\nUnsubscribe: ${how}`;
+    // With email topics, the link opens a page to choose which emails to keep.
+    const choose = unsubscribeUrl !== null && listTopics(ctx).length > 0;
+    const linkText = choose ? 'Unsubscribe or choose which emails you get' : 'Unsubscribe';
+    text += `\n\n--\n${settings.businessName}, ${settings.postalAddress}\n${linkText}: ${how}`;
     html +=
       `\n<p style="font-size:12px;color:#666">${escapeHtml(settings.businessName)}, ${escapeHtml(settings.postalAddress)}<br>` +
       (unsubscribeUrl === null
         ? `To unsubscribe, ${escapeHtml(how)}.`
-        : `<a href="${escapeHtml(unsubscribeUrl)}">Unsubscribe</a>`) +
+        : `<a href="${escapeHtml(unsubscribeUrl)}">${linkText}</a>`) +
       '</p>';
   }
   if (base !== undefined) {
@@ -209,7 +213,9 @@ export async function sendEmail(
   const template = getTemplate(ctx, input.templateId);
   const contact = getContact(ctx, input.contactId);
   const id = ctx.newId();
-  const blocker = sendBlocker(ctx, contact.id, 'email', template.kind);
+  const blocker =
+    sendBlocker(ctx, contact.id, 'email', template.kind) ??
+    (template.kind === 'marketing' ? topicBlocker(ctx, contact.id, template.topic) : null);
   const insert = (status: Message['status'], reason: string | null, subject: string | null) => {
     ctx.db
       .prepare(

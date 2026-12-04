@@ -1033,4 +1033,30 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE messages DROP COLUMN variant;
     `,
   },
+  {
+    version: 25,
+    name: 'email_topics',
+    up: `
+      -- Kinds of marketing email people can choose between (newsletter, offers, events...).
+      CREATE TABLE email_topics (
+        key TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        description TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      -- The topics a contact turned off on their email preferences page.
+      CREATE TABLE topic_optouts (
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        topic_key TEXT NOT NULL REFERENCES email_topics(key) ON DELETE CASCADE,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (contact_id, topic_key)
+      ) STRICT;
+      ALTER TABLE email_templates ADD COLUMN topic TEXT REFERENCES email_topics(key) ON DELETE SET NULL;
+    `,
+    down: `
+      ALTER TABLE email_templates DROP COLUMN topic;
+      DROP TABLE topic_optouts;
+      DROP TABLE email_topics;
+    `,
+  },
 ];

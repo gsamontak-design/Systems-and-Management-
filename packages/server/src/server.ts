@@ -18,6 +18,8 @@ import {
   isSamError,
   recordSurveyAnswer,
   recordTrackingHit,
+  contactTopics,
+  saveTopicChoices,
   surveyFormHtml,
   surveyLink,
   verifyTrackingToken,
@@ -158,6 +160,16 @@ function businessName(ctx: Ctx): string {
   return getSettings(ctx)?.businessName ?? 'this sender';
 }
 
+/** The email topics for the person a link is for, or none if there are none or they are gone. */
+function topicsFor(ctx: Ctx, contactId: string | undefined) {
+  if (contactId === undefined) return [];
+  try {
+    return contactTopics(ctx, contactId);
+  } catch {
+    return [];
+  }
+}
+
 function unsubscribeToken(ctx: Ctx, token: string) {
   const payload = verifyTrackingToken(ctx, token);
   return payload?.kind === 'unsubscribe' ? payload : null;
@@ -266,6 +278,26 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
         return;
       }
       const name = escapeHtml(businessName(ctx));
+      const topics = topicsFor(ctx, unsubscribeToken(ctx, token)?.contactId);
+      if (topics.length > 0) {
+        // An email preferences page: keep the kinds of email they still want.
+        sendPage(
+          res,
+          200,
+          'Email preferences',
+          `<h1>Your email preferences</h1><p>Choose which emails you get from ${name}.</p>` +
+            `<form method="post"><input type="hidden" name="choice" value="topics">` +
+            topics
+              .map(
+                (t) =>
+                  `<p><label><input type="checkbox" name="topic" value="${escapeHtml(t.key)}"${t.wanted ? ' checked' : ''}> <strong>${escapeHtml(t.name)}</strong>${t.description === null ? '' : `<br><small>${escapeHtml(t.description)}</small>`}</label></p>`,
+              )
+              .join('') +
+            `<p><button type="submit">Save my choices</button></p></form>` +
+            `<form method="post"><p>Or stop all marketing emails from ${name}: <button type="submit">Unsubscribe from all</button></p></form>`,
+        );
+        return;
+      }
       sendPage(
         res,
         200,
@@ -279,10 +311,21 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
     // The button above, and one-click unsubscribe from the inbox (RFC 8058).
     method: 'POST',
     pattern: /^\/u\/([A-Za-z0-9_.-]+)$/,
-    handler: (ctx, _req, res, token) => {
+    handler: (ctx, _req, res, token, body) => {
       const payload = unsubscribeToken(ctx, token);
       if (payload === null) {
         sendPage(res, 400, 'Link not valid', BAD_LINK);
+        return;
+      }
+      const form = new URLSearchParams(body.toString('utf8'));
+      if (form.get('choice') === 'topics' && topicsFor(ctx, payload.contactId).length > 0) {
+        saveTopicChoices(ctx, payload.contactId, form.getAll('topic'), 'preferences page');
+        sendPage(
+          res,
+          200,
+          'Preferences saved',
+          `<h1>Thanks, your choices are saved</h1><p>You can change them again from the link in any email.</p>`,
+        );
         return;
       }
       recordTrackingHit(ctx, token);

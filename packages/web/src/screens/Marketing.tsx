@@ -37,7 +37,39 @@ interface Template {
   subject: string;
   body: string;
   kind: 'marketing' | 'transactional';
+  topic: string | null;
   updatedAt: string;
+}
+
+interface EmailTopic {
+  key: string;
+  name: string;
+  description: string | null;
+}
+
+/** The email fields, with a topic to choose when the business has email topics. */
+function useTemplateFields(): { specs: FieldSpec[]; topics: EmailTopic[] } {
+  const topics = useLoad<EmailTopic[]>('emailTopics');
+  const list = topics.data ?? [];
+  return {
+    topics: list,
+    specs:
+      list.length === 0
+        ? TEMPLATE_FIELDS
+        : [
+            ...TEMPLATE_FIELDS.slice(0, 2),
+            {
+              key: 'topic',
+              label: 'Topic (people can turn topics off)',
+              type: 'select',
+              options: [
+                { value: '', label: 'General marketing' },
+                ...list.map((t) => ({ value: t.key, label: t.name })),
+              ],
+            },
+            ...TEMPLATE_FIELDS.slice(2),
+          ],
+  };
 }
 
 interface Segment {
@@ -76,6 +108,7 @@ function FieldHelp() {
 
 export function Emails({ can }: { can: Can }) {
   const list = useLoad<Template[]>('templates');
+  const fields = useTemplateFields();
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState('Hi {{firstName | there}},');
   return (
@@ -97,7 +130,7 @@ export function Emails({ can }: { can: Can }) {
       {adding ? (
         <Card title="New email">
           <SpecForm
-            specs={TEMPLATE_FIELDS}
+            specs={fields.specs}
             initial={{ kind: 'marketing' }}
             submit="Save email"
             onCancel={() => {
@@ -138,7 +171,10 @@ export function Emails({ can }: { can: Can }) {
                 </td>
                 <td>{t.subject}</td>
                 <td>
-                  <Badge>{t.kind === 'marketing' ? 'marketing' : 'service'}</Badge>
+                  <Badge>{t.kind === 'marketing' ? 'marketing' : 'service'}</Badge>{' '}
+                  {t.topic === null ? null : (
+                    <Badge>{fields.topics.find((x) => x.key === t.topic)?.name ?? t.topic}</Badge>
+                  )}
                 </td>
                 <td>{day(t.updatedAt)}</td>
               </tr>
@@ -146,7 +182,99 @@ export function Emails({ can }: { can: Can }) {
           </tbody>
         </table>
       )}
+      <EmailTopics can={can} />
     </>
+  );
+}
+
+/** The kinds of marketing email people can choose between on their preferences page. */
+function EmailTopics({ can }: { can: Can }) {
+  const topics = useLoad<EmailTopic[]>('emailTopics');
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const action = useAction();
+  return (
+    <Card title="Email topics">
+      <p className="muted">
+        Sort your marketing emails into topics, such as Newsletter or Offers. The unsubscribe link
+        then opens a page where people can keep the topics they want.
+      </p>
+      {topics.data === null || topics.data.length === 0 ? (
+        <Empty>No topics yet: every marketing email is one general kind.</Empty>
+      ) : (
+        <ul className="list">
+          {topics.data.map((t) => (
+            <li key={t.key} className="row between">
+              <span>
+                <strong>{t.name}</strong>
+                {t.description === null ? null : <span className="muted"> {t.description}</span>}
+              </span>
+              {can('deleteEmailTopic') ? (
+                <button
+                  type="button"
+                  className="link"
+                  aria-label={`Remove topic ${t.name}`}
+                  onClick={() => {
+                    void action
+                      .run(() => call('deleteEmailTopic', { key: t.key }))
+                      .then(topics.reload);
+                  }}
+                >
+                  Remove
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {can('createEmailTopic') ? (
+        <form
+          className="row add-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void action
+              .run(() =>
+                call('createEmailTopic', {
+                  topic: {
+                    name,
+                    ...(description.trim() === '' ? {} : { description }),
+                  },
+                }),
+              )
+              .then((ok) => {
+                if (ok) {
+                  setName('');
+                  setDescription('');
+                }
+                topics.reload();
+              });
+          }}
+        >
+          <input
+            aria-label="Topic name"
+            placeholder="e.g. Newsletter"
+            value={name}
+            maxLength={60}
+            onChange={(e) => {
+              setName(e.target.value);
+            }}
+          />
+          <input
+            aria-label="What it is (optional)"
+            placeholder="e.g. Seasonal news, once a month"
+            value={description}
+            maxLength={200}
+            onChange={(e) => {
+              setDescription(e.target.value);
+            }}
+          />
+          <button type="submit" disabled={name.trim() === '' || action.busy}>
+            Add topic
+          </button>
+        </form>
+      ) : null}
+      <ErrorNote error={action.error ?? topics.error} />
+    </Card>
   );
 }
 
@@ -194,6 +322,7 @@ export function ContactPicker({
 }
 
 export function EmailPage({ id, can }: { id: string; can: Can }) {
+  const fields = useTemplateFields();
   const t = useLoad<Template>('template', { id });
   const lists = useLoad<Segment[]>('segments');
   const [editing, setEditing] = useState(false);
@@ -242,14 +371,26 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
       {editing ? (
         <Card title="Edit email">
           <SpecForm
-            specs={TEMPLATE_FIELDS}
-            initial={{ name: tpl.name, kind: tpl.kind, subject: tpl.subject }}
+            specs={fields.specs}
+            initial={{
+              name: tpl.name,
+              kind: tpl.kind,
+              subject: tpl.subject,
+              topic: tpl.topic ?? '',
+            }}
             submit="Save email"
             onCancel={() => {
               setEditing(false);
             }}
             onSubmit={async (patch) => {
-              await call('updateTemplate', { id, patch: { ...patch, body: draft ?? tpl.body } });
+              await call('updateTemplate', {
+                id,
+                patch: {
+                  ...patch,
+                  ...(fields.topics.length === 0 ? {} : { topic: patch.topic ?? null }),
+                  body: draft ?? tpl.body,
+                },
+              });
               setEditing(false);
               setDraft(null);
               t.reload();
