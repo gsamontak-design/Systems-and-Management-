@@ -58,6 +58,7 @@ export * from './workflows/branch.js';
 export * from './workflows/library.js';
 export * from './team/notifications.js';
 export * from './marketing/calendar.js';
+export * from './marketing/campaigns.js';
 export * from './marketing/links.js';
 export * from './marketing/seo.js';
 export * from './settings/settings.js';

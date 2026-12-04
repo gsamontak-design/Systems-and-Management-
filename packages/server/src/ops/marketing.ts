@@ -2,7 +2,14 @@ import { z } from 'zod';
 import {
   composeEmail,
   createForm,
+  campaignResults,
+  createCampaign,
   createLandingPage,
+  deleteCampaign,
+  getCampaign,
+  listCampaigns,
+  setCampaignWorkflow,
+  updateCampaign,
   createTrackingLink,
   deleteTrackingLink,
   listTrackingLinks,
@@ -85,6 +92,8 @@ const campaignOptions = z
     testPercent: z.number().int().min(10).max(100).multipleOf(2).optional(),
     /** How long to wait for opens before sending the winner to the rest. */
     pickAfterHours: z.number().int().min(1).max(72).optional(),
+    /** The campaign the send belongs to. */
+    campaignId: z.string().min(1).optional(),
   })
   .strict();
 
@@ -186,6 +195,7 @@ function sendCampaign(c: Ctx, a: Record<string, unknown>, env: Parameters<Operat
     name,
     definition: campaignFlow(c, template.id, template.subject, o),
   });
+  if (o.campaignId !== undefined) setCampaignWorkflow(c, o.campaignId, wf.id, true);
   setWorkflowStatus(c, env.registry, wf.id, 'active');
   let enrolled = 0;
   let skipped = 0;
@@ -387,6 +397,46 @@ export const marketingOps: Record<string, Operation> = {
     run: (c, a) => {
       deleteLandingPage(c, str(a, 'id'));
     },
+  },
+
+  // ---- Campaigns ----
+  campaigns: {
+    permission: 'read',
+    reads: true,
+    run: (c) => listCampaigns(c).map((x) => ({ ...x, results: campaignResults(c, x.id) })),
+  },
+  campaign: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const campaign = getCampaign(c, str(a, 'id'));
+      const names = c.db
+        .prepare(
+          `SELECT w.id, w.name, w.status FROM workflows w JOIN campaign_workflows cw
+           ON cw.workflow_id = w.id WHERE cw.campaign_id = ? ORDER BY w.name`,
+        )
+        .all(campaign.id) as { id: string; name: string; status: string }[];
+      return { campaign, workflows: names, results: campaignResults(c, campaign.id) };
+    },
+  },
+  createCampaign: {
+    permission: 'write',
+    run: (c, a) => createCampaign(c, as(obj(a, 'campaign'))),
+  },
+  updateCampaign: {
+    permission: 'write',
+    run: (c, a) => updateCampaign(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  deleteCampaign: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteCampaign(c, str(a, 'id'));
+    },
+  },
+  setCampaignWorkflow: {
+    permission: 'write',
+    run: (c, a) =>
+      setCampaignWorkflow(c, str(a, 'id'), str(a, 'workflowId'), bool(a, 'inCampaign')),
   },
 
   // ---- Tracking links ----

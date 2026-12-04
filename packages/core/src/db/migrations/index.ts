@@ -1101,4 +1101,32 @@ export const migrations: readonly Migration[] = [
       DROP TABLE tracking_links;
     `,
   },
+  {
+    version: 28,
+    name: 'campaigns',
+    up: `
+      -- Marketing campaigns: a tag (the utm_campaign of its links), a cost, dates, and the
+      -- automations and email sends that belong to it.
+      CREATE TABLE campaigns (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        tag TEXT NOT NULL UNIQUE,
+        cost_cents INTEGER NOT NULL DEFAULT 0 CHECK (cost_cents >= 0),
+        starts_on TEXT,
+        ends_on TEXT,
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE campaign_workflows (
+        campaign_id TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+        workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+        PRIMARY KEY (campaign_id, workflow_id)
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE campaign_workflows;
+      DROP TABLE campaigns;
+    `,
+  },
 ];

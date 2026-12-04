@@ -61,13 +61,29 @@ describe('app API: marketing area', () => {
     const seg = await ok<{ id: string }>('createSegment', {
       segment: { name: 'Everyone', filter: { all: [{ field: 'email', op: 'is_not_empty' }] } },
     });
+    const camp = await ok<{ id: string }>('createCampaign', {
+      campaign: { name: 'Spring', costCents: 1000 },
+    });
     const run = await ok<{ enrolled: number; workflowId: string }>('sendCampaign', {
       templateId: t.id,
       segmentId: seg.id,
+      campaignId: camp.id,
     });
     expect(run.enrolled).toBeGreaterThan(1);
     await tick(ctx, mail.registry);
     expect(mail.sent.length).toBe(1 + run.enrolled);
+    const one = await ok<{ workflows: { id: string }[]; results: { emailsSent: number } }>(
+      'campaign',
+      { id: camp.id },
+    );
+    expect(one.workflows.map((w) => w.id)).toEqual([run.workflowId]);
+    expect(one.results.emailsSent).toBe(run.enrolled);
+    expect(await ok<{ results: { people: number } }[]>('campaigns')).toMatchObject([
+      { results: { people: run.enrolled } },
+    ]);
+    await ok('updateCampaign', { id: camp.id, patch: { notes: 'Posters' } });
+    await ok('setCampaignWorkflow', { id: camp.id, workflowId: run.workflowId, inCampaign: false });
+    await ok('deleteCampaign', { id: camp.id });
     const empty = await ok<{ id: string }>('createSegment', {
       segment: {
         name: 'Nobody',

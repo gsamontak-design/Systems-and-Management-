@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { call, day, personName, when, type Contact, type Page } from '../api.js';
+import { call, day, money, personName, when, type Contact, type Page } from '../api.js';
 import { ActionButton, CopyBox, SpecForm, Tabs, opt, type FieldSpec } from '../kit.js';
 import { EmailDesigner, EmailView } from './EmailDesigner.js';
 import {
@@ -27,6 +27,7 @@ export function MarketingTabs({ current, can }: { current: string; can: Can }) {
         { path: 'pages', label: 'Landing pages', show: can('landingPages') },
         { path: 'surveys', label: 'Surveys', show: can('surveyResults') },
         { path: 'calendar', label: 'Calendar', show: can('marketingCalendar') },
+        { path: 'campaigns', label: 'Campaigns', show: can('campaigns') },
         { path: 'links', label: 'Tracking links', show: can('trackingLinks') },
       ]}
     />
@@ -335,6 +336,8 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
   const [subjectB, setSubjectB] = useState('');
   const [testPercent, setTestPercent] = useState(20);
   const [pickAfterHours, setPickAfterHours] = useState(4);
+  const [campaignId, setCampaignId] = useState('');
+  const campaigns = useLoad<{ id: string; name: string }[]>(can('campaigns') ? 'campaigns' : null);
   const [preview, setPreview] = useState<{ subject: string; text: string; to: string } | null>(
     null,
   );
@@ -496,6 +499,23 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
                   }}
                 />
               </Field>
+              {(campaigns.data ?? []).length === 0 ? null : (
+                <Field label="Campaign (optional)">
+                  <select
+                    value={campaignId}
+                    onChange={(e) => {
+                      setCampaignId(e.target.value);
+                    }}
+                  >
+                    <option value="">None</option>
+                    {(campaigns.data ?? []).map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
               <Field label="Test another subject line (optional)">
                 <input
                   value={subjectB}
@@ -564,6 +584,7 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
                         templateId: id,
                         segmentId,
                         ...(when === null ? {} : { sendAt: when.toISOString() }),
+                        ...(campaignId === '' ? {} : { campaignId }),
                         ...(subjectB.trim() === ''
                           ? {}
                           : { subjectB: subjectB.trim(), testPercent, pickAfterHours }),
@@ -1642,6 +1663,309 @@ export function LandingPageView({ id, can }: { id: string; can: Can }) {
           posts bring visitors.
         </p>
       </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Campaigns
+
+interface Campaign {
+  id: string;
+  name: string;
+  tag: string;
+  costCents: number;
+  startsOn: string | null;
+  endsOn: string | null;
+  notes: string | null;
+}
+
+interface CampaignResults {
+  links: number;
+  visits: number;
+  signUps: number;
+  emailsSent: number;
+  opened: number;
+  clicked: number;
+  people: number;
+  dealsWon: number;
+  revenueCents: number;
+  costCents: number;
+  roi: number | null;
+  currency: string;
+}
+
+const CAMPAIGN_FIELDS: FieldSpec[] = [
+  { key: 'name', label: 'Campaign name', required: true },
+  { key: 'tag', label: 'Tag for its links (made from the name if empty)' },
+  { key: 'cost', label: 'What it cost', type: 'number' },
+  { key: 'startsOn', label: 'Starts', type: 'date' },
+  { key: 'endsOn', label: 'Ends', type: 'date' },
+  { key: 'notes', label: 'Notes', type: 'textarea', wide: true },
+];
+
+/** The form's values as a campaign: the cost in cents, and empty dates cleared. */
+function campaignValues(v: Record<string, unknown>, editing: boolean): Record<string, unknown> {
+  const { cost, ...rest } = v;
+  const out: Record<string, unknown> = { ...rest };
+  if (typeof cost === 'number') out.costCents = Math.round(cost * 100);
+  if (editing) {
+    for (const k of ['startsOn', 'endsOn', 'notes']) out[k] ??= null;
+    delete out.tag;
+  }
+  return out;
+}
+
+const roiText = (r: CampaignResults) =>
+  r.roi === null ? '—' : `${r.roi > 0 ? '+' : ''}${String(r.roi)}%`;
+
+export function Campaigns({ can }: { can: Can }) {
+  const list = useLoad<(Campaign & { results: CampaignResults })[]>('campaigns');
+  const [adding, setAdding] = useState(false);
+  return (
+    <>
+      <Header title="Campaigns">
+        {can('createCampaign') ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setAdding(true);
+            }}
+          >
+            New campaign
+          </button>
+        ) : null}
+      </Header>
+      <MarketingTabs current="campaigns" can={can} />
+      <p className="muted">
+        A campaign gathers the links, pages and emails of one push, so you can see who it reached,
+        the deals it won and whether it paid for itself.
+      </p>
+      {adding ? (
+        <Card title="New campaign">
+          <SpecForm
+            specs={CAMPAIGN_FIELDS}
+            submit="Create campaign"
+            onCancel={() => {
+              setAdding(false);
+            }}
+            onSubmit={async (v) => {
+              const c = await call<Campaign>('createCampaign', {
+                campaign: campaignValues(v, false),
+              });
+              go(`/campaigns/${c.id}`);
+            }}
+          />
+        </Card>
+      ) : null}
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        <Loading what="campaigns" />
+      ) : list.data.length === 0 ? (
+        <Empty>No campaigns yet.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Campaign</th>
+              <th>Dates</th>
+              <th>People</th>
+              <th>Sign-ups</th>
+              <th>Deals won</th>
+              <th>Revenue</th>
+              <th>Cost</th>
+              <th>Return</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.map((c) => (
+              <tr key={c.id}>
+                <td>
+                  <a href={`#/campaigns/${c.id}`}>{c.name}</a>
+                </td>
+                <td>
+                  {c.startsOn ?? '…'} – {c.endsOn ?? '…'}
+                </td>
+                <td>{c.results.people}</td>
+                <td>{c.results.signUps}</td>
+                <td>{c.results.dealsWon}</td>
+                <td>{money(c.results.revenueCents, c.results.currency)}</td>
+                <td>{money(c.costCents, c.results.currency)}</td>
+                <td>{roiText(c.results)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+export function CampaignPage({ id, can }: { id: string; can: Can }) {
+  const data = useLoad<{
+    campaign: Campaign;
+    workflows: { id: string; name: string; status: string }[];
+    results: CampaignResults;
+  }>('campaign', { id });
+  const flows = useLoad<{ id: string; name: string }[]>(
+    can('setCampaignWorkflow') ? 'workflows' : null,
+  );
+  const [editing, setEditing] = useState(false);
+  const [workflowId, setWorkflowId] = useState('');
+  const action = useAction();
+  if (data.error !== null) return <ErrorNote error={data.error} />;
+  if (data.data === null) return <Loading what="campaign" />;
+  const { campaign: c, workflows, results: r } = data.data;
+  const inIt = new Set(workflows.map((w) => w.id));
+  const stat = (label: string, value: string | number) => (
+    <div className="kpi">
+      <span className="kpi-label">{label}</span>
+      <strong className="kpi-value">{value}</strong>
+    </div>
+  );
+  return (
+    <>
+      <Header title={c.name}>
+        {can('updateCampaign') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(!editing);
+            }}
+          >
+            Edit
+          </button>
+        ) : null}
+        {can('deleteCampaign') ? (
+          <ActionButton
+            label="Delete"
+            confirm={`Delete the campaign "${c.name}"? Its links, pages and emails stay.`}
+            run={() => call('deleteCampaign', { id })}
+            done={() => {
+              go('/campaigns');
+            }}
+          />
+        ) : null}
+      </Header>
+      <p>
+        <a href="#/campaigns">← All campaigns</a>
+      </p>
+      {editing ? (
+        <Card title="Edit campaign">
+          <SpecForm
+            specs={CAMPAIGN_FIELDS.filter((f) => f.key !== 'tag')}
+            initial={{
+              name: c.name,
+              cost: String(c.costCents / 100),
+              startsOn: c.startsOn ?? '',
+              endsOn: c.endsOn ?? '',
+              notes: c.notes ?? '',
+            }}
+            submit="Save campaign"
+            onCancel={() => {
+              setEditing(false);
+            }}
+            onSubmit={async (v) => {
+              await call('updateCampaign', { id, patch: campaignValues(v, true) });
+              setEditing(false);
+              data.reload();
+            }}
+          />
+        </Card>
+      ) : null}
+      <Card title="Results">
+        <div className="kpis" aria-label="Campaign results">
+          {stat('People reached', r.people)}
+          {stat('Visits', r.visits)}
+          {stat('Sign-ups', r.signUps)}
+          {stat('Emails sent', r.emailsSent)}
+          {stat('Opened', r.opened)}
+          {stat('Clicked', r.clicked)}
+          {stat('Deals won', r.dealsWon)}
+          {stat('Revenue', money(r.revenueCents, r.currency))}
+          {stat('Cost', money(r.costCents, r.currency))}
+          {stat('Return', roiText(r))}
+        </div>
+        <p className="muted">
+          Deals count when they are won after the campaign first reached the person.
+        </p>
+      </Card>
+      <div className="grid2">
+        <Card title="Links">
+          <p>
+            {r.links} tracking link{r.links === 1 ? '' : 's'} use the tag <code>{c.tag}</code>.
+          </p>
+          <p className="muted">
+            Use <strong>{c.tag}</strong> as the campaign when you{' '}
+            <a href="#/links">make a tracking link</a>. Visits and sign-ups through those links
+            count here.
+          </p>
+        </Card>
+        <Card title="Automations and email sends">
+          {workflows.length === 0 ? (
+            <p className="muted">
+              None yet. Choose this campaign when you send an email to a list.
+            </p>
+          ) : (
+            <ul className="plain">
+              {workflows.map((w) => (
+                <li key={w.id} className="row">
+                  <a href={`#/automations/${w.id}`}>{w.name}</a>{' '}
+                  <Badge tone={w.status === 'active' ? 'good' : 'plain'}>{w.status}</Badge>
+                  {can('setCampaignWorkflow') ? (
+                    <ActionButton
+                      label={`Take out: ${w.name}`}
+                      run={() =>
+                        call('setCampaignWorkflow', { id, workflowId: w.id, inCampaign: false })
+                      }
+                      done={data.reload}
+                    />
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+          {can('setCampaignWorkflow') && flows.data !== null ? (
+            <div className="row">
+              <select
+                aria-label="Automation to add"
+                value={workflowId}
+                onChange={(e) => {
+                  setWorkflowId(e.target.value);
+                }}
+              >
+                <option value="">Choose an automation…</option>
+                {flows.data
+                  .filter((w) => !inIt.has(w.id))
+                  .map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                disabled={workflowId === '' || action.busy}
+                onClick={() => {
+                  void action.run(async () => {
+                    await call('setCampaignWorkflow', { id, workflowId, inCampaign: true });
+                    setWorkflowId('');
+                    data.reload();
+                  });
+                }}
+              >
+                Add to campaign
+              </button>
+            </div>
+          ) : null}
+          <ErrorNote error={action.error} />
+        </Card>
+      </div>
+      {c.notes === null ? null : (
+        <Card title="Notes">
+          <p>{c.notes}</p>
+        </Card>
+      )}
     </>
   );
 }

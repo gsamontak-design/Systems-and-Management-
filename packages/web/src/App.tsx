@@ -24,6 +24,8 @@ import {
   Targets,
 } from './screens/Service.js';
 import {
+  CampaignPage,
+  Campaigns,
   EmailPage,
   Emails,
   FormPage,
@@ -78,6 +80,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     path: 'calendar',
     label: 'Calendar',
     needs: 'marketingCalendar',
+    hidden: true,
+    group: 'emails',
+  },
+  {
+    path: 'campaigns',
+    label: 'Campaigns',
+    needs: 'campaigns',
     hidden: true,
     group: 'emails',
   },
@@ -215,6 +224,9 @@ export function App() {
       break;
     case 'links':
       page = <TrackingLinks can={can} />;
+      break;
+    case 'campaigns':
+      page = id === undefined ? <Campaigns can={can} /> : <CampaignPage id={id} can={can} />;
       break;
     case 'deals':
       page = <Deals can={can} />;

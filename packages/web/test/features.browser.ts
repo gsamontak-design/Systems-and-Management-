@@ -357,6 +357,33 @@ describe('marketing area', () => {
     await h.shot('pages');
   });
 
+  it('marketing: a campaign with its cost, an email send in it, and its results', async () => {
+    const { page, go, see } = h;
+    await go('campaigns', 'Campaigns');
+    await page.getByRole('button', { name: 'New campaign' }).click();
+    await page.getByLabel('Campaign name').fill('June weddings');
+    await page.getByLabel('What it cost').fill('150');
+    await page.getByLabel('Starts').fill('2027-06-01');
+    await page.getByRole('button', { name: 'Create campaign' }).click();
+    await page.locator('h1').filter({ hasText: 'June weddings' }).waitFor();
+    await see('june-weddings');
+    await see('-100%');
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await page.getByLabel('Notes').fill('Posters in the bridal shop');
+    await page.getByRole('button', { name: 'Save campaign' }).click();
+    await see('Posters in the bridal shop');
+    const flow = page.getByLabel('Automation to add');
+    const name = await flow.locator('option').nth(1).textContent();
+    await flow.selectOption({ label: name ?? '' });
+    await page.getByRole('button', { name: 'Add to campaign' }).click();
+    await page.getByRole('button', { name: `Take out: ${name ?? ''}` }).waitFor();
+    await h.shot('campaign');
+    await page.getByRole('button', { name: `Take out: ${name ?? ''}` }).click();
+    await see('None yet.');
+    await go('campaigns', 'Campaigns');
+    await see('2027-06-01');
+  });
+
   it('marketing: SEO check on a page, and a tracking link for it', async () => {
     const { page, go, see } = h;
     await go('pages', 'Landing pages');
