@@ -93,6 +93,27 @@ describe('automations drawn from a description', () => {
     ).toBe('Started by hand: choose by {{x}} (if it is not empty: nothing)');
   });
 
+  it('reads a wait written as an action as the wait it means', () => {
+    const { ctx, registry } = setup();
+    const recipe: Recipe = {
+      name: 'Call after form',
+      startWhen: 'form.submitted',
+      steps: [
+        { do: 'wait', with: { days: 3 } },
+        { do: 'create_task', with: { title: 'Call' } },
+      ],
+    };
+    const def = recipeToWorkflow(ctx, recipe, registry);
+    expect(def.nodes.map((n) => n.type)).toEqual(['wait', 'action']);
+    expect(describeRecipe(recipe, registry)).toBe(
+      'When form.submitted: wait 3 days, then Create a task',
+    );
+    // A wait with no time is still an unknown step.
+    expect(() =>
+      recipeToWorkflow(ctx, { ...recipe, steps: [{ do: 'Delay', with: { days: 0 } }] }, registry),
+    ).toThrow('unknown action');
+  });
+
   it('paths rejoin at the step after the choice', () => {
     const { ctx, registry } = setup();
     const def = recipeToWorkflow(

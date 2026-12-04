@@ -281,12 +281,26 @@ export function recipeToWorkflow(
   );
 }
 
+/**
+ * The small model sometimes writes a wait as an action ({"do": "wait", "with": {"days": 3}});
+ * that is read as the wait it means.
+ */
+function waitAsAction(s: SimpleStep): z.infer<typeof duration> | null {
+  if (!('do' in s) || !['wait', 'delay', 'pause'].includes(s.do.toLowerCase())) return null;
+  const parsed = duration.safeParse(s.with ?? {});
+  return parsed.success && Object.values(parsed.data).some((v) => v !== undefined && v > 0)
+    ? parsed.data
+    : null;
+}
+
 function simpleNode(
   s: SimpleStep,
   id: string,
   next: string | null,
   ui: { x: number; y: number },
 ): Record<string, unknown> {
+  const waited = waitAsAction(s);
+  if (waited !== null) return { id, type: 'wait', duration: waited, next, ui };
   if ('do' in s) {
     return {
       id,
@@ -330,7 +344,12 @@ const durationWords = (d: z.infer<typeof duration>) =>
 /** "When form.submitted: Update contact, then wait 2 days, then Create a task" */
 export function describeRecipe(recipe: Recipe, registry: ActionRegistry): string {
   const one = (s: RecipeStep): string => {
-    if ('do' in s) return registry.get(s.do)?.label ?? s.do;
+    if ('do' in s) {
+      const waited = waitAsAction(s);
+      return waited === null
+        ? (registry.get(s.do)?.label ?? s.do)
+        : `wait ${durationWords(waited)}`;
+    }
     if ('wait' in s) return `wait ${durationWords(s.wait)}`;
     if ('waitFor' in s)
       return `wait up to ${durationWords(s.upTo)} for ${s.waitFor}${s.ifNot === 'stop' ? ' (or stop)' : ''}`;
