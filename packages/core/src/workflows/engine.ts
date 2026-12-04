@@ -12,6 +12,7 @@ import {
   type WorkflowNode,
 } from './definition.js';
 import { getWorkflow, getWorkflowVersion } from './store.js';
+import { runValues } from './values.js';
 
 /**
  * The workflow engine. Everything it knows lives in the database, so it can stop at any
@@ -454,6 +455,7 @@ async function advance(ctx: Ctx, registry: ActionRegistry, enrollmentId: string)
               workflowId: e.workflow_id,
               enrollmentId: e.id,
               stepKey,
+              values: runValues(ctx, e.id, e.contact_id),
             },
             parsed.data,
           );

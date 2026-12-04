@@ -26,7 +26,13 @@ interface Locator {
   isVisible: () => Promise<boolean>;
   getByText: (text: string | RegExp, o?: { exact?: boolean }) => Locator;
   press: (key: string) => Promise<void>;
-  dragTo: (target: Locator, o?: { targetPosition?: { x: number; y: number } }) => Promise<void>;
+  dragTo: (
+    target: Locator,
+    o?: {
+      sourcePosition?: { x: number; y: number };
+      targetPosition?: { x: number; y: number };
+    },
+  ) => Promise<void>;
   boundingBox: () => Promise<{ x: number; y: number; width: number; height: number } | null>;
 }
 interface Page extends Locator {
@@ -234,7 +240,8 @@ describe('SAM in a real browser', () => {
     await see('Wedding flowers');
     const columns = page.locator('.column');
     const card = page.locator('.deal').filter({ hasText: 'Wedding flowers' });
-    await card.dragTo(columns.nth(2));
+    // Picked up by its name, as a person would (the card also has menus).
+    await card.dragTo(columns.nth(2), { sourcePosition: { x: 12, y: 12 } });
     await columns.nth(2).getByText('Wedding flowers').waitFor();
     await shot('deals');
 

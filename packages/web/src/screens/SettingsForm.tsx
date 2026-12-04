@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { JsonSchema } from '../api.js';
 import { Field } from '../ui.js';
 
-const LONG = /body|message|text|html|details|note/i;
+const LONG = /body|message|text|html|details|note|instructions|guidance/i;
 const words = (s: string) =>
   s
     .replace(/([a-z])([A-Z])/g, '$1 $2')
@@ -11,6 +11,9 @@ const words = (s: string) =>
 
 function kind(s: JsonSchema): string {
   if (s.enum !== undefined) return 'enum';
+  if (s.type === 'array' && s.items?.type === 'string' && s.items.enum === undefined) {
+    return 'lines';
+  }
   const t = Array.isArray(s.type) ? s.type.find((x) => x !== 'null') : s.type;
   return t ?? 'json';
 }
@@ -87,6 +90,27 @@ export function SettingsForm({
                   {...(s.maximum === undefined || s.maximum > 1e12 ? {} : { max: s.maximum })}
                   onChange={(e) => {
                     set(key, e.target.value === '' ? undefined : Number(e.target.value));
+                  }}
+                />
+              </Field>
+            );
+          case 'lines':
+            return (
+              <Field key={key} label={`${label} (one per line)`}>
+                <textarea
+                  rows={4}
+                  disabled={disabled}
+                  value={Array.isArray(current) ? current.join('\n') : ''}
+                  onChange={(e) => {
+                    const lines = e.target.value.split('\n');
+                    set(key, lines.length === 1 && lines[0] === '' ? undefined : lines);
+                  }}
+                  onBlur={(e) => {
+                    const lines = e.target.value
+                      .split('\n')
+                      .map((l) => l.trim())
+                      .filter((l) => l !== '');
+                    set(key, lines.length === 0 ? undefined : lines);
                   }}
                 />
               </Field>

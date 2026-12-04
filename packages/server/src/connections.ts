@@ -31,6 +31,9 @@ import {
   pushChatReplies,
   recomputeScores,
   registerEmailActions,
+  registerAiActions,
+  createOllamaModel,
+  type ChatModel,
   registerSmsActions,
   registerWebRequestAction,
   saveSmsAccount,
@@ -230,6 +233,8 @@ export function createBackground(
   ctx: Ctx,
   options: {
     model: string | null;
+    /** The local AI for AI steps in automations; made from `model` when left out. */
+    chatModel?: ChatModel | null;
     onError?: (job: JobName, error: unknown) => void;
     deps?: ConnectionDeps;
   },
@@ -275,6 +280,13 @@ export function createBackground(
   registerWebRequestAction(registry, deps.fetch === undefined ? {} : { fetch: deps.fetch });
   registerEmailActions(registry, email);
   registerSmsActions(registry, sms);
+  const chatModel =
+    options.chatModel !== undefined
+      ? options.chatModel
+      : options.model === null
+        ? null
+        : createOllamaModel({ model: options.model });
+  registerAiActions(registry, () => chatModel);
 
   const state = new Map<
     JobName,

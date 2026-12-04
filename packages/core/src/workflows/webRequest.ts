@@ -2,9 +2,8 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import { z } from 'zod';
 import { SamError } from '../errors.js';
-import { getContact } from '../crm/contacts.js';
-import { fieldValues, fillFields } from '../channels/templates.js';
-import { getSettings } from '../settings/settings.js';
+import { fillFields } from '../channels/templates.js';
+import { fillDeep, stepValues } from './values.js';
 import type { ActionRegistry } from './actions.js';
 
 /**
@@ -78,15 +77,6 @@ const params = z
   })
   .strict();
 
-function fillDeep(value: unknown, values: Record<string, string>): unknown {
-  if (typeof value === 'string') return fillFields(value, values);
-  if (Array.isArray(value)) return value.map((v) => fillDeep(v, values));
-  if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fillDeep(v, values)]));
-  }
-  return value;
-}
-
 export function registerWebRequestAction(
   registry: ActionRegistry,
   deps: WebRequestDeps = {},
@@ -98,12 +88,9 @@ export function registerWebRequestAction(
     label: 'Send to a web address',
     description: 'Call another app (its API or webhook) with details of the contact.',
     params,
-    run: async ({ ctx, contactId, stepKey }, p) => {
-      const values = fieldValues(
-        ctx,
-        getContact(ctx, contactId),
-        getSettings(ctx)?.businessName ?? '',
-      );
+    run: async (ac, p) => {
+      const { stepKey } = ac;
+      const values = stepValues(ac);
       const encoded = Object.fromEntries(
         Object.entries(values).map(([k, v]) => [k, encodeURIComponent(v)]),
       );

@@ -103,15 +103,16 @@ export async function startApp(
   const workspace = initWorkspace(options.workspace, { name: 'SAM' });
   const db = openWorkspaceDatabase(workspace);
   const ctx = createCtx(db);
+  const model =
+    options.chatModel ??
+    (options.model === null ? null : createOllamaModel({ model: options.model }));
   const background = createBackground(ctx, {
     model: options.model,
+    chatModel: model,
     ...(options.onError === undefined ? {} : { onError: (_job, e) => options.onError?.(e) }),
     ...(options.deps === undefined ? {} : { deps: options.deps }),
   });
   const registry = options.registry ?? background.registry;
-  const model =
-    options.chatModel ??
-    (options.model === null ? null : createOllamaModel({ model: options.model }));
   const server = createSamServer({
     ctx,
     app: {

@@ -44,7 +44,7 @@ const fromRow = (r: Row): EmailTemplate => ({
   updatedAt: r.updated_at,
 });
 
-const TAG = /\{\{\s*([a-zA-Z0-9_.]+)\s*(?:\|\s*([^}]*?)\s*)?\}\}/g;
+const TAG = /\{\{\s*([a-zA-Z0-9_.-]+)\s*(?:\|\s*([^}]*?)\s*)?\}\}/g;
 const BUILT_IN_FIELDS = [
   'firstName',
   'lastName',

@@ -733,6 +733,11 @@ function StepEditor({
             </select>
           </Field>
           <p className="muted small">{actions.find((a) => a.name === step.action)?.description}</p>
+          <p className="muted small">
+            Text can use {'{{firstName}}'} and other contact fields, {'{{trigger.…}}'} for what
+            started the run (e.g. {'{{trigger.answers.message}}'}), and {'{{steps.<step id>.…}}'}{' '}
+            for what earlier steps made. This step's id is <code>{step.id}</code>.
+          </p>
           <SettingsForm
             schema={actions.find((a) => a.name === step.action)?.settings ?? {}}
             value={step.params ?? {}}

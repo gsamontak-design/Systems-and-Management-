@@ -3,9 +3,9 @@ import { findTeamMember, nextLeadOwner } from '../crm/owners.js';
 import { createTask, TASK_PRIORITIES } from '../crm/activities.js';
 import { createDeal } from '../crm/deals.js';
 import { getContact, LIFECYCLE_STAGES, updateContact } from '../crm/contacts.js';
-import { fieldValues, fillFields } from '../channels/templates.js';
+import { fillFields } from '../channels/templates.js';
+import { stepValues } from './values.js';
 import { createTicket, findTicketBySource, TICKET_PRIORITIES } from '../service/tickets.js';
-import { getSettings } from '../settings/settings.js';
 import type { Ctx } from '../crm/context.js';
 import { EVENT_TYPE_PATTERN, recordEvent } from '../events/events.js';
 
@@ -35,6 +35,11 @@ export interface ActionContext {
    * webhooks) pass it on so a retry never sends twice.
    */
   stepKey: string;
+  /**
+   * The {{tag}} values this step can use: the contact's fields, what started the run and
+   * what earlier steps made (see values.ts). Missing outside a run.
+   */
+  values?: Record<string, string>;
 }
 
 export interface ActionDefinition<P extends z.ZodType = z.ZodType> {
@@ -155,13 +160,14 @@ export function builtInActions(): ActionRegistry {
           priority: z.enum(TASK_PRIORITIES).optional(),
         })
         .strict(),
-      run: ({ ctx, contactId }, params) => {
+      run: (ac, params) => {
+        const { ctx, contactId } = ac;
         const due =
           params.dueInDays === undefined
             ? null
             : new Date(ctx.now().getTime() + params.dueInDays * 86_400_000).toISOString();
         const task = createTask(ctx, {
-          title: params.title,
+          title: fillFields(params.title, stepValues(ac)).slice(0, 200) || params.title,
           contactId,
           ...(due === null ? {} : { dueAt: due, remindAt: due }),
           ...(params.priority === undefined ? {} : { priority: params.priority }),
@@ -180,16 +186,14 @@ export function builtInActions(): ActionRegistry {
           assignee: z.string().trim().min(1).max(200).optional(),
         })
         .strict(),
-      run: ({ ctx, contactId, stepKey }, params) => {
+      run: (ac, params) => {
+        const { ctx, contactId, stepKey } = ac;
         // The step key makes a retried step find its ticket instead of opening another.
         const sourceRef = `wf:${stepKey}`;
         const ticket =
           findTicketBySource(ctx, sourceRef) ??
           createTicket(ctx, {
-            subject: fillFields(
-              params.subject,
-              fieldValues(ctx, getContact(ctx, contactId), getSettings(ctx)?.businessName ?? ''),
-            ),
+            subject: fillFields(params.subject, stepValues(ac)).slice(0, 300) || params.subject,
             contactId,
             channel: 'manual',
             sourceRef,
@@ -227,12 +231,13 @@ export function builtInActions(): ActionRegistry {
       label: 'Notify the team',
       description: 'Post a note on the contact timeline for the team to see.',
       params: z.object({ message: z.string().trim().min(1).max(1000) }).strict(),
-      run: ({ ctx, contactId, stepKey }, params) => {
+      run: (ac, params) => {
+        const { ctx, contactId, stepKey } = ac;
         recordEvent(ctx, {
           type: 'team.notified',
           contactId,
           source: 'workflow',
-          properties: { message: params.message },
+          properties: { message: fillFields(params.message, stepValues(ac)).slice(0, 4000) },
           idempotencyKey: `wf:${stepKey}`,
         });
         return undefined;

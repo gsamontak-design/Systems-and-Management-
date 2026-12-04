@@ -9,7 +9,19 @@ import { startHarness, type Harness } from './harness.js';
 let h: Harness;
 
 beforeAll(async () => {
-  h = await startHarness();
+  // A pretend local AI for the AI steps in automations.
+  h = await startHarness({
+    model: {
+      name: 'fake',
+      chat: (messages) =>
+        Promise.resolve({
+          content: (messages[0]?.content ?? '').includes('sort messages')
+            ? '{"category": "Wedding"}'
+            : 'Thanks!',
+          toolCalls: [],
+        }),
+    },
+  });
 }, 120_000);
 
 afterAll(async () => {
@@ -678,6 +690,33 @@ describe('admin area', () => {
     await page.getByRole('button', { name: /^Steps for/ }).click();
     await see(/^send: /);
     await h.shot('runs');
+  });
+
+  it('automations: an AI step sorts a new contact, and a later step uses its answer', async () => {
+    const { page, nav, see } = h;
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByLabel('Name').fill('Sort new people');
+    await page.getByLabel('Starts').selectOption('contact.created');
+    await page.getByRole('button', { name: 'AI: sort into a category' }).click();
+    await page.getByLabel('text *').fill('{{firstName}} asked about wedding flowers');
+    await page.getByLabel('categories * (one per line)').fill('Wedding\nOther');
+    const sortId = (await page.locator('.step-panel code, aside code').first().textContent()) ?? '';
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'Create a task' }).click();
+    await page.getByLabel('title *').fill(`Sorted as {{steps.${sortId}.category}}`);
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await page.getByRole('button', { name: 'Switch on' }).click();
+    await page.getByRole('button', { name: 'Pause' }).waitFor();
+    await nav('Contacts');
+    await page.getByRole('button', { name: 'New contact' }).click();
+    await page.getByLabel('First name').fill('Wren');
+    await page.getByRole('button', { name: 'Add contact' }).click();
+    await page.getByRole('heading', { name: 'Wren' }).waitFor();
+    await page.waitForTimeout(1500);
+    await nav('Tasks');
+    await see('Sorted as Wedding');
   });
 
   it('website relay: explains a failure, then saves an existing site', async () => {
