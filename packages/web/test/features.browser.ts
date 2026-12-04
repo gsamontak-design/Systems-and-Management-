@@ -1131,6 +1131,22 @@ describe('admin area', () => {
     await h.shot('apps');
   });
 
+  it('automations: steps that start another automation and add a note', async () => {
+    const { page, nav } = h;
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByRole('button', { name: 'Take out of other automations' }).click();
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'Add a note' }).click();
+    await page.getByLabel('text *').fill('Bought on {{trigger.page}}');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'Start another automation' }).click();
+    await page.getByLabel('automation *').fill('Sales follow-up sequence');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.locator('.box').filter({ hasText: 'Start another automation' }).first().waitFor();
+    await h.shot('flow-steps');
+  });
+
   it('website relay: explains a failure, then saves an existing site', async () => {
     const { page, go, see } = h;
     await go('settings', 'Settings');

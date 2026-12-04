@@ -5,6 +5,7 @@ import { createDeal } from '../crm/deals.js';
 import { getContact, LIFECYCLE_STAGES, updateContact } from '../crm/contacts.js';
 import { fillFields } from '../channels/templates.js';
 import { stepValues } from './values.js';
+import { registerFlowSteps } from './flowSteps.js';
 import { createTicket, findTicketBySource, TICKET_PRIORITIES } from '../service/tickets.js';
 import type { Ctx } from '../crm/context.js';
 import { EVENT_TYPE_PATTERN, recordEvent } from '../events/events.js';
@@ -114,7 +115,7 @@ const updateContactParams = z
 
 /** The CRM actions every workspace has. Channels (email, SMS, webhooks) are added in Phase 4. */
 export function builtInActions(): ActionRegistry {
-  return new ActionRegistry()
+  const registry = new ActionRegistry()
     .register({
       name: 'update_contact',
       label: 'Update contact',
@@ -269,4 +270,5 @@ export function builtInActions(): ActionRegistry {
         return undefined;
       },
     });
+  return registerFlowSteps(registry);
 }

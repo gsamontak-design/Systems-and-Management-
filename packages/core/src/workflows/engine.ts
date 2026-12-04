@@ -869,12 +869,16 @@ export function retryEnrollment(ctx: Ctx, enrollmentId: string): Enrollment {
 }
 
 /** Takes someone out of an automation by hand (like removing them from a sales sequence). */
-export function stopEnrollment(ctx: Ctx, enrollmentId: string): Enrollment {
+export function stopEnrollment(
+  ctx: Ctx,
+  enrollmentId: string,
+  reason = 'stopped by hand',
+): Enrollment {
   ctx.db.transaction(() => {
     const e = getEnrollment(ctx, enrollmentId);
     if (e.status !== 'active') throw new SamError('CONFLICT', 'This run has already finished');
     const row = ctx.db.prepare('SELECT * FROM enrollments WHERE id = ?').get(enrollmentId) as Row;
-    finish(ctx, row, 'exited', 'stopped by hand');
+    finish(ctx, row, 'exited', reason);
   })();
   return getEnrollment(ctx, enrollmentId);
 }

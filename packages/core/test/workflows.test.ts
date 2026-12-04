@@ -201,6 +201,10 @@ describe('action registry', () => {
       'create_ticket',
       'assign_owner',
       'notify_team',
+      'start_automation',
+      'stop_automations',
+      'add_note',
+      'move_deal',
     ]);
     expect(() =>
       reg.register({

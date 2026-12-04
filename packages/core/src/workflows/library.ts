@@ -114,12 +114,13 @@ export const READY_MADE: readonly ReadyMade[] = [
   {
     id: 'won-deal',
     area: 'Sales',
-    why: 'When a deal is won, the person becomes a customer and the team hears about it.',
+    why: 'When a deal is won, the person becomes a customer, leaves any sales sequence, and the team hears about it.',
     recipe: {
       name: 'Celebrate won deals',
       startWhen: 'deal.won',
       steps: [
         { do: 'update_contact', with: { lifecycleStage: 'customer' } },
+        { do: 'stop_automations', with: {} },
         { do: 'notify_team', with: { message: 'We won a deal with {{fullName}}!' } },
       ],
     },

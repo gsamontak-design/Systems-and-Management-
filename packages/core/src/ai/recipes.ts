@@ -98,6 +98,10 @@ const SETTING_ALIASES: Record<string, Record<string, string>> = {
   create_task: { name: 'title', dueDays: 'dueInDays', days: 'dueInDays' },
   create_ticket: { title: 'subject', name: 'subject' },
   notify_team: { text: 'message', note: 'message' },
+  start_automation: { workflow: 'automation', name: 'automation', sequence: 'automation' },
+  stop_automations: { workflow: 'automation', name: 'automation', sequence: 'automation' },
+  add_note: { note: 'text', message: 'text', body: 'text' },
+  move_deal: { stageName: 'stage', to: 'stage' },
 };
 
 /** Steps always act on the person who started the automation, so a "contact" setting is dropped. */
