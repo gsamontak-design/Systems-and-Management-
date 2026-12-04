@@ -394,6 +394,12 @@ describe('the app API: the screens’ operations', () => {
       }),
     ).toContainEqual(expect.objectContaining({ kind: 'post', done: true }));
     await sam.ok('deleteSocialPost', { id: post.id });
+    const tl = await sam.ok<{ id: string; link: string }>('createTrackingLink', {
+      link: { url: 'https://bloom.example', source: 'fb', medium: 'social', campaign: 'x' },
+    });
+    expect(tl.link).toContain('utm_source=fb');
+    expect(await sam.ok<unknown[]>('trackingLinks')).toHaveLength(1);
+    await sam.ok('deleteTrackingLink', { id: tl.id });
     await sam.ok('seenNotifications');
     expect(await sam.ok('notifications')).toMatchObject({ newCount: 0 });
     await sam.ok('setWorkflowStatus', { id: wf.id, status: 'paused' });

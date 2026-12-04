@@ -209,6 +209,10 @@ select.small {
   align-items: center;
   flex-wrap: wrap;
 }
+.copy-box input {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
 .row.between {
   justify-content: space-between;
 }

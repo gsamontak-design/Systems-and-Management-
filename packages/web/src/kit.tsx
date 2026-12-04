@@ -217,7 +217,7 @@ export function CopyBox({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <Field label={label}>
-      <div className="row">
+      <div className="row copy-box">
         <input
           readOnly
           value={value}

@@ -3,6 +3,10 @@ import {
   composeEmail,
   createForm,
   createLandingPage,
+  createTrackingLink,
+  deleteTrackingLink,
+  listTrackingLinks,
+  seoCheck,
   contactTopics,
   createTemplate,
   createTopic,
@@ -357,6 +361,7 @@ export const marketingOps: Record<string, Operation> = {
         page,
         url: landingPageUrl(c, page),
         stats: landingPageStats(c, page.id),
+        seo: seoCheck(c, page.id),
         html: renderLandingPage(c, page, publicBase(c) ?? 'https://example.invalid'),
       };
     },
@@ -381,6 +386,19 @@ export const marketingOps: Record<string, Operation> = {
     permission: 'write',
     run: (c, a) => {
       deleteLandingPage(c, str(a, 'id'));
+    },
+  },
+
+  // ---- Tracking links ----
+  trackingLinks: { permission: 'read', reads: true, run: (c) => listTrackingLinks(c) },
+  createTrackingLink: {
+    permission: 'write',
+    run: (c, a) => createTrackingLink(c, as(obj(a, 'link'))),
+  },
+  deleteTrackingLink: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteTrackingLink(c, str(a, 'id'));
     },
   },
 

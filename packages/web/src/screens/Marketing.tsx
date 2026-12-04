@@ -27,6 +27,7 @@ export function MarketingTabs({ current, can }: { current: string; can: Can }) {
         { path: 'pages', label: 'Landing pages', show: can('landingPages') },
         { path: 'surveys', label: 'Surveys', show: can('surveyResults') },
         { path: 'calendar', label: 'Calendar', show: can('marketingCalendar') },
+        { path: 'links', label: 'Tracking links', show: can('trackingLinks') },
       ]}
     />
   );
@@ -1532,12 +1533,13 @@ export function LandingPageView({ id, can }: { id: string; can: Can }) {
       bySource: { source: string; views: number }[];
     };
     html: string;
+    seo: { score: number; checks: { key: string; ok: boolean; says: string }[] };
   }>('landingPage', { id });
   const [editing, setEditing] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="page" />;
-  const { page, url, stats, html } = data.data;
+  const { page, url, stats, html, seo } = data.data;
   return (
     <>
       <Header title={page.title}>
@@ -1627,6 +1629,121 @@ export function LandingPageView({ id, can }: { id: string; can: Can }) {
           <iframe title="Page preview" className="page-preview" sandbox="" srcDoc={html} />
         </Card>
       </div>
+      <Card title={`SEO check: ${seo.score} out of 100`}>
+        <ul className="plain" aria-label="SEO check">
+          {seo.checks.map((c) => (
+            <li key={c.key}>
+              <Badge tone={c.ok ? 'good' : 'warn'}>{c.ok ? 'good' : 'fix'}</Badge> {c.says}
+            </li>
+          ))}
+        </ul>
+        <p className="muted">
+          Make a tracking link for this page under <a href="#/links">Tracking links</a> to see which
+          posts bring visitors.
+        </p>
+      </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Tracking links
+
+interface TrackingLink {
+  id: string;
+  name: string;
+  source: string;
+  medium: string;
+  campaign: string;
+  link: string;
+  visits: number;
+  signUps: number;
+}
+
+const LINK_FIELDS: FieldSpec[] = [
+  { key: 'url', label: 'Page address', type: 'url', required: true, wide: true },
+  { key: 'source', label: 'Source (where it goes, e.g. facebook)', required: true },
+  {
+    key: 'medium',
+    label: 'Medium',
+    type: 'select',
+    required: true,
+    options: opt(['social', 'email', 'paid', 'referral', 'print', 'qr', 'sms']),
+  },
+  { key: 'campaign', label: 'Campaign (e.g. spring-sale)', required: true },
+  { key: 'content', label: 'Content (optional, tells two links apart)' },
+  { key: 'name', label: 'Name (optional)' },
+];
+
+export function TrackingLinks({ can }: { can: Can }) {
+  const list = useLoad<TrackingLink[]>('trackingLinks');
+  const [made, setMade] = useState<TrackingLink | null>(null);
+  return (
+    <>
+      <Header title="Tracking links" />
+      <MarketingTabs current="links" can={can} />
+      <p className="muted">
+        Tag the links you share so SAM can tell which post, email or flyer brought each visit and
+        sign-up.
+      </p>
+      {can('createTrackingLink') ? (
+        <Card title="Make a tracking link">
+          <SpecForm
+            specs={LINK_FIELDS}
+            initial={{ medium: 'social' }}
+            submit="Make link"
+            onSubmit={async (link) => {
+              setMade(await call<TrackingLink>('createTrackingLink', { link }));
+              list.reload();
+            }}
+          />
+          {made === null ? null : <CopyBox label="Link to share" value={made.link} />}
+        </Card>
+      ) : null}
+      <ErrorNote error={list.error} />
+      {list.data === null ? (
+        <Loading what="links" />
+      ) : list.data.length === 0 ? (
+        <Empty>No tracking links yet.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Link</th>
+              <th>Source</th>
+              <th>Campaign</th>
+              <th>Visits</th>
+              <th>Sign-ups</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.map((l) => (
+              <tr key={l.id}>
+                <td>
+                  <a href={l.link} target="_blank" rel="noreferrer">
+                    {l.name}
+                  </a>
+                </td>
+                <td>
+                  {l.source} <span className="muted">({l.medium})</span>
+                </td>
+                <td>{l.campaign}</td>
+                <td>{l.visits}</td>
+                <td>{l.signUps}</td>
+                <td>
+                  {can('deleteTrackingLink') ? (
+                    <ActionButton
+                      label={`Remove link: ${l.name}`}
+                      run={() => call('deleteTrackingLink', { id: l.id })}
+                      done={list.reload}
+                    />
+                  ) : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </>
   );
 }

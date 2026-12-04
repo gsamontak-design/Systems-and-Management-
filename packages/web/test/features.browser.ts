@@ -357,6 +357,26 @@ describe('marketing area', () => {
     await h.shot('pages');
   });
 
+  it('marketing: SEO check on a page, and a tracking link for it', async () => {
+    const { page, go, see } = h;
+    await go('pages', 'Landing pages');
+    await page.getByRole('link', { name: 'Wedding flowers' }).click();
+    await see(/SEO check: \d+ out of 100/);
+    await see('Add a description (50 to 160 characters)');
+    await page.getByRole('link', { name: 'Tracking links' }).first().click();
+    await page.getByLabel('Page address').fill('https://bloom.example/p/wedding-flowers');
+    await page.getByLabel('Source (where it goes, e.g. facebook)').fill('Instagram');
+    await page.getByLabel('Campaign (e.g. spring-sale)').fill('June weddings');
+    await page.getByRole('button', { name: 'Make link' }).click();
+    expect(await page.getByLabel('Link to share').inputValue()).toBe(
+      'https://bloom.example/p/wedding-flowers?utm_source=instagram&utm_medium=social&utm_campaign=june-weddings',
+    );
+    await see('june-weddings · instagram');
+    await h.shot('tracking-links');
+    await page.getByRole('button', { name: 'Remove link: june-weddings · instagram' }).click();
+    await see('No tracking links yet.');
+  });
+
   it('surveys: results and asking someone', async () => {
     const { page, go, see } = h;
     await go('surveys', 'Surveys');

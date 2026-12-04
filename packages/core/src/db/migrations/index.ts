@@ -1081,4 +1081,24 @@ export const migrations: readonly Migration[] = [
       DROP TABLE social_posts;
     `,
   },
+  {
+    version: 27,
+    name: 'tracking_links',
+    up: `
+      -- Links tagged with a campaign (utm_ tags), so visits and sign-ups can be traced back.
+      CREATE TABLE tracking_links (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        source TEXT NOT NULL,
+        medium TEXT NOT NULL,
+        campaign TEXT NOT NULL,
+        content TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE tracking_links;
+    `,
+  },
 ];

@@ -195,6 +195,7 @@ describe('app API: marketing area', () => {
     );
     expect(one.html).toContain('Spring Sale');
     expect(one.url).toBeNull();
+    expect(one).toHaveProperty('seo.score');
     const list = await ok<{ stats: { views: number } }[]>('landingPages');
     expect(list[0]?.stats.views).toBe(0);
     await ok('updateLandingPage', { id: page.id, patch: { description: 'Flowers' } });

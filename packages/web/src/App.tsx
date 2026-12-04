@@ -31,6 +31,7 @@ import {
   LandingPageView,
   LandingPages,
   Surveys,
+  TrackingLinks,
 } from './screens/Marketing.js';
 import { Tasks } from './screens/Tasks.js';
 import { Tickets, TicketPage } from './screens/Tickets.js';
@@ -77,6 +78,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     path: 'calendar',
     label: 'Calendar',
     needs: 'marketingCalendar',
+    hidden: true,
+    group: 'emails',
+  },
+  {
+    path: 'links',
+    label: 'Tracking links',
+    needs: 'trackingLinks',
     hidden: true,
     group: 'emails',
   },
@@ -204,6 +212,9 @@ export function App() {
       break;
     case 'calendar':
       page = <MarketingCalendar can={can} />;
+      break;
+    case 'links':
+      page = <TrackingLinks can={can} />;
       break;
     case 'deals':
       page = <Deals can={can} />;
