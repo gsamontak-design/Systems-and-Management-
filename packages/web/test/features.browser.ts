@@ -979,6 +979,36 @@ describe('admin area', () => {
     await page.getByRole('button', { name: 'Switch on' }).waitFor();
   });
 
+  it('contacts: write a call script, then use it on a call with Ann', async () => {
+    const { page, go, nav, see } = h;
+    await go('scripts', 'Call scripts');
+    await page.getByRole('button', { name: 'New script' }).click();
+    await page.getByLabel('Script name').fill('Discovery call');
+    await page.getByLabel('Question 1', { exact: true }).fill('Best number to call?');
+    await page.getByLabel('Save answer 1 to').selectOption({ label: 'Phone' });
+    await page.getByRole('button', { name: 'Add question' }).click();
+    await page.getByLabel('Question 2', { exact: true }).fill('Style');
+    await page.getByLabel('Answer type 2').selectOption({ label: 'Pick one' });
+    await page.getByLabel('Choices 2 (with commas)').fill('Classic, Wild');
+    await page.getByLabel('Must answer').nth(1).check();
+    await page.getByRole('button', { name: 'Save script' }).click();
+    await page.getByRole('button', { name: 'Edit Discovery call' }).waitFor();
+    await nav('Contacts');
+    await page.getByRole('link', { name: 'Ann Lee' }).first().click();
+    await page.getByLabel('Script to use').selectOption({ label: 'Discovery call' });
+    await page.getByRole('button', { name: 'Save answers' }).click();
+    await see('Answer "Style"');
+    await page.getByLabel('Best number to call?').fill('07700 900456');
+    await page.getByLabel('Style *').selectOption('Wild');
+    await page.getByLabel('Follow up in (days, optional)').fill('2');
+    await page.getByRole('button', { name: 'Save answers' }).click();
+    await see('added the task "Follow up with Ann Lee (Discovery call)"');
+    await see('playbook completed');
+    await see('07700900456');
+    await see('Best number to call?: 07700 900456');
+    await h.shot('call-script');
+  });
+
   it('contacts: start someone in a sales sequence, then take them out', async () => {
     const { page, nav, see } = h;
     await nav('Automations');

@@ -27,6 +27,26 @@ describe('app API: contacts area', () => {
     expect((await call('createCompany', { company: {} })).status).toBe(400);
   });
 
+  it('call scripts: make one, run it on a contact, change and remove it', async () => {
+    const { ok, ids } = await owner();
+    const p = await ok<{ id: string }>('createPlaybook', {
+      playbook: { name: 'Intro call', questions: [{ key: 'need', label: 'Need', type: 'text' }] },
+    });
+    expect(await ok<unknown[]>('playbooks')).toHaveLength(1);
+    expect(await ok('playbook', { id: p.id })).toMatchObject({ name: 'Intro call' });
+    const r = await ok<{ note: { body: string } }>('runPlaybook', {
+      id: p.id,
+      contactId: ids.ann,
+      run: { answers: { need: 'Flowers' } },
+    });
+    expect(r.note.body).toContain('Need: Flowers');
+    await ok('updatePlaybook', {
+      id: p.id,
+      playbook: { name: 'Intro', questions: [{ key: 'need', label: 'Need', type: 'long' }] },
+    });
+    await ok('deletePlaybook', { id: p.id });
+  });
+
   it('lists: preview, save, members, edit, delete', async () => {
     const { ok } = await owner();
     const filter = { all: [{ field: 'lifecycleStage', op: 'eq', value: 'lead' }] };

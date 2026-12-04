@@ -5,6 +5,12 @@ import {
   countContacts,
   createCompany,
   createPipeline,
+  createPlaybook,
+  deletePlaybook,
+  getPlaybook,
+  listPlaybooks,
+  runPlaybook,
+  updatePlaybook,
   createSegment,
   defineCustomField,
   deleteNote,
@@ -61,6 +67,28 @@ function consentFor(c: Ctx, contactId: string) {
 
 /** Companies, lists (segments), importing, duplicates, custom fields and consent. */
 export const crmOps: Record<string, Operation> = {
+  // ---- Call scripts ----
+  playbooks: { permission: 'read', reads: true, run: (c) => listPlaybooks(c) },
+  playbook: { permission: 'read', reads: true, run: (c, a) => getPlaybook(c, str(a, 'id')) },
+  createPlaybook: {
+    permission: 'configure',
+    run: (c, a) => createPlaybook(c, as(obj(a, 'playbook'))),
+  },
+  updatePlaybook: {
+    permission: 'configure',
+    run: (c, a) => updatePlaybook(c, str(a, 'id'), as(obj(a, 'playbook'))),
+  },
+  deletePlaybook: {
+    permission: 'configure',
+    run: (c, a) => {
+      deletePlaybook(c, str(a, 'id'));
+    },
+  },
+  runPlaybook: {
+    permission: 'write',
+    run: (c, a) => runPlaybook(c, str(a, 'id'), str(a, 'contactId'), as(obj(a, 'run'))),
+  },
+
   // ---- Owners ----
   /** Everyone who can own records (active team members), and which one is asking. */
   teamMembers: {

@@ -29,6 +29,7 @@ export function ContactTabs({ current, can }: { current: string; can: Can }) {
         { path: 'import', label: 'Import', show: can('importContacts') },
         { path: 'duplicates', label: 'Duplicates', show: can('duplicates') },
         { path: 'fields', label: 'Fields', show: can('defineCustomField') },
+        { path: 'scripts', label: 'Call scripts', show: can('playbooks') },
       ]}
     />
   );

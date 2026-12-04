@@ -35,6 +35,7 @@ import {
   Surveys,
   TrackingLinks,
 } from './screens/Marketing.js';
+import { Playbooks } from './screens/Playbooks.js';
 import { Tasks } from './screens/Tasks.js';
 import { Tickets, TicketPage } from './screens/Tickets.js';
 import {
@@ -72,6 +73,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'import', label: 'Import', needs: 'importContacts', hidden: true, group: 'contacts' },
   { path: 'duplicates', label: 'Duplicates', needs: 'duplicates', hidden: true, group: 'contacts' },
   { path: 'fields', label: 'Fields', needs: 'defineCustomField', hidden: true, group: 'contacts' },
+  { path: 'scripts', label: 'Call scripts', needs: 'playbooks', hidden: true, group: 'contacts' },
   { path: 'emails', label: 'Marketing', needs: 'templates' },
   { path: 'forms', label: 'Forms', needs: 'forms', hidden: true, group: 'emails' },
   { path: 'pages', label: 'Pages', needs: 'landingPages', hidden: true, group: 'emails' },
@@ -206,6 +208,9 @@ export function App() {
       break;
     case 'fields':
       page = <Fields can={can} />;
+      break;
+    case 'scripts':
+      page = <Playbooks can={can} />;
       break;
     case 'emails':
       page = id === undefined ? <Emails can={can} /> : <EmailPage id={id} can={can} />;

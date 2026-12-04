@@ -1129,4 +1129,22 @@ export const migrations: readonly Migration[] = [
       DROP TABLE campaigns;
     `,
   },
+  {
+    version: 29,
+    name: 'playbooks',
+    up: `
+      -- Call scripts (playbooks): questions to ask on a call, whose answers go on the contact.
+      CREATE TABLE playbooks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        description TEXT,
+        questions TEXT NOT NULL CHECK (json_valid(questions)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE playbooks;
+    `,
+  },
 ];

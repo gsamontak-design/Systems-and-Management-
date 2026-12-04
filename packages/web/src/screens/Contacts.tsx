@@ -33,6 +33,8 @@ import { ConsentCard, ContactTabs, EditContact } from './ContactTools.js';
 export { STAGES, stageText } from '../stages.js';
 import { STAGES, stageText } from '../stages.js';
 
+import { ContactPlaybook } from './Playbooks.js';
+
 type Can = (op: string) => boolean;
 
 export function Contacts({ can }: { can: Can }) {
@@ -510,6 +512,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
       <ConsentCard contactId={id} can={can} />
       <ContactEmails contactId={id} can={can} />
       <ContactRuns contactId={id} can={can} />
+      <ContactPlaybook contactId={id} can={can} saved={reload} />
       {can('portalLinks') ? <PortalCard contactId={id} can={can} /> : null}
       <Card title="Timeline">
         <ErrorNote error={timeline.error} />
