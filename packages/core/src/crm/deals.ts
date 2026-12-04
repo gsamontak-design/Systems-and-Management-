@@ -16,6 +16,7 @@ import {
   type StageOutcome,
 } from './pipelines.js';
 import { checkOwner } from './owners.js';
+import { checkStageRules } from './stageRules.js';
 import { notFound, parseInput } from './validation.js';
 
 export interface Deal {
@@ -181,6 +182,7 @@ export function createDeal(ctx: Ctx, input: DealInput): Deal {
     closed_at: closedAtFor(stage, at),
     archived_at: null,
   };
+  checkStageRules(ctx, fromRow(row), stage.id);
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
@@ -246,6 +248,7 @@ export function moveDeal(ctx: Ctx, id: string, stageId: string): Deal {
   const d = getDeal(ctx, id);
   const stage = getStage(ctx, stageId);
   if (stage.id === d.stageId) return d;
+  checkStageRules(ctx, d, stage.id);
   const at = timestamp(ctx);
   ctx.db.transaction(() => {
     ctx.db

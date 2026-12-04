@@ -45,6 +45,8 @@ describe('app API: contacts area', () => {
       playbook: { name: 'Intro', questions: [{ key: 'need', label: 'Need', type: 'long' }] },
     });
     await ok('deletePlaybook', { id: p.id });
+    expect(await ok('stageRules')).toEqual({});
+    expect(await ok('saveStageRules', { rules: {} })).toEqual({});
   });
 
   it('lists: preview, save, members, edit, delete', async () => {

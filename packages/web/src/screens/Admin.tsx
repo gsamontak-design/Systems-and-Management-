@@ -366,9 +366,91 @@ const HOOK_FIELDS: FieldSpec[] = [
 
 // ---------------------------------------------------------------- Pipelines
 
+const NEEDS = [
+  { value: 'amount', label: 'Amount' },
+  { value: 'closeDate', label: 'Close date' },
+  { value: 'contactId', label: 'Contact' },
+  { value: 'companyId', label: 'Company' },
+  { value: 'ownerId', label: 'Owner' },
+];
+
+/** Which details a deal must have before it goes into each stage of a pipeline. */
+function StageNeeds({
+  pipeline,
+  rules,
+  done,
+}: {
+  pipeline: Pipeline;
+  rules: Record<string, string[]>;
+  done: () => void;
+}) {
+  const fields = useLoad<{ key: string; label: string }[]>('customFields', { objectType: 'deal' });
+  const [draft, setDraft] = useState(rules);
+  const { busy, error, run } = useAction();
+  const options = [
+    ...NEEDS,
+    ...(fields.data ?? []).map((f) => ({ value: `custom.${f.key}`, label: f.label })),
+  ];
+  const toggle = (stageId: string, value: string, on: boolean) => {
+    const now = draft[stageId] ?? [];
+    setDraft({ ...draft, [stageId]: on ? [...now, value] : now.filter((v) => v !== value) });
+  };
+  return (
+    <div>
+      <p className="muted">A deal can't go into a stage until these are filled in.</p>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Stage</th>
+            {options.map((o) => (
+              <th key={o.value}>{o.label}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {pipeline.stages
+            .filter((st) => st.outcome !== 'lost')
+            .map((st) => (
+              <tr key={st.id}>
+                <td>{st.name}</td>
+                {options.map((o) => (
+                  <td key={o.value}>
+                    <input
+                      type="checkbox"
+                      aria-label={`${st.name} needs ${o.label}`}
+                      checked={(draft[st.id] ?? []).includes(o.value)}
+                      onChange={(e) => {
+                        toggle(st.id, o.value, e.target.checked);
+                      }}
+                    />
+                  </td>
+                ))}
+              </tr>
+            ))}
+        </tbody>
+      </table>
+      <ErrorNote error={error} />
+      <button
+        type="button"
+        className="primary"
+        disabled={busy}
+        onClick={() => {
+          void run(() => call('saveStageRules', { rules: draft })).then((ok) => {
+            if (ok) done();
+          });
+        }}
+      >
+        Save what stages need
+      </button>
+    </div>
+  );
+}
+
 export function Pipelines({ can }: { can: Can }) {
   const list = useLoad<Pipeline[]>('pipelines');
+  const rules = useLoad<Record<string, string[]>>('stageRules');
   const [adding, setAdding] = useState(false);
+  const [needs, setNeeds] = useState<string | null>(null);
   return (
     <>
       <Header title="Pipelines">
@@ -406,6 +488,19 @@ export function Pipelines({ can }: { can: Can }) {
               {p.stages.map((s) => (
                 <li key={s.id}>
                   {s.name}{' '}
+                  {(rules.data?.[s.id] ?? []).length > 0 ? (
+                    <span className="muted">
+                      needs{' '}
+                      {(rules.data?.[s.id] ?? [])
+                        .map(
+                          (v) =>
+                            NEEDS.find((n) => n.value === v)?.label.toLowerCase() ??
+                            v.replace(/^custom\./, ''),
+                        )
+                        .join(', ')}{' '}
+                      ·{' '}
+                    </span>
+                  ) : null}
                   <span className="muted">
                     {s.outcome === 'open'
                       ? `${String(Math.round(s.probability * 100))}% likely`
@@ -414,7 +509,29 @@ export function Pipelines({ can }: { can: Can }) {
                 </li>
               ))}
             </ol>
-            <a href="#/deals">Open the board</a>
+            <div className="row">
+              <a href="#/deals">Open the board</a>
+              {can('saveStageRules') ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNeeds(needs === p.id ? null : p.id);
+                  }}
+                >
+                  What each stage needs: {p.name}
+                </button>
+              ) : null}
+            </div>
+            {needs === p.id && rules.data !== null ? (
+              <StageNeeds
+                pipeline={p}
+                rules={rules.data}
+                done={() => {
+                  setNeeds(null);
+                  rules.reload();
+                }}
+              />
+            ) : null}
           </Card>
         ))
       )}

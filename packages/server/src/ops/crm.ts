@@ -6,6 +6,8 @@ import {
   createCompany,
   createPipeline,
   createPlaybook,
+  getStageRules,
+  saveStageRules,
   deletePlaybook,
   getPlaybook,
   listPlaybooks,
@@ -67,6 +69,13 @@ function consentFor(c: Ctx, contactId: string) {
 
 /** Companies, lists (segments), importing, duplicates, custom fields and consent. */
 export const crmOps: Record<string, Operation> = {
+  // ---- What deals need before each stage ----
+  stageRules: { permission: 'read', reads: true, run: (c) => getStageRules(c) },
+  saveStageRules: {
+    permission: 'configure',
+    run: (c, a) => saveStageRules(c, obj(a, 'rules')),
+  },
+
   // ---- Call scripts ----
   playbooks: { permission: 'read', reads: true, run: (c) => listPlaybooks(c) },
   playbook: { permission: 'read', reads: true, run: (c, a) => getPlaybook(c, str(a, 'id')) },

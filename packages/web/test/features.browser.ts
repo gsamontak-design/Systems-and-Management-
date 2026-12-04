@@ -739,6 +739,17 @@ describe('admin area', () => {
     await see('Quote sent');
   });
 
+  it('pipelines: say what a deal needs before a stage', async () => {
+    const { page, go, see } = h;
+    await go('pipelines', 'Pipelines');
+    await page.getByRole('button', { name: 'What each stage needs: Weddings' }).click();
+    await page.getByLabel('Quote sent needs Amount').check();
+    await page.getByLabel('Quote sent needs Close date').check();
+    await page.getByRole('button', { name: 'Save what stages need' }).click();
+    await see('needs amount, close date');
+    await h.shot('stage-needs');
+  });
+
   it('lead scoring: starter rules, own rules, recalculate', async () => {
     const { page, go, see } = h;
     await go('scoring', 'Lead scoring');
