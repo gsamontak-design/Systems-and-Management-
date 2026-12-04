@@ -5,6 +5,7 @@ import { recordEvent } from '../events/events.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
 import { normalizeDomain } from './normalize.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
+import { checkOwner } from './owners.js';
 import { likePattern, notFound, parseInput } from './validation.js';
 
 export interface Company {
@@ -12,6 +13,8 @@ export interface Company {
   name: string;
   domain: string | null;
   industry: string | null;
+  /** The team member who looks after this company, or null. */
+  ownerId: string | null;
   custom: CustomValues;
   createdAt: string;
   updatedAt: string;
@@ -23,6 +26,7 @@ interface CompanyRow {
   name: string;
   domain: string | null;
   industry: string | null;
+  owner_id: string | null;
   custom: string;
   created_at: string;
   updated_at: string;
@@ -36,6 +40,7 @@ const createSchema = z
     name: text(200),
     domain: z.string().nullish(),
     industry: text(100).nullish(),
+    ownerId: z.string().min(1).nullish(),
     custom: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
@@ -51,6 +56,7 @@ function fromRow(r: CompanyRow): Company {
     name: r.name,
     domain: r.domain,
     industry: r.industry,
+    ownerId: r.owner_id,
     custom: JSON.parse(r.custom) as CustomValues,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -97,6 +103,7 @@ export function findCompanyByDomain(ctx: Ctx, rawDomain: string): Company | null
 
 export function createCompany(ctx: Ctx, input: CompanyInput): Company {
   const v = parseInput(createSchema, input, 'company');
+  checkOwner(ctx, v.ownerId);
   const domain = domainOrThrow(v.domain);
   assertDomainFree(ctx, domain);
   const custom = applyCustomValues(ctx, 'company', {}, v.custom);
@@ -106,6 +113,7 @@ export function createCompany(ctx: Ctx, input: CompanyInput): Company {
     name: v.name,
     domain,
     industry: v.industry ?? null,
+    owner_id: v.ownerId ?? null,
     custom: JSON.stringify(custom),
     created_at: at,
     updated_at: at,
@@ -114,8 +122,10 @@ export function createCompany(ctx: Ctx, input: CompanyInput): Company {
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
-        `INSERT INTO companies (id, name, domain, industry, custom, created_at, updated_at, archived_at)
-         VALUES (@id, @name, @domain, @industry, @custom, @created_at, @updated_at, @archived_at)`,
+        `INSERT INTO companies (id, name, domain, industry, owner_id, custom, created_at, updated_at,
+           archived_at)
+         VALUES (@id, @name, @domain, @industry, @owner_id, @custom, @created_at, @updated_at,
+           @archived_at)`,
       )
       .run(row);
     recordEvent(ctx, {
@@ -131,6 +141,7 @@ export function createCompany(ctx: Ctx, input: CompanyInput): Company {
 export function updateCompany(ctx: Ctx, id: string, patch: CompanyPatch): Company {
   const v = parseInput(updateSchema, patch, 'company update');
   const current = getCompany(ctx, id);
+  if (v.ownerId !== current.ownerId) checkOwner(ctx, v.ownerId);
   const domain = v.domain === undefined ? current.domain : domainOrThrow(v.domain);
   assertDomainFree(ctx, domain, id);
   const next = {
@@ -138,13 +149,14 @@ export function updateCompany(ctx: Ctx, id: string, patch: CompanyPatch): Compan
     name: v.name ?? current.name,
     domain,
     industry: v.industry === undefined ? current.industry : v.industry,
+    owner_id: v.ownerId === undefined ? current.ownerId : v.ownerId,
     custom: JSON.stringify(applyCustomValues(ctx, 'company', current.custom, v.custom)),
     updated_at: timestamp(ctx),
   };
   ctx.db
     .prepare(
-      `UPDATE companies SET name = @name, domain = @domain, industry = @industry, custom = @custom,
-       updated_at = @updated_at WHERE id = @id`,
+      `UPDATE companies SET name = @name, domain = @domain, industry = @industry,
+       owner_id = @owner_id, custom = @custom, updated_at = @updated_at WHERE id = @id`,
     )
     .run(next);
   return getCompany(ctx, id);

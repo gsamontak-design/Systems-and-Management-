@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { call, when, type User } from '../api.js';
 import { Badge, Card, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
+import { useTeam } from '../owners.js';
 
 const ROLES: Record<string, string> = {
   owner: 'Owner: everything, including the team',
@@ -79,6 +80,7 @@ export function Team({ me }: { me: User }) {
               </tbody>
             </table>
           </Card>
+          <LeadSharing />
           <Card title="Add someone">
             <form
               className="form-grid"
@@ -203,6 +205,63 @@ function ChangePassword() {
           </button>
         </div>
       </form>
+    </Card>
+  );
+}
+
+/** Who new leads from forms, chat, bookings and email go to, in turn. */
+function LeadSharing() {
+  const team = useTeam();
+  const rotation = useLoad<{ userIds: string[] }>('leadRotation');
+  const [picked, setPicked] = useState<string[] | null>(null);
+  const action = useAction();
+  const [saved, setSaved] = useState(false);
+  const chosen = picked ?? rotation.data?.userIds ?? [];
+  return (
+    <Card title="Share out new leads">
+      <p className="muted">
+        New people who fill in a form, start a chat, book or email you get an owner, in turn from
+        the people ticked here. Tick nobody to leave new leads without an owner.
+      </p>
+      <div className="row">
+        {team.members.map((m) => (
+          <label key={m.id} className="check">
+            <input
+              type="checkbox"
+              checked={chosen.includes(m.id)}
+              onChange={(e) => {
+                setSaved(false);
+                setPicked(
+                  e.target.checked ? [...chosen, m.id] : chosen.filter((id) => id !== m.id),
+                );
+              }}
+            />
+            Give leads to {m.name}
+          </label>
+        ))}
+      </div>
+      <div className="row">
+        <button
+          type="button"
+          className="primary"
+          disabled={action.busy || picked === null}
+          onClick={() => {
+            void action
+              .run(() => call('saveLeadRotation', { userIds: chosen }))
+              .then((ok) => {
+                if (ok) {
+                  setPicked(null);
+                  setSaved(true);
+                  rotation.reload();
+                }
+              });
+          }}
+        >
+          Save lead sharing
+        </button>
+        {saved ? <span role="status">Saved.</span> : null}
+      </div>
+      <ErrorNote error={action.error ?? rotation.error} />
     </Card>
   );
 }

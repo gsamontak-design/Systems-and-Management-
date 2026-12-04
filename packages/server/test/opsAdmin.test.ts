@@ -4,6 +4,25 @@ import { builtInActions, drain, getRelayConnection, saveRelayConnection } from '
 import { owner } from './kit.js';
 
 describe('app API: admin area', () => {
+  it('owners: list the team, own a contact, share out new leads', async () => {
+    const { ok, ids } = await owner();
+    const team = await ok<{ members: { id: string; name: string }[]; meId: string }>('teamMembers');
+    expect(team.members.map((m) => m.name)).toEqual(['Sam']);
+    expect(team.meId).toBe(team.members[0]?.id);
+    const ann = await ok<{ ownerId: string | null }>('updateContact', {
+      id: ids.ann,
+      patch: { ownerId: team.meId },
+    });
+    expect(ann.ownerId).toBe(team.meId);
+    const mine = await ok<{ items: { id: string }[] }>('contacts', { ownerId: team.meId });
+    expect(mine.items.map((c) => c.id)).toEqual([ids.ann]);
+    expect(await ok('leadRotation')).toEqual({ userIds: [], next: 0 });
+    expect(await ok('saveLeadRotation', { userIds: [team.meId] })).toEqual({
+      userIds: [team.meId],
+      next: 0,
+    });
+  });
+
   it('API keys: make one, it works once shown, stop it', async () => {
     const { ok } = await owner();
     const made = await ok<{ key: string; apiKey: { id: string } }>('createApiKey', {

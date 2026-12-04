@@ -1,5 +1,6 @@
 import { SamError, isSamError } from '../errors.js';
 import { createContact, findContactByEmail, type Contact } from '../crm/contacts.js';
+import { nextLeadOwner } from '../crm/owners.js';
 import type { Ctx } from '../crm/context.js';
 import { normalizeEmail } from '../crm/normalize.js';
 import { unsubscribe } from '../channels/consent.js';
@@ -32,7 +33,10 @@ export function contactForEmail(
   const clean = Object.fromEntries(
     Object.entries(traits).filter(([, v]) => typeof v === 'string' && v.trim() !== ''),
   );
-  return createContact(ctx, { email, source, ...clean });
+  // A new lead from outside goes to whoever's turn it is, if leads are shared out.
+  return ctx.db.transaction(() =>
+    createContact(ctx, { email, source, ...clean, ownerId: nextLeadOwner(ctx) }),
+  )();
 }
 
 const minute = (d: Date) => d.toISOString().slice(0, 16);

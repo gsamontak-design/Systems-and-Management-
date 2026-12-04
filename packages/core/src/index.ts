@@ -31,6 +31,7 @@ export * from './crm/contacts.js';
 export type { Page } from './crm/pagination.js';
 export * from './crm/pipelines.js';
 export * from './crm/deals.js';
+export * from './crm/owners.js';
 export * from './crm/activities.js';
 export { parseCsv, detectDelimiter } from './util/csv.js';
 export * from './crm/import.js';

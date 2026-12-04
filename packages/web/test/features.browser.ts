@@ -589,6 +589,27 @@ describe('texts', () => {
 });
 
 describe('admin area', () => {
+  it('owners: share out new leads, own a contact, see only mine', async () => {
+    const { page, go, see } = h;
+    await go('team', 'Team');
+    await page.getByLabel('Give leads to Sam').check();
+    await page.getByRole('button', { name: 'Save lead sharing' }).click();
+    await see('Saved.');
+    await go('contacts', 'Contacts');
+    await page.getByRole('link', { name: 'Ann Lee' }).click();
+    await page.locator('h1').filter({ hasText: 'Ann Lee' }).waitFor();
+    await page.getByLabel('Owner', { exact: true }).selectOption({ label: 'Sam (me)' });
+    await expect
+      .poll(async () => page.getByLabel('Owner', { exact: true }).inputValue())
+      .not.toBe('');
+    await page.waitForTimeout(300);
+    await go('contacts', 'Contacts');
+    await page.getByLabel('Owner', { exact: true }).selectOption({ label: 'Mine' });
+    await page.getByRole('cell', { name: 'Sam' }).first().waitFor();
+    expect(await page.getByRole('link', { name: 'Ann Lee' }).count()).toBe(1);
+    await h.shot('owners');
+  });
+
   it('pipelines: make a new one and see it on the deals board', async () => {
     const { page, go, see } = h;
     await go('pipelines', 'Pipelines');

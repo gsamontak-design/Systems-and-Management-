@@ -14,6 +14,7 @@ import {
   useLoad,
 } from '../ui.js';
 import { STAGES, stageText } from '../stages.js';
+import { OwnerSelect, useTeam } from '../owners.js';
 
 type Can = (op: string) => boolean;
 
@@ -38,6 +39,7 @@ interface Company {
   name: string;
   domain: string | null;
   industry: string | null;
+  ownerId: string | null;
   createdAt: string;
   archivedAt: string | null;
 }
@@ -144,12 +146,24 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
     timeline: { items: TimelineEvent[] };
   }>('company', { id });
   const [editing, setEditing] = useState(false);
+  const team = useTeam();
+  const owning = useAction();
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="company" />;
   const { company: c, contacts, timeline } = data.data;
   return (
     <>
       <Header title={c.name}>
+        <OwnerSelect
+          team={team}
+          value={c.ownerId}
+          disabled={!can('updateCompany')}
+          onChange={(ownerId) => {
+            void owning
+              .run(() => call('updateCompany', { id, patch: { ownerId } }))
+              .then(data.reload);
+          }}
+        />
         {can('updateCompany') ? (
           <button
             type="button"
@@ -168,6 +182,7 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
           />
         ) : null}
       </Header>
+      <ErrorNote error={owning.error} />
       <p>
         <a href="#/companies">← All companies</a>
         {c.archivedAt === null ? null : <Badge tone="warn">Archived</Badge>}

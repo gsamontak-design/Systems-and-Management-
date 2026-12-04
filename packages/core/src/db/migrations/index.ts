@@ -1001,4 +1001,25 @@ export const migrations: readonly Migration[] = [
       DROP TABLE users;
     `,
   },
+  {
+    version: 23,
+    name: 'owners',
+    up: `
+      -- Who on the team looks after each contact, company and deal.
+      ALTER TABLE contacts ADD COLUMN owner_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+      ALTER TABLE companies ADD COLUMN owner_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+      ALTER TABLE deals ADD COLUMN owner_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+      CREATE INDEX contacts_owner ON contacts(owner_id);
+      CREATE INDEX companies_owner ON companies(owner_id);
+      CREATE INDEX deals_owner ON deals(owner_id);
+    `,
+    down: `
+      DROP INDEX deals_owner;
+      DROP INDEX companies_owner;
+      DROP INDEX contacts_owner;
+      ALTER TABLE deals DROP COLUMN owner_id;
+      ALTER TABLE companies DROP COLUMN owner_id;
+      ALTER TABLE contacts DROP COLUMN owner_id;
+    `,
+  },
 ];

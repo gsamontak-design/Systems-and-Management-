@@ -6,6 +6,7 @@ import { recordEvent } from '../events/events.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
 import { companyDomainFromEmail, normalizeEmail, normalizePhone } from './normalize.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
+import { checkOwner } from './owners.js';
 import { likePattern, notFound, parseInput } from './validation.js';
 
 export const LIFECYCLE_STAGES = [
@@ -29,6 +30,8 @@ export interface Contact {
   companyId: string | null;
   lifecycleStage: LifecycleStage;
   source: string | null;
+  /** The team member who looks after this contact, or null. */
+  ownerId: string | null;
   custom: CustomValues;
   createdAt: string;
   updatedAt: string;
@@ -44,6 +47,7 @@ interface ContactRow {
   company_id: string | null;
   lifecycle_stage: LifecycleStage;
   source: string | null;
+  owner_id: string | null;
   custom: string;
   created_at: string;
   updated_at: string;
@@ -61,6 +65,7 @@ const createSchema = z
     companyId: z.string().min(1).nullish(),
     lifecycleStage: z.enum(LIFECYCLE_STAGES).optional(),
     source: z.string().trim().max(100).nullish(),
+    ownerId: z.string().min(1).nullish(),
     custom: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
@@ -85,6 +90,7 @@ function fromRow(r: ContactRow): Contact {
     companyId: r.company_id,
     lifecycleStage: r.lifecycle_stage,
     source: r.source,
+    ownerId: r.owner_id,
     custom: JSON.parse(r.custom) as CustomValues,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -161,6 +167,7 @@ export function createContact(
   options: CreateContactOptions = {},
 ): Contact {
   const v = parseInput(createSchema, input, 'contact');
+  checkOwner(ctx, v.ownerId);
   const email = emailOrThrow(blankToNull(v.email) ?? null);
   const phone = phoneOrThrow(blankToNull(v.phone) ?? null);
   let companyId = v.companyId ?? null;
@@ -180,6 +187,7 @@ export function createContact(
     company_id: companyId,
     lifecycle_stage: v.lifecycleStage ?? 'subscriber',
     source: blankToNull(v.source) ?? null,
+    owner_id: v.ownerId ?? null,
     custom: JSON.stringify(applyCustomValues(ctx, 'contact', {}, v.custom)),
     created_at: at,
     updated_at: at,
@@ -191,9 +199,9 @@ export function createContact(
     ctx.db
       .prepare(
         `INSERT INTO contacts (id, email, first_name, last_name, phone, company_id, lifecycle_stage,
-           source, custom, created_at, updated_at, archived_at)
+           source, owner_id, custom, created_at, updated_at, archived_at)
          VALUES (@id, @email, @first_name, @last_name, @phone, @company_id, @lifecycle_stage,
-           @source, @custom, @created_at, @updated_at, @archived_at)`,
+           @source, @owner_id, @custom, @created_at, @updated_at, @archived_at)`,
       )
       .run(row);
     recordEvent(ctx, {
@@ -213,6 +221,7 @@ function pick<T>(next: T | undefined, current: T): T {
 export function updateContact(ctx: Ctx, id: string, patch: ContactPatch): Contact {
   const v = parseInput(updateSchema, patch, 'contact update');
   const c = getContact(ctx, id);
+  if (v.ownerId !== c.ownerId) checkOwner(ctx, v.ownerId);
   const email = v.email === undefined ? c.email : emailOrThrow(blankToNull(v.email) ?? null);
   const phone = v.phone === undefined ? c.phone : phoneOrThrow(blankToNull(v.phone) ?? null);
   const companyId = pick(v.companyId, c.companyId);
@@ -226,6 +235,7 @@ export function updateContact(ctx: Ctx, id: string, patch: ContactPatch): Contac
     company_id: companyId,
     lifecycle_stage: v.lifecycleStage ?? c.lifecycleStage,
     source: pick(blankToNull(v.source), c.source),
+    owner_id: pick(v.ownerId, c.ownerId),
     custom: JSON.stringify(applyCustomValues(ctx, 'contact', c.custom, v.custom)),
     updated_at: timestamp(ctx),
   };
@@ -236,7 +246,7 @@ export function updateContact(ctx: Ctx, id: string, patch: ContactPatch): Contac
       .prepare(
         `UPDATE contacts SET email = @email, first_name = @first_name, last_name = @last_name,
            phone = @phone, company_id = @company_id, lifecycle_stage = @lifecycle_stage,
-           source = @source, custom = @custom, updated_at = @updated_at
+           source = @source, owner_id = @owner_id, custom = @custom, updated_at = @updated_at
          WHERE id = @id`,
       )
       .run(row);
@@ -270,6 +280,7 @@ const TRACKED_FIELDS = [
   'companyId',
   'lifecycleStage',
   'source',
+  'ownerId',
 ] as const;
 
 /** Writes what changed to the timeline: one `contact.updated`, plus `contact.lifecycle_changed`. */
@@ -310,6 +321,8 @@ const listSchema = z
     search: z.string().trim().min(1).optional(),
     lifecycleStage: z.enum(LIFECYCLE_STAGES).optional(),
     companyId: z.string().min(1).optional(),
+    /** A team member's id, or "none" for contacts nobody looks after. */
+    ownerId: z.string().min(1).optional(),
   })
   .strict();
 export type ContactListOptions = z.input<typeof listSchema>;
@@ -331,6 +344,11 @@ export function listContacts(ctx: Ctx, options: ContactListOptions = {}): Page<C
   if (v.companyId !== undefined) {
     where.push('company_id = ?');
     params.push(v.companyId);
+  }
+  if (v.ownerId === 'none') where.push('owner_id IS NULL');
+  else if (v.ownerId !== undefined) {
+    where.push('owner_id = ?');
+    params.push(v.ownerId);
   }
   if (v.search !== undefined) {
     const fields = ['email', 'first_name', 'last_name', 'phone', "first_name || ' ' || last_name"];

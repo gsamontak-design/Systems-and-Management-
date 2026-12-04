@@ -25,6 +25,7 @@ import {
   useLoad,
 } from '../ui.js';
 import { show } from '../kit.js';
+import { OwnerFilter, OwnerSelect, ownerName, useTeam } from '../owners.js';
 import { ContactEmails } from './Marketing.js';
 import { PortalCard } from './Service.js';
 import { ConsentCard, ContactTabs, EditContact } from './ContactTools.js';
@@ -37,11 +38,14 @@ type Can = (op: string) => boolean;
 export function Contacts({ can }: { can: Can }) {
   const [search, setSearch] = useState('');
   const [stage, setStage] = useState('');
+  const [owner, setOwner] = useState('');
   const [adding, setAdding] = useState(false);
+  const team = useTeam();
   const list = useLoad<Page<Contact>>('contacts', {
     limit: 100,
     ...(search.trim() === '' ? {} : { search: search.trim() }),
     ...(stage === '' ? {} : { lifecycleStage: stage }),
+    ...(owner === '' ? {} : { ownerId: owner }),
   });
   return (
     <>
@@ -69,6 +73,7 @@ export function Contacts({ can }: { can: Can }) {
             </option>
           ))}
         </select>
+        <OwnerFilter team={team} value={owner} onChange={setOwner} />
         {can('createContact') ? (
           <button
             type="button"
@@ -105,6 +110,7 @@ export function Contacts({ can }: { can: Can }) {
               <th>Email</th>
               <th>Stage</th>
               <th>Source</th>
+              <th>Owner</th>
               <th>Added</th>
             </tr>
           </thead>
@@ -119,6 +125,7 @@ export function Contacts({ can }: { can: Can }) {
                   <Badge>{stageText(c.lifecycleStage)}</Badge>
                 </td>
                 <td>{c.source ?? '—'}</td>
+                <td>{ownerName(team, c.ownerId)}</td>
                 <td>{day(c.createdAt)}</td>
               </tr>
             ))}
@@ -226,6 +233,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
   const [summary, setSummary] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const action = useAction();
+  const team = useTeam();
   const reload = () => {
     card.reload();
     timeline.reload();
@@ -255,6 +263,14 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
             ))}
           </select>
         ) : null}
+        <OwnerSelect
+          team={team}
+          value={c.ownerId}
+          disabled={!can('updateContact')}
+          onChange={(ownerId) => {
+            void action.run(() => call('updateContact', { id, patch: { ownerId } })).then(reload);
+          }}
+        />
         {can('summarizeContact') ? (
           <button
             type="button"

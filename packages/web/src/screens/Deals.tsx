@@ -1,15 +1,19 @@
 import { useState } from 'react';
 import { call, day, money, type Deal, type Page, type Pipeline } from '../api.js';
 import { Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
+import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 
 /** The pipeline as a board: drag a deal to another column to move it. */
 export function Deals({ can }: { can: (op: string) => boolean }) {
   const pipelines = useLoad<Pipeline[]>('pipelines');
   const [pipelineId, setPipelineId] = useState<string | null>(null);
   const pipeline = pipelines.data?.find((p) => p.id === pipelineId) ?? pipelines.data?.[0];
+  const [owner, setOwner] = useState('');
+  const team = useTeam();
   const deals = useLoad<Page<Deal>>(pipeline === undefined ? null : 'deals', {
     pipelineId: pipeline?.id,
     limit: 500,
+    ...(owner === '' ? {} : { ownerId: owner }),
   });
   const [adding, setAdding] = useState(false);
   const [over, setOver] = useState<string | null>(null);
@@ -36,6 +40,7 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
             ))}
           </select>
         ) : null}
+        <OwnerFilter team={team} value={owner} onChange={setOwner} />
         {can('createDeal') ? (
           <button
             type="button"
@@ -51,6 +56,7 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
       {adding ? (
         <NewDeal
           pipeline={pipeline}
+          team={team}
           onDone={() => {
             setAdding(false);
             deals.reload();
@@ -104,6 +110,20 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
                   {d.closeDate === null ? null : (
                     <span className="muted small">closes {day(d.closeDate)}</span>
                   )}
+                  {can('updateDeal') ? (
+                    <OwnerSelect
+                      team={team}
+                      label={`Owner of ${d.name}`}
+                      value={d.ownerId}
+                      onChange={(ownerId) => {
+                        void action
+                          .run(() => call('updateDeal', { id: d.id, patch: { ownerId } }))
+                          .then(deals.reload);
+                      }}
+                    />
+                  ) : (
+                    <span className="muted small">{ownerName(team, d.ownerId)}</span>
+                  )}
                   {movable ? (
                     <select
                       aria-label={`Move ${d.name}`}
@@ -132,8 +152,17 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
   );
 }
 
-function NewDeal({ pipeline, onDone }: { pipeline: Pipeline; onDone: () => void }) {
+function NewDeal({
+  pipeline,
+  team,
+  onDone,
+}: {
+  pipeline: Pipeline;
+  team: Team;
+  onDone: () => void;
+}) {
   const [name, setName] = useState('');
+  const [ownerId, setOwnerId] = useState<string | null>(team.meId);
   const [amount, setAmount] = useState('');
   const [closeDate, setCloseDate] = useState('');
   const { busy, error, run } = useAction();
@@ -150,6 +179,7 @@ function NewDeal({ pipeline, onDone }: { pipeline: Pipeline; onDone: () => void 
                 pipelineId: pipeline.id,
                 ...(amount === '' ? {} : { amount: Number(amount) }),
                 ...(closeDate === '' ? {} : { closeDate }),
+                ownerId,
               },
             }),
           ).then((ok) => {
@@ -185,6 +215,9 @@ function NewDeal({ pipeline, onDone }: { pipeline: Pipeline; onDone: () => void 
               setCloseDate(e.target.value);
             }}
           />
+        </Field>
+        <Field label="Owner">
+          <OwnerSelect team={team} label="Deal owner" value={ownerId} onChange={setOwnerId} />
         </Field>
         <ErrorNote error={error} />
         <div className="row">

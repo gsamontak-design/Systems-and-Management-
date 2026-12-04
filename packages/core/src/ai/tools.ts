@@ -20,6 +20,7 @@ import {
 import type { Ctx } from '../crm/context.js';
 import { checkFieldValues } from '../crm/customFields.js';
 import { createDeal, listDeals } from '../crm/deals.js';
+import { findTeamMember } from '../crm/owners.js';
 import { parseInput } from '../crm/validation.js';
 import { contactTimeline } from '../events/events.js';
 import { searchArticles } from '../service/knowledge.js';
@@ -223,12 +224,14 @@ export function aiTools(): AiTool[] {
   return [
     define({
       name: 'find_contacts',
-      description: 'Search contacts by name, email or phone, and/or by lifecycle stage.',
+      description:
+        'Search contacts by name, email or phone, and/or by lifecycle stage, and/or by owner (the team member who looks after them).',
       kind: 'read',
       params: z
         .object({
           search: z.string().trim().min(1).max(200).optional(),
           stage: z.enum(LIFECYCLE_STAGES).optional(),
+          owner: z.string().trim().min(1).max(200).optional(),
         })
         .strict(),
       run: (ctx, p) => {
@@ -236,6 +239,7 @@ export function aiTools(): AiTool[] {
           limit: 20,
           ...(p.search === undefined ? {} : { search: p.search }),
           ...(p.stage === undefined ? {} : { lifecycleStage: p.stage }),
+          ...(p.owner === undefined ? {} : { ownerId: findTeamMember(ctx, p.owner).id }),
         });
         if (page.items.length === 0) {
           return {
@@ -650,7 +654,8 @@ export function aiTools(): AiTool[] {
     }),
     define({
       name: 'update_contact',
-      description: "Change a contact's name, phone or lifecycle stage.",
+      description:
+        "Change a contact's name, phone, lifecycle stage or owner (a team member's name, who then looks after them).",
       kind: 'write',
       params: z
         .object({
@@ -659,15 +664,18 @@ export function aiTools(): AiTool[] {
           lastName: z.string().trim().min(1).max(100).optional(),
           phone: z.string().trim().min(3).max(40).optional(),
           stage: z.enum(LIFECYCLE_STAGES).optional(),
+          owner: z.string().trim().min(1).max(200).optional(),
         })
         .strict(),
       run: (ctx, p): PreparedWrite => {
         const c = resolveContact(ctx, p.contact);
+        const owner = p.owner === undefined ? undefined : findTeamMember(ctx, p.owner);
         const changes = Object.entries({
           'first name': p.firstName,
           'last name': p.lastName,
           phone: p.phone,
           stage: p.stage,
+          owner: owner?.name,
         }).filter(([, v]) => v !== undefined);
         if (changes.length === 0) throw new SamError('VALIDATION', 'Say what to change');
         return {
@@ -678,6 +686,7 @@ export function aiTools(): AiTool[] {
               ...(p.lastName === undefined ? {} : { lastName: p.lastName }),
               ...(p.phone === undefined ? {} : { phone: p.phone }),
               ...(p.stage === undefined ? {} : { lifecycleStage: p.stage }),
+              ...(owner === undefined ? {} : { ownerId: owner.id }),
             }).id,
         };
       },

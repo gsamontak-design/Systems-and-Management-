@@ -15,6 +15,7 @@ import {
   type PipelineStage,
   type StageOutcome,
 } from './pipelines.js';
+import { checkOwner } from './owners.js';
 import { notFound, parseInput } from './validation.js';
 
 export interface Deal {
@@ -27,6 +28,8 @@ export interface Deal {
   contactId: string | null;
   companyId: string | null;
   closeDate: string | null;
+  /** The team member who looks after this deal, or null. */
+  ownerId: string | null;
   custom: CustomValues;
   createdAt: string;
   updatedAt: string;
@@ -44,6 +47,7 @@ interface DealRow {
   contact_id: string | null;
   company_id: string | null;
   close_date: string | null;
+  owner_id: string | null;
   custom: string;
   created_at: string;
   updated_at: string;
@@ -81,6 +85,7 @@ const createSchema = z
     contactId: z.string().min(1).nullish(),
     companyId: z.string().min(1).nullish(),
     closeDate: isoDate.nullish(),
+    ownerId: z.string().min(1).nullish(),
     custom: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
@@ -101,6 +106,7 @@ function fromRow(r: DealRow): Deal {
     contactId: r.contact_id,
     companyId: r.company_id,
     closeDate: r.close_date,
+    ownerId: r.owner_id,
     custom: JSON.parse(r.custom) as CustomValues,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -156,6 +162,7 @@ export function createDeal(ctx: Ctx, input: DealInput): Deal {
   const stage = resolveStage(ctx, v.pipelineId, v.stageId);
   if (v.contactId !== undefined && v.contactId !== null) getContact(ctx, v.contactId);
   if (v.companyId !== undefined && v.companyId !== null) getCompany(ctx, v.companyId);
+  checkOwner(ctx, v.ownerId);
   const at = timestamp(ctx);
   const row: DealRow = {
     id: ctx.newId(),
@@ -167,6 +174,7 @@ export function createDeal(ctx: Ctx, input: DealInput): Deal {
     contact_id: v.contactId ?? null,
     company_id: v.companyId ?? null,
     close_date: v.closeDate ?? null,
+    owner_id: v.ownerId ?? null,
     custom: JSON.stringify(applyCustomValues(ctx, 'deal', {}, v.custom)),
     created_at: at,
     updated_at: at,
@@ -177,9 +185,10 @@ export function createDeal(ctx: Ctx, input: DealInput): Deal {
     ctx.db
       .prepare(
         `INSERT INTO deals (id, name, pipeline_id, stage_id, amount_cents, currency, contact_id,
-           company_id, close_date, custom, created_at, updated_at, closed_at, archived_at)
+           company_id, close_date, owner_id, custom, created_at, updated_at, closed_at, archived_at)
          VALUES (@id, @name, @pipeline_id, @stage_id, @amount_cents, @currency, @contact_id,
-           @company_id, @close_date, @custom, @created_at, @updated_at, @closed_at, @archived_at)`,
+           @company_id, @close_date, @owner_id, @custom, @created_at, @updated_at, @closed_at,
+           @archived_at)`,
       )
       .run(row);
     recordStage(ctx, row.id, null, stage.id, at);
@@ -206,11 +215,12 @@ export function updateDeal(ctx: Ctx, id: string, patch: DealPatch): Deal {
   const d = getDeal(ctx, id);
   if (v.contactId !== undefined && v.contactId !== null) getContact(ctx, v.contactId);
   if (v.companyId !== undefined && v.companyId !== null) getCompany(ctx, v.companyId);
+  if (v.ownerId !== d.ownerId) checkOwner(ctx, v.ownerId);
   ctx.db
     .prepare(
       `UPDATE deals SET name = @name, amount_cents = @amount_cents, currency = @currency,
          contact_id = @contact_id, company_id = @company_id, close_date = @close_date,
-         custom = @custom, updated_at = @updated_at
+         owner_id = @owner_id, custom = @custom, updated_at = @updated_at
        WHERE id = @id`,
     )
     .run({
@@ -221,6 +231,7 @@ export function updateDeal(ctx: Ctx, id: string, patch: DealPatch): Deal {
       contact_id: v.contactId === undefined ? d.contactId : v.contactId,
       company_id: v.companyId === undefined ? d.companyId : v.companyId,
       close_date: v.closeDate === undefined ? d.closeDate : v.closeDate,
+      owner_id: v.ownerId === undefined ? d.ownerId : v.ownerId,
       custom: JSON.stringify(applyCustomValues(ctx, 'deal', d.custom, v.custom)),
       updated_at: timestamp(ctx),
     });
@@ -302,6 +313,8 @@ const listSchema = z
     contactId: z.string().min(1).optional(),
     companyId: z.string().min(1).optional(),
     outcome: z.enum(STAGE_OUTCOMES).optional(),
+    /** A team member's id, or "none" for deals nobody looks after. */
+    ownerId: z.string().min(1).optional(),
   })
   .strict();
 export type DealListOptions = z.input<typeof listSchema>;
@@ -324,6 +337,11 @@ export function listDeals(ctx: Ctx, options: DealListOptions = {}): Page<Deal> {
       where.push(`${column} = ?`);
       params.push(value);
     }
+  }
+  if (v.ownerId === 'none') where.push('d.owner_id IS NULL');
+  else if (v.ownerId !== undefined) {
+    where.push('d.owner_id = ?');
+    params.push(v.ownerId);
   }
   if (v.after !== undefined) {
     where.push('d.id > ?');

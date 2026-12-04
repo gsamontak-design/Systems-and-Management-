@@ -52,6 +52,7 @@ export interface Contact {
   phone: string | null;
   lifecycleStage: string;
   source: string | null;
+  ownerId: string | null;
   createdAt: string;
   archivedAt: string | null;
 }
@@ -85,6 +86,7 @@ export interface Deal {
   currency: string;
   contactId: string | null;
   closeDate: string | null;
+  ownerId: string | null;
 }
 
 export interface Ticket {

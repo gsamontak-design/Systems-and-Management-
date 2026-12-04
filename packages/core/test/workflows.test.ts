@@ -199,6 +199,7 @@ describe('action registry', () => {
       'record_event',
       'create_task',
       'create_ticket',
+      'assign_owner',
       'notify_team',
     ]);
     expect(() =>

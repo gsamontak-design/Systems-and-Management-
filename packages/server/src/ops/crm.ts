@@ -13,6 +13,7 @@ import {
   findDuplicateContacts,
   getCompany,
   getContact,
+  getLeadRotation,
   getSegment,
   getSubscription,
   importContacts,
@@ -22,6 +23,7 @@ import {
   listSegments,
   mergeContacts,
   parseCsv,
+  saveLeadRotation,
   queryContacts,
   segmentMembers,
   segmentSize,
@@ -59,6 +61,24 @@ function consentFor(c: Ctx, contactId: string) {
 
 /** Companies, lists (segments), importing, duplicates, custom fields and consent. */
 export const crmOps: Record<string, Operation> = {
+  // ---- Owners ----
+  /** Everyone who can own records (active team members), and which one is asking. */
+  teamMembers: {
+    permission: 'read',
+    reads: true,
+    run: (c) => ({
+      members: c.db
+        .prepare('SELECT id, name FROM users WHERE disabled_at IS NULL ORDER BY name, id')
+        .all() as { id: string; name: string }[],
+      meId: c.actor?.kind === 'user' ? c.actor.id : null,
+    }),
+  },
+  leadRotation: { permission: 'manage_team', reads: true, run: (c) => getLeadRotation(c) },
+  saveLeadRotation: {
+    permission: 'manage_team',
+    run: (c, a) => saveLeadRotation(c, as(a)),
+  },
+
   // ---- Companies ----
   companies: { permission: 'read', reads: true, run: (c, a) => listCompanies(c, as(a)) },
   company: {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { findTeamMember, nextLeadOwner } from '../crm/owners.js';
 import { createTask, TASK_PRIORITIES } from '../crm/activities.js';
 import { createDeal } from '../crm/deals.js';
 import { getContact, LIFECYCLE_STAGES, updateContact } from '../crm/contacts.js';
@@ -196,6 +197,29 @@ export function builtInActions(): ActionRegistry {
             ...(params.assignee === undefined ? {} : { assignee: params.assignee }),
           });
         return { ticketId: ticket.id, number: ticket.number };
+      },
+    })
+    .register({
+      name: 'assign_owner',
+      label: 'Give the contact an owner',
+      description:
+        'Make a team member the owner of the contact. Name someone, or leave it empty to share contacts out in turn (Team > Share out new leads); a contact who already has an owner keeps them then.',
+      params: z
+        .object({
+          person: z.string().trim().min(1).max(200).optional(),
+        })
+        .strict(),
+      run: ({ ctx, contactId }, params) => {
+        if (params.person !== undefined) {
+          const row = findTeamMember(ctx, params.person);
+          updateContact(ctx, contactId, { ownerId: row.id });
+          return { ownerId: row.id };
+        }
+        const current = getContact(ctx, contactId).ownerId;
+        if (current !== null) return { ownerId: current };
+        const next = nextLeadOwner(ctx);
+        if (next !== null) updateContact(ctx, contactId, { ownerId: next });
+        return { ownerId: next };
       },
     })
     .register({

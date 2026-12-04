@@ -97,6 +97,9 @@ const BUILT_IN: Record<string, FieldInfo> = {
   source: { kind: 'text', sql: 'c.source' },
   lifecycleStage: { kind: 'enum', sql: 'c.lifecycle_stage', values: LIFECYCLE_STAGES },
   companyId: { kind: 'id', sql: 'c.company_id' },
+  /** The team member who looks after the contact. */
+  ownerId: { kind: 'id', sql: 'c.owner_id' },
+  'owner.name': { kind: 'text', sql: '(SELECT u.name FROM users u WHERE u.id = c.owner_id)' },
   createdAt: { kind: 'datetime', sql: 'c.created_at' },
   updatedAt: { kind: 'datetime', sql: 'c.updated_at' },
   /** The lead score (0 until scored). */
