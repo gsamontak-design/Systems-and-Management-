@@ -18,6 +18,7 @@ import {
   call,
   day,
   personName,
+  when,
   type ActionInfo,
   type Contact,
   type Page,
@@ -320,6 +321,7 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
   const loaded = useLoad<{
     workflow: Workflow;
     enrollments: Run[];
+    nextRun: string | null;
   }>(isNew ? null : 'workflow', { id });
   const actions = useLoad<ActionInfo[]>('actions');
   const events = useLoad<string[]>('events');
@@ -567,6 +569,13 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
               {loaded.data === null ? null : (
                 <RunHistory runs={loaded.data.enrollments} reload={loaded.reload} can={can} />
               )}
+              {workflow?.status === 'active' && can('enrollList') ? (
+                <RunForList
+                  workflowId={id}
+                  nextRun={loaded.data?.nextRun ?? null}
+                  done={loaded.reload}
+                />
+              ) : null}
             </>
           ) : (
             <StepEditor
@@ -609,30 +618,121 @@ function TriggerEditor({
   disabled: boolean;
   onChange: (t: Trigger) => void;
 }) {
+  const lists = useLoad<{ id: string; name: string }[]>('segments');
+  const value =
+    trigger.type === 'manual'
+      ? 'manual'
+      : trigger.type === 'schedule'
+        ? 'schedule'
+        : trigger.eventType;
   return (
-    <Field label="Starts">
-      <select
-        disabled={disabled}
-        value={trigger.type === 'manual' ? 'manual' : trigger.eventType}
-        onChange={(e) => {
-          onChange(
-            e.target.value === 'manual'
-              ? { type: 'manual' }
-              : { type: 'event', eventType: e.target.value },
-          );
-        }}
-      >
-        <option value="manual">When I start someone by hand</option>
-        {events.map((ev) => (
-          <option key={ev} value={ev}>
-            When {ev.replaceAll('.', ' ').replaceAll('_', ' ')}
-          </option>
-        ))}
-        {trigger.type === 'event' && !events.includes(trigger.eventType) ? (
-          <option value={trigger.eventType}>When {trigger.eventType}</option>
-        ) : null}
-      </select>
-    </Field>
+    <>
+      <Field label="Starts">
+        <select
+          disabled={disabled}
+          value={value}
+          onChange={(e) => {
+            const v = e.target.value;
+            onChange(
+              v === 'manual'
+                ? { type: 'manual' }
+                : v === 'schedule'
+                  ? { type: 'schedule', every: 'day', at: '09:00', segmentId: '' }
+                  : { type: 'event', eventType: v },
+            );
+          }}
+        >
+          <option value="manual">When I start someone by hand</option>
+          <option value="schedule">On a schedule, for everyone in a list</option>
+          {events.map((ev) => (
+            <option key={ev} value={ev}>
+              When {ev.replaceAll('.', ' ').replaceAll('_', ' ')}
+            </option>
+          ))}
+          {trigger.type === 'event' && !events.includes(trigger.eventType) ? (
+            <option value={trigger.eventType}>When {trigger.eventType}</option>
+          ) : null}
+        </select>
+      </Field>
+      {trigger.type === 'schedule' ? (
+        <div className="settings-form">
+          <Field label="How often">
+            <select
+              disabled={disabled}
+              value={trigger.every}
+              onChange={(e) => {
+                onChange({ ...trigger, every: e.target.value as typeof trigger.every });
+              }}
+            >
+              <option value="hour">Every hour</option>
+              <option value="day">Every day</option>
+              <option value="week">Every week</option>
+              <option value="month">Every month</option>
+            </select>
+          </Field>
+          {trigger.every === 'week' ? (
+            <Field label="Day of the week">
+              <select
+                disabled={disabled}
+                value={trigger.weekday ?? 1}
+                onChange={(e) => {
+                  onChange({ ...trigger, weekday: Number(e.target.value) });
+                }}
+              >
+                {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map(
+                  (d, i) => (
+                    <option key={d} value={i}>
+                      {d}
+                    </option>
+                  ),
+                )}
+              </select>
+            </Field>
+          ) : null}
+          {trigger.every === 'month' ? (
+            <Field label="Day of the month">
+              <input
+                type="number"
+                min={1}
+                max={28}
+                disabled={disabled}
+                value={trigger.dayOfMonth ?? 1}
+                onChange={(e) => {
+                  onChange({ ...trigger, dayOfMonth: Number(e.target.value) });
+                }}
+              />
+            </Field>
+          ) : null}
+          <Field label={trigger.every === 'hour' ? 'Minutes past the hour (time)' : 'Time'}>
+            <input
+              type="time"
+              disabled={disabled}
+              value={trigger.at ?? '09:00'}
+              onChange={(e) => {
+                onChange({ ...trigger, at: e.target.value });
+              }}
+            />
+          </Field>
+          <Field label="For everyone in">
+            <select
+              aria-label="Scheduled list"
+              disabled={disabled}
+              value={trigger.segmentId}
+              onChange={(e) => {
+                onChange({ ...trigger, segmentId: e.target.value });
+              }}
+            >
+              <option value="">Choose a list…</option>
+              {(lists.data ?? []).map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -1119,6 +1219,63 @@ function RunHistory({ runs, reload, can }: { runs: Run[]; reload: () => void; ca
           ))}
         </ul>
       )}
+      <ErrorNote error={action.error} />
+    </Card>
+  );
+}
+
+/** Start everyone in a list now, and see when a scheduled automation runs next. */
+function RunForList({
+  workflowId,
+  nextRun,
+  done,
+}: {
+  workflowId: string;
+  nextRun: string | null;
+  done: () => void;
+}) {
+  const lists = useLoad<{ id: string; name: string; size?: number }[]>('segments');
+  const [segmentId, setSegmentId] = useState('');
+  const [note, setNote] = useState<string | null>(null);
+  const action = useAction();
+  return (
+    <Card title="Run for a list">
+      {nextRun === null ? null : <p>Next scheduled run: {when(nextRun)}</p>}
+      <div className="row">
+        <select
+          aria-label="List to run for"
+          value={segmentId}
+          onChange={(e) => {
+            setSegmentId(e.target.value);
+          }}
+        >
+          <option value="">Choose a list…</option>
+          {(lists.data ?? []).map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.name} ({l.size ?? 0})
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          disabled={segmentId === '' || action.busy}
+          onClick={() => {
+            void action.run(async () => {
+              const r = await call<{ enrolled: number; skipped: number }>('enrollList', {
+                workflowId,
+                segmentId,
+              });
+              setNote(
+                `Started ${String(r.enrolled)} ${r.enrolled === 1 ? 'person' : 'people'}${r.skipped > 0 ? `, skipped ${String(r.skipped)} (already in it or been through)` : ''}.`,
+              );
+              done();
+            });
+          }}
+        >
+          Run for everyone in it now
+        </button>
+      </div>
+      {note === null ? null : <p role="status">{note}</p>}
       <ErrorNote error={action.error} />
     </Card>
   );

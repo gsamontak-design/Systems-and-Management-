@@ -4,6 +4,7 @@ import type { Ctx } from '../crm/context.js';
 import { compileFilter } from '../crm/filters.js';
 import { parseInput } from '../crm/validation.js';
 import type { ActionRegistry } from './actions.js';
+import { scheduleTrigger } from './schedule.js';
 
 /**
  * A workflow is plain JSON: a trigger, then a graph of steps. The drag-and-drop canvas and
@@ -150,6 +151,7 @@ const triggerSchema = z.union([
     })
     .strict(),
   z.object({ type: z.literal('manual') }).strict(),
+  scheduleTrigger,
 ]);
 
 export const definitionSchema = z
@@ -229,6 +231,12 @@ export function validateDefinition(
     if (node.type === 'condition') checkFilter(ctx, node.filter, `step "${node.id}"`, problems);
   }
   if (def.exitWhen !== undefined) checkFilter(ctx, def.exitWhen, 'the goal', problems);
+  if (
+    def.trigger.type === 'schedule' &&
+    ctx.db.prepare('SELECT 1 FROM segments WHERE id = ?').get(def.trigger.segmentId) === undefined
+  ) {
+    problems.push('the list it runs for no longer exists');
+  }
 
   if (problems.length === 0) {
     // Depth-first search from the entry: finds loops and unreachable steps.

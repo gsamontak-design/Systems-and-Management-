@@ -13,6 +13,9 @@ import {
 } from './definition.js';
 import { getWorkflow, getWorkflowVersion } from './store.js';
 import { runValues } from './values.js';
+import { nextRun } from './schedule.js';
+import { segmentMembers } from '../crm/segments.js';
+import { getSettings } from '../settings/settings.js';
 
 /**
  * The workflow engine. Everything it knows lives in the database, so it can stop at any
@@ -202,6 +205,8 @@ function enrollBlocker(
     .get(workflowId, contactId) as { status: EnrollmentStatus; started_at: string } | undefined;
   if (last === undefined) return null;
   if (last.status === 'active') return 'already in this workflow';
+  // A scheduled automation takes everyone again on each run.
+  if (def.trigger.type === 'schedule') return null;
   if (def.reenroll === undefined) return 'has been through this workflow before';
   const allowedAt = addMinutes(new Date(last.started_at), durationMinutes(def.reenroll.after));
   return ctx.now() < allowedAt ? 'went through this workflow too recently' : null;
@@ -235,6 +240,107 @@ function insertEnrollment(
 }
 
 /** Puts a contact into an active workflow by hand (or from another app through the API). */
+/**
+ * Starts everyone in a list (up to 10,000) who can go through now; the rest are counted as
+ * skipped (already in it, archived, or been through and can't go again).
+ */
+export function enrollSegment(
+  ctx: Ctx,
+  workflowId: string,
+  segmentId: string,
+): { enrolled: number; skipped: number } {
+  const wf = getWorkflow(ctx, workflowId);
+  if (wf.status !== 'active') {
+    throw new SamError('VALIDATION', `Workflow "${wf.name}" is not turned on`);
+  }
+  return startList(ctx, wf.id, wf.version, wf.definition, segmentId);
+}
+
+function startList(
+  ctx: Ctx,
+  workflowId: string,
+  version: number,
+  def: WorkflowDefinition,
+  segmentId: string,
+): { enrolled: number; skipped: number } {
+  let enrolled = 0;
+  let skipped = 0;
+  let after: string | undefined;
+  let seen = 0;
+  do {
+    const page = segmentMembers(ctx, segmentId, {
+      limit: 500,
+      ...(after === undefined ? {} : { after }),
+    });
+    ctx.db.transaction(() => {
+      for (const c of page.items) {
+        if (enrollBlocker(ctx, workflowId, def, c.id) === null) {
+          insertEnrollment(ctx, workflowId, version, def, c.id, null);
+          enrolled += 1;
+        } else {
+          skipped += 1;
+        }
+      }
+    })();
+    seen += page.items.length;
+    after = page.nextCursor ?? undefined;
+  } while (after !== undefined && seen < MAX_LIST);
+  return { enrolled, skipped };
+}
+
+const MAX_LIST = 10_000;
+const scheduleKey = (workflowId: string) => `schedule:${workflowId}`;
+
+/** When a scheduled automation runs next, or null if it isn't scheduled and on. */
+export function nextScheduledRun(ctx: Ctx, workflowId: string): string | null {
+  const row = ctx.db
+    .prepare('SELECT value FROM workspace_meta WHERE key = ?')
+    .get(scheduleKey(workflowId)) as { value: string } | undefined;
+  return row === undefined ? null : (JSON.parse(row.value) as { next: string }).next;
+}
+
+/** Starts the scheduled automations whose time has come, and sets their next time. */
+function runSchedules(ctx: Ctx): number {
+  const workflows = ctx.db
+    .prepare("SELECT id, current_version FROM workflows WHERE status = 'active'")
+    .all() as { id: string; current_version: number }[];
+  const timeZone = getSettings(ctx)?.timezone;
+  const now = ctx.now();
+  let enrolled = 0;
+  const save = (id: string, version: number, next: Date) => {
+    ctx.db
+      .prepare(
+        'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      )
+      .run(scheduleKey(id), JSON.stringify({ version, next: iso(next) }));
+  };
+  for (const w of workflows) {
+    const def = getWorkflowVersion(ctx, w.id, w.current_version);
+    if (def.trigger.type !== 'schedule') continue;
+    const row = ctx.db
+      .prepare('SELECT value FROM workspace_meta WHERE key = ?')
+      .get(scheduleKey(w.id)) as { value: string } | undefined;
+    const stored =
+      row === undefined ? null : (JSON.parse(row.value) as { version: number; next: string });
+    if (stored?.version !== w.current_version) {
+      // Newly switched on or changed: the first run is the next time on the schedule.
+      save(w.id, w.current_version, nextRun(def.trigger, now, timeZone));
+      continue;
+    }
+    // A run missed while the computer was off happens once, as soon as SAM is back.
+    if (new Date(stored.next) > now) continue;
+    // Set the next time first, so a failing list never runs again and again.
+    save(w.id, w.current_version, nextRun(def.trigger, now, timeZone));
+    const segmentExists =
+      ctx.db.prepare('SELECT 1 FROM segments WHERE id = ?').get(def.trigger.segmentId) !==
+      undefined;
+    if (segmentExists) {
+      enrolled += startList(ctx, w.id, w.current_version, def, def.trigger.segmentId).enrolled;
+    }
+  }
+  return enrolled;
+}
+
 export function enrollContact(ctx: Ctx, workflowId: string, contactId: string): Enrollment {
   const wf = getWorkflow(ctx, workflowId);
   if (wf.status !== 'active') {
@@ -565,7 +671,7 @@ export async function tick(
   registry: ActionRegistry,
   options: { maxEvents?: number; maxEnrollments?: number } = {},
 ): Promise<TickResult> {
-  const result: TickResult = { eventsRead: 0, enrolled: 0, advanced: 0 };
+  const result: TickResult = { eventsRead: 0, enrolled: runSchedules(ctx), advanced: 0 };
   const cursorRow = ctx.db
     .prepare('SELECT value FROM workspace_meta WHERE key = ?')
     .get(CURSOR_KEY) as { value: string } | undefined;

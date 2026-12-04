@@ -94,6 +94,8 @@ import {
   updateWorkflow,
   ensureDefaultPipeline,
   enrollContact,
+  enrollSegment,
+  nextScheduledRun,
   KNOWN_EVENTS,
   SamError,
   WORKFLOW_STATUSES,
@@ -419,6 +421,7 @@ const OPERATIONS: Record<string, Operation> = {
       const wf = getWorkflow(c, str(a, 'id'));
       return {
         workflow: wf,
+        nextRun: wf.status === 'active' ? nextScheduledRun(c, wf.id) : null,
         enrollments: listEnrollments(c, { workflowId: wf.id })
           .slice(0, 100)
           .map((e) => {
@@ -480,6 +483,10 @@ const OPERATIONS: Record<string, Operation> = {
   enroll: {
     permission: 'write',
     run: (c, a) => enrollContact(c, str(a, 'workflowId'), str(a, 'contactId')),
+  },
+  enrollList: {
+    permission: 'write',
+    run: (c, a) => enrollSegment(c, str(a, 'workflowId'), str(a, 'segmentId')),
   },
   enrollment: {
     permission: 'read',

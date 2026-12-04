@@ -719,6 +719,29 @@ describe('admin area', () => {
     await see('Sorted as Wedding');
   });
 
+  it('automations: run on a schedule for a list, or for the whole list now', async () => {
+    const { page, nav, see } = h;
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByLabel('Name').fill('Weekly thank-you');
+    await page.getByLabel('Starts').selectOption('schedule');
+    await page.getByLabel('How often').selectOption('week');
+    await page.getByLabel('Day of the week').selectOption('5');
+    await page.getByLabel('Scheduled list').selectOption({ label: 'Customers' });
+    await page.getByRole('button', { name: 'Create a task' }).click();
+    await page.getByLabel('title *').fill('Thank {{firstName}}');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await see('Every Friday at 09:00, for a list');
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await page.getByRole('button', { name: 'Switch on' }).click();
+    await page.getByRole('button', { name: 'Pause' }).waitFor();
+    await see(/Next scheduled run:/);
+    await page.getByLabel('List to run for').selectOption({ label: 'Customers (1)' });
+    await page.getByRole('button', { name: 'Run for everyone in it now' }).click();
+    await see('Started 1 person.');
+    await h.shot('schedule');
+  });
+
   it('apps: connect Slack for automations, and its step is ready to use', async () => {
     const { page, go, nav, see } = h;
     await go('settings', 'Settings');

@@ -53,7 +53,15 @@ export type StepType = Step['type'];
 
 export type Trigger =
   | { type: 'manual' }
-  | { type: 'event'; eventType: string; where?: Record<string, string | number | boolean> };
+  | { type: 'event'; eventType: string; where?: Record<string, string | number | boolean> }
+  | {
+      type: 'schedule';
+      every: 'hour' | 'day' | 'week' | 'month';
+      at?: string;
+      weekday?: number;
+      dayOfMonth?: number;
+      segmentId: string;
+    };
 
 export interface Definition {
   trigger: Trigger;
@@ -353,8 +361,16 @@ export function describeStep(step: Step, actionLabels: Record<string, string> = 
   }
 }
 
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
 export function describeTrigger(t: Trigger): string {
-  return t.type === 'manual' ? 'Started by hand' : `When ${t.eventType} happens`;
+  if (t.type === 'manual') return 'Started by hand';
+  if (t.type === 'event') return `When ${t.eventType} happens`;
+  const at = t.at ?? '09:00';
+  if (t.every === 'hour') return `Every hour at ${at.slice(3)} past, for a list`;
+  if (t.every === 'day') return `Every day at ${at}, for a list`;
+  if (t.every === 'week') return `Every ${DAYS[t.weekday ?? 1] ?? 'Monday'} at ${at}, for a list`;
+  return `Day ${String(t.dayOfMonth ?? 1)} of each month at ${at}, for a list`;
 }
 
 /** Problems the person can fix before saving (SAM checks everything else on save). */
@@ -381,6 +397,9 @@ export function problems(def: Definition): string[] {
   }
   if (def.trigger.type === 'event' && def.trigger.eventType.trim() === '') {
     out.push('Choose what starts the automation.');
+  }
+  if (def.trigger.type === 'schedule' && def.trigger.segmentId === '') {
+    out.push('Choose the list the schedule runs for.');
   }
   return out;
 }
