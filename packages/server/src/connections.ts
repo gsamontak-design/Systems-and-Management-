@@ -32,6 +32,7 @@ import {
   recomputeScores,
   registerEmailActions,
   registerAiActions,
+  registerAppActions,
   createOllamaModel,
   type ChatModel,
   registerSmsActions,
@@ -287,6 +288,7 @@ export function createBackground(
         ? null
         : createOllamaModel({ model: options.model });
   registerAiActions(registry, () => chatModel);
+  registerAppActions(registry, deps.fetch === undefined ? {} : { fetch: deps.fetch });
 
   const state = new Map<
     JobName,

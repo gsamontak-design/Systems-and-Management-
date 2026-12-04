@@ -413,6 +413,7 @@ export function Connections() {
         </Connection>
         <ErrorNote error={remove.error} />
       </Card>
+      <AppsCard />
       <Card title="Background work">
         <table className="table">
           <thead>
@@ -515,6 +516,129 @@ export function LocalAi() {
           Check again
         </button>
       </div>
+    </Card>
+  );
+}
+
+interface AppStatus {
+  app: string;
+  label: string;
+  help: string;
+  connected: boolean;
+  fields: { key: string; label: string; secret: boolean; placeholder?: string }[];
+  shown: Record<string, string>;
+}
+
+const CHAT_APPS = new Set(['slack', 'teams', 'discord']);
+
+/** Slack, Teams, Discord, Google Sheets, Notion and Airtable, for automation steps. */
+function AppsCard() {
+  const apps = useLoad<AppStatus[]>('apps');
+  const [open, setOpen] = useState<string | null>(null);
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [note, setNote] = useState<string | null>(null);
+  const action = useAction();
+  if (apps.data === null) return <ErrorNote error={apps.error} />;
+  return (
+    <Card title="Apps for automations">
+      <p className="muted">
+        Connect the apps your automations should send to. Each link or key stays on this computer.
+      </p>
+      {apps.data.map((a) => (
+        <div className="connection" key={a.app}>
+          <div className="row spread">
+            <strong>{a.label}</strong>
+            <Badge tone={a.connected ? 'good' : 'plain'}>
+              {a.connected ? 'Connected' : 'Not connected'}
+            </Badge>
+          </div>
+          {open === a.app ? (
+            <form
+              className="form-grid"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void action
+                  .run(() => call('saveApp', { app: a.app, settings: form }))
+                  .then((ok) => {
+                    if (ok) {
+                      setOpen(null);
+                      setNote(`${a.label} is connected.`);
+                      apps.reload();
+                    }
+                  });
+              }}
+            >
+              <p className="muted pre">{a.help}</p>
+              {a.fields.map((f) => (
+                <Field key={f.key} label={f.label}>
+                  <input
+                    {...(f.secret ? { type: 'password', autoComplete: 'new-password' } : {})}
+                    placeholder={f.placeholder ?? ''}
+                    value={form[f.key] ?? ''}
+                    onChange={(e) => {
+                      setForm({ ...form, [f.key]: e.target.value });
+                    }}
+                  />
+                </Field>
+              ))}
+              <div className="row">
+                <button type="submit" className="primary" disabled={action.busy}>
+                  Save {a.label}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="row">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(a.app);
+                  setNote(null);
+                  setForm(Object.fromEntries(Object.entries(a.shown).filter(([, v]) => v !== '')));
+                }}
+              >
+                {a.connected ? 'Change' : 'Connect'} {a.label}
+              </button>
+              {a.connected && CHAT_APPS.has(a.app) ? (
+                <button
+                  type="button"
+                  disabled={action.busy}
+                  onClick={() => {
+                    void action
+                      .run(() => call('testApp', { app: a.app }))
+                      .then((ok) => {
+                        if (ok) setNote(`Sent a test message to ${a.label}.`);
+                      });
+                  }}
+                >
+                  Send a test to {a.label}
+                </button>
+              ) : null}
+              {a.connected ? (
+                <button
+                  type="button"
+                  disabled={action.busy}
+                  onClick={() => {
+                    void action.run(() => call('removeApp', { app: a.app })).then(apps.reload);
+                  }}
+                >
+                  Disconnect {a.label}
+                </button>
+              ) : null}
+            </div>
+          )}
+        </div>
+      ))}
+      {note === null ? null : <p role="status">{note}</p>}
+      <ErrorNote error={action.error} />
     </Card>
   );
 }

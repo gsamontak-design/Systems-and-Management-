@@ -4,6 +4,39 @@ import { builtInActions, drain, getRelayConnection, saveRelayConnection } from '
 import { owner } from './kit.js';
 
 describe('app API: admin area', () => {
+  it('apps: connect Slack, send a test, disconnect', async () => {
+    const posts: string[] = [];
+    let failNext = false;
+    const { ok, call } = await owner({
+      fetch: ((url: string | URL) => {
+        posts.push(String(url));
+        if (failNext) return Promise.reject(new Error('down'));
+        return Promise.resolve(new Response('ok'));
+      }) as typeof fetch,
+    });
+    const before = await ok<{ app: string; connected: boolean }[]>('apps');
+    expect(before.find((a) => a.app === 'slack')?.connected).toBe(false);
+    const hook = 'https://hooks.slack.com/services/T/B/X';
+    const after = await ok<{ app: string; connected: boolean }[]>('saveApp', {
+      app: 'slack',
+      settings: { webhookUrl: hook },
+    });
+    expect(after.find((a) => a.app === 'slack')?.connected).toBe(true);
+    expect(await ok('testApp', { app: 'slack' })).toEqual({ sent: true });
+    expect(posts).toEqual([hook]);
+    expect((await call('testApp', { app: 'notion' })).status).toBe(400);
+    posts.length = 0;
+    await ok('saveApp', {
+      app: 'discord',
+      settings: { webhookUrl: 'https://discord.com/api/webhooks/1/x' },
+    });
+    failNext = true;
+    const failed = await call('testApp', { app: 'discord' });
+    expect(failed.body.error?.message).toContain("The test didn't arrive: down");
+    const gone = await ok<{ app: string; connected: boolean }[]>('removeApp', { app: 'slack' });
+    expect(gone.find((a) => a.app === 'slack')?.connected).toBe(false);
+  });
+
   it('owners: list the team, own a contact, share out new leads', async () => {
     const { ok, ids } = await owner();
     const team = await ok<{ members: { id: string; name: string }[]; meId: string }>('teamMembers');

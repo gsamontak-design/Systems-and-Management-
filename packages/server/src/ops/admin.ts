@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import {
   addStarterScoreRules,
+  appConnections,
+  removeAppConnection,
+  saveAppConnection,
+  sendAppMessage,
   createApiKey,
   createInboundWebhook,
   getRelayConnection,
@@ -73,6 +77,41 @@ async function connectRelay(c: Ctx, a: Args, fetchImpl: typeof fetch) {
 
 /** API keys, inbound webhooks, lead scoring starters and the website relay. */
 export const adminOps: Record<string, Operation> = {
+  // ---- Apps that automations send to ----
+  apps: { permission: 'configure', reads: true, run: (c) => appConnections(c) },
+  saveApp: {
+    permission: 'configure',
+    run: (c, a) => {
+      saveAppConnection(c, str(a, 'app'), a.settings);
+      return appConnections(c);
+    },
+  },
+  removeApp: {
+    permission: 'configure',
+    run: (c, a) => {
+      removeAppConnection(c, str(a, 'app'));
+      return appConnections(c);
+    },
+  },
+  /** Posts "SAM is connected" to a chat app, to check the link works. */
+  testApp: {
+    permission: 'configure',
+    run: async (c, a, { options }) => {
+      const app = checked(z.enum(['slack', 'teams', 'discord']), a.app, 'app');
+      try {
+        await sendAppMessage(c, app, 'SAM is connected. Automations can post here now.', {
+          ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+        });
+      } catch (error) {
+        throw new SamError(
+          'CONFLICT',
+          `The test didn't arrive: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return { sent: true };
+    },
+  },
+
   apiKeys: { permission: 'configure', reads: true, run: (c) => listApiKeys(c) },
   createApiKey: {
     permission: 'configure',

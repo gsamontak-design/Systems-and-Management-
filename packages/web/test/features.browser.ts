@@ -719,6 +719,28 @@ describe('admin area', () => {
     await see('Sorted as Wedding');
   });
 
+  it('apps: connect Slack for automations, and its step is ready to use', async () => {
+    const { page, go, nav, see } = h;
+    await go('settings', 'Settings');
+    await page.getByRole('button', { name: 'Connect Slack' }).click();
+    await see('Incoming WebHooks');
+    await page.getByLabel('Slack webhook link').fill('https://evil.example/x');
+    await page.getByRole('button', { name: 'Save Slack' }).click();
+    await see('hooks.slack.com');
+    await page.getByLabel('Slack webhook link').fill('https://hooks.slack.com/services/T/B/X');
+    await page.getByRole('button', { name: 'Save Slack' }).click();
+    await see('Slack is connected.');
+    await page.getByRole('button', { name: 'Send a test to Slack' }).click();
+    await see('offline in tests');
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByRole('button', { name: 'Slack: post a message' }).click();
+    await page.getByLabel('message *').fill('New lead: {{fullName}}');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.locator('.box').filter({ hasText: 'Slack' }).first().waitFor();
+    await h.shot('apps');
+  });
+
   it('website relay: explains a failure, then saves an existing site', async () => {
     const { page, go, see } = h;
     await go('settings', 'Settings');
