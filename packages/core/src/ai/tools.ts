@@ -283,7 +283,7 @@ export function aiTools(): AiTool[] {
     define({
       name: 'list_tasks',
       description:
-        'To-dos: open or done, only overdue ones, only for one contact, or about something (words in the title, e.g. "brochure").',
+        'To-dos: open or done, only overdue ones, only for one contact, or about something (words in the title, e.g. "brochure"). With no contact it lists everyone\'s, so use it straight away for "show tasks".',
       kind: 'read',
       params: z
         .object({
@@ -372,7 +372,8 @@ export function aiTools(): AiTool[] {
     }),
     define({
       name: 'money_owed',
-      description: 'Money customers owe: unpaid invoices and which are overdue.',
+      description:
+        'Money customers owe: unpaid invoices, how much each still owes, and which are overdue. Say the amounts.',
       kind: 'read',
       params: z.object({}).strict(),
       run: (ctx) => ({
