@@ -259,6 +259,9 @@ describe('marketing area', () => {
     await page.locator('h1').filter({ hasText: 'Customers' }).waitFor();
     await go('emails', 'Marketing');
     await page.getByRole('link', { name: 'Spring offer' }).click();
+    await page.getByLabel('Email results').waitFor();
+    await see('Who it went to');
+    await page.getByRole('cell', { name: 'Ann Lee' }).waitFor();
     await page.getByLabel('List', { exact: true }).selectOption({ label: 'Customers (1)' });
     await page.getByRole('button', { name: 'Send to list' }).click();
     await see(/Sending to 1 person/);

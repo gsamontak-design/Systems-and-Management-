@@ -371,7 +371,118 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
       </div>
       {result === null ? null : <p role="status">{result}</p>}
       <ErrorNote error={action.error} />
+      {/* Shown again after each send, so the new one is counted. */}
+      <EmailResultsCard key={result ?? ''} id={id} />
     </>
+  );
+}
+
+interface EmailResults {
+  sent: number;
+  notSent: number;
+  opened: number;
+  clicked: number;
+  replied: number;
+  bounced: number;
+  unsubscribed: number;
+  rates: Record<'opened' | 'clicked' | 'replied' | 'bounced' | 'unsubscribed', number>;
+  links: { url: string; people: number }[];
+  recipients: {
+    messageId: string;
+    contactId: string | null;
+    name: string;
+    status: string;
+    sentAt: string | null;
+    opened: boolean;
+    clicked: boolean;
+    replied: boolean;
+    bounced: boolean;
+    unsubscribed: boolean;
+  }[];
+}
+
+const OUTCOMES = ['opened', 'clicked', 'replied', 'bounced', 'unsubscribed'] as const;
+
+/** How the email did: sent, opened, clicked and so on, per link and per person. */
+function EmailResultsCard({ id }: { id: string }) {
+  const r = useLoad<EmailResults>('emailResults', { id });
+  if (r.data === null) return <ErrorNote error={r.error} />;
+  const res = r.data;
+  if (res.sent === 0 && res.notSent === 0) {
+    return (
+      <Card title="Results">
+        <Empty>No results yet. They appear here once this email has been sent.</Empty>
+      </Card>
+    );
+  }
+  return (
+    <Card title="Results">
+      <div className="kpis" aria-label="Email results">
+        <div className="kpi">
+          <span className="kpi-label">Sent</span>
+          <strong className="kpi-value">{res.sent}</strong>
+          {res.notSent > 0 ? <span className="muted">{res.notSent} not sent</span> : null}
+        </div>
+        {OUTCOMES.map((o) => (
+          <div className="kpi" key={o}>
+            <span className="kpi-label">{o.charAt(0).toUpperCase() + o.slice(1)}</span>
+            <strong className="kpi-value">{res[o]}</strong>
+            <span className="muted">{res.rates[o]}%</span>
+          </div>
+        ))}
+      </div>
+      {res.links.length === 0 ? null : (
+        <table>
+          <caption>Links clicked</caption>
+          <thead>
+            <tr>
+              <th>Link</th>
+              <th>People</th>
+            </tr>
+          </thead>
+          <tbody>
+            {res.links.map((l) => (
+              <tr key={l.url}>
+                <td>{l.url}</td>
+                <td>{l.people}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <table>
+        <caption>Who it went to</caption>
+        <thead>
+          <tr>
+            <th>Person</th>
+            <th>Sent</th>
+            <th>What they did</th>
+          </tr>
+        </thead>
+        <tbody>
+          {res.recipients.map((p) => {
+            const did = OUTCOMES.filter((o) => p[o]);
+            return (
+              <tr key={p.messageId}>
+                <td>
+                  {p.contactId === null ? (
+                    p.name
+                  ) : (
+                    <a href={`#/contacts/${p.contactId}`}>{p.name}</a>
+                  )}
+                </td>
+                <td>
+                  {p.status === 'sent' && p.sentAt !== null
+                    ? when(p.sentAt)
+                    : `Not sent (${p.status})`}
+                </td>
+                <td>{did.length === 0 ? '—' : did.join(', ')}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </Card>
   );
 }
 

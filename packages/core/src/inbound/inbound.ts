@@ -79,6 +79,7 @@ export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingP
         payload.contactId,
         'email',
         `unsubscribe link (message ${payload.messageId})`,
+        payload.messageId,
       );
     }
   } catch (error) {

@@ -181,7 +181,7 @@ export function receiveEmail(
       ...at,
     });
     if (wantsOut) {
-      unsubscribe(ctx, who, 'email', 'replied unsubscribe');
+      unsubscribe(ctx, who, 'email', 'replied unsubscribe', original?.id);
       return undefined;
     }
     const body = text === '' ? mail.subject.trim() || '(no text)' : text;

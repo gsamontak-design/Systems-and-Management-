@@ -114,6 +114,8 @@ export function unsubscribe(
   contactId: string,
   channel: Channel,
   source: string,
+  /** The email whose link or reply asked for it, so that email's results can count it. */
+  messageId?: string,
 ): Subscription {
   const contact = getContact(ctx, contactId);
   const address = channel === 'email' ? contact.email : contact.phone;
@@ -130,7 +132,7 @@ export function unsubscribe(
       type: `${channel}.unsubscribed`,
       contactId,
       source: 'system',
-      properties: { source },
+      properties: messageId === undefined ? { source } : { source, messageId },
     });
   })();
   return savedSubscription(ctx, contactId, channel);

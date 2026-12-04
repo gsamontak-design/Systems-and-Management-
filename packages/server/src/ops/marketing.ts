@@ -7,6 +7,7 @@ import {
   createWorkflow,
   deleteLandingPage,
   deleteTemplate,
+  emailResults,
   enrollContact,
   formEmbedHtml,
   getForm,
@@ -152,6 +153,11 @@ export const marketingOps: Record<string, Operation> = {
   // ---- Emails ----
   templateFields: { permission: 'read', reads: true, run: (c) => templateFields(c) },
   template: { permission: 'read', reads: true, run: (c, a) => getTemplate(c, str(a, 'id')) },
+  emailResults: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => emailResults(c, str(a, 'id')),
+  },
   createTemplate: { permission: 'write', run: (c, a) => createTemplate(c, as(obj(a, 'template'))) },
   updateTemplate: {
     permission: 'write',

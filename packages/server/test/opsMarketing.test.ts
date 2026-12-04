@@ -56,6 +56,7 @@ describe('app API: marketing area', () => {
     expect(m.status).toBe('sent');
     expect(mail.sent).toHaveLength(1);
     expect(await ok<unknown[]>('messages', { contactId: ids.ann })).toHaveLength(1);
+    expect(await ok('emailResults', { id: t.id })).toMatchObject({ sent: 1, opened: 0 });
 
     const seg = await ok<{ id: string }>('createSegment', {
       segment: { name: 'Everyone', filter: { all: [{ field: 'email', op: 'is_not_empty' }] } },
