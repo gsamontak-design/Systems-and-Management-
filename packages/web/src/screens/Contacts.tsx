@@ -509,6 +509,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
       </div>
       <ConsentCard contactId={id} can={can} />
       <ContactEmails contactId={id} can={can} />
+      <ContactRuns contactId={id} can={can} />
       {can('portalLinks') ? <PortalCard contactId={id} can={can} /> : null}
       <Card title="Timeline">
         <ErrorNote error={timeline.error} />
@@ -522,5 +523,98 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
         </ol>
       </Card>
     </>
+  );
+}
+
+interface ContactRun {
+  id: string;
+  workflowId: string;
+  workflowName: string;
+  status: 'active' | 'completed' | 'exited' | 'failed';
+  startedAt: string;
+}
+
+const RUN_WORDS: Record<ContactRun['status'], string> = {
+  active: 'in it now',
+  completed: 'finished',
+  exited: 'stopped',
+  failed: 'failed',
+};
+
+/** The automations and sequences this person is in, with a way to start or stop one. */
+function ContactRuns({ contactId, can }: { contactId: string; can: (op: string) => boolean }) {
+  const runs = useLoad<ContactRun[]>('contactRuns', { contactId });
+  const flows = useLoad<{ id: string; name: string }[]>(can('enroll') ? 'workflows' : null, {
+    status: 'active',
+  });
+  const [workflowId, setWorkflowId] = useState('');
+  const action = useAction();
+  const busy = new Set(
+    (runs.data ?? []).filter((r) => r.status === 'active').map((r) => r.workflowId),
+  );
+  const startable = (flows.data ?? []).filter((f) => !busy.has(f.id));
+  return (
+    <Card title="Automations and sequences">
+      {runs.data === null || runs.data.length === 0 ? (
+        <Empty>Not in any automation yet.</Empty>
+      ) : (
+        <ul className="list">
+          {runs.data.map((r) => (
+            <li key={r.id} className="row between">
+              <span>
+                <a href={`#/automations/${r.workflowId}`}>{r.workflowName}</a>{' '}
+                <Badge tone={r.status === 'failed' ? 'bad' : 'plain'}>{RUN_WORDS[r.status]}</Badge>{' '}
+                <span className="muted">since {day(r.startedAt)}</span>
+              </span>
+              {r.status === 'active' && can('stopRun') ? (
+                <button
+                  type="button"
+                  className="link"
+                  aria-label={`Take out of ${r.workflowName}`}
+                  onClick={() => {
+                    void action.run(() => call('stopRun', { id: r.id })).then(runs.reload);
+                  }}
+                >
+                  Take out
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {startable.length === 0 ? null : (
+        <div className="row">
+          <select
+            aria-label="Automation to start"
+            value={workflowId}
+            onChange={(e) => {
+              setWorkflowId(e.target.value);
+            }}
+          >
+            <option value="">Start in an automation…</option>
+            {startable.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={workflowId === '' || action.busy}
+            onClick={() => {
+              void action
+                .run(() => call('enroll', { workflowId, contactId }))
+                .then(() => {
+                  setWorkflowId('');
+                  runs.reload();
+                });
+            }}
+          >
+            Start
+          </button>
+        </div>
+      )}
+      <ErrorNote error={action.error ?? runs.error} />
+    </Card>
   );
 }

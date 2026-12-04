@@ -5,7 +5,14 @@ import { createContact } from '../src/crm/contacts.js';
 import { builtInActions } from '../src/workflows/actions.js';
 import { caseMatches, describeCase, pickCase } from '../src/workflows/branch.js';
 import type { WorkflowDefinition } from '../src/workflows/definition.js';
-import { drain, enrollContact, enrollmentSteps, getEnrollment } from '../src/workflows/engine.js';
+import {
+  contactRuns,
+  drain,
+  enrollContact,
+  enrollmentSteps,
+  getEnrollment,
+  stopEnrollment,
+} from '../src/workflows/engine.js';
 import { previewWorkflow } from '../src/workflows/preview.js';
 import { createWorkflow, setWorkflowStatus } from '../src/workflows/store.js';
 import { makeCtx } from './helpers.js';
@@ -143,5 +150,30 @@ describe('the choose-a-path step', () => {
       ctx.advance(11 * 60_000);
     }
     expect(getEnrollment(ctx, run2.id).status).toBe('failed');
+  });
+
+  it('lists a person’s runs, and takes them out of one by hand', async () => {
+    const ctx = makeCtx();
+    const registry = builtInActions();
+    const wf = createWorkflow(ctx, registry, {
+      name: 'Sequence',
+      definition: {
+        trigger: { type: 'manual' },
+        entry: 'w',
+        nodes: [{ id: 'w', type: 'wait', duration: { days: 3 }, next: 't' }, task('t', 'Call')],
+      },
+    });
+    setWorkflowStatus(ctx, registry, wf.id, 'active');
+    const c = createContact(ctx, { email: 'ann@mail.example' });
+    const run = enrollContact(ctx, wf.id, c.id);
+    await drain(ctx, registry);
+    expect(contactRuns(ctx, c.id)).toEqual([
+      expect.objectContaining({ id: run.id, workflowName: 'Sequence', status: 'active' }),
+    ]);
+    expect(stopEnrollment(ctx, run.id).status).toBe('exited');
+    expect(() => stopEnrollment(ctx, run.id)).toThrow('already finished');
+    ctx.advance(4 * 86_400_000);
+    await drain(ctx, registry);
+    expect(listTasks(ctx, {}).items).toHaveLength(0);
   });
 });

@@ -372,6 +372,12 @@ describe('the app API: the screens’ operations', () => {
     expect(await sam.ok('enroll', { workflowId: wf.id, contactId: ids.ann })).toMatchObject({
       status: 'active',
     });
+    const runs = await sam.ok<{ id: string; status: string }[]>('contactRuns', {
+      contactId: ids.ann,
+    });
+    expect(runs[0]?.status).toBe('active');
+    expect(await sam.ok('stopRun', { id: runs[0]?.id })).toMatchObject({ status: 'exited' });
+    expect(Array.isArray(await sam.ok('readyMade'))).toBe(true);
     await sam.ok('setWorkflowStatus', { id: wf.id, status: 'paused' });
     await sam.ok('deleteWorkflow', { id: wf.id });
 

@@ -867,3 +867,28 @@ export function retryEnrollment(ctx: Ctx, enrollmentId: string): Enrollment {
     return getEnrollment(ctx, enrollmentId);
   })();
 }
+
+/** Takes someone out of an automation by hand (like removing them from a sales sequence). */
+export function stopEnrollment(ctx: Ctx, enrollmentId: string): Enrollment {
+  ctx.db.transaction(() => {
+    const e = getEnrollment(ctx, enrollmentId);
+    if (e.status !== 'active') throw new SamError('CONFLICT', 'This run has already finished');
+    const row = ctx.db.prepare('SELECT * FROM enrollments WHERE id = ?').get(enrollmentId) as Row;
+    finish(ctx, row, 'exited', 'stopped by hand');
+  })();
+  return getEnrollment(ctx, enrollmentId);
+}
+
+/** The automations a contact has been through, newest first, with their names. */
+export function contactRuns(
+  ctx: Ctx,
+  contactId: string,
+): (Enrollment & { workflowName: string })[] {
+  const rows = ctx.db
+    .prepare(
+      `SELECT e.*, w.name AS workflow_name FROM enrollments e JOIN workflows w ON w.id = e.workflow_id
+       WHERE e.contact_id = ? ORDER BY e.started_at DESC, e.id DESC LIMIT 50`,
+    )
+    .all(contactId) as (Row & { workflow_name: string })[];
+  return rows.map((r) => ({ ...fromRow(r), workflowName: r.workflow_name }));
+}

@@ -48,6 +48,8 @@ import {
   listDashboards,
   listDeals,
   listEnrollments,
+  contactRuns,
+  stopEnrollment,
   getEnrollment,
   enrollmentSteps,
   retryEnrollment,
@@ -480,6 +482,12 @@ const OPERATIONS: Record<string, Operation> = {
     reads: true,
     run: (c, a, { registry }) => recipeToWorkflow(c, as(obj(a, 'recipe')), registry),
   },
+  contactRuns: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => contactRuns(c, str(a, 'contactId')),
+  },
+  stopRun: { permission: 'write', run: (c, a) => stopEnrollment(c, str(a, 'id')) },
   readyMade: {
     permission: 'read',
     reads: true,

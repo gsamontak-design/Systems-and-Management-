@@ -883,6 +883,27 @@ describe('admin area', () => {
     await page.getByRole('button', { name: 'Switch on' }).waitFor();
   });
 
+  it('contacts: start someone in a sales sequence, then take them out', async () => {
+    const { page, nav, see } = h;
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByText(/Or start from a ready-made automation/).click();
+    await page.getByRole('button', { name: 'Use “Sales follow-up sequence”' }).click();
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await page.getByRole('button', { name: 'Switch on' }).click();
+    await page.getByRole('button', { name: 'Pause' }).waitFor();
+    await nav('Contacts');
+    await page.getByRole('link', { name: 'Ann Lee' }).first().click();
+    await page
+      .getByLabel('Automation to start')
+      .selectOption({ label: 'Sales follow-up sequence' });
+    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await see('in it now');
+    await h.shot('contact-sequence');
+    await page.getByRole('button', { name: 'Take out of Sales follow-up sequence' }).click();
+    await see('stopped');
+  });
+
   it('automations: run on a schedule for a list, or for the whole list now', async () => {
     const { page, nav, see } = h;
     await nav('Automations');

@@ -34,6 +34,23 @@ export const READY_MADE: readonly ReadyMade[] = [
     },
   },
   {
+    id: 'sales-sequence',
+    area: 'Sales',
+    why: 'A sales sequence: an intro, a call and a last check-in over a week, stopping as soon as they reply or book.',
+    recipe: {
+      name: 'Sales follow-up sequence',
+      startWhen: 'manual',
+      steps: [
+        { do: 'create_task', with: { title: 'Email {{firstName}} an introduction', dueInDays: 0 } },
+        { wait: { days: 3 } },
+        { do: 'create_task', with: { title: 'Call {{firstName}}', dueInDays: 0 } },
+        { wait: { days: 4 } },
+        { do: 'create_task', with: { title: 'Send {{firstName}} a last check-in', dueInDays: 0 } },
+      ],
+      stopWhen: ['email.replied', 'booking.created', 'deal.created'],
+    },
+  },
+  {
     id: 'sort-chats',
     area: 'Service',
     why: 'The local AI reads each website chat: sales chats get a deal, problems get a ticket.',
