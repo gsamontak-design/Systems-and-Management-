@@ -1147,4 +1147,21 @@ export const migrations: readonly Migration[] = [
       DROP TABLE playbooks;
     `,
   },
+  {
+    version: 30,
+    name: 'snippets',
+    up: `
+      -- Saved bits of text the team drops into answers, texts and chats.
+      CREATE TABLE snippets (
+        id TEXT PRIMARY KEY,
+        shortcut TEXT NOT NULL UNIQUE,
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE snippets;
+    `,
+  },
 ];

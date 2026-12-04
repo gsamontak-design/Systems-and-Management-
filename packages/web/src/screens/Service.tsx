@@ -14,6 +14,8 @@ import {
   useLoad,
 } from '../ui.js';
 
+import { SnippetPicker } from './Snippets.js';
+
 type Can = (op: string) => boolean;
 
 export function SupportTabs({ current, can }: { current: string; can: Can }) {
@@ -26,6 +28,7 @@ export function SupportTabs({ current, can }: { current: string; can: Can }) {
         { path: 'help', label: 'Help centre', show: can('articles') },
         { path: 'bookings', label: 'Bookings', show: can('bookingPages') },
         { path: 'targets', label: 'Response targets', show: can('servicePolicy') },
+        { path: 'snippets', label: 'Snippets', show: can('snippets') },
       ]}
     />
   );
@@ -282,6 +285,13 @@ export function ChatPage({ id, can }: { id: string; can: Can }) {
               value={text}
               onChange={(e) => {
                 setText(e.target.value);
+              }}
+            />
+            <SnippetPicker
+              can={can}
+              contactId={chat.contactId}
+              onPick={(t) => {
+                setText(text.trim() === '' ? t : `${text.trimEnd()} ${t}`);
               }}
             />
             <button type="submit" className="primary" disabled={text.trim() === '' || action.busy}>

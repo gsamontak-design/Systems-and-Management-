@@ -459,6 +459,36 @@ describe('service area', () => {
       .waitFor();
   });
 
+  it('snippets: save one, then drop it into a chat reply and a ticket answer', async () => {
+    const { page, go, see } = h;
+    await go('snippets', 'Snippets');
+    await page.getByRole('button', { name: 'New snippet' }).click();
+    await page.getByLabel('Short name (e.g. opening-hours)').fill('hours');
+    await page
+      .getByLabel('Text ({{firstName}} works here)')
+      .fill('Hi {{firstName|there}}, we open 9 to 5.');
+    await page.getByRole('button', { name: 'Save snippet' }).click();
+    await page.getByRole('cell', { name: 'hours', exact: true }).waitFor();
+    await go('chats', 'Website chat');
+    await page.getByRole('link', { name: 'Vic' }).click();
+    await page.getByLabel('Add a snippet').selectOption({ label: 'hours' });
+    await expect
+      .poll(() => page.getByLabel('Reply').inputValue())
+      .toMatch(/^Hi (Vic|there), we open 9 to 5\.$/);
+    await go('tickets', 'Support');
+    await page
+      .getByRole('link', { name: /Sundays/ })
+      .first()
+      .click();
+    await page.getByLabel('Answer', { exact: true }).fill('Thanks for asking.');
+    await page.getByLabel('Add a snippet').selectOption({ label: 'hours' });
+    await expect
+      .poll(() => page.getByLabel('Answer', { exact: true }).inputValue())
+      .toMatch(/^Thanks for asking\.\n\nHi (Vic|there), we open 9 to 5\.$/);
+    await h.shot('snippets');
+    await see('Send answer');
+  });
+
   it('help centre: write, search, publish', async () => {
     const { page, go, see } = h;
     await go('help', 'Help centre');

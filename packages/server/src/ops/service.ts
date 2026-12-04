@@ -7,6 +7,11 @@ import {
   chatWidgetSnippet,
   checkServiceTargets,
   createArticle,
+  createSnippet,
+  deleteSnippet,
+  fillSnippet,
+  listSnippets,
+  updateSnippet,
   createBookingPage,
   createPortalLink,
   deleteArticle,
@@ -52,6 +57,27 @@ const isoTime = z.iso.datetime({ offset: true });
 
 /** Chats, the help centre, booking pages, service targets and the customer portal. */
 export const serviceOps: Record<string, Operation> = {
+  // ---- Snippets ----
+  snippets: { permission: 'read', reads: true, run: (c) => listSnippets(c) },
+  fillSnippet: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => ({
+      text: fillSnippet(c, str(a, 'id'), typeof a.contactId === 'string' ? a.contactId : null),
+    }),
+  },
+  createSnippet: { permission: 'write', run: (c, a) => createSnippet(c, as(obj(a, 'snippet'))) },
+  updateSnippet: {
+    permission: 'write',
+    run: (c, a) => updateSnippet(c, str(a, 'id'), as(obj(a, 'snippet'))),
+  },
+  deleteSnippet: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteSnippet(c, str(a, 'id'));
+    },
+  },
+
   // ---- Website chat ----
   chats: {
     permission: 'read',

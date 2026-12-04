@@ -36,6 +36,7 @@ import {
   TrackingLinks,
 } from './screens/Marketing.js';
 import { Playbooks } from './screens/Playbooks.js';
+import { Snippets } from './screens/Snippets.js';
 import { Tasks } from './screens/Tasks.js';
 import { Tickets, TicketPage } from './screens/Tickets.js';
 import {
@@ -106,6 +107,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'help', label: 'Help centre', needs: 'articles', hidden: true, group: 'tickets' },
   { path: 'bookings', label: 'Bookings', needs: 'bookingPages', hidden: true, group: 'tickets' },
   { path: 'targets', label: 'Targets', needs: 'servicePolicy', hidden: true, group: 'tickets' },
+  { path: 'snippets', label: 'Snippets', needs: 'snippets', hidden: true, group: 'tickets' },
   { path: 'money', label: 'Money', needs: 'invoices' },
   { path: 'quotes', label: 'Quotes', needs: 'quotes', hidden: true, group: 'money' },
   { path: 'repeat', label: 'Repeat', needs: 'recurringInvoices', hidden: true, group: 'money' },
@@ -211,6 +213,9 @@ export function App() {
       break;
     case 'scripts':
       page = <Playbooks can={can} />;
+      break;
+    case 'snippets':
+      page = <Snippets can={can} />;
       break;
     case 'emails':
       page = id === undefined ? <Emails can={can} /> : <EmailPage id={id} can={can} />;

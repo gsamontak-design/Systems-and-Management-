@@ -47,6 +47,18 @@ describe('app API: service area', () => {
     expect(await ok<string>('chatSnippet')).toContain('/chat.js');
   });
 
+  it('snippets: save, fill in for a person, change, delete', async () => {
+    const { ok, ids } = await owner();
+    const s = await ok<{ id: string }>('createSnippet', {
+      snippet: { shortcut: 'hi', body: 'Hi {{firstName|there}}!' },
+    });
+    expect(await ok<unknown[]>('snippets')).toHaveLength(1);
+    expect(await ok('fillSnippet', { id: 'hi', contactId: ids.ann })).toEqual({ text: 'Hi Ann!' });
+    expect(await ok('fillSnippet', { id: 'hi' })).toEqual({ text: 'Hi there!' });
+    await ok('updateSnippet', { id: s.id, snippet: { shortcut: 'hello', body: 'Hello' } });
+    await ok('deleteSnippet', { id: s.id });
+  });
+
   it('help centre: write, search, publish (with and without the relay), delete', async () => {
     const { ok, ctx } = await owner();
     const a = await ok<{ id: string }>('createArticle', {
