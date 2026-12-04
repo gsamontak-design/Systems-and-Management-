@@ -480,6 +480,7 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
           ))}
         </ul>
       ) : null}
+      <Needs def={def} />
       {isNew && can('ask') ? (
         <Describe
           onDraft={(d, n) => {
@@ -1202,6 +1203,25 @@ function TryIt({
       {note === null ? null : <p className="muted">{note}</p>}
       <ErrorNote error={action.error} />
     </Card>
+  );
+}
+
+/** What has to be connected or turned on before the steps can work. */
+function Needs({ def }: { def: Definition }) {
+  const used = [
+    ...new Set(def.nodes.flatMap((n) => (n.type === 'action' ? [n.action] : []))),
+  ].sort();
+  const needs = useLoad<string[]>(used.length === 0 ? null : 'workflowNeeds', {
+    definition: { nodes: used.map((action) => ({ action })) },
+  });
+  const list = used.length === 0 ? [] : (needs.data ?? []);
+  if (list.length === 0) return null;
+  return (
+    <ul className="issues" aria-label="Before it can run">
+      {list.map((n) => (
+        <li key={n}>Before it can run: {n}</li>
+      ))}
+    </ul>
   );
 }
 

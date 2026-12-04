@@ -363,6 +363,12 @@ describe('the app API: the screens’ operations', () => {
     expect(Array.isArray(await sam.ok('approvals'))).toBe(true);
     expect(Array.isArray(await sam.ok('templates'))).toBe(true);
     expect(await sam.ok<string[]>('events')).toContain('form.submitted');
+    expect(
+      await sam.ok('workflowNeeds', {
+        definition: { nodes: [{ action: 'create_task' }, { type: 'wait' }, null] },
+      }),
+    ).toEqual([]);
+    expect(await sam.ok('workflowNeeds', { definition: { nodes: 'x' } })).toEqual([]);
     expect(await sam.ok('enroll', { workflowId: wf.id, contactId: ids.ann })).toMatchObject({
       status: 'active',
     });

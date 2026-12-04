@@ -412,5 +412,16 @@ export function registerAppActions(registry: ActionRegistry, deps: AppDeps = {})
           : undefined;
         return { ...(typeof id === 'string' ? { recordId: id } : {}), fields };
       },
-    });
+    })
+    .addNeed(['slack_message'], appNeed('slack'))
+    .addNeed(['teams_message'], appNeed('teams'))
+    .addNeed(['discord_message'], appNeed('discord'))
+    .addNeed(['sheets_add_row'], appNeed('sheets'))
+    .addNeed(['notion_add_page'], appNeed('notion'))
+    .addNeed(['airtable_add_record'], appNeed('airtable'));
+}
+
+function appNeed(app: AppName): (ctx: Ctx) => string | null {
+  return (ctx) =>
+    readApp(ctx, app) === null ? `Connect ${APPS[app].label} in Settings > Connections` : null;
 }

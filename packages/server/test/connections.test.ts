@@ -131,6 +131,11 @@ describe('background work and connections', () => {
     );
     await expect(bg.email.send(EMAIL)).rejects.toThrow('Connect your mailbox');
     await expect(bg.sms.send(SMS)).rejects.toThrow('Connect your Twilio account');
+    expect(bg.registry.needsFor(ctx, ['send_email', 'send_sms', 'ai_write'])).toEqual([
+      'Connect your mailbox in Settings > Connections',
+      'Connect your Twilio account in Settings > Connections',
+      'Turn on the local AI in Settings > Connections',
+    ]);
 
     const c = bg.connections;
     expect(c.status(ctx)).toMatchObject({
@@ -175,6 +180,9 @@ describe('background work and connections', () => {
     expect(c.status(ctx).texts).toEqual({ connected: true, from: '+447700900000', whatsapp: true });
     await bg.sms.send(SMS);
     expect(texts).toHaveLength(1);
+    expect(bg.registry.needsFor(ctx, ['send_survey', 'send_sms'])).toEqual([
+      'Connect your mailbox in Settings > Connections',
+    ]);
     expect(c.saveStripe(ctx, { secretKey: `rk_test_${'x'.repeat(24)}` })).toEqual({ live: false });
     expect(c.status(ctx).stripe).toEqual({ connected: true, live: false });
     bg.stop();

@@ -2,7 +2,10 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import type { ActionRegistry } from '../workflows/actions.js';
+import { listSegments } from '../crm/segments.js';
+import { BRANCH_OPS, describeCase } from '../workflows/branch.js';
 import { validateDefinition, type WorkflowDefinition } from '../workflows/definition.js';
+import { describeSchedule, SCHEDULE_EVERY, type ScheduleTrigger } from '../workflows/schedule.js';
 
 /**
  * A "recipe" is the simple, step-by-step way the AI (and people) describe an automation:
@@ -17,7 +20,7 @@ const duration = z
   })
   .strict();
 
-const step = z.union([
+const simpleStep = z.union([
   z
     .object({
       do: z.string().min(1).describe('An action name from the list'),
@@ -33,12 +36,52 @@ const step = z.union([
     })
     .strict(),
 ]);
+type SimpleStep = z.infer<typeof simpleStep>;
+
+/** Go down one of several paths by a value, e.g. what an AI step sorted the message as. */
+const chooseStep = z
+  .object({
+    choose: z
+      .string()
+      .trim()
+      .min(1)
+      .max(500)
+      .describe('The value to look at, e.g. "{{steps.s1.category}}"'),
+    paths: z
+      .array(
+        z
+          .object({
+            when: z.enum(BRANCH_OPS).describe('How to compare'),
+            is: z.string().max(200).optional().describe('What to compare with'),
+            steps: z.array(simpleStep).max(10),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(5),
+    otherwise: z.array(simpleStep).max(10).optional(),
+  })
+  .strict();
+
+const step = z.union([...simpleStep.options, chooseStep]);
+type RecipeStep = z.infer<typeof step>;
 
 export const recipeSchema = z
   .object({
     name: z.string().trim().min(1).max(100),
-    /** An event type such as "form.submitted", or "manual" to start people by hand. */
+    /** An event type such as "form.submitted", "manual" to start people by hand, or "schedule". */
     startWhen: z.string().min(1),
+    /** With startWhen "schedule": how often, and the list whose people each run starts. */
+    schedule: z
+      .object({
+        every: z.enum(SCHEDULE_EVERY),
+        at: z.string().optional().describe('Time of day, "HH:MM"'),
+        weekday: z.number().int().min(0).max(6).optional().describe('0 is Sunday'),
+        dayOfMonth: z.number().int().min(1).max(28).optional(),
+        list: z.string().min(1).describe('The name of a saved list'),
+      })
+      .strict()
+      .optional(),
     steps: z.array(step).min(1).max(30),
     /** Events that take a person out, e.g. ["email.replied"]. */
     stopWhen: z.array(z.string().min(1)).max(10).optional(),
@@ -47,6 +90,7 @@ export const recipeSchema = z
 export type Recipe = z.infer<typeof recipeSchema>;
 
 const LAYOUT_GAP = 140;
+const PATH_GAP = 260;
 
 /** Names people (and the AI) often use for a setting, mapped to the real one. */
 const SETTING_ALIASES: Record<string, Record<string, string>> = {
@@ -121,6 +165,37 @@ function checkEvent(ctx: Ctx, pattern: string, where: string, problems: string[]
   problems.push(`${where} "${pattern}" is not something that happens in SAM`);
 }
 
+/** Every step in the order written, paths included: step n gets the id "sn". */
+function flatSteps(steps: readonly RecipeStep[]): RecipeStep[] {
+  return steps.flatMap((s) =>
+    'choose' in s ? [s, ...s.paths.flatMap((p) => p.steps), ...(s.otherwise ?? [])] : [s],
+  );
+}
+
+function scheduleFor(ctx: Ctx, recipe: Recipe, problems: string[]): ScheduleTrigger | null {
+  const s = recipe.schedule;
+  if (s === undefined) {
+    problems.push('startWhen "schedule" needs a schedule with the list to run for');
+    return null;
+  }
+  const lists = listSegments(ctx);
+  const list = lists.find((l) => l.name.toLowerCase() === s.list.trim().toLowerCase());
+  if (list === undefined) {
+    problems.push(
+      `there is no list called "${s.list}" (lists: ${lists.map((l) => l.name).join(', ') || 'none yet'})`,
+    );
+    return null;
+  }
+  return {
+    type: 'schedule',
+    every: s.every,
+    ...(s.at === undefined ? {} : { at: s.at }),
+    ...(s.weekday === undefined ? {} : { weekday: s.weekday }),
+    ...(s.dayOfMonth === undefined ? {} : { dayOfMonth: s.dayOfMonth }),
+    segmentId: list.id,
+  };
+}
+
 /** Turns a recipe into a checked workflow definition (throws VALIDATION with every problem). */
 export function recipeToWorkflow(
   ctx: Ctx,
@@ -128,47 +203,68 @@ export function recipeToWorkflow(
   registry: ActionRegistry,
 ): WorkflowDefinition {
   const problems: string[] = [];
-  if (recipe.startWhen !== 'manual') checkEvent(ctx, recipe.startWhen, 'startWhen', problems);
-  for (const s of recipe.steps) if ('waitFor' in s) checkEvent(ctx, s.waitFor, 'waitFor', problems);
+  const special = recipe.startWhen === 'manual' || recipe.startWhen === 'schedule';
+  if (!special) checkEvent(ctx, recipe.startWhen, 'startWhen', problems);
+  const all = flatSteps(recipe.steps);
+  for (const s of all) if ('waitFor' in s) checkEvent(ctx, s.waitFor, 'waitFor', problems);
   for (const e of recipe.stopWhen ?? []) checkEvent(ctx, e, 'stopWhen', problems);
+  const schedule = recipe.startWhen === 'schedule' ? scheduleFor(ctx, recipe, problems) : null;
   if (problems.length > 0) {
+    const eventProblem = problems.some((p) => p.includes('is not something that happens'));
     throw new SamError(
       'VALIDATION',
-      `${problems.join('; ')}. Events you can use: ${KNOWN_EVENTS.join(', ')}`,
+      `${problems.join('; ')}.${eventProblem ? ` Events you can use: ${KNOWN_EVENTS.join(', ')}` : ''}`,
     );
   }
-  const id = (i: number) => `s${String(i + 1)}`;
-  const nodes = recipe.steps.map((s, i) => {
-    const next = i + 1 < recipe.steps.length ? id(i + 1) : null;
-    const ui = { x: 0, y: i * LAYOUT_GAP };
-    if ('do' in s) {
-      return {
-        id: id(i),
-        type: 'action',
-        action: s.do,
-        ...(s.with === undefined ? {} : { params: tidySettings(s.do, s.with) }),
-        next,
-        ui,
-      };
-    }
-    if ('wait' in s) return { id: id(i), type: 'wait', duration: s.wait, next, ui };
-    return {
-      id: id(i),
-      type: 'wait_for_event',
-      eventType: s.waitFor,
-      within: s.upTo,
-      happened: next,
-      timeout: s.ifNot === 'stop' ? null : next,
-      ui,
-    };
-  });
+  const ids = new Map(all.map((s, i) => [s, `s${String(i + 1)}`]));
+  const idOf = (s: RecipeStep) => ids.get(s) ?? '';
+  const nodes: Record<string, unknown>[] = [];
+  let row = 0;
+  /** Adds a run of steps that ends by going to `after`; returns where the run starts. */
+  const chain = (steps: readonly RecipeStep[], after: string | null, x: number): string | null => {
+    steps.forEach((s, i) => {
+      const following = steps[i + 1];
+      const next = following === undefined ? after : idOf(following);
+      const ui = { x, y: row * LAYOUT_GAP };
+      row += 1;
+      if ('choose' in s) {
+        const startRow = row;
+        let deepest = row;
+        const paths = [...s.paths.map((p) => p.steps), s.otherwise ?? []].map((pathSteps, n) => {
+          row = startRow;
+          const entry = chain(pathSteps, next, x + n * PATH_GAP);
+          deepest = Math.max(deepest, row);
+          return entry;
+        });
+        row = deepest;
+        nodes.push({
+          id: idOf(s),
+          type: 'branch',
+          value: s.choose,
+          cases: s.paths.map((p, n) => ({
+            op: p.when,
+            ...(p.is === undefined ? {} : { compare: p.is }),
+            next: paths[n] ?? null,
+          })),
+          otherwise: paths.at(-1) ?? null,
+          ui,
+        });
+        return;
+      }
+      nodes.push(simpleNode(s, idOf(s), next, ui));
+    });
+    return steps[0] === undefined ? after : idOf(steps[0]);
+  };
+  chain(recipe.steps, null, 0);
+  nodes.sort((a, b) => Number(String(a.id).slice(1)) - Number(String(b.id).slice(1)));
   return validateDefinition(
     ctx,
     {
       trigger:
-        recipe.startWhen === 'manual'
+        schedule ??
+        (recipe.startWhen === 'manual'
           ? { type: 'manual' }
-          : { type: 'event', eventType: recipe.startWhen },
+          : { type: 'event', eventType: recipe.startWhen }),
       entry: 's1',
       nodes,
       ...(recipe.stopWhen === undefined || recipe.stopWhen.length === 0
@@ -176,6 +272,42 @@ export function recipeToWorkflow(
         : { exitOn: recipe.stopWhen }),
     },
     registry,
+  );
+}
+
+function simpleNode(
+  s: SimpleStep,
+  id: string,
+  next: string | null,
+  ui: { x: number; y: number },
+): Record<string, unknown> {
+  if ('do' in s) {
+    return {
+      id,
+      type: 'action',
+      action: s.do,
+      ...(s.with === undefined ? {} : { params: tidySettings(s.do, s.with) }),
+      next,
+      ui,
+    };
+  }
+  if ('wait' in s) return { id, type: 'wait', duration: s.wait, next, ui };
+  return {
+    id,
+    type: 'wait_for_event',
+    eventType: s.waitFor,
+    within: s.upTo,
+    happened: next,
+    timeout: s.ifNot === 'stop' ? null : next,
+    ui,
+  };
+}
+
+/** What still has to be connected or turned on for these steps to work. */
+export function recipeNeeds(ctx: Ctx, recipe: Recipe, registry: ActionRegistry): string[] {
+  return registry.needsFor(
+    ctx,
+    flatSteps(recipe.steps).flatMap((s) => ('do' in s ? [s.do] : [])),
   );
 }
 
@@ -191,17 +323,31 @@ const durationWords = (d: z.infer<typeof duration>) =>
 
 /** "When form.submitted: Update contact, then wait 2 days, then Create a task" */
 export function describeRecipe(recipe: Recipe, registry: ActionRegistry): string {
-  const steps = recipe.steps.map((s) => {
+  const one = (s: RecipeStep): string => {
     if ('do' in s) return registry.get(s.do)?.label ?? s.do;
     if ('wait' in s) return `wait ${durationWords(s.wait)}`;
-    return `wait up to ${durationWords(s.upTo)} for ${s.waitFor}${s.ifNot === 'stop' ? ' (or stop)' : ''}`;
-  });
-  const start = recipe.startWhen === 'manual' ? 'Started by hand' : `When ${recipe.startWhen}`;
+    if ('waitFor' in s)
+      return `wait up to ${durationWords(s.upTo)} for ${s.waitFor}${s.ifNot === 'stop' ? ' (or stop)' : ''}`;
+    const path = (steps: readonly RecipeStep[]) =>
+      steps.length === 0 ? 'nothing' : steps.map(one).join(', then ');
+    const paths = s.paths.map(
+      (p) => `if it ${describeCase({ op: p.when, compare: p.is })}: ${path(p.steps)}`,
+    );
+    if (s.otherwise !== undefined && s.otherwise.length > 0)
+      paths.push(`otherwise: ${path(s.otherwise)}`);
+    return `choose by ${s.choose} (${paths.join('; ')})`;
+  };
+  const start =
+    recipe.startWhen === 'manual'
+      ? 'Started by hand'
+      : recipe.startWhen === 'schedule' && recipe.schedule !== undefined
+        ? `${describeSchedule({ type: 'schedule', segmentId: '', ...recipe.schedule })}, for the list ${recipe.schedule.list}`
+        : `When ${recipe.startWhen}`;
   const stop =
     recipe.stopWhen === undefined || recipe.stopWhen.length === 0
       ? ''
       : `; stops on ${recipe.stopWhen.join(', ')}`;
-  return `${start}: ${steps.join(', then ')}${stop}`;
+  return `${start}: ${recipe.steps.map(one).join(', then ')}${stop}`;
 }
 
 /** The actions a recipe may use, with their settings, in words the AI reads. */

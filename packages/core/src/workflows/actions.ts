@@ -52,6 +52,11 @@ export interface ActionDefinition<P extends z.ZodType = z.ZodType> {
     ac: ActionContext,
     params: z.output<P>,
   ) => Promise<Record<string, unknown> | undefined> | Record<string, unknown> | undefined;
+  /**
+   * What must be set up first for this step to work, in plain words ("Connect Slack in
+   * Settings > Connections"), or null when it is ready.
+   */
+  needs?: (ctx: Ctx) => string | null;
 }
 
 export class ActionRegistry {
@@ -62,6 +67,27 @@ export class ActionRegistry {
       throw new Error(`Action "${action.name}" is already registered`);
     this.actions.set(action.name, action);
     return this;
+  }
+
+  /** Adds something these steps need set up first (see `needs`). */
+  addNeed(names: readonly string[], need: (ctx: Ctx) => string | null): this {
+    for (const name of names) {
+      const action = this.actions.get(name);
+      if (action === undefined) throw new Error(`Action "${name}" is not registered`);
+      const before = action.needs;
+      this.actions.set(name, { ...action, needs: (ctx) => before?.(ctx) ?? need(ctx) });
+    }
+    return this;
+  }
+
+  /** Everything still to set up for these steps to work, once each. */
+  needsFor(ctx: Ctx, names: readonly string[]): string[] {
+    const out = new Set<string>();
+    for (const name of new Set(names)) {
+      const need = this.actions.get(name)?.needs?.(ctx);
+      if (need !== null && need !== undefined) out.add(need);
+    }
+    return [...out];
   }
 
   get(name: string): ActionDefinition | undefined {

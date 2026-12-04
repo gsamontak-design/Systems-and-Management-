@@ -219,5 +219,11 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
         if (out === '') throw new Error('The AI wrote nothing');
         return { summary: out.split(/\s+/).slice(0, words).join(' ') };
       },
-    });
+    })
+    .addNeed(['ai_write', 'ai_sort', 'ai_extract', 'ai_summarise'], aiNeed(getModel));
+}
+
+/** AI steps need the local AI turned on. */
+export function aiNeed(getModel: ModelSource): () => string | null {
+  return () => (getModel() === null ? 'Turn on the local AI in Settings > Connections' : null);
 }

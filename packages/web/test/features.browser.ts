@@ -8,18 +8,49 @@ import { startHarness, type Harness } from './harness.js';
  */
 let h: Harness;
 
+const DRAWN_FLOW = {
+  name: 'Chat triage',
+  startWhen: 'chat.received',
+  steps: [
+    {
+      do: 'ai_sort',
+      with: { text: '{{trigger.text}}', categories: ['Wedding', 'Other'] },
+    },
+    {
+      choose: '{{steps.s1.category}}',
+      paths: [
+        {
+          when: 'equals',
+          is: 'Wedding',
+          steps: [{ do: 'slack_message', with: { message: 'Wedding enquiry from {{firstName}}' } }],
+        },
+      ],
+      otherwise: [{ do: 'create_task', with: { title: 'Answer {{firstName}}' } }],
+    },
+  ],
+};
+
 beforeAll(async () => {
   // A pretend local AI for the AI steps in automations.
   h = await startHarness({
     model: {
       name: 'fake',
-      chat: (messages) =>
-        Promise.resolve({
+      chat: (messages) => {
+        const last = messages.at(-1);
+        // "Draw it for me": a whole flow with an AI step, a choice of paths and an app.
+        if (last?.role === 'user' && last.content.startsWith('Make an automation:')) {
+          return Promise.resolve({
+            content: '',
+            toolCalls: [{ id: 'd1', name: 'draft_workflow', arguments: DRAWN_FLOW }],
+          });
+        }
+        return Promise.resolve({
           content: (messages[0]?.content ?? '').includes('sort messages')
             ? '{"category": "Wedding"}'
             : 'Thanks!',
           toolCalls: [],
-        }),
+        });
+      },
     },
   });
 }, 120_000);
@@ -779,6 +810,21 @@ describe('admin area', () => {
     await nav('Tasks');
     await see('Flower person Rose');
     await see('Someone else Tom');
+  });
+
+  it('automations: describe a whole flow, and see what to connect first', async () => {
+    const { page, nav, see } = h;
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page
+      .getByLabel('Describe the automation')
+      .fill('sort website chats; weddings go to Slack, others get a task');
+    await page.getByRole('button', { name: 'Draw it for me' }).click();
+    await see('Choose a path by {{steps.s1.category}}');
+    await see('Slack: post a message');
+    await see('Before it can run: Connect Slack in Settings > Connections');
+    await h.shot('drawn-flow');
+    expect(await page.getByLabel('Name').inputValue()).toBe('Chat triage');
   });
 
   it('automations: run on a schedule for a list, or for the whole list now', async () => {

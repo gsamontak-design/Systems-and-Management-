@@ -479,6 +479,18 @@ const OPERATIONS: Record<string, Operation> = {
     reads: true,
     run: (c, a, { registry }) => recipeToWorkflow(c, as(obj(a, 'recipe')), registry),
   },
+  workflowNeeds: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { registry }) => {
+      const nodes = obj(a, 'definition').nodes;
+      const names = (Array.isArray(nodes) ? (nodes as unknown[]) : []).flatMap((n) => {
+        const action = (n as { action?: unknown } | null)?.action;
+        return typeof action === 'string' ? [action] : [];
+      });
+      return registry.needsFor(c, names);
+    },
+  },
   events: { permission: 'read', reads: true, run: () => KNOWN_EVENTS },
   enroll: {
     permission: 'write',

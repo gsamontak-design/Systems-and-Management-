@@ -10,6 +10,7 @@ import {
   actionGuide,
   describeRecipe,
   KNOWN_EVENTS,
+  recipeNeeds,
   recipeSchema,
   recipeToWorkflow,
 } from './recipes.js';
@@ -95,8 +96,11 @@ function draftWorkflowTool(registry: ActionRegistry): AiTool {
     name: 'draft_workflow',
     description:
       'Prepare an automation as a draft (it does not start until the user turns it on). ' +
-      `startWhen is one of: ${KNOWN_EVENTS.join(', ')}, or "manual". ` +
-      'steps are {"do": action, "with": settings}, {"wait": {"days": n}} or {"waitFor": event, "upTo": {"days": n}}.',
+      `startWhen is one of: ${KNOWN_EVENTS.join(', ')}, "manual", or "schedule" (then give schedule {"every": "hour"|"day"|"week"|"month", "at": "09:00", "weekday": 1, "list": list name}). ` +
+      'steps are {"do": action, "with": settings}, {"wait": {"days": n}}, {"waitFor": event, "upTo": {"days": n}}, ' +
+      'or {"choose": "{{steps.s1.category}}", "paths": [{"when": "equals", "is": "Wedding", "steps": [...]}], "otherwise": [...]} to go different ways. ' +
+      'Steps are numbered s1, s2, s3... in the order written, counting steps inside paths, and a later step can use what an earlier one made: {{steps.s1.category}}, {{steps.s2.text}}, {{steps.s3.summary}}, {{steps.s4.answer}}. ' +
+      'Settings can also use {{firstName}}, {{email}} and {{trigger.answers.<question>}} (a form answer) or {{trigger.text}} (a message).',
     kind: 'write',
     params: recipeSchema,
     run: (ctx, recipe): PreparedWrite => {
@@ -109,8 +113,9 @@ function draftWorkflowTool(registry: ActionRegistry): AiTool {
           `A workflow is already called "${r.name}"; pick another name`,
         );
       }
+      const needs = recipeNeeds(ctx, r, registry);
       return {
-        summary: `Create draft automation “${r.name}”: ${describeRecipe(r, registry)}`,
+        summary: `Create draft automation “${r.name}”: ${describeRecipe(r, registry)}${needs.length === 0 ? '' : `. Before turning it on: ${needs.join('; ')}`}`,
         apply: (x) => createWorkflow(x, registry, { name: r.name, definition }).id,
       };
     },

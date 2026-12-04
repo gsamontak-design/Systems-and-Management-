@@ -291,6 +291,14 @@ export function createBackground(
   registerAiActions(registry, () => chatModel);
   registerAgentAction(registry, () => chatModel);
   registerAppActions(registry, deps.fetch === undefined ? {} : { fetch: deps.fetch });
+  registry
+    .addNeed(
+      ['send_email', 'send_survey', 'invoice_accepted_quote', 'remind_unpaid_invoices'],
+      (c) => (readMailbox(c) === null ? 'Connect your mailbox in Settings > Connections' : null),
+    )
+    .addNeed(['send_sms'], (c) =>
+      getSmsAccount(c) === null ? 'Connect your Twilio account in Settings > Connections' : null,
+    );
 
   const state = new Map<
     JobName,
