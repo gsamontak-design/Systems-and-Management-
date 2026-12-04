@@ -1022,4 +1022,15 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE contacts DROP COLUMN owner_id;
     `,
   },
+  {
+    version: 24,
+    name: 'email_variants',
+    up: `
+      -- The subject line tried, when an email is sent with another subject (A/B tests).
+      ALTER TABLE messages ADD COLUMN variant TEXT;
+    `,
+    down: `
+      ALTER TABLE messages DROP COLUMN variant;
+    `,
+  },
 ];

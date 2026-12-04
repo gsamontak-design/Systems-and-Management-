@@ -108,6 +108,8 @@ export function composeEmail(
   templateId: string,
   contactId: string,
   messageId: string,
+  /** Another subject line to use instead of the template's (an A/B test). */
+  subjectOverride?: string,
 ): OutgoingEmail {
   const settings = requireSettings(ctx);
   const template = getTemplate(ctx, templateId);
@@ -151,7 +153,7 @@ export function composeEmail(
     from: { name: oneLine(settings.fromName), address: settings.fromEmail },
     ...(settings.replyTo === undefined ? {} : { replyTo: settings.replyTo }),
     to: contact.email,
-    subject: oneLine(fillFields(template.subject, values)),
+    subject: oneLine(fillFields(subjectOverride ?? template.subject, values)),
     text,
     html: `<!doctype html><html><body>\n${html}\n</body></html>`,
     headers,
@@ -194,7 +196,7 @@ function checkHourlyLimit(ctx: Ctx): void {
 export async function sendEmail(
   ctx: Ctx,
   transport: EmailTransport,
-  input: { contactId: string; templateId: string; idempotencyKey?: string },
+  input: { contactId: string; templateId: string; idempotencyKey?: string; subject?: string },
 ): Promise<Message> {
   if (input.idempotencyKey !== undefined) {
     const existing = ctx.db
@@ -211,8 +213,8 @@ export async function sendEmail(
   const insert = (status: Message['status'], reason: string | null, subject: string | null) => {
     ctx.db
       .prepare(
-        `INSERT INTO messages (id, channel, contact_id, template_id, to_address, subject, status, status_reason, idempotency_key, created_at)
-         VALUES (?, 'email', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, channel, contact_id, template_id, to_address, subject, status, status_reason, idempotency_key, created_at, variant)
+         VALUES (?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -224,6 +226,7 @@ export async function sendEmail(
         reason,
         input.idempotencyKey ?? null,
         timestamp(ctx),
+        input.subject ?? null,
       );
   };
   if (blocker !== null) {
@@ -239,7 +242,7 @@ export async function sendEmail(
     return getMessage(ctx, id);
   }
   if (template.kind === 'marketing') checkHourlyLimit(ctx);
-  const email = composeEmail(ctx, template.id, contact.id, id);
+  const email = composeEmail(ctx, template.id, contact.id, id, input.subject);
   insert('sending', null, email.subject);
   try {
     const { providerMessageId } = await transport.send(email);

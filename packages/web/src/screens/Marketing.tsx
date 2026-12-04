@@ -200,6 +200,10 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [contactId, setContactId] = useState('');
   const [segmentId, setSegmentId] = useState('');
+  const [sendAt, setSendAt] = useState('');
+  const [subjectB, setSubjectB] = useState('');
+  const [testPercent, setTestPercent] = useState(20);
+  const [pickAfterHours, setPickAfterHours] = useState(4);
   const [preview, setPreview] = useState<{ subject: string; text: string; to: string } | null>(
     null,
   );
@@ -340,9 +344,62 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
                   ))}
                 </select>
               </Field>
+              <Field label="Send at (leave empty to send now)">
+                <input
+                  type="datetime-local"
+                  value={sendAt}
+                  onChange={(e) => {
+                    setSendAt(e.target.value);
+                  }}
+                />
+              </Field>
+              <Field label="Test another subject line (optional)">
+                <input
+                  value={subjectB}
+                  maxLength={300}
+                  placeholder="e.g. {{firstName}}, your spring flowers are here"
+                  onChange={(e) => {
+                    setSubjectB(e.target.value);
+                  }}
+                />
+              </Field>
+              {subjectB.trim() === '' ? null : (
+                <div className="row">
+                  <Field label="Test on % of the list">
+                    <select
+                      value={testPercent}
+                      onChange={(e) => {
+                        setTestPercent(Number(e.target.value));
+                      }}
+                    >
+                      {[10, 20, 30, 40, 50, 100].map((n) => (
+                        <option key={n} value={n}>
+                          {n === 100 ? 'Everyone (half each)' : `${String(n)}%`}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  {testPercent === 100 ? null : (
+                    <Field label="Send the winner after (hours)">
+                      <input
+                        type="number"
+                        min="1"
+                        max="72"
+                        value={pickAfterHours}
+                        onChange={(e) => {
+                          setPickAfterHours(Number(e.target.value));
+                        }}
+                      />
+                    </Field>
+                  )}
+                </div>
+              )}
               <p className="muted">
                 SAM sends at your hourly limit and skips anyone who hasn't agreed to marketing or
                 has unsubscribed.
+                {subjectB.trim() === '' || testPercent === 100
+                  ? ''
+                  : ` Half of the test group gets each subject line; after ${String(pickAfterHours)} hours the one opened most goes to everyone else.`}
               </p>
               {can('sendCampaign') ? (
                 <button
@@ -350,14 +407,29 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
                   className="primary"
                   disabled={segmentId === '' || action.busy}
                   onClick={() => {
-                    if (!window.confirm('Send this email to everyone in the list?')) return;
+                    const when = sendAt === '' ? null : new Date(sendAt);
+                    if (
+                      !window.confirm(
+                        when === null
+                          ? 'Send this email to everyone in the list?'
+                          : `Send this email to everyone in the list on ${when.toLocaleString()}?`,
+                      )
+                    )
+                      return;
                     void action.run(async () => {
                       const r = await call<{ enrolled: number; skipped: number }>('sendCampaign', {
                         templateId: id,
                         segmentId,
+                        ...(when === null ? {} : { sendAt: when.toISOString() }),
+                        ...(subjectB.trim() === ''
+                          ? {}
+                          : { subjectB: subjectB.trim(), testPercent, pickAfterHours }),
                       });
+                      const who = `${String(r.enrolled)} ${r.enrolled === 1 ? 'person' : 'people'}${r.skipped > 0 ? ` (${String(r.skipped)} skipped)` : ''}`;
                       setResult(
-                        `Sending to ${String(r.enrolled)} ${r.enrolled === 1 ? 'person' : 'people'}${r.skipped > 0 ? ` (${String(r.skipped)} skipped)` : ''}. Follow it under Automations.`,
+                        when === null
+                          ? `Sending to ${who}. Follow it under Automations.`
+                          : `Planned for ${when.toLocaleString()} to ${who}. Follow it under Automations.`,
                       );
                     });
                   }}
@@ -387,6 +459,7 @@ interface EmailResults {
   unsubscribed: number;
   rates: Record<'opened' | 'clicked' | 'replied' | 'bounced' | 'unsubscribed', number>;
   links: { url: string; people: number }[];
+  subjects: { subject: string; sent: number; opened: number; openRate: number }[];
   recipients: {
     messageId: string;
     contactId: string | null;
@@ -431,6 +504,29 @@ function EmailResultsCard({ id }: { id: string }) {
           </div>
         ))}
       </div>
+      {res.subjects.length === 0 ? null : (
+        <table>
+          <caption>Subject lines tested</caption>
+          <thead>
+            <tr>
+              <th>Subject</th>
+              <th>Sent</th>
+              <th>Opened</th>
+            </tr>
+          </thead>
+          <tbody>
+            {res.subjects.map((x) => (
+              <tr key={x.subject}>
+                <td>{x.subject}</td>
+                <td>{x.sent}</td>
+                <td>
+                  {x.opened} ({x.openRate}%)
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       {res.links.length === 0 ? null : (
         <table>
           <caption>Links clicked</caption>

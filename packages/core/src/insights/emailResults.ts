@@ -30,6 +30,16 @@ export interface EmailResults {
   recipients: EmailRecipient[];
   firstSentAt: string | null;
   lastSentAt: string | null;
+  /** With an A/B test of subject lines: how each subject did. Empty otherwise. */
+  subjects: SubjectResult[];
+}
+
+export interface SubjectResult {
+  subject: string;
+  sent: number;
+  opened: number;
+  /** Percent of the sent ones opened, to one decimal place. */
+  openRate: number;
 }
 
 export interface EmailRecipient {
@@ -150,5 +160,75 @@ export function emailResults(ctx: Ctx, templateId: string): EmailResults {
     })),
     firstSentAt: totals.firstSentAt,
     lastSentAt: totals.lastSentAt,
+    subjects: subjectResults(ctx, templateId),
   };
+}
+
+/** The enrollment an automation's email came from (its key is "wf:<enrollment>:<step>"). */
+const FROM_RUN = `substr(m.idempotency_key, 4, instr(substr(m.idempotency_key, 4), ':') - 1)`;
+
+/**
+ * How each subject line of an email did. Only emails sent with a subject line of their own
+ * (an A/B test) are split out; with `workflowId`, only that automation's sends count.
+ */
+export function subjectResults(
+  ctx: Ctx,
+  templateId: string,
+  workflowId?: string,
+  /** Leaves out what this step sent (the step sending the winner). */
+  exceptStep?: string,
+): SubjectResult[] {
+  const template = getTemplate(ctx, templateId);
+  const scope =
+    workflowId === undefined
+      ? ''
+      : `AND m.idempotency_key LIKE 'wf:%' AND EXISTS (SELECT 1 FROM enrollments en WHERE en.id = ${FROM_RUN} AND en.workflow_id = @workflowId)${exceptStep === undefined ? '' : ` AND m.idempotency_key NOT LIKE '%:' || @exceptStep`}`;
+  const rows = ctx.db
+    .prepare(
+      `SELECT coalesce(m.variant, @subject) AS subject, COUNT(*) AS sent,
+              SUM(EXISTS (SELECT 1 FROM events e WHERE e.type = 'email.opened'
+                           AND json_extract(e.properties, '$.messageId') = m.id)) AS opened
+       FROM messages m
+       WHERE m.template_id = @templateId AND m.channel = 'email' AND m.status = 'sent' ${scope}
+       GROUP BY coalesce(m.variant, @subject) ORDER BY MIN(m.created_at)`,
+    )
+    .all({
+      templateId,
+      subject: template.subject,
+      ...(workflowId === undefined ? {} : { workflowId }),
+      ...(exceptStep === undefined ? {} : { exceptStep }),
+    }) as {
+    subject: string;
+    sent: number;
+    opened: number;
+  }[];
+  if (workflowId === undefined && rows.length < 2) return [];
+  return rows.map((r) => ({
+    subject: r.subject,
+    sent: r.sent,
+    opened: r.opened,
+    openRate: r.sent === 0 ? 0 : Math.round((1000 * r.opened) / r.sent) / 10,
+  }));
+}
+
+/** The subject line with the best open rate so far in this automation (the first on a tie). */
+export function bestSubject(
+  ctx: Ctx,
+  templateId: string,
+  workflowId: string,
+  subjects: readonly string[],
+  exceptStep?: string,
+): string {
+  const results = subjectResults(ctx, templateId, workflowId, exceptStep);
+  let best = subjects[0] ?? '';
+  let bestRate = -1;
+  for (const subject of subjects) {
+    const r = results.find((x) => x.subject === subject);
+    const rate = r === undefined || r.sent === 0 ? 0 : r.opened / r.sent;
+    if (rate > bestRate) {
+      best = subject;
+      bestRate = rate;
+    }
+  }
+  return best;
 }

@@ -64,6 +64,85 @@ function publicBase(c: Ctx): string | null {
 
 const MAX_CAMPAIGN = 5000;
 
+const campaignOptions = z
+  .object({
+    templateId: z.string(),
+    segmentId: z.string(),
+    /** Send later: everyone in the list now waits until this time. */
+    sendAt: z.iso.datetime({ offset: true }).optional(),
+    /** A second subject line to test against the email's own. */
+    subjectB: z.string().trim().min(1).max(300).optional(),
+    /** How much of the list gets the test (half each); the rest get the winner. 100 = no winner step. */
+    testPercent: z.number().int().min(10).max(100).multipleOf(2).optional(),
+    /** How long to wait for opens before sending the winner to the rest. */
+    pickAfterHours: z.number().int().min(1).max(72).optional(),
+  })
+  .strict();
+
+/**
+ * The automation behind a campaign: optionally a wait until the send time, then either one
+ * send, or an A/B test of two subject lines on part of the list with the winner (most opens
+ * after a few hours) going to everyone else.
+ */
+function campaignFlow(
+  c: Ctx,
+  templateId: string,
+  subjectA: string,
+  o: z.infer<typeof campaignOptions>,
+): Record<string, unknown> {
+  const nodes: Record<string, unknown>[] = [];
+  let entry = 'send';
+  if (o.sendAt !== undefined) {
+    const minutes = Math.ceil((new Date(o.sendAt).getTime() - c.now().getTime()) / 60_000);
+    if (minutes < 1) throw new SamError('VALIDATION', 'Choose a send time in the future');
+    if (minutes > 60 * 24 * 60) {
+      throw new SamError('VALIDATION', 'A campaign can be planned up to 60 days ahead');
+    }
+    nodes.push({ id: 'later', type: 'wait', duration: { minutes }, next: 'send' });
+    entry = 'later';
+  }
+  const send = (id: string, subject?: string, next: string | null = null) => ({
+    id,
+    type: 'action',
+    action: 'send_email',
+    params: { templateId, ...(subject === undefined ? {} : { subject }) },
+    next,
+  });
+  if (o.subjectB === undefined) {
+    nodes.push(send('send'));
+    return { trigger: { type: 'manual' }, entry, nodes };
+  }
+  const test = o.testPercent ?? 20;
+  const half = test / 2;
+  nodes.push(
+    {
+      id: 'send',
+      type: 'split',
+      label: 'A/B test of the subject line',
+      branches: [
+        { label: 'A', weight: half, next: 'a' },
+        { label: 'B', weight: half, next: 'b' },
+        ...(test === 100 ? [] : [{ label: 'Winner', weight: 100 - test, next: 'wait' }]),
+      ],
+    },
+    send('a', subjectA),
+    send('b', o.subjectB),
+  );
+  if (test < 100) {
+    nodes.push(
+      { id: 'wait', type: 'wait', duration: { hours: o.pickAfterHours ?? 4 }, next: 'winner' },
+      {
+        id: 'winner',
+        type: 'action',
+        action: 'send_email',
+        params: { templateId, bestOf: [subjectA, o.subjectB] },
+        next: null,
+      },
+    );
+  }
+  return { trigger: { type: 'manual' }, entry, nodes };
+}
+
 /** Emails a template to everyone in a list, through a one-step automation, so the hourly
  * limit, consent and quiet sending are handled the same way as any automation. */
 function sendCampaign(c: Ctx, a: Record<string, unknown>, env: Parameters<Operation['run']>[2]) {
@@ -81,22 +160,22 @@ function sendCampaign(c: Ctx, a: Record<string, unknown>, env: Parameters<Operat
     after = page.nextCursor ?? undefined;
   } while (after !== undefined && people.length < MAX_CAMPAIGN);
   if (people.length === 0) throw new SamError('VALIDATION', `Nobody is in "${segment.name}" yet`);
-  const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const o = checked(campaignOptions, a, 'campaign');
+  const stamp = (o.sendAt === undefined ? c.now() : new Date(o.sendAt))
+    .toISOString()
+    .slice(0, 16)
+    .replace('T', ' ');
+  const base = `Email "${template.name}" to ${segment.name}`.slice(0, 70);
+  let name = `${base} (${stamp})`;
+  for (
+    let n = 2;
+    c.db.prepare('SELECT 1 FROM workflows WHERE name = ?').get(name) !== undefined;
+    n += 1
+  )
+    name = `${base} (${stamp}, ${String(n)})`;
   const wf = createWorkflow(c, env.registry, {
-    name: `Email "${template.name}" to ${segment.name} (${stamp})`.slice(0, 100),
-    definition: {
-      trigger: { type: 'manual' },
-      entry: 'send',
-      nodes: [
-        {
-          id: 'send',
-          type: 'action',
-          action: 'send_email',
-          params: { templateId: template.id },
-          next: null,
-        },
-      ],
-    },
+    name,
+    definition: campaignFlow(c, template.id, template.subject, o),
   });
   setWorkflowStatus(c, env.registry, wf.id, 'active');
   let enrolled = 0;

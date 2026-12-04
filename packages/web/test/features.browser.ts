@@ -723,6 +723,25 @@ describe('admin area', () => {
     await h.shot('runs');
   });
 
+  it('emails: plan a send for later with an A/B test of the subject line', async () => {
+    const { page, go, see } = h;
+    await go('emails', 'Marketing');
+    await page.getByRole('link', { name: 'Spring offer' }).click();
+    await page.getByLabel('List', { exact: true }).selectOption({ label: 'Customers (1)' });
+    const when = new Date(Date.now() + 2 * 86_400_000);
+    const local = new Date(when.getTime() - when.getTimezoneOffset() * 60_000)
+      .toISOString()
+      .slice(0, 16);
+    await page.getByLabel('Send at (leave empty to send now)').fill(local);
+    await page.getByLabel('Test another subject line (optional)').fill('Fresh tulips for you');
+    await page.getByLabel('Test on % of the list').selectOption('30');
+    await see(/the one opened most goes to everyone else/);
+    await page.getByLabel('Send the winner after (hours)').fill('6');
+    await h.shot('ab-test');
+    await page.getByRole('button', { name: 'Send to list' }).click();
+    await see(/Planned for .* to 1 person/);
+  });
+
   it('automations: an AI step sorts a new contact, and a later step uses its answer', async () => {
     const { page, nav, see } = h;
     await nav('Automations');

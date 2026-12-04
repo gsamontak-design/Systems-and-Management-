@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { bestSubject } from '../insights/emailResults.js';
 import type { ActionRegistry } from '../workflows/actions.js';
 import { sendSurvey } from '../service/surveys.js';
 import { SamError } from '../errors.js';
@@ -96,16 +97,36 @@ export function registerEmailActions(
     name: 'send_email',
     label: 'Send email',
     description: 'Send an email template to the contact (checks consent and the do-not-send list).',
-    params: z.object({ templateId: z.string().min(1) }).strict(),
-    run: async ({ ctx, contactId, stepKey }, params) => {
+    params: z
+      .object({
+        templateId: z.string().min(1),
+        /** Another subject line, for an A/B test. */
+        subject: z.string().trim().min(1).max(300).optional(),
+        /** Send whichever of these subject lines has had the most opens in this automation. */
+        bestOf: z.array(z.string().trim().min(1).max(300)).min(2).max(3).optional(),
+      })
+      .strict(),
+    run: async ({ ctx, contactId, stepKey, workflowId }, params) => {
+      const subject =
+        params.bestOf === undefined
+          ? params.subject
+          : bestSubject(
+              ctx,
+              params.templateId,
+              workflowId,
+              params.bestOf,
+              stepKey.slice(stepKey.indexOf(':') + 1),
+            );
       const message = await sendEmail(ctx, transport, {
         contactId,
         templateId: params.templateId,
         idempotencyKey: `wf:${stepKey}`,
+        ...(subject === undefined ? {} : { subject }),
       });
       return {
         messageId: message.id,
         status: message.status,
+        ...(subject === undefined ? {} : { subject }),
         ...(message.statusReason === null ? {} : { reason: message.statusReason }),
       };
     },

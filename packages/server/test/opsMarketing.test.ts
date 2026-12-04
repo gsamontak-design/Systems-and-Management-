@@ -77,6 +77,48 @@ describe('app API: marketing area', () => {
     expect((await call('sendCampaign', { templateId: t.id, segmentId: empty.id })).status).toBe(
       400,
     );
+    // Later, and with an A/B test of the subject line.
+    const later = await ok<{ workflowId: string }>('sendCampaign', {
+      templateId: t.id,
+      segmentId: seg.id,
+      sendAt: new Date(ctx.now().getTime() + 3_600_000).toISOString(),
+      subjectB: 'Fresh tulips',
+      testPercent: 40,
+    });
+    const flow = await ok<{ workflow: { definition: { entry: string; nodes: { id: string }[] } } }>(
+      'workflow',
+      { id: later.workflowId },
+    );
+    expect(flow.workflow.definition.entry).toBe('later');
+    expect(flow.workflow.definition.nodes.map((n) => n.id)).toEqual([
+      'later',
+      'send',
+      'a',
+      'b',
+      'wait',
+      'winner',
+    ]);
+    const even = await ok<{ workflowId: string }>('sendCampaign', {
+      templateId: t.id,
+      segmentId: seg.id,
+      subjectB: 'Fresh tulips',
+      testPercent: 100,
+    });
+    const evenFlow = await ok<{ workflow: { definition: { nodes: { id: string }[] } } }>(
+      'workflow',
+      { id: even.workflowId },
+    );
+    expect(evenFlow.workflow.definition.nodes.map((n) => n.id)).toEqual(['send', 'a', 'b']);
+    for (const bad of [
+      { sendAt: new Date(ctx.now().getTime() - 60_000).toISOString() },
+      { sendAt: new Date(ctx.now().getTime() + 90 * 86_400_000).toISOString() },
+      { subjectB: 'x', testPercent: 15 },
+      { surprise: true },
+    ]) {
+      expect(
+        (await call('sendCampaign', { templateId: t.id, segmentId: seg.id, ...bad })).status,
+      ).toBe(400);
+    }
     await ok('deleteTemplate', { id: t.id });
   });
 
