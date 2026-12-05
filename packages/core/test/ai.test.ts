@@ -705,6 +705,18 @@ describe('the assistant', () => {
       'More than one open task matches "send"',
     );
     expect(planOf('add_note', { contact: 'Ann Lee', text: 'y'.repeat(100) })).toContain('...”');
+    expect(planOf('log_call', { contact: 'Ann Lee', outcome: 'no answer' })).toBe(
+      'Log a call with Ann Lee (ann@lee.example): no answer',
+    );
+    expect(planOf('log_call', { contact: 'Ann Lee', outcome: 'no show', notes: 'Rebook' })).toBe(
+      'Log a meeting with Ann Lee (ann@lee.example): no show (“Rebook”)',
+    );
+    expect(planOf('log_call', { contact: 'Ann Lee', kind: 'meeting', outcome: 'busy' })).toBe(
+      'Log a meeting with Ann Lee (ann@lee.example): completed',
+    );
+    expect(planOf('log_call', { contact: 'Ann Lee', notes: '' })).toBe(
+      'Log a call with Ann Lee (ann@lee.example): connected',
+    );
     expect(
       planOf('create_deal', { name: 'D', contact: 'Ann Lee', amount: 1200, currency: 'gbp' }),
     ).toBe('Open deal “D” for Ann Lee (ann@lee.example) worth £1,200.00');
@@ -740,6 +752,7 @@ describe('the assistant', () => {
       },
       { tool: 'complete_task', args: { task: ids.brochure } },
       { tool: 'add_note', args: { contact: 'bo@chen.example', text: 'Likes lilies' } },
+      { tool: 'log_call', args: { contact: 'bo@chen.example', notes: 'Wants lilies' } },
       {
         tool: 'create_deal',
         args: { name: 'Wedding', contact: 'bo@chen.example', amount: 1200.555, currency: 'gbp' },
@@ -751,7 +764,7 @@ describe('the assistant', () => {
       },
       { tool: 'create_ticket', args: { subject: 'Other' } },
     ]);
-    expect(done).toHaveLength(9);
+    expect(done).toHaveLength(10);
     expect(findContactByEmail(ctx, 'priya@shah.example')?.source).toBe('assistant');
     expect(getContact(ctx, ids.ann ?? '').firstName).toBe('Anne');
   });

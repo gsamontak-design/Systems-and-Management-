@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CALL_OUTCOMES, LOG_KINDS, MEETING_OUTCOMES, logActivity } from '../crm/logging.js';
 import { SamError } from '../errors.js';
 import {
   addNote,
@@ -752,6 +753,44 @@ export function aiTools(): AiTool[] {
         return {
           summary: `Add a note to ${label(c)}: “${p.text.length > 80 ? `${p.text.slice(0, 77)}...` : p.text}”`,
           apply: (x) => addNote(x, { body: p.text, contactId: c.id }).id,
+        };
+      },
+    }),
+    define({
+      name: 'log_call',
+      description:
+        'Record a call or meeting the user already had with a contact, and how it went. "I called Ann, no answer" -> {"contact": "Ann", "outcome": "no answer"}.',
+      kind: 'write',
+      params: z
+        .object({
+          contact: contactRef,
+          kind: z.enum(LOG_KINDS).optional(),
+          outcome: z.enum([...CALL_OUTCOMES, ...MEETING_OUTCOMES]).optional(),
+          notes: z.string().trim().max(5000).optional(),
+        })
+        .strict(),
+      run: (ctx, p): PreparedWrite => {
+        const c = resolveContact(ctx, p.contact);
+        const kind =
+          p.kind ??
+          ((MEETING_OUTCOMES as readonly string[]).includes(p.outcome ?? '') ? 'meeting' : 'call');
+        const outcomes: readonly string[] = kind === 'call' ? CALL_OUTCOMES : MEETING_OUTCOMES;
+        const outcome =
+          p.outcome !== undefined && outcomes.includes(p.outcome)
+            ? p.outcome
+            : kind === 'call'
+              ? 'connected'
+              : 'completed';
+        const notes = p.notes === undefined || p.notes === '' ? null : p.notes;
+        return {
+          summary: `Log a ${kind} with ${label(c)}: ${outcome}${notes === null ? '' : ` (“${notes.slice(0, 80)}”)`}`,
+          apply: (x) =>
+            logActivity(x, {
+              contactId: c.id,
+              kind,
+              outcome,
+              ...(notes === null ? {} : { notes }),
+            }).id,
         };
       },
     }),

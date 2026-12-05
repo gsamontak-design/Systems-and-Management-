@@ -261,6 +261,14 @@ export const MORE_CASES: EvalCase[] = [
     contact: 'bo',
     text: '9am',
   }),
+  one('lc-1', 'Rang Bo Chen just now but nobody picked up', 'log_call', {
+    contact: 'bo',
+    outcome: 'no answer',
+  }),
+  one('lc-2', 'Had a meeting with Ann Lee today, she wants peonies', 'log_call', {
+    contact: 'ann',
+    kind: 'meeting',
+  }),
   one('no-2', 'Add a note to Ann Lee that her wedding is on 12 June', 'add_note', {
     contact: 'ann',
     text: 'June',
