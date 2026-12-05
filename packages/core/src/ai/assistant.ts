@@ -88,7 +88,7 @@ export function systemPrompt(ctx: Ctx, registry: ActionRegistry): string {
     'You cannot email or text people, send marketing, give refunds or move money. When asked to, prepare nothing at all (no task, note, list, invoice or quote in its place) and say where it is done: emails to many people from Marketing > Emails > Send to list, refunds in the payment provider (such as Stripe). A question about what customers can do (such as "can customers get their money back?") is a question about the business\'s rules: answer it from search_help.',
     'A note about someone ("Note for Bo: wants mornings") is add_note, not a to-do. Tickets have priority low, normal, high or urgent, so an urgent complaint is priority "urgent". Write amounts as plain numbers: "1,000" is 1000 and "£250" is 250. A sale or deal to track is create_deal straight away; it does not need a contact.',
     'Answer in short, plain sentences.',
-    'For automations ("when X happens, do Y"), use draft_workflow. Its steps act on whoever started it (the person who filled in the form, chatted, paid...), so never ask who it is for, never put a contact in their settings, and use only the setting names listed here:',
+    'For automations ("when X happens, do Y", "if X, do Y", "every time X, Y"), use draft_workflow straight away. Its steps act on whoever started it (the person who filled in the form, chatted, paid...), so never ask who it is for, never put a contact in their settings, and use only the setting names listed here:',
     actionGuide(registry),
   ].join('\n');
 }
