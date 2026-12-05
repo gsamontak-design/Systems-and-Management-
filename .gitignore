@@ -11,3 +11,4 @@ workspace/
 *.sqlite-shm
 dist-app/
 dist-mac/
+.engine-cache/

@@ -271,7 +271,7 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
     );
     child = proc;
     let log = '';
-    proc.stderr?.on('data', (d: Buffer) => {
+    proc.stderr.on('data', (d: Buffer) => {
       log = (log + d.toString()).slice(-2000);
     });
     const exited = new Promise<never>((_, reject) => {

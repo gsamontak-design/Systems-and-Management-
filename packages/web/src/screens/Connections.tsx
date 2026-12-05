@@ -580,14 +580,7 @@ export function LocalAi() {
           ) : (
             <p className="muted">Ollama {a.version ?? ''} is running.</p>
           )}
-          {a.download !== null ? (
-            <p role="status">
-              {a.download.error ??
-                (a.download.status === 'done'
-                  ? `${a.download.model} is downloaded.`
-                  : `Downloading ${a.download.model}: ${a.download.status}${a.download.percent === null ? '' : ` ${String(a.download.percent)}%`}`)}
-            </p>
-          ) : null}
+          {a.download !== null ? <DownloadProgress download={a.download} /> : null}
           <ErrorNote error={download.error} />
           <div className="row">
             {a.running && !a.ready && a.model !== null && !downloading ? (
