@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { call, money, type Kpi, type Page, type Task } from '../api.js';
+import { ChatPanel, suggestionsFor } from '../assistant.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, useLoad } from '../ui.js';
 
 export const PERIOD_LABELS: Record<string, string> = {
@@ -46,7 +47,20 @@ interface HotLead {
   lifecycleStage: string;
 }
 
-export function Home({ can }: { can: (op: string) => boolean }) {
+function greeting(now: Date): string {
+  const h = now.getHours();
+  if (h < 12) return 'Good morning';
+  if (h < 18) return 'Good afternoon';
+  return 'Good evening';
+}
+
+const LONG_DATE = new Intl.DateTimeFormat(undefined, {
+  weekday: 'long',
+  month: 'long',
+  day: 'numeric',
+});
+
+export function Home({ can, name }: { can: (op: string) => boolean; name?: string }) {
   const [period, setPeriod] = useState('this_month');
   const overview = useLoad<{ kpis: Kpi[] }>('overview', { period });
   const hot = useLoad<HotLead[]>(can('hotLeads') ? 'hotLeads' : null, { limit: 5 });
@@ -54,18 +68,98 @@ export function Home({ can }: { can: (op: string) => boolean }) {
   const owed = useLoad<{ currency: string; openCents: number; overdueCents: number }[]>(
     can('receivables') ? 'receivables' : null,
   );
+  const now = new Date();
+  const first = name?.split(/\s+/)[0];
+  const open = tasks.data?.items.length ?? 0;
   return (
     <>
       <Header title="Home">
         <PeriodPicker value={period} onChange={setPeriod} />
       </Header>
+      <section className="hero" aria-label="Today">
+        <div>
+          <p className="hero-date">{LONG_DATE.format(now)}</p>
+          <p className="hero-title">
+            {greeting(now)}
+            {first === undefined || first === '' ? '' : `, ${first}`}
+          </p>
+          <p className="hero-sub">
+            {tasks.data === null
+              ? 'Here is how the business is doing.'
+              : open === 0
+                ? 'Nothing left to do. Ask SAM what to work on next.'
+                : `${String(open)} ${open === 1 ? 'thing' : 'things'} to do. Ask SAM below, or pick one off the list.`}
+          </p>
+        </div>
+      </section>
+      <div className="home-grid">
+        {can('ask') ? (
+          <section className="card ai-card home-chat" aria-label="AI chat">
+            <ChatPanel can={can} label="Ask SAM" suggestions={suggestionsFor('general')} />
+          </section>
+        ) : null}
+        <div className="home-left">
+          <Card title="To do">
+            <ErrorNote error={tasks.error} />
+            {tasks.data?.items.length === 0 ? <Empty>Nothing to do. Nice!</Empty> : null}
+            <ul className="list">
+              {tasks.data?.items.map((t) => (
+                <li key={t.id} className="row between">
+                  <label className="row">
+                    <input
+                      type="checkbox"
+                      aria-label={`Done: ${t.title}`}
+                      disabled={!can('setTaskDone')}
+                      onChange={() => {
+                        void call('setTaskDone', { id: t.id, done: true }).then(tasks.reload);
+                      }}
+                    />
+                    {t.title}
+                  </label>
+                  {t.priority === 'high' ? <Badge tone="warn">high</Badge> : null}
+                </li>
+              ))}
+            </ul>
+          </Card>
+        </div>
+        <div className="home-right">
+          {hot.data === null ? null : (
+            <Card title="Hottest leads">
+              {hot.data.length === 0 ? <Empty>No scored leads yet.</Empty> : null}
+              <ul className="list">
+                {hot.data.map((l) => (
+                  <li key={l.contactId} className="row between">
+                    <a href={`#/contacts/${l.contactId}`}>{l.name}</a>
+                    <Badge tone="good">{l.score}</Badge>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+          {owed.data === null ? null : (
+            <Card title="Money owed to you">
+              {owed.data.length === 0 ? <Empty>No unpaid invoices.</Empty> : null}
+              <ul className="list">
+                {owed.data.map((r) => (
+                  <li key={r.currency} className="row between">
+                    <span>{money(r.openCents, r.currency)} open</span>
+                    {r.overdueCents > 0 ? (
+                      <Badge tone="bad">{money(r.overdueCents, r.currency)} overdue</Badge>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+        </div>
+      </div>
       <ErrorNote error={overview.error} />
       {overview.data === null ? (
         overview.error === null ? (
           <Loading what="your numbers" />
         ) : null
       ) : (
-        <div className="kpis">
+        <div className="kpis home-kpis">
           {overview.data.kpis.map((k) => (
             <div className="kpi" key={k.key}>
               <span className="kpi-label">{k.label}</span>
@@ -79,58 +173,6 @@ export function Home({ can }: { can: (op: string) => boolean }) {
           ))}
         </div>
       )}
-      <div className="grid2">
-        <Card title="To do">
-          <ErrorNote error={tasks.error} />
-          {tasks.data?.items.length === 0 ? <Empty>Nothing to do. Nice!</Empty> : null}
-          <ul className="list">
-            {tasks.data?.items.map((t) => (
-              <li key={t.id} className="row between">
-                <label className="row">
-                  <input
-                    type="checkbox"
-                    aria-label={`Done: ${t.title}`}
-                    disabled={!can('setTaskDone')}
-                    onChange={() => {
-                      void call('setTaskDone', { id: t.id, done: true }).then(tasks.reload);
-                    }}
-                  />
-                  {t.title}
-                </label>
-                {t.priority === 'high' ? <Badge tone="warn">high</Badge> : null}
-              </li>
-            ))}
-          </ul>
-        </Card>
-        {hot.data === null ? null : (
-          <Card title="Hottest leads">
-            {hot.data.length === 0 ? <Empty>No scored leads yet.</Empty> : null}
-            <ul className="list">
-              {hot.data.map((l) => (
-                <li key={l.contactId} className="row between">
-                  <a href={`#/contacts/${l.contactId}`}>{l.name}</a>
-                  <Badge tone="good">{l.score}</Badge>
-                </li>
-              ))}
-            </ul>
-          </Card>
-        )}
-        {owed.data === null ? null : (
-          <Card title="Money owed to you">
-            {owed.data.length === 0 ? <Empty>No unpaid invoices.</Empty> : null}
-            <ul className="list">
-              {owed.data.map((r) => (
-                <li key={r.currency} className="row between">
-                  <span>{money(r.openCents, r.currency)} open</span>
-                  {r.overdueCents > 0 ? (
-                    <Badge tone="bad">{money(r.overdueCents, r.currency)} overdue</Badge>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          </Card>
-        )}
-      </div>
     </>
   );
 }

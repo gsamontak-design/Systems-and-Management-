@@ -1,4 +1,29 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import {
+  Bell,
+  ChartNoAxesColumn,
+  Database,
+  Handshake,
+  History,
+  House,
+  LifeBuoy,
+  LogOut,
+  Megaphone,
+  Moon,
+  Settings as SettingsIcon,
+  ShieldCheck,
+  Sparkles,
+  SquareCheckBig,
+  Sun,
+  Users,
+  UsersRound,
+  Wallet,
+  Workflow,
+  type LucideIcon,
+} from 'lucide-react';
+import { HelperBubble } from './assistant.js';
+import { JumpTo } from './jump.js';
+import { Mascot } from './mascot.js';
 import { ApiError, call, type User } from './api.js';
 import { ErrorNote, Field, useAction, useLoad } from './ui.js';
 import { Home } from './screens/Home.js';
@@ -61,6 +86,60 @@ import { Notifications, type NotificationList } from './screens/Notifications.js
 export interface Me {
   user: User;
   operations: string[];
+}
+
+/** The menu's sections, in order. Top-level screens name their section in ICONS. */
+const SECTIONS = ['', 'Grow', 'Serve', 'Insight', 'Build', 'Admin'];
+
+const ICONS: Record<string, [LucideIcon, string]> = {
+  home: [House, ''],
+  ask: [Sparkles, ''],
+  notifications: [Bell, ''],
+  contacts: [Users, 'Grow'],
+  emails: [Megaphone, 'Grow'],
+  deals: [Handshake, 'Grow'],
+  tasks: [SquareCheckBig, 'Serve'],
+  tickets: [LifeBuoy, 'Serve'],
+  money: [Wallet, 'Insight'],
+  reports: [ChartNoAxesColumn, 'Insight'],
+  automations: [Workflow, 'Build'],
+  approvals: [ShieldCheck, 'Build'],
+  records: [Database, 'Build'],
+  team: [UsersRound, 'Admin'],
+  settings: [SettingsIcon, 'Admin'],
+  activity: [History, 'Admin'],
+};
+
+type Theme = 'light' | 'dark' | 'system';
+
+/** Light, dark or the computer's setting, remembered on this computer. */
+function useTheme(): [Theme, () => void] {
+  const [theme, setTheme] = useState<Theme>(() => {
+    const saved = localStorage.getItem('sam-theme');
+    return saved === 'light' || saved === 'dark' ? saved : 'system';
+  });
+  useEffect(() => {
+    if (theme === 'system') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+  }, [theme]);
+  const toggle = () => {
+    const dark =
+      theme === 'dark' ||
+      (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    const next = dark ? 'light' : 'dark';
+    localStorage.setItem('sam-theme', next);
+    setTheme(next);
+  };
+  return [theme, toggle];
+}
+
+function initials(name: string): string {
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() ?? '')
+    .join('');
 }
 
 /** Each screen, the operation it needs, and its place in the menu. */
@@ -156,6 +235,7 @@ export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [state, setState] = useState<'loading' | 'setup' | 'login' | 'in'>('loading');
   const parts = useHash();
+  const [theme, toggleTheme] = useTheme();
 
   const refresh = useCallback(async () => {
     try {
@@ -308,37 +388,64 @@ export function App() {
       page = <Notifications onSeen={notes.reload} />;
       break;
     default:
-      page = <Home can={can} />;
+      page = <Home can={can} name={me.user.name} />;
   }
 
+  const newCount = notes.data?.newCount ?? 0;
+  const top = allowed.filter((m) => m.hidden !== true);
+  const dark =
+    theme === 'dark' ||
+    (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   return (
     <div className="shell">
       <nav className="side" aria-label="Main">
         <div className="brand">
-          <span className="logo">S</span> SAM
+          <span className="logo">S</span>
+          <span>
+            SAM
+            <small>Systems and Management</small>
+          </span>
         </div>
-        <ul>
-          {allowed
-            .filter((m) => m.hidden !== true)
-            .map((m) => (
-              <li key={m.path}>
-                <a
-                  href={`#/${m.path}`}
-                  aria-current={screen === m.path || group === m.path ? 'page' : undefined}
-                >
-                  {m.label}
-                  {m.path === 'notifications' && (notes.data?.newCount ?? 0) > 0 ? (
-                    <span className="count" aria-label={`${String(notes.data?.newCount)} new`}>
-                      {notes.data?.newCount}
-                    </span>
-                  ) : null}
-                </a>
-              </li>
-            ))}
-        </ul>
+        <div className="side-scroll">
+          {SECTIONS.map((section) => {
+            const items = top.filter((m) => (ICONS[m.path]?.[1] ?? 'Admin') === section);
+            if (items.length === 0) return null;
+            return (
+              <div className="side-group" key={section === '' ? 'main' : section}>
+                {section === '' ? null : <p className="side-label">{section}</p>}
+                <ul>
+                  {items.map((m) => {
+                    const Icon = ICONS[m.path]?.[0] ?? House;
+                    return (
+                      <li key={m.path}>
+                        <a
+                          href={`#/${m.path}`}
+                          aria-current={screen === m.path || group === m.path ? 'page' : undefined}
+                        >
+                          <Icon aria-hidden="true" size={17} strokeWidth={1.9} />
+                          {m.label}
+                          {m.path === 'notifications' && newCount > 0 ? (
+                            <span className="count" aria-label={`${String(newCount)} new`}>
+                              {newCount}
+                            </span>
+                          ) : null}
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            );
+          })}
+        </div>
         <div className="me">
-          <a href="#/team">{me.user.name}</a>
-          <span className="muted"> · {me.user.role}</span>
+          <span className="avatar" aria-hidden="true">
+            {initials(me.user.name)}
+          </span>
+          <span className="me-text">
+            <a href="#/team">{me.user.name}</a>
+            <span className="muted"> · {me.user.role}</span>
+          </span>
           <button
             type="button"
             className="link"
@@ -350,11 +457,49 @@ export function App() {
               });
             }}
           >
+            <LogOut aria-hidden="true" size={15} />
             Sign out
           </button>
         </div>
       </nav>
-      <main className="main">{page}</main>
+      <div className="stage">
+        <div className="topbar">
+          <JumpTo pages={allowed.map((m) => ({ path: m.path, label: m.label }))} />
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={dark ? 'Use light mode' : 'Use dark mode'}
+              onClick={toggleTheme}
+            >
+              {dark ? <Sun aria-hidden="true" size={18} /> : <Moon aria-hidden="true" size={18} />}
+            </button>
+            {can('notifications') ? (
+              <a
+                className="icon-button"
+                href="#/notifications"
+                aria-label={
+                  newCount > 0
+                    ? `Open notifications, ${String(newCount)} new`
+                    : 'Open notifications'
+                }
+              >
+                <Bell aria-hidden="true" size={18} />
+                {newCount > 0 ? <span className="dot" aria-hidden="true" /> : null}
+              </a>
+            ) : null}
+            <span className="avatar" title={me.user.name} aria-hidden="true">
+              {initials(me.user.name)}
+            </span>
+          </div>
+        </div>
+        <main className="main" key={screen}>
+          {page}
+        </main>
+      </div>
+      {can('ask') && screen !== 'home' && screen !== 'ask' ? (
+        <HelperBubble screen={screen} can={can} />
+      ) : null}
     </div>
   );
 }
@@ -377,6 +522,7 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           });
         }}
       >
+        <Mascot size={84} />
         <div className="brand big">
           <span className="logo">S</span> SAM
         </div>
