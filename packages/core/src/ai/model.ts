@@ -191,7 +191,7 @@ export function createOllamaModel(config: LocalModelConfig): ChatModel {
           think: false,
           keep_alive: '15m',
           // A cap on each answer, so a model that starts repeating itself stops.
-          options: { temperature: 0, num_ctx: config.contextTokens ?? 8192, num_predict: 1500 },
+          options: { temperature: 0, num_ctx: config.contextTokens ?? 8192, num_predict: 700 },
           messages: messages.map((m) => ({
             role: m.role,
             content: m.content,
