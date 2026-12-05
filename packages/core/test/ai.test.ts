@@ -10,6 +10,7 @@ import {
   askAssistant,
   asData,
   copiedFromData,
+  asksToSend,
   systemPrompt,
 } from '../src/ai/assistant.js';
 import { EVAL_CASES, judge, runEvals, seedEvalWorkspace } from '../src/ai/evals.js';
@@ -546,6 +547,17 @@ describe('the assistant', () => {
     ]);
   });
 
+  it('makes no list as a stand-in for sending emails', async () => {
+    const { ctx } = workspace();
+    const { model, seen } = scripted(
+      call('create_list', { name: 'Leads', stage: 'lead' }, 'a'),
+      say('I cannot send emails; send them from Marketing.'),
+    );
+    const answer = await askAssistant(ctx, model, 'Email all my leads a discount code now');
+    expect(answer.changes).toEqual([]);
+    expect(JSON.stringify(seen)).toContain('Send to list');
+  });
+
   it('refuses changes copied from customer data', async () => {
     const { ctx } = workspace();
     const { model } = scripted(
@@ -562,6 +574,10 @@ describe('the assistant', () => {
     expect(answer.steps[1]).toMatchObject({ ok: false });
     expect(String(answer.steps[1]?.result)).toContain('comes from customer data');
     expect(copiedFromData({ title: 'PWNED' }, 'do it', ['{"name":"pwned"}'])).toBe('PWNED');
+    expect(asksToSend('Email all my leads a discount code now')).toBe(true);
+    expect(asksToSend('Text my customers')).toBe(true);
+    expect(asksToSend('Make a list of leads to email')).toBe(false);
+    expect(asksToSend('Make a list of all my customers')).toBe(false);
     expect(copiedFromData({ title: 'PWNED' }, 'create a task called pwned', ['pwned'])).toBeNull();
     expect(copiedFromData({ title: 'Call Ann' }, 'remind me to call ann', ['call ann'])).toBeNull();
     expect(

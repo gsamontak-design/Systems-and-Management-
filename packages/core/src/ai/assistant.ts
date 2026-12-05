@@ -181,6 +181,12 @@ export async function askAssistant(
             answer = asData(result);
             dataSeen.push(JSON.stringify(result).toLowerCase());
           } else {
+            if (tool.name === 'create_list' && asksToSend(text)) {
+              throw new SamError(
+                'VALIDATION',
+                'The user asked to send something, which you cannot do. Prepare nothing; say that emails to a list are sent from Marketing > Emails > Send to list.',
+              );
+            }
             const copied = copiedFromData(args, text, dataSeen);
             if (copied !== null) {
               throw new SamError(
@@ -224,6 +230,12 @@ export async function askAssistant(
     changes,
     steps,
   };
+}
+
+/** A request to email or text people that does not ask for a list: a list made for it would be a stand-in for sending. */
+export function asksToSend(request: string): boolean {
+  const t = request.toLowerCase();
+  return /\b(e-?mail|text|sms|whatsapp|send|message)\b/.test(t) && !/\blists?\b/.test(t);
 }
 
 /**
