@@ -221,4 +221,31 @@ describe('app API: admin area', () => {
     expect(await ok('retryEnrollment', { id: run.id })).toMatchObject({ status: 'active' });
     expect((await call('retryEnrollment', { id: run.id })).status).toBe(409);
   });
+
+  it('weekly summary: choose who gets it, and send it now', async () => {
+    const sent: { to: string; subject: string }[] = [];
+    const plain = await owner();
+    expect((await plain.call('sendDigestNow')).status).toBe(409); // no mailbox
+    const { ok, call } = await owner({
+      channels: {
+        email: {
+          send: (e) => {
+            sent.push({ to: e.to, subject: e.subject });
+            return Promise.resolve({ providerMessageId: e.messageId });
+          },
+        },
+      },
+    });
+    expect(await ok('digestSettings')).toMatchObject({ on: false, nextAt: null });
+    const team = await ok<{ id: string; email: string }[]>('users');
+    const sam = team.find((u) => u.email === 'sam@bloom.example');
+    const saved = await ok<{ on: boolean; nextAt: string | null }>('saveDigestSettings', {
+      settings: { on: true, weekday: 1, at: '08:00', userIds: [sam?.id] },
+    });
+    expect(saved.on).toBe(true);
+    expect(saved.nextAt).not.toBeNull();
+    expect((await call('saveDigestSettings', { settings: { on: true } })).status).toBe(400);
+    expect(await ok('sendDigestNow')).toEqual({ sent: 1 });
+    expect(sent[0]?.to).toBe('sam@bloom.example');
+  });
 });

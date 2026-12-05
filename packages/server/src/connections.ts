@@ -30,6 +30,7 @@ import {
   pullRelay,
   pushChatReplies,
   recomputeScores,
+  sendDigest,
   registerEmailActions,
   registerAiActions,
   registerAgentAction,
@@ -219,6 +220,7 @@ const JOBS = {
   service: { label: 'Ticket response targets', everyMs: 300_000 },
   publish: { label: 'Pages, help centre and bookings on your website', everyMs: 600_000 },
   scores: { label: 'Lead scores', everyMs: 3_600_000 },
+  digest: { label: 'Weekly summary email', everyMs: 300_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -320,6 +322,7 @@ export function createBackground(
     bookings: () => readMailbox(ctx) !== null || getCalendarFeeds(ctx).length > 0,
     service: () => true,
     publish: () => getRelayConnection(ctx) !== null,
+    digest: () => readMailbox(ctx) !== null,
   };
 
   const work: Record<JobName, () => Promise<unknown>> = {
@@ -351,6 +354,7 @@ export function createBackground(
       await publishPortal(ctx, fetchImpl);
     },
     scores: () => Promise.resolve(recomputeScores(ctx)),
+    digest: () => sendDigest(ctx, email),
   };
 
   const report =

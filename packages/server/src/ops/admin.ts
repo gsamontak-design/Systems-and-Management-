@@ -7,7 +7,10 @@ import {
   sendAppMessage,
   createApiKey,
   createInboundWebhook,
+  getDigestSettings,
   getRelayConnection,
+  saveDigestSettings,
+  sendDigest,
   listApiKeys,
   listInboundWebhooks,
   relayPublicBaseUrl,
@@ -145,5 +148,22 @@ export const adminOps: Record<string, Operation> = {
   connectRelay: {
     permission: 'configure',
     run: (c, a, { options }) => connectRelay(c, a, options.fetch ?? globalThis.fetch),
+  },
+
+  // ---- Weekly summary email ----
+  digestSettings: { permission: 'configure', reads: true, run: (c) => getDigestSettings(c) },
+  saveDigestSettings: {
+    permission: 'configure',
+    run: (c, a) => saveDigestSettings(c, obj(a, 'settings')),
+  },
+  sendDigestNow: {
+    permission: 'configure',
+    run: async (c, _a, { options }) => {
+      const email = options.channels?.email;
+      if (email === undefined) {
+        throw new SamError('CONFLICT', 'Connect your mailbox in Settings > Connections first');
+      }
+      return sendDigest(c, email, { now: true });
+    },
   },
 };

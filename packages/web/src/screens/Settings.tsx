@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { call } from '../api.js';
 import { Connections, LocalAi } from './Connections.js';
 import { RelayCard, SettingsTabs } from './Admin.js';
+import { useTeam } from '../owners.js';
 import { Card, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 
 interface SettingsData {
@@ -91,9 +92,132 @@ export function Settings({ can }: { can: (op: string) => boolean }) {
           </div>
         </form>
       </Card>
+      {can('saveDigestSettings') ? <DigestCard /> : null}
       <Connections />
       {can('connectRelay') ? <RelayCard /> : null}
       <LocalAi />
     </>
+  );
+}
+
+interface Digest {
+  on: boolean;
+  weekday: number;
+  at: string;
+  userIds: string[];
+  nextAt: string | null;
+}
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** The weekly summary email: last week's numbers and what is waiting, for chosen people. */
+function DigestCard() {
+  const loaded = useLoad<Digest>('digestSettings');
+  const team = useTeam();
+  const [form, setForm] = useState<Digest | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const { busy, error, run } = useAction();
+  useEffect(() => {
+    if (loaded.data !== null) setForm(loaded.data);
+  }, [loaded.data]);
+  if (form === null) return null;
+  const change = (next: Partial<Digest>) => {
+    setNote(null);
+    setForm({ ...form, ...next });
+  };
+  return (
+    <Card title="Weekly summary email">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const { on, weekday, at, userIds } = form;
+          void run(() =>
+            call('saveDigestSettings', { settings: { on, weekday, at, userIds } }),
+          ).then((ok) => {
+            if (!ok) return;
+            setNote('Saved.');
+            loaded.reload();
+          });
+        }}
+      >
+        <p className="muted">
+          Last week&apos;s numbers and what is waiting (overdue tasks, open tickets, unpaid
+          invoices), emailed from your mailbox to the people you choose.
+        </p>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={form.on}
+            onChange={(e) => {
+              change({ on: e.target.checked });
+            }}
+          />
+          Send it every week
+        </label>
+        <div className="form-grid">
+          <Field label="Day">
+            <select
+              value={form.weekday}
+              onChange={(e) => {
+                change({ weekday: Number(e.target.value) });
+              }}
+            >
+              {WEEKDAYS.map((d, i) => (
+                <option key={d} value={i}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Time">
+            <input
+              type="time"
+              value={form.at}
+              onChange={(e) => {
+                change({ at: e.target.value });
+              }}
+            />
+          </Field>
+        </div>
+        <p className="muted">Who gets it</p>
+        {team.members.map((m) => (
+          <label key={m.id} className="check">
+            <input
+              type="checkbox"
+              checked={form.userIds.includes(m.id)}
+              onChange={(e) => {
+                change({
+                  userIds: e.target.checked
+                    ? [...form.userIds, m.id]
+                    : form.userIds.filter((id) => id !== m.id),
+                });
+              }}
+            />
+            {m.name}
+          </label>
+        ))}
+        {loaded.data?.nextAt != null ? (
+          <p className="muted">Next one: {new Date(loaded.data.nextAt).toLocaleString()}</p>
+        ) : null}
+        <ErrorNote error={error} />
+        {note === null ? null : <p className="muted">{note}</p>}
+        <div className="row">
+          <button type="submit" className="primary" disabled={busy}>
+            Save
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              void run(() => call<{ sent: number }>('sendDigestNow')).then((ok) => {
+                if (ok) setNote('Sent.');
+              });
+            }}
+          >
+            Send one now
+          </button>
+        </div>
+      </form>
+    </Card>
   );
 }

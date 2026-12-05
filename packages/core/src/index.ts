@@ -111,6 +111,7 @@ export * from './insights/attribution.js';
 export * from './insights/forecast.js';
 export * from './insights/reports.js';
 export * from './insights/emailResults.js';
+export * from './insights/digest.js';
 export * from './team/audit.js';
 export * from './team/users.js';
 export * from './ai/pending.js';

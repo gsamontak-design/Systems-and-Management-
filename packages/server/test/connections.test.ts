@@ -232,6 +232,7 @@ describe('background work and connections', () => {
     expect(jobs().mailbox?.active).toBe(false);
     expect(jobs().relay?.active).toBe(false);
     expect(jobs().stripe?.active).toBe(false);
+    expect(jobs().digest?.active).toBe(false);
 
     for (const name of [
       'automations',
@@ -263,6 +264,8 @@ describe('background work and connections', () => {
       },
     ]);
     await bg.runJob('invoices'); // with a mailbox, repeat invoices are emailed
+    await bg.runJob('digest'); // nothing to send until it is switched on
+    expect(jobs().digest).toMatchObject({ active: true, lastError: null });
 
     saveRelayConnection(ctx, {
       url: 'https://relay.example.workers.dev',

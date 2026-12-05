@@ -1185,6 +1185,22 @@ describe('admin area', () => {
     expect(deals.suggestedFilename()).toMatch(/^deals-/);
   });
 
+  it('settings: a weekly summary email to the team, and one sent now', async () => {
+    const { page, go, see } = h;
+    await go('settings', 'Settings');
+    await page.getByLabel('Send it every week').check();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await see('Choose who gets the weekly summary');
+    await page.getByLabel('Sam', { exact: true }).check();
+    await page.getByLabel('Day').selectOption('Friday');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await see('Saved.');
+    await see(/^Next one: /);
+    await page.getByRole('button', { name: 'Send one now' }).click();
+    await see('Sent.');
+    await h.shot('digest');
+  });
+
   it('website relay: explains a failure, then saves an existing site', async () => {
     const { page, go, see } = h;
     await go('settings', 'Settings');
