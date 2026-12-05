@@ -3,8 +3,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   actorFor,
   answerVisitor,
+  createDeal,
   createUser,
   findUserByEmail,
+  listPipelines,
   receiveChatMessage,
   recordEvent,
 } from '@sam/core';
@@ -786,6 +788,26 @@ describe('admin area', () => {
     await page.getByRole('button', { name: 'Save what stages need' }).click();
     await see('needs amount, close date');
     await h.shot('stage-needs');
+  });
+
+  it('pipelines: a deal left too long in a stage shows as stuck', async () => {
+    const { page, go, see } = h;
+    await go('pipelines', 'Pipelines');
+    await page.getByRole('button', { name: 'What each stage needs: Weddings' }).click();
+    await page.getByLabel('Enquiry stuck after days').fill('5');
+    await page.getByRole('button', { name: 'Save what stages need' }).click();
+    await page.getByLabel('Enquiry stuck after days').waitFor({ state: 'hidden' });
+    const ctx = h.app.ctx;
+    const pipe = listPipelines(ctx).find((p) => p.name === 'Weddings');
+    const deal = createDeal(ctx, { name: 'Old enquiry', pipelineId: pipe?.id ?? '' });
+    const old = new Date(Date.now() - 9 * 86_400_000).toISOString();
+    ctx.db.prepare('UPDATE deals SET created_at = ? WHERE id = ?').run(old, deal.id);
+    ctx.db
+      .prepare('UPDATE deal_stage_history SET changed_at = ? WHERE deal_id = ?')
+      .run(old, deal.id);
+    await go('deals', 'Deals');
+    await page.locator('select').first().selectOption({ label: 'Weddings' });
+    await see('stuck 9 days');
   });
 
   it('lead scoring: starter rules, own rules, recalculate', async () => {

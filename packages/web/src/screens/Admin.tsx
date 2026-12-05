@@ -386,6 +386,10 @@ function StageNeeds({
 }) {
   const fields = useLoad<{ key: string; label: string }[]>('customFields', { objectType: 'deal' });
   const [draft, setDraft] = useState(rules);
+  const stuck = useLoad<Record<string, number>>('stuckDays');
+  const [days, setDays] = useState<Record<string, string> | null>(null);
+  const shownDays =
+    days ?? Object.fromEntries(Object.entries(stuck.data ?? {}).map(([k, v]) => [k, String(v)]));
   const { busy, error, run } = useAction();
   const options = [
     ...NEEDS,
@@ -397,7 +401,10 @@ function StageNeeds({
   };
   return (
     <div>
-      <p className="muted">A deal can't go into a stage until these are filled in.</p>
+      <p className="muted">
+        A deal can&apos;t go into a stage until these are filled in. After the days set, a deal
+        still in the stage shows as stuck and the team is told.
+      </p>
       <table className="table">
         <thead>
           <tr>
@@ -405,6 +412,7 @@ function StageNeeds({
             {options.map((o) => (
               <th key={o.value}>{o.label}</th>
             ))}
+            <th>Stuck after (days)</th>
           </tr>
         </thead>
         <tbody>
@@ -425,6 +433,20 @@ function StageNeeds({
                     />
                   </td>
                 ))}
+                <td>
+                  {st.outcome === 'open' ? (
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      aria-label={`${st.name} stuck after days`}
+                      value={shownDays[st.id] ?? ''}
+                      onChange={(e) => {
+                        setDays({ ...shownDays, [st.id]: e.target.value });
+                      }}
+                    />
+                  ) : null}
+                </td>
               </tr>
             ))}
         </tbody>
@@ -435,7 +457,15 @@ function StageNeeds({
         className="primary"
         disabled={busy}
         onClick={() => {
-          void run(() => call('saveStageRules', { rules: draft })).then((ok) => {
+          const limits = Object.fromEntries(
+            Object.entries(shownDays)
+              .filter(([, v]) => v.trim() !== '')
+              .map(([k, v]) => [k, Number(v)]),
+          );
+          void run(async () => {
+            await call('saveStageRules', { rules: draft });
+            await call('saveStuckDays', { days: limits });
+          }).then((ok) => {
             if (ok) done();
           });
         }}

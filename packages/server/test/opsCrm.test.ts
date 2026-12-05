@@ -49,6 +49,11 @@ describe('app API: contacts area', () => {
     expect(file.rows).toBeGreaterThan(0);
     expect(file.filename).toMatch(/^contacts-/);
     expect(await ok('stageRules')).toEqual({});
+    expect(await ok('stuckDays')).toEqual({});
+    expect(await ok('stuckDeals')).toEqual([]);
+    const pipes = await ok<{ stages: { id: string; outcome: string }[] }[]>('pipelines');
+    const first = pipes[0]?.stages.find((st) => st.outcome === 'open')?.id ?? '';
+    expect(await ok('saveStuckDays', { days: { [first]: 1 } })).toEqual({ [first]: 1 });
     expect(await ok('saveStageRules', { rules: {} })).toEqual({});
   });
 

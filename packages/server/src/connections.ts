@@ -30,6 +30,7 @@ import {
   pullRelay,
   pushChatReplies,
   recomputeScores,
+  checkStuckDeals,
   sendDigest,
   registerEmailActions,
   registerAiActions,
@@ -219,7 +220,7 @@ const JOBS = {
   bookings: { label: 'Booking emails and your calendars', everyMs: 300_000 },
   service: { label: 'Ticket response targets', everyMs: 300_000 },
   publish: { label: 'Pages, help centre and bookings on your website', everyMs: 600_000 },
-  scores: { label: 'Lead scores', everyMs: 3_600_000 },
+  scores: { label: 'Lead scores and stuck deals', everyMs: 3_600_000 },
   digest: { label: 'Weekly summary email', everyMs: 300_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
@@ -353,7 +354,11 @@ export function createBackground(
       await publishBookingPages(ctx, fetchImpl);
       await publishPortal(ctx, fetchImpl);
     },
-    scores: () => Promise.resolve(recomputeScores(ctx)),
+    scores: () => {
+      recomputeScores(ctx);
+      checkStuckDeals(ctx);
+      return Promise.resolve();
+    },
     digest: () => sendDigest(ctx, email),
   };
 

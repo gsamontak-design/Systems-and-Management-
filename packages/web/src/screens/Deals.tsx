@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { call, day, downloadExport, money, type Deal, type Page, type Pipeline } from '../api.js';
 import { ActionButton } from '../kit.js';
-import { Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
+import { Badge, Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 
 /** The pipeline as a board: drag a deal to another column to move it. */
@@ -16,11 +16,13 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
     limit: 500,
     ...(owner === '' ? {} : { ownerId: owner }),
   });
+  const stuck = useLoad<{ dealId: string; days: number }[]>('stuckDeals', {}, [deals.data]);
   const [adding, setAdding] = useState(false);
   const [over, setOver] = useState<string | null>(null);
   const action = useAction();
   const movable = can('moveDeal');
 
+  const stuckFor = (id: string) => stuck.data?.find((x) => x.dealId === id)?.days ?? null;
   if (pipelines.error !== null) return <ErrorNote error={pipelines.error} />;
   if (pipeline === undefined) return <Loading what="pipeline" />;
   return (
@@ -111,6 +113,9 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
                 >
                   <strong>{d.name}</strong>
                   <span>{money(d.amountCents, d.currency)}</span>
+                  {stuckFor(d.id) === null ? null : (
+                    <Badge tone="warn">stuck {String(stuckFor(d.id))} days</Badge>
+                  )}
                   {d.closeDate === null ? null : (
                     <span className="muted small">closes {day(d.closeDate)}</span>
                   )}

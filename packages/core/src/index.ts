@@ -35,6 +35,7 @@ export * from './crm/owners.js';
 export * from './crm/playbooks.js';
 export * from './crm/export.js';
 export * from './crm/bulk.js';
+export * from './crm/stuckDeals.js';
 export * from './crm/logging.js';
 export * from './crm/stageRules.js';
 export * from './crm/activities.js';

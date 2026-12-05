@@ -29,6 +29,10 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
   'quote.declined': (who) => `${who} declined a quote`,
   'invoice.paid': (who) => `${who} paid an invoice`,
   'deal.won': (who) => `A deal with ${who} was won`,
+  'deal.stuck': (_who, p) =>
+    `“${typeof p.name === 'string' ? p.name : 'A deal'}” has been in ${
+      typeof p.stage === 'string' ? p.stage : 'its stage'
+    } for ${typeof p.days === 'number' ? String(p.days) : 'many'} days`,
   'ticket.created': (who) => `${who} opened a support ticket`,
   'ticket.sla_breached': (who) => `A ticket from ${who} is overdue`,
   'workflow.failed': (who) => `An automation failed for ${who}`,
