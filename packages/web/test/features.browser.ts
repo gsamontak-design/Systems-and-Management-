@@ -1,6 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { answerVisitor, receiveChatMessage, recordEvent } from '@sam/core';
+import {
+  actorFor,
+  answerVisitor,
+  createUser,
+  findUserByEmail,
+  receiveChatMessage,
+  recordEvent,
+} from '@sam/core';
 import { startHarness, type Harness } from './harness.js';
 
 /**
@@ -1199,6 +1206,29 @@ describe('admin area', () => {
     await page.getByRole('button', { name: 'Send one now' }).click();
     await see('Sent.');
     await h.shot('digest');
+  });
+
+  it('bookings: a page shared out to the team, each booking with its host', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const sam = findUserByEmail(ctx, 'sam@bloom.example');
+    if (sam === null) throw new Error('no owner');
+    createUser(
+      { ...ctx, actor: actorFor(sam) },
+      { email: 'kim@bloom.example', name: 'Kim', role: 'staff', password: 'correct horse battery' },
+    );
+    await go('bookings', 'Bookings');
+    await page.getByRole('link', { name: 'Wedding consultation' }).click();
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await page.getByLabel('Kim', { exact: true }).check();
+    await page.getByRole('button', { name: 'Save booking page' }).click();
+    await page.locator('.slots button').first().click();
+    await page.getByLabel('Customer name').fill('Bo Diaz');
+    await page.getByLabel('Customer email').fill('bo@bloom.example');
+    await page.getByRole('button', { name: /^Book / }).click();
+    await see(/The invitation email goes out shortly/);
+    await go('bookings', 'Bookings');
+    await see('· Kim');
   });
 
   it('website relay: explains a failure, then saves an existing site', async () => {

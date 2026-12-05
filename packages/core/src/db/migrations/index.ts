@@ -1164,4 +1164,17 @@ export const migrations: readonly Migration[] = [
       DROP TABLE snippets;
     `,
   },
+  {
+    version: 31,
+    name: 'booking_hosts',
+    up: `
+      -- Team members who take a booking page's bookings, in turn, and who took each one.
+      ALTER TABLE booking_pages ADD COLUMN host_ids TEXT CHECK (host_ids IS NULL OR json_valid(host_ids));
+      ALTER TABLE bookings ADD COLUMN host_id TEXT;
+    `,
+    down: `
+      ALTER TABLE bookings DROP COLUMN host_id;
+      ALTER TABLE booking_pages DROP COLUMN host_ids;
+    `,
+  },
 ];

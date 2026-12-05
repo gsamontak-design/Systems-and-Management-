@@ -33,7 +33,11 @@ import {
   updateBookingPage,
 } from '../src/service/booking.js';
 import { busyTimes } from '../src/service/calendar.js';
+import type { Ctx } from '../src/crm/context.js';
+import { actorFor, createFirstOwner, createUser, setUserDisabled } from '../src/team/users.js';
 import { makeCtx, type TestCtx } from './helpers.js';
+
+const PW = 'correct horse battery';
 
 // The test clock starts on Thursday 3 December 2026 at midnight UTC (London is on UTC then).
 function setup(extra: Record<string, unknown> = {}) {
@@ -574,5 +578,54 @@ describe('publishing booking pages', () => {
     const bare = (() =>
       Promise.resolve(new Response('', { status: 500 }))) as unknown as typeof fetch;
     await expect(publishBookingPages(ctx, bare)).rejects.toThrow('500');
+  });
+});
+
+describe('booking pages shared by the team', () => {
+  it('shares bookings out in turn, and the host looks after new customers', () => {
+    const { ctx, page } = setup();
+    const sam = createFirstOwner(ctx, { email: 'sam@bloom.example', name: 'Sam', password: PW });
+    const asSam: Ctx = { ...ctx, actor: actorFor(sam) };
+    const kim = createUser(asSam, {
+      email: 'kim@bloom.example',
+      name: 'Kim',
+      role: 'staff',
+      password: PW,
+    });
+    expect(page.hostIds).toEqual([]);
+    expect(() => updateBookingPage(ctx, page.id, { hostIds: ['nobody'] })).toThrow(
+      'people on the team',
+    );
+    const shared = updateBookingPage(ctx, page.id, { hostIds: [sam.id, kim.id, sam.id] });
+    expect(shared.hostIds).toEqual([sam.id, kim.id]);
+    // Other changes keep the hosts.
+    expect(updateBookingPage(ctx, page.id, { durationMinutes: 30 }).hostIds).toEqual([
+      sam.id,
+      kim.id,
+    ]);
+
+    const a = book(ctx, '2026-12-07T09:00:00.000Z');
+    const b = book(ctx, '2026-12-07T10:00:00.000Z', { name: 'Bo', email: 'bo@mail.example' });
+    ctx.advance(1000);
+    const c = book(ctx, '2026-12-07T11:00:00.000Z', { name: 'Cy', email: 'cy@mail.example' });
+    expect([a.hostId, b.hostId, c.hostId]).toEqual([sam.id, kim.id, sam.id]);
+    expect(findContactByEmail(ctx, 'bo@mail.example')?.ownerId).toBe(kim.id);
+    // Ann already belongs to Sam; her next booking with Kim does not change that.
+    ctx.advance(1000);
+    const d = book(ctx, '2026-12-07T12:00:00.000Z');
+    expect(d.hostId).toBe(kim.id);
+    expect(findContactByEmail(ctx, 'ann@mail.example')?.ownerId).toBe(sam.id);
+
+    // Someone who can no longer sign in is skipped.
+    setUserDisabled(asSam, kim.id, true);
+    ctx.advance(1000);
+    expect(book(ctx, '2026-12-07T13:00:00.000Z', { email: 'di@mail.example' }).hostId).toBe(sam.id);
+    // Without hosts, bookings go to the business as a whole.
+    updateBookingPage(ctx, page.id, { hostIds: [] });
+    ctx.advance(1000);
+    expect(book(ctx, '2026-12-07T14:00:00.000Z', { email: 'ed@mail.example' }).hostId).toBeNull();
+    expect(
+      createBookingPage(ctx, { title: 'Demo', durationMinutes: 15, hostIds: [sam.id] }).hostIds,
+    ).toEqual([sam.id]);
   });
 });

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { createTask } from '../crm/activities.js';
+import { updateContact } from '../crm/contacts.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { sendBlocker } from '../channels/consent.js';
@@ -11,6 +12,7 @@ import { contactForEmail } from '../inbound/inbound.js';
 import { getRelayConnection } from '../relay/relay.js';
 import { signTrackingToken, verifyTrackingToken } from '../security/tracking.js';
 import { getSettings } from '../settings/settings.js';
+import { listUsers } from '../team/users.js';
 import { busyTimes, invitation, wallTime, zonedTime, type BusyBlock } from './calendar.js';
 import type { BusinessHours } from './hours.js';
 import { slugify } from './knowledge.js';
@@ -38,6 +40,8 @@ export interface BookingPage {
   availability: BusinessHours | null;
   location: string | null;
   active: boolean;
+  /** Team members who take its bookings, in turn; empty means the business as a whole. */
+  hostIds: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -54,6 +58,8 @@ export interface Booking {
   startsAt: string;
   endsAt: string;
   status: 'confirmed' | 'cancelled';
+  /** The team member taking it, when its page shares bookings out. */
+  hostId: string | null;
   /** Booked on the relay at a time that turned out to clash with the business's calendar. */
   clash: boolean;
   /** Why the last invitation email failed, if it did. */
@@ -74,6 +80,7 @@ interface PageRow {
   availability: string | null;
   location: string | null;
   active: number;
+  host_ids: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -92,6 +99,7 @@ interface BookingRow {
   buffer_minutes: number;
   status: Booking['status'];
   clash: number;
+  host_id: string | null;
   sequence: number;
   notified_sequence: number;
   notify_error: string | null;
@@ -111,6 +119,7 @@ const pageFromRow = (r: PageRow): BookingPage => ({
   availability: r.availability === null ? null : (JSON.parse(r.availability) as BusinessHours),
   location: r.location,
   active: r.active === 1,
+  hostIds: r.host_ids === null ? [] : (JSON.parse(r.host_ids) as string[]),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -127,6 +136,7 @@ const bookingFromRow = (r: BookingRow): Booking => ({
   startsAt: r.starts_at,
   endsAt: r.ends_at,
   status: r.status,
+  hostId: r.host_id,
   clash: r.clash === 1,
   notifyError: r.notify_error,
   cancelledAt: r.cancelled_at,
@@ -163,6 +173,8 @@ const pageSchema = z
     daysAhead: z.number().int().min(1).max(365).optional(),
     availability: hoursSchema.nullable().optional(),
     location: z.string().trim().min(1).max(500).nullable().optional(),
+    /** Team members who take its bookings, shared out in turn. */
+    hostIds: z.array(z.string().min(1)).max(20).optional(),
   })
   .strict();
 export type BookingPageInput = z.input<typeof pageSchema>;
@@ -181,6 +193,39 @@ export function listBookingPages(ctx: Ctx): BookingPage[] {
   return (ctx.db.prepare('SELECT * FROM booking_pages ORDER BY title').all() as PageRow[]).map(
     pageFromRow,
   );
+}
+
+/** Checks the hosts are people on the team who can sign in; stored without repeats. */
+function hostsJson(ctx: Ctx, ids: string[] | undefined): string | null {
+  if (ids === undefined || ids.length === 0) return null;
+  const team = new Map(listUsers(ctx).map((u) => [u.id, u]));
+  for (const id of ids) {
+    if (team.get(id)?.disabledAt !== null) {
+      throw new SamError(
+        'VALIDATION',
+        'Bookings can only go to people on the team who can sign in',
+      );
+    }
+  }
+  return JSON.stringify([...new Set(ids)]);
+}
+
+/** The next host in turn: the one after whoever took the page's last booking. */
+function nextHost(ctx: Ctx, page: BookingPage): string | null {
+  const active = new Set(
+    listUsers(ctx)
+      .filter((u) => u.disabledAt === null)
+      .map((u) => u.id),
+  );
+  const hosts = page.hostIds.filter((id) => active.has(id));
+  if (hosts.length === 0) return null;
+  const last = ctx.db
+    .prepare(
+      'SELECT host_id FROM bookings WHERE page_id = ? AND host_id IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1',
+    )
+    .get(page.id) as { host_id: string } | undefined;
+  const at = last === undefined ? -1 : hosts.indexOf(last.host_id);
+  return hosts[(at + 1) % hosts.length] ?? null;
 }
 
 function slugTaken(ctx: Ctx, slug: string, selfId: string | null): boolean {
@@ -202,8 +247,8 @@ export function createBookingPage(ctx: Ctx, input: BookingPageInput): BookingPag
   ctx.db
     .prepare(
       `INSERT INTO booking_pages (id, slug, title, description, duration_minutes, buffer_minutes,
-         notice_minutes, days_ahead, availability, location, active, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+         notice_minutes, days_ahead, availability, location, active, host_ids, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
     )
     .run(
       id,
@@ -216,6 +261,7 @@ export function createBookingPage(ctx: Ctx, input: BookingPageInput): BookingPag
       v.daysAhead ?? 30,
       v.availability == null ? null : JSON.stringify(v.availability),
       v.location ?? null,
+      hostsJson(ctx, v.hostIds),
       now,
       now,
     );
@@ -240,7 +286,7 @@ export function updateBookingPage(
   ctx.db
     .prepare(
       `UPDATE booking_pages SET slug = ?, title = ?, description = ?, duration_minutes = ?, buffer_minutes = ?,
-         notice_minutes = ?, days_ahead = ?, availability = ?, location = ?, active = ?, updated_at = ?
+         notice_minutes = ?, days_ahead = ?, availability = ?, location = ?, active = ?, host_ids = ?, updated_at = ?
        WHERE id = ?`,
     )
     .run(
@@ -254,6 +300,7 @@ export function updateBookingPage(
       availability === null ? null : JSON.stringify(availability),
       v.location === undefined ? p.location : v.location,
       (active ?? p.active) ? 1 : 0,
+      v.hostIds === undefined ? hostsJson(ctx, p.hostIds) : hostsJson(ctx, v.hostIds),
       timestamp(ctx),
       p.id,
     );
@@ -513,11 +560,12 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
     );
     const id = ctx.newId();
     const now = timestamp(ctx);
+    const host = nextHost(ctx, page);
     ctx.db
       .prepare(
         `INSERT INTO bookings (id, page_id, title, contact_id, name, email, note, location, starts_at, ends_at,
-           buffer_minutes, status, clash, source_ref, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?)`,
+           buffer_minutes, status, clash, host_id, source_ref, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -532,15 +580,25 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
         end.toISOString(),
         page.bufferMinutes,
         free ? 0 : 1,
+        host,
         v.sourceRef ?? null,
         now,
         now,
       );
+    // A customer new with this booking (or with no owner yet) becomes the host's to look after.
+    if (host !== null && (contact.ownerId === null || contact.createdAt === now)) {
+      updateContact(ctx, contact.id, { ownerId: host });
+    }
     recordEvent(ctx, {
       type: 'booking.created',
       contactId: contact.id,
       source: 'system',
-      properties: { bookingId: id, page: page.slug, startsAt: start.toISOString() },
+      properties: {
+        bookingId: id,
+        page: page.slug,
+        startsAt: start.toISOString(),
+        ...(host === null ? {} : { hostId: host }),
+      },
     });
     if (!free) {
       createTask(ctx, {

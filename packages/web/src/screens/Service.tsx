@@ -14,6 +14,7 @@ import {
   useLoad,
 } from '../ui.js';
 
+import { ownerName, useTeam } from '../owners.js';
 import { SnippetPicker } from './Snippets.js';
 
 type Can = (op: string) => boolean;
@@ -535,6 +536,7 @@ interface BookingPage {
   availability: { days: number[]; start: string; end: string } | null;
   location: string | null;
   active: boolean;
+  hostIds: string[];
 }
 
 interface Booking {
@@ -549,6 +551,7 @@ interface Booking {
   clash: boolean;
   notifyError: string | null;
   contactId: string | null;
+  hostId: string | null;
 }
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -565,6 +568,8 @@ function BookingPageForm({
   const [days, setDays] = useState<number[]>(initial?.availability?.days ?? [1, 2, 3, 4, 5]);
   const [start, setStart] = useState(initial?.availability?.start ?? '09:00');
   const [end, setEnd] = useState(initial?.availability?.end ?? '17:00');
+  const [hosts, setHosts] = useState<string[]>(initial?.hostIds ?? []);
+  const team = useTeam();
   return (
     <SpecForm
       specs={[
@@ -593,9 +598,29 @@ function BookingPageForm({
           location: v.location ?? null,
           description: v.description ?? null,
           availability: { days: [...days].sort(), start, end },
+          hostIds: hosts,
         })
       }
     >
+      {team.members.length < 2 ? null : (
+        <div className="wide">
+          <span>Who takes these bookings (shared out in turn; none means anyone)</span>
+          <div className="row">
+            {team.members.map((m) => (
+              <label key={m.id} className="check">
+                <input
+                  type="checkbox"
+                  checked={hosts.includes(m.id)}
+                  onChange={(e) => {
+                    setHosts(e.target.checked ? [...hosts, m.id] : hosts.filter((x) => x !== m.id));
+                  }}
+                />
+                {m.name}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="wide">
         <span>Days and hours</span>
         <div className="row">
@@ -638,6 +663,7 @@ export function Bookings({ can }: { can: Can }) {
   const bookings = useLoad<Booking[]>('bookings', { status: 'confirmed' });
   const feeds = useLoad<string[]>(can('calendarFeeds') ? 'calendarFeeds' : null);
   const [adding, setAdding] = useState(false);
+  const team = useTeam();
   const [feedText, setFeedText] = useState<string | null>(null);
   const action = useAction();
   return (
@@ -687,6 +713,9 @@ export function Bookings({ can }: { can: Can }) {
                       b.name
                     ) : (
                       <a href={`#/contacts/${b.contactId}`}>{b.name}</a>
+                    )}
+                    {b.hostId === null ? null : (
+                      <span className="muted"> · {ownerName(team, b.hostId)}</span>
                     )}
                     {b.clash ? <Badge tone="bad">clashes with your calendar</Badge> : null}
                   </td>
