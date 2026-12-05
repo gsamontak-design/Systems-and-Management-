@@ -26,7 +26,9 @@ export function Mascot({
   const eyeX = useSpring(0, { stiffness: 260, damping: 24 });
   const eyeY = useSpring(0, { stiffness: 260, damping: 24 });
   const [poked, setPoked] = useState(0);
-  const fill = `mascot-body-${useId().replace(/:/g, '')}`;
+  const id = useId().replace(/:/g, '');
+  const fill = `mascot-body-${id}`;
+  const glow = `mascot-glow-${id}`;
 
   useEffect(() => {
     if (reduce) return;
@@ -91,10 +93,17 @@ export function Mascot({
           <stop offset="0" stopColor="var(--mascot-top)" />
           <stop offset="1" stopColor="var(--mascot-bottom)" />
         </linearGradient>
+        {/* The one colour in SAM: Siri-like blue, sky, orange and rose across the gills. */}
+        <linearGradient id={glow} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="var(--siri-1)" />
+          <stop offset="0.35" stopColor="var(--siri-2)" />
+          <stop offset="0.7" stopColor="var(--siri-3)" />
+          <stop offset="1" stopColor="var(--siri-4)" />
+        </linearGradient>
       </defs>
       <g className="mascot-bob">
         {/* Feathery gills, three each side. They sway when the axolotl is poked. */}
-        <g className="mascot-gills" key={`gills-${String(poked)}`} fill="var(--mascot-gill)">
+        <g className="mascot-gills" key={`gills-${String(poked)}`} fill={`url(#${glow})`}>
           <g className="mascot-gills-left">
             <path d="M28 50 C20 40 10 34 4 36 C2 40 8 46 26 54 Z" />
             <path d="M24 61 C16 58 6 56 1 60 C4 65 12 65 24 64 Z" />
@@ -175,7 +184,7 @@ export function Mascot({
         )}
       </g>
       {shown === 'thinking' ? (
-        <g className="mascot-dots" fill="var(--mascot-gill)">
+        <g className="mascot-dots" fill={`url(#${glow})`}>
           <circle cx="100" cy="20" r="4" />
           <circle cx="108" cy="12" r="3" />
           <circle cx="114" cy="4" r="2" />
