@@ -2,9 +2,10 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { compileFilter } from '../crm/filters.js';
+import { listCustomFields } from '../crm/customFields.js';
 import { parseInput } from '../crm/validation.js';
 import type { ActionRegistry } from './actions.js';
-import { scheduleTrigger } from './schedule.js';
+import { dateTrigger, scheduleTrigger } from './schedule.js';
 import { BRANCH_OPS } from './branch.js';
 
 /**
@@ -186,6 +187,7 @@ const triggerSchema = z.union([
     .strict(),
   z.object({ type: z.literal('manual') }).strict(),
   scheduleTrigger,
+  dateTrigger,
 ]);
 
 export const definitionSchema = z
@@ -273,6 +275,11 @@ export function validateDefinition(
     ctx.db.prepare('SELECT 1 FROM segments WHERE id = ?').get(def.trigger.segmentId) === undefined
   ) {
     problems.push('the list it runs for no longer exists');
+  }
+  if (def.trigger.type === 'date') {
+    const key = def.trigger.field.slice(7);
+    const field = listCustomFields(ctx, 'contact').find((f) => f.key === key);
+    if (field?.type !== 'date') problems.push(`there is no date field called "${key}" on contacts`);
   }
 
   if (problems.length === 0) {

@@ -92,7 +92,8 @@ export type Trigger =
       weekday?: number;
       dayOfMonth?: number;
       segmentId: string;
-    };
+    }
+  | { type: 'date'; field: string; daysBefore?: number; yearly?: boolean; at?: string };
 
 export interface Definition {
   trigger: Trigger;
@@ -436,6 +437,13 @@ export function describeTrigger(t: Trigger): string {
   if (t.type === 'manual') return 'Started by hand';
   if (t.type === 'event') return `When ${t.eventType} happens`;
   const at = t.at ?? '09:00';
+  if (t.type === 'date') {
+    const n = t.daysBefore ?? 0;
+    const days = (k: number) => `${String(k)} day${k === 1 ? '' : 's'}`;
+    const side = n === 0 ? 'On' : n > 0 ? `${days(n)} before` : `${days(-n)} after`;
+    const field = t.field === '' ? 'a date' : t.field.slice(7).replaceAll('_', ' ');
+    return `${side} each person's ${field} at ${at}${t.yearly === true ? ', every year' : ''}`;
+  }
   if (t.every === 'hour') return `Every hour at ${at.slice(3)} past, for a list`;
   if (t.every === 'day') return `Every day at ${at}, for a list`;
   if (t.every === 'week') return `Every ${DAYS[t.weekday ?? 1] ?? 'Monday'} at ${at}, for a list`;
@@ -469,6 +477,9 @@ export function problems(def: Definition): string[] {
   }
   if (def.trigger.type === 'schedule' && def.trigger.segmentId === '') {
     out.push('Choose the list the schedule runs for.');
+  }
+  if (def.trigger.type === 'date' && def.trigger.field === '') {
+    out.push('Choose the date field the automation goes by.');
   }
   return out;
 }

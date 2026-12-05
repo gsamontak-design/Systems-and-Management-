@@ -15,7 +15,7 @@ import { getWorkflow, getWorkflowVersion } from './store.js';
 import { runValues } from './values.js';
 import { describeCase, pickCase } from './branch.js';
 import { fillFields } from '../channels/templates.js';
-import { nextRun } from './schedule.js';
+import { dateCheckSchedule, dueDateKeys, nextRun } from './schedule.js';
 import { segmentMembers } from '../crm/segments.js';
 import { getSettings } from '../settings/settings.js';
 
@@ -207,8 +207,8 @@ function enrollBlocker(
     .get(workflowId, contactId) as { status: EnrollmentStatus; started_at: string } | undefined;
   if (last === undefined) return null;
   if (last.status === 'active') return 'already in this workflow';
-  // A scheduled automation takes everyone again on each run.
-  if (def.trigger.type === 'schedule') return null;
+  // A scheduled or date automation takes people again on each run.
+  if (def.trigger.type === 'schedule' || def.trigger.type === 'date') return null;
   if (def.reenroll === undefined) return 'has been through this workflow before';
   const allowedAt = addMinutes(new Date(last.started_at), durationMinutes(def.reenroll.after));
   return ctx.now() < allowedAt ? 'went through this workflow too recently' : null;
@@ -291,12 +291,46 @@ function startList(
 }
 
 const MAX_LIST = 10_000;
+
+/** Starts everyone whose date field is one of `keys` ("YYYY-MM-DD", or "MM-DD" every year). */
+function startDue(
+  ctx: Ctx,
+  workflowId: string,
+  version: number,
+  def: WorkflowDefinition,
+  keys: string[],
+): number {
+  if (def.trigger.type !== 'date') return 0;
+  const path = `$.${def.trigger.field.slice(7)}`;
+  const value =
+    def.trigger.yearly === true
+      ? 'substr(json_extract(custom, ?), 6, 5)'
+      : 'json_extract(custom, ?)';
+  const ids = ctx.db
+    .prepare(
+      `SELECT id FROM contacts WHERE archived_at IS NULL AND ${value} IN (${keys.map(() => '?').join(', ')})
+       ORDER BY id LIMIT ?`,
+    )
+    .all(path, ...keys, MAX_LIST) as { id: string }[];
+  let enrolled = 0;
+  ctx.db.transaction(() => {
+    for (const { id } of ids) {
+      if (enrollBlocker(ctx, workflowId, def, id) === null) {
+        insertEnrollment(ctx, workflowId, version, def, id, null);
+        enrolled += 1;
+      }
+    }
+  })();
+  return enrolled;
+}
 const scheduleKey = (workflowId: string) => `schedule:${workflowId}`;
 
 /** When a scheduled automation runs next, or null if it isn't a schedule. */
 export function nextScheduledRun(ctx: Ctx, workflowId: string): string | null {
   const wf = getWorkflow(ctx, workflowId);
-  if (wf.definition.trigger.type !== 'schedule') return null;
+  const t = wf.definition.trigger;
+  if (t.type !== 'schedule' && t.type !== 'date') return null;
+  const schedule = t.type === 'schedule' ? t : dateCheckSchedule(t);
   const row = ctx.db
     .prepare('SELECT value FROM workspace_meta WHERE key = ?')
     .get(scheduleKey(workflowId)) as { value: string } | undefined;
@@ -305,7 +339,7 @@ export function nextScheduledRun(ctx: Ctx, workflowId: string): string | null {
   // Not picked up by the background work yet: when it will be.
   return stored?.version === wf.version
     ? stored.next
-    : iso(nextRun(wf.definition.trigger, ctx.now(), getSettings(ctx)?.timezone));
+    : iso(nextRun(schedule, ctx.now(), getSettings(ctx)?.timezone));
 }
 
 /** Starts the scheduled automations whose time has come, and sets their next time. */
@@ -325,7 +359,9 @@ function runSchedules(ctx: Ctx): number {
   };
   for (const w of workflows) {
     const def = getWorkflowVersion(ctx, w.id, w.current_version);
-    if (def.trigger.type !== 'schedule') continue;
+    const t = def.trigger;
+    if (t.type !== 'schedule' && t.type !== 'date') continue;
+    const schedule = t.type === 'schedule' ? t : dateCheckSchedule(t);
     const row = ctx.db
       .prepare('SELECT value FROM workspace_meta WHERE key = ?')
       .get(scheduleKey(w.id)) as { value: string } | undefined;
@@ -333,18 +369,30 @@ function runSchedules(ctx: Ctx): number {
       row === undefined ? null : (JSON.parse(row.value) as { version: number; next: string });
     if (stored?.version !== w.current_version) {
       // Newly switched on or changed: the first run is the next time on the schedule.
-      save(w.id, w.current_version, nextRun(def.trigger, now, timeZone));
+      save(w.id, w.current_version, nextRun(schedule, now, timeZone));
       continue;
     }
     // A run missed while the computer was off happens once, as soon as SAM is back.
     if (new Date(stored.next) > now) continue;
     // Set the next time first, so a failing list never runs again and again.
-    save(w.id, w.current_version, nextRun(def.trigger, now, timeZone));
+    save(w.id, w.current_version, nextRun(schedule, now, timeZone));
+    if (t.type === 'date') {
+      // Each day missed while the computer was off is caught up (the last month of them).
+      const from = Math.max(new Date(stored.next).getTime(), now.getTime() - 31 * 86_400_000);
+      const days: Date[] = [];
+      for (let d = new Date(from); d <= now && days.length < 32;) {
+        days.push(d);
+        d = nextRun(schedule, d, timeZone);
+      }
+      for (const d of days) {
+        enrolled += startDue(ctx, w.id, w.current_version, def, dueDateKeys(t, d, timeZone));
+      }
+      continue;
+    }
     const segmentExists =
-      ctx.db.prepare('SELECT 1 FROM segments WHERE id = ?').get(def.trigger.segmentId) !==
-      undefined;
+      ctx.db.prepare('SELECT 1 FROM segments WHERE id = ?').get(t.segmentId) !== undefined;
     if (segmentExists) {
-      enrolled += startList(ctx, w.id, w.current_version, def, def.trigger.segmentId).enrolled;
+      enrolled += startList(ctx, w.id, w.current_version, def, t.segmentId).enrolled;
     }
   }
   return enrolled;

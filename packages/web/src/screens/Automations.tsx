@@ -667,8 +667,8 @@ function TriggerEditor({
   const value =
     trigger.type === 'manual'
       ? 'manual'
-      : trigger.type === 'schedule'
-        ? 'schedule'
+      : trigger.type === 'schedule' || trigger.type === 'date'
+        ? trigger.type
         : trigger.eventType;
   return (
     <>
@@ -683,12 +683,15 @@ function TriggerEditor({
                 ? { type: 'manual' }
                 : v === 'schedule'
                   ? { type: 'schedule', every: 'day', at: '09:00', segmentId: '' }
-                  : { type: 'event', eventType: v },
+                  : v === 'date'
+                    ? { type: 'date', field: '', at: '09:00' }
+                    : { type: 'event', eventType: v },
             );
           }}
         >
           <option value="manual">When I start someone by hand</option>
           <option value="schedule">On a schedule, for everyone in a list</option>
+          <option value="date">On a date in each person&apos;s record (birthday, renewal…)</option>
           {events.map((ev) => (
             <option key={ev} value={ev}>
               When {ev.replaceAll('.', ' ').replaceAll('_', ' ')}
@@ -699,6 +702,9 @@ function TriggerEditor({
           ) : null}
         </select>
       </Field>
+      {trigger.type === 'date' ? (
+        <DateTriggerFields trigger={trigger} disabled={disabled} onChange={onChange} />
+      ) : null}
       {trigger.type === 'schedule' ? (
         <div className="settings-form">
           <Field label="How often">
@@ -778,6 +784,105 @@ function TriggerEditor({
         </div>
       ) : null}
     </>
+  );
+}
+
+/** The date field, how many days before or after, every year or once, and the time. */
+function DateTriggerFields({
+  trigger,
+  disabled,
+  onChange,
+}: {
+  trigger: Extract<Trigger, { type: 'date' }>;
+  disabled: boolean;
+  onChange: (t: Trigger) => void;
+}) {
+  const fields = useLoad<{ key: string; label: string; type: string }[]>('customFields', {
+    objectType: 'contact',
+  });
+  const dates = (fields.data ?? []).filter((f) => f.type === 'date');
+  const n = trigger.daysBefore ?? 0;
+  const side = n === 0 ? 'on' : n > 0 ? 'before' : 'after';
+  const set = (days: number, s: string) => {
+    const next = { ...trigger };
+    const value = s === 'on' ? 0 : s === 'before' ? days : -days;
+    if (value === 0) Reflect.deleteProperty(next, 'daysBefore');
+    else next.daysBefore = value;
+    onChange(next);
+  };
+  return (
+    <div className="settings-form">
+      <Field label="Date field">
+        <select
+          disabled={disabled}
+          value={trigger.field}
+          onChange={(e) => {
+            onChange({ ...trigger, field: e.target.value });
+          }}
+        >
+          <option value="">Choose a date field…</option>
+          {dates.map((f) => (
+            <option key={f.key} value={`custom.${f.key}`}>
+              {f.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {fields.data !== null && dates.length === 0 ? (
+        <p className="muted">Add a date field to contacts first (Contacts &gt; Fields).</p>
+      ) : null}
+      <Field label="Day it starts">
+        <select
+          disabled={disabled}
+          value={side}
+          onChange={(e) => {
+            set(Math.max(Math.abs(n), 1), e.target.value);
+          }}
+        >
+          <option value="on">On the day</option>
+          <option value="before">Days before</option>
+          <option value="after">Days after</option>
+        </select>
+      </Field>
+      {side === 'on' ? null : (
+        <Field label="How many days">
+          <input
+            type="number"
+            min={1}
+            max={365}
+            disabled={disabled}
+            value={Math.abs(n)}
+            onChange={(e) => {
+              set(Math.min(365, Math.max(1, Math.floor(Number(e.target.value)) || 1)), side);
+            }}
+          />
+        </Field>
+      )}
+      <Field label="Time">
+        <input
+          type="time"
+          disabled={disabled}
+          value={trigger.at ?? '09:00'}
+          onChange={(e) => {
+            onChange({ ...trigger, at: e.target.value });
+          }}
+        />
+      </Field>
+      <label className="check">
+        <input
+          type="checkbox"
+          disabled={disabled}
+          checked={trigger.yearly === true}
+          onChange={(e) => {
+            const next = { ...trigger };
+            if (e.target.checked) next.yearly = true;
+            else Reflect.deleteProperty(next, 'yearly');
+            onChange(next);
+          }}
+        />
+        Every year (ignore the year, as for birthdays)
+      </label>
+    </div>
   );
 }
 

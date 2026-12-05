@@ -80,3 +80,56 @@ export function describeSchedule(trigger: ScheduleTrigger): string {
       return `on day ${String(trigger.dayOfMonth ?? 1)} of every month at ${at}`;
   }
 }
+
+/**
+ * A date in each person's record (like HubSpot's date-based workflows and Salesforce's
+ * scheduled paths): starts each person on the day their date field comes round, or a
+ * number of days before or after it, at a time of day. With `yearly`, the year is ignored
+ * (birthdays, anniversaries, yearly renewals).
+ */
+export const dateTrigger = z
+  .object({
+    type: z.literal('date'),
+    /** A custom date field on contacts, e.g. "custom.renewal_date". */
+    field: z.string().regex(/^custom\.[a-z][a-z0-9_]{0,62}$/, 'a custom date field'),
+    /** Days before the date (negative: days after). 0 is on the day. */
+    daysBefore: z.number().int().min(-365).max(365).optional(),
+    yearly: z.boolean().optional(),
+    at: z
+      .string()
+      .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'a time like 09:00')
+      .optional(),
+  })
+  .strict();
+export type DateTrigger = z.infer<typeof dateTrigger>;
+
+/** The day's check runs daily at the trigger's time. */
+export const dateCheckSchedule = (t: DateTrigger): ScheduleTrigger => ({
+  type: 'schedule',
+  every: 'day',
+  at: t.at ?? '09:00',
+  segmentId: '-',
+});
+
+/**
+ * The date field values ("YYYY-MM-DD", or "MM-DD" when yearly) that are due on `when`. In a
+ * year without 29 February, those dates come round on the 28th.
+ */
+export function dueDateKeys(t: DateTrigger, when: Date, timeZoneSetting?: string): string[] {
+  const now = wallTime(when, validZone(timeZoneSetting));
+  const d = new Date(Date.UTC(now.y, now.m - 1, now.d + (t.daysBefore ?? 0)));
+  const iso = d.toISOString().slice(0, 10);
+  if (t.yearly !== true) return [iso];
+  const leap = new Date(Date.UTC(d.getUTCFullYear(), 1, 29)).getUTCMonth() === 1;
+  return iso.slice(5) === '02-28' && !leap ? ['02-28', '02-29'] : [iso.slice(5)];
+}
+
+/** Plain words, e.g. "3 days before each person's Renewal date, at 09:00, every year". */
+export function describeDateTrigger(t: DateTrigger, fieldLabel?: string): string {
+  const n = t.daysBefore ?? 0;
+  const days = (k: number) => `${String(k)} day${k === 1 ? '' : 's'}`;
+  const when = n === 0 ? 'on' : n > 0 ? `${days(n)} before` : `${days(-n)} after`;
+  return `${when} each person's ${fieldLabel ?? t.field.slice(7)}, at ${t.at ?? '09:00'}${
+    t.yearly === true ? ', every year' : ''
+  }`;
+}

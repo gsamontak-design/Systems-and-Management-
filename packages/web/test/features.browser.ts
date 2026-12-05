@@ -1117,6 +1117,26 @@ describe('admin area', () => {
     await h.shot('schedule');
   });
 
+  it("automations: start a few days before each person's date, every year", async () => {
+    const { page, nav, see } = h;
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByLabel('Name').fill('Anniversary flowers');
+    await page.getByLabel('Starts').selectOption('date');
+    await page.getByLabel('Date field').selectOption({ label: 'Wedding date' });
+    await page.getByLabel('Day it starts').selectOption('before');
+    await page.getByLabel('How many days').fill('3');
+    await page.getByLabel(/Every year/).check();
+    await page.getByRole('button', { name: 'Create a task' }).click();
+    await page.getByLabel('title *').fill('Offer {{firstName}} anniversary flowers');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await see("3 days before each person's wedding date at 09:00, every year");
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await page.getByRole('button', { name: 'Switch on' }).click();
+    await page.getByRole('button', { name: 'Pause' }).waitFor();
+    await see(/Next scheduled run:/);
+  });
+
   it('apps: connect Slack for automations, and its step is ready to use', async () => {
     const { page, go, nav, see } = h;
     await go('settings', 'Settings');
