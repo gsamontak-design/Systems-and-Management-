@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { call, money, type Kpi, type Page, type Task } from '../api.js';
 import { ChatPanel, suggestionsFor } from '../assistant.js';
+import { MarketingBento } from '../bento.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, useLoad } from '../ui.js';
 
 export const PERIOD_LABELS: Record<string, string> = {
@@ -158,6 +159,8 @@ export function Home({ can, name }: { can: (op: string) => boolean; name?: strin
         overview.error === null ? (
           <Loading what="your numbers" />
         ) : null
+      ) : can('report') ? (
+        <MarketingBento kpis={overview.data.kpis} period={period} />
       ) : (
         <div className="kpis home-kpis">
           {overview.data.kpis.map((k) => (
