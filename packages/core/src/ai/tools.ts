@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { CALL_OUTCOMES, LOG_KINDS, MEETING_OUTCOMES, logActivity } from '../crm/logging.js';
-import { SamError } from '../errors.js';
+import { isSamError, SamError } from '../errors.js';
 import {
   addNote,
   createTask,
@@ -71,6 +71,20 @@ export interface PreparedWrite {
 }
 
 const define = <P extends z.ZodType>(tool: AiTool<P>): AiTool => tool;
+
+/**
+ * The deal's contact. Small models sometimes repeat the deal's name as its contact ("Corporate
+ * gifts"); when no one is called that, the deal simply has no contact.
+ */
+function dealContact(ctx: Ctx, dealName: string, ref: string) {
+  try {
+    return resolveContact(ctx, ref);
+  } catch (e) {
+    const fromName = dealName.toLowerCase().includes(ref.trim().toLowerCase());
+    if (fromName && isSamError(e, 'NOT_FOUND')) return null;
+    throw e;
+  }
+}
 
 const contactRef = z
   .string()
@@ -811,7 +825,7 @@ export function aiTools(): AiTool[] {
         })
         .strict(),
       run: (ctx, p): PreparedWrite => {
-        const c = p.contact === undefined ? null : resolveContact(ctx, p.contact);
+        const c = p.contact === undefined ? null : dealContact(ctx, p.name, p.contact);
         const amount = p.amount === undefined ? undefined : Math.round(p.amount * 100) / 100;
         return {
           summary:

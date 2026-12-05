@@ -721,6 +721,13 @@ describe('the assistant', () => {
       planOf('create_deal', { name: 'D', contact: 'Ann Lee', amount: 1200, currency: 'gbp' }),
     ).toBe('Open deal “D” for Ann Lee (ann@lee.example) worth £1,200.00');
     expect(planOf('create_deal', { name: 'D', amount: 5 })).toBe('Open deal “D” worth $5.00');
+    // The deal's own name given as its contact, and no one is called that: no contact.
+    expect(planOf('create_deal', { name: 'Corporate gifts', contact: 'Corporate gifts' })).toBe(
+      'Open deal “Corporate gifts”',
+    );
+    expect(() => planOf('create_deal', { name: 'Gifts', contact: 'Zed Nobody' })).toThrow(
+      'No contact is called',
+    );
     expect(
       planOf('create_ticket', { subject: 'S', contact: 'bo@chen.example', priority: 'urgent' }),
     ).toBe('Open ticket “S” for Bo Chen (bo@chen.example) (urgent)');
