@@ -61,6 +61,20 @@ const APP_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
   "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
+/**
+ * SAM only listens on this computer, but a web page can still reach it through DNS
+ * rebinding: its own name is switched to point at 127.0.0.1, so the browser treats SAM as
+ * that page's site (Host and Origin both say the attacker's name). The screens and their
+ * API therefore only answer when the browser asked for SAM by a local name.
+ */
+const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+export function isLocalHost(hostHeader: string | undefined): boolean {
+  if (hostHeader === undefined) return false;
+  const m = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?$/.exec(hostHeader);
+  return m !== null && LOCAL_HOSTS.has((m[1] ?? '').toLowerCase());
+}
+
 /** Serves a file of the built app, or null when there is no such file. */
 function sendWebFile(res: ServerResponse, webDir: string, path: string): boolean {
   const root = resolve(webDir);
@@ -503,6 +517,9 @@ export function createSamServer(options: SamServerOptions): Server {
         const path = new URL(req.url ?? '/', 'http://localhost').pathname;
         const api = /^\/api\/([A-Za-z]{1,40})$/.exec(path);
         if (api !== null) {
+          if (!isLocalHost(req.headers.host)) {
+            throw new HttpError(403, 'Open SAM at http://127.0.0.1');
+          }
           const body = req.method === 'POST' ? await readBody(req, 1024 * 1024) : Buffer.alloc(0);
           await handleApi(options.ctx, req, res, api[1] ?? '', body, options.app ?? {});
           return;
@@ -510,7 +527,12 @@ export function createSamServer(options: SamServerOptions): Server {
         const matches = routes.filter((r) => r.pattern.test(path));
         if (matches.length === 0) {
           const isRead = req.method === 'GET' || req.method === 'HEAD';
-          if (isRead && options.webDir !== undefined && sendWebFile(res, options.webDir, path)) {
+          if (
+            isRead &&
+            options.webDir !== undefined &&
+            isLocalHost(req.headers.host) &&
+            sendWebFile(res, options.webDir, path)
+          ) {
             return;
           }
           throw new HttpError(404, 'Not found');

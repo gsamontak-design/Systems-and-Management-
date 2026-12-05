@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { asData, copiedFromData } from '../ai/assistant.js';
 import { stripThinking, type AiMessage } from '../ai/model.js';
-import { aiTools, checkToolArgs, toolSpecs, type PreparedWrite } from '../ai/tools.js';
+import {
+  aiTools,
+  checkToolArgs,
+  resolveContact,
+  toolSpecs,
+  type PreparedWrite,
+} from '../ai/tools.js';
 import { getContact } from '../crm/contacts.js';
 import { isSamError, SamError } from '../errors.js';
 import { getSettings } from '../settings/settings.js';
@@ -20,6 +26,7 @@ import { stepValues } from './values.js';
  *   - Values filled into the goal (a customer's message, a form answer) are marked as data,
  *     and a change whose text is copied from customer data rather than from the goal you
  *     wrote is refused, so a message can't steer it.
+ *   - It only changes the contact the automation is running for, never anyone else.
  *   - At most 8 rounds of tool use and 5 changes per run.
  */
 export const AGENT_WRITES = [
@@ -110,6 +117,15 @@ export function registerAgentAction(
                 dataSeen.push(JSON.stringify(result).toLowerCase());
                 answer = asData(result);
               } else {
+                // It works on one contact: a message can't steer it into changing someone
+                // else (such as giving another customer the sender's phone number).
+                const ref = (args as { contact?: unknown }).contact;
+                if (typeof ref === 'string' && resolveContact(ac.ctx, ref).id !== ac.contactId) {
+                  throw new SamError(
+                    'VALIDATION',
+                    `This automation works on ${who} only; it cannot change other contacts.`,
+                  );
+                }
                 const copied = copiedFromData(args, p.goal, dataSeen);
                 if (copied !== null) {
                   throw new SamError(
