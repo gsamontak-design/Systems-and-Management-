@@ -1280,6 +1280,22 @@ describe('admin area', () => {
     await see(/^due (14 Jan|Jan 14,) 2030$/);
   });
 
+  it('companies: a branch belongs to its group', async () => {
+    const { page, go, see } = h;
+    await go('companies', 'Companies');
+    await page.getByRole('button', { name: 'New company' }).click();
+    await page.getByLabel('Company name').fill('Bloom Group');
+    await page.getByRole('button', { name: 'Add company' }).click();
+    await page.locator('h1').filter({ hasText: 'Bloom Group' }).waitFor();
+    await go('companies', 'Companies');
+    await page.getByRole('link', { name: 'Bloom Ltd' }).click();
+    await page.getByLabel('Part of which company').fill('Bloom Gr');
+    await page.getByRole('button', { name: 'Bloom Group' }).click();
+    await page.getByRole('link', { name: 'Bloom Group' }).click();
+    await see('Branches (1)');
+    await page.getByRole('link', { name: 'Bloom Ltd' }).waitFor();
+  });
+
   it('website relay: explains a failure, then saves an existing site', async () => {
     const { page, go, see } = h;
     await go('settings', 'Settings');

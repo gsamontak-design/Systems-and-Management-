@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createCompany,
+  companyBranches,
   findCompanyByDomain,
   getCompany,
   listCompanies,
@@ -124,5 +125,28 @@ describe('companies', () => {
     expect(() => listCompanies(ctx, { limit: 0 })).toThrow(
       expect.objectContaining({ code: 'VALIDATION' }),
     );
+  });
+});
+
+describe('company groups', () => {
+  it('links branches to a parent, and refuses loops', () => {
+    const ctx = makeCtx();
+    const group = createCompany(ctx, { name: 'Bloom Group' });
+    const north = createCompany(ctx, { name: 'Bloom North', parentId: group.id });
+    const south = createCompany(ctx, { name: 'Bloom South' });
+    expect(north.parentId).toBe(group.id);
+    expect(() => createCompany(ctx, { name: 'X', parentId: 'nope' })).toThrow('not found');
+    expect(updateCompany(ctx, south.id, { parentId: group.id }).parentId).toBe(group.id);
+    expect(companyBranches(ctx, group.id).map((c) => c.name)).toEqual([
+      'Bloom North',
+      'Bloom South',
+    ]);
+    expect(() => updateCompany(ctx, group.id, { parentId: north.id })).toThrow('cannot belong');
+    expect(() => updateCompany(ctx, group.id, { parentId: group.id })).toThrow('cannot belong');
+    // Other changes keep the parent; null takes it away.
+    expect(updateCompany(ctx, north.id, { industry: 'Florist' }).parentId).toBe(group.id);
+    expect(updateCompany(ctx, north.id, { parentId: null }).parentId).toBeNull();
+    setCompanyArchived(ctx, south.id, true);
+    expect(companyBranches(ctx, group.id)).toEqual([]);
   });
 });

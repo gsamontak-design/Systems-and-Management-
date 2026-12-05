@@ -15,6 +15,8 @@ export interface Company {
   industry: string | null;
   /** The team member who looks after this company, or null. */
   ownerId: string | null;
+  /** The company this one belongs to (a group, head office), or null. */
+  parentId: string | null;
   custom: CustomValues;
   createdAt: string;
   updatedAt: string;
@@ -27,6 +29,7 @@ interface CompanyRow {
   domain: string | null;
   industry: string | null;
   owner_id: string | null;
+  parent_id: string | null;
   custom: string;
   created_at: string;
   updated_at: string;
@@ -41,6 +44,7 @@ const createSchema = z
     domain: z.string().nullish(),
     industry: text(100).nullish(),
     ownerId: z.string().min(1).nullish(),
+    parentId: z.string().min(1).nullish(),
     custom: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
@@ -57,6 +61,7 @@ function fromRow(r: CompanyRow): Company {
     domain: r.domain,
     industry: r.industry,
     ownerId: r.owner_id,
+    parentId: r.parent_id,
     custom: JSON.parse(r.custom) as CustomValues,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -86,6 +91,29 @@ function assertDomainFree(ctx: Ctx, domain: string | null, selfId?: string): voi
   }
 }
 
+/** The parent must exist and must not be the company itself or one of its own branches. */
+function checkParent(ctx: Ctx, parentId: string | null | undefined, selfId?: string): void {
+  if (parentId === undefined || parentId === null) return;
+  getCompany(ctx, parentId);
+  for (let at: string | null = parentId, i = 0; at !== null && i < 100; i++) {
+    if (at === selfId) {
+      throw new SamError('VALIDATION', 'A company cannot belong to itself or one of its branches');
+    }
+    const row = ctx.db.prepare('SELECT parent_id FROM companies WHERE id = ?').get(at) as
+      { parent_id: string | null } | undefined;
+    at = row?.parent_id ?? null;
+  }
+}
+
+/** The companies that belong to this one. */
+export function companyBranches(ctx: Ctx, id: string): Company[] {
+  return (
+    ctx.db
+      .prepare('SELECT * FROM companies WHERE parent_id = ? AND archived_at IS NULL ORDER BY name')
+      .all(id) as CompanyRow[]
+  ).map(fromRow);
+}
+
 export function getCompany(ctx: Ctx, id: string): Company {
   const row = ctx.db.prepare('SELECT * FROM companies WHERE id = ?').get(id) as
     CompanyRow | undefined;
@@ -104,6 +132,7 @@ export function findCompanyByDomain(ctx: Ctx, rawDomain: string): Company | null
 export function createCompany(ctx: Ctx, input: CompanyInput): Company {
   const v = parseInput(createSchema, input, 'company');
   checkOwner(ctx, v.ownerId);
+  checkParent(ctx, v.parentId);
   const domain = domainOrThrow(v.domain);
   assertDomainFree(ctx, domain);
   const custom = applyCustomValues(ctx, 'company', {}, v.custom);
@@ -114,6 +143,7 @@ export function createCompany(ctx: Ctx, input: CompanyInput): Company {
     domain,
     industry: v.industry ?? null,
     owner_id: v.ownerId ?? null,
+    parent_id: v.parentId ?? null,
     custom: JSON.stringify(custom),
     created_at: at,
     updated_at: at,
@@ -122,10 +152,10 @@ export function createCompany(ctx: Ctx, input: CompanyInput): Company {
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
-        `INSERT INTO companies (id, name, domain, industry, owner_id, custom, created_at, updated_at,
-           archived_at)
-         VALUES (@id, @name, @domain, @industry, @owner_id, @custom, @created_at, @updated_at,
-           @archived_at)`,
+        `INSERT INTO companies (id, name, domain, industry, owner_id, parent_id, custom, created_at,
+           updated_at, archived_at)
+         VALUES (@id, @name, @domain, @industry, @owner_id, @parent_id, @custom, @created_at,
+           @updated_at, @archived_at)`,
       )
       .run(row);
     recordEvent(ctx, {
@@ -142,6 +172,7 @@ export function updateCompany(ctx: Ctx, id: string, patch: CompanyPatch): Compan
   const v = parseInput(updateSchema, patch, 'company update');
   const current = getCompany(ctx, id);
   if (v.ownerId !== current.ownerId) checkOwner(ctx, v.ownerId);
+  if (v.parentId !== undefined && v.parentId !== current.parentId) checkParent(ctx, v.parentId, id);
   const domain = v.domain === undefined ? current.domain : domainOrThrow(v.domain);
   assertDomainFree(ctx, domain, id);
   const next = {
@@ -150,13 +181,15 @@ export function updateCompany(ctx: Ctx, id: string, patch: CompanyPatch): Compan
     domain,
     industry: v.industry === undefined ? current.industry : v.industry,
     owner_id: v.ownerId === undefined ? current.ownerId : v.ownerId,
+    parent_id: v.parentId === undefined ? current.parentId : v.parentId,
     custom: JSON.stringify(applyCustomValues(ctx, 'company', current.custom, v.custom)),
     updated_at: timestamp(ctx),
   };
   ctx.db
     .prepare(
       `UPDATE companies SET name = @name, domain = @domain, industry = @industry,
-       owner_id = @owner_id, custom = @custom, updated_at = @updated_at WHERE id = @id`,
+       owner_id = @owner_id, parent_id = @parent_id, custom = @custom, updated_at = @updated_at
+       WHERE id = @id`,
     )
     .run(next);
   return getCompany(ctx, id);

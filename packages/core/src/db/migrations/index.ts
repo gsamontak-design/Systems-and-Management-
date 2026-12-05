@@ -1190,4 +1190,17 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE tasks DROP COLUMN repeat;
     `,
   },
+  {
+    version: 33,
+    name: 'company_parents',
+    up: `
+      -- A company can belong to a parent company (a group and its branches).
+      ALTER TABLE companies ADD COLUMN parent_id TEXT;
+      CREATE INDEX companies_parent ON companies(parent_id);
+    `,
+    down: `
+      DROP INDEX companies_parent;
+      ALTER TABLE companies DROP COLUMN parent_id;
+    `,
+  },
 ];

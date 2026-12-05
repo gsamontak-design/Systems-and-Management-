@@ -41,6 +41,7 @@ interface Company {
   domain: string | null;
   industry: string | null;
   ownerId: string | null;
+  parentId: string | null;
   createdAt: string;
   archivedAt: string | null;
 }
@@ -146,6 +147,8 @@ export function Companies({ can }: { can: Can }) {
 export function CompanyPage({ id, can }: { id: string; can: Can }) {
   const data = useLoad<{
     company: Company;
+    parent: Company | null;
+    branches: Company[];
     contacts: Contact[];
     timeline: { items: TimelineEvent[] };
   }>('company', { id });
@@ -154,7 +157,7 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
   const owning = useAction();
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="company" />;
-  const { company: c, contacts, timeline } = data.data;
+  const { company: c, parent, branches, contacts, timeline } = data.data;
   return (
     <>
       <Header title={c.name}>
@@ -217,9 +220,26 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
             <dd>{c.domain ?? '—'}</dd>
             <dt>Industry</dt>
             <dd>{c.industry ?? '—'}</dd>
+            <dt>Part of</dt>
+            <dd>
+              {parent === null ? '—' : <a href={`#/companies/${parent.id}`}>{parent.name}</a>}
+            </dd>
             <dt>Added</dt>
             <dd>{day(c.createdAt)}</dd>
           </dl>
+          {can('updateCompany') ? <ParentPicker company={c} done={data.reload} /> : null}
+        </Card>
+      )}
+      {branches.length === 0 ? null : (
+        <Card title={`Branches (${String(branches.length)})`}>
+          <ul className="plain">
+            {branches.map((b) => (
+              <li key={b.id}>
+                <a href={`#/companies/${b.id}`}>{b.name}</a>{' '}
+                <span className="muted">{b.domain ?? ''}</span>
+              </li>
+            ))}
+          </ul>
         </Card>
       )}
       <Card title={`People (${String(contacts.length)})`}>
@@ -250,6 +270,63 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
         )}
       </Card>
     </>
+  );
+}
+
+/** Choose the company this one belongs to, by searching for it. */
+function ParentPicker({ company, done }: { company: Company; done: () => void }) {
+  const [search, setSearch] = useState('');
+  const found = useLoad<Page<Company>>(search.trim().length < 2 ? null : 'companies', {
+    limit: 10,
+    search: search.trim(),
+  });
+  const action = useAction();
+  const set = (parentId: string | null) => {
+    void action
+      .run(() => call('updateCompany', { id: company.id, patch: { parentId } }))
+      .then((ok) => {
+        if (ok) {
+          setSearch('');
+          done();
+        }
+      });
+  };
+  return (
+    <div className="row">
+      <input
+        type="search"
+        aria-label="Part of which company"
+        placeholder="Part of a group? Search for it"
+        value={search}
+        onChange={(e) => {
+          setSearch(e.target.value);
+        }}
+      />
+      {(found.data?.items ?? [])
+        .filter((x) => x.id !== company.id)
+        .map((x) => (
+          <button
+            key={x.id}
+            type="button"
+            onClick={() => {
+              set(x.id);
+            }}
+          >
+            {x.name}
+          </button>
+        ))}
+      {company.parentId === null ? null : (
+        <button
+          type="button"
+          onClick={() => {
+            set(null);
+          }}
+        >
+          Not part of a group
+        </button>
+      )}
+      <ErrorNote error={action.error} />
+    </div>
   );
 }
 

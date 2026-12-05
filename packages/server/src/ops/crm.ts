@@ -9,6 +9,7 @@ import {
   EXPORT_KINDS,
   exportCsv,
   bulkContacts,
+  companyBranches,
   getStageRules,
   saveStageRules,
   deletePlaybook,
@@ -142,8 +143,11 @@ export const crmOps: Record<string, Operation> = {
     reads: true,
     run: (c, a) => {
       const id = str(a, 'id');
+      const company = getCompany(c, id);
       return {
-        company: getCompany(c, id),
+        company,
+        parent: company.parentId === null ? null : getCompany(c, company.parentId),
+        branches: companyBranches(c, id),
         contacts: listContacts(c, { companyId: id, limit: 200 }).items,
         timeline: companyTimeline(c, id, { limit: 50 }),
       };
