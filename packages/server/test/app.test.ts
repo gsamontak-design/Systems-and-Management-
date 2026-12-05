@@ -8,7 +8,8 @@ import { tempDir } from '../../core/test/helpers.js';
 describe('the sam-app command', () => {
   it('reads its options', () => {
     const p = (argv: string[], env: NodeJS.ProcessEnv = {}) =>
-      parseAppArgs(argv, env, '/Users/sam', 'darwin');
+      parseAppArgs(argv, env, '/Users/sam', 'darwin', 16 * 1024 ** 3);
+    expect(parseAppArgs([], {}, '/Users/sam', 'darwin', 8 * 1024 ** 3).model).toBe('granite4.2:3b');
     expect(p([])).toEqual({
       workspace: '/Users/sam/Library/Application Support/SAM',
       port: 4100,

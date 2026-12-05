@@ -55,6 +55,8 @@ export interface LocalModelConfig {
   contextTokens?: number;
   /** Per answer. Default 120 seconds (a cold start loads the model first). */
   timeoutMs?: number;
+  /** Sent as a bearer token (SAM's own engine needs one). */
+  apiKey?: string;
   fetch?: typeof fetch;
 }
 
@@ -126,13 +128,17 @@ async function post(
   body: unknown,
   timeoutMs: number,
   signal: AbortSignal | undefined,
+  apiKey?: string,
 ): Promise<Record<string, unknown>> {
   const timeout = AbortSignal.timeout(timeoutMs);
   let res: Response;
   try {
     res = await fetchImpl(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiKey === undefined ? {} : { Authorization: `Bearer ${apiKey}` }),
+      },
       body: JSON.stringify(body),
       signal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]),
     });
@@ -245,6 +251,8 @@ export function createOpenAiCompatibleModel(config: LocalModelConfig): ChatModel
         {
           model: config.model,
           temperature: 0,
+          // A cap on each answer, so a model that starts repeating itself stops (as with Ollama).
+          max_tokens: 700,
           messages: messages.map((m) => ({
             role: m.role,
             content: m.content,
@@ -271,6 +279,7 @@ export function createOpenAiCompatibleModel(config: LocalModelConfig): ChatModel
         },
         config.timeoutMs ?? 120_000,
         options.signal,
+        config.apiKey,
       );
       const choice = (json.choices as { message?: unknown }[] | undefined)?.[0]?.message as
         | {

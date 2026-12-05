@@ -1,10 +1,14 @@
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { totalmem } from 'node:os';
+import { join } from 'node:path';
 import {
   createCtx,
+  createLocalEngine,
   createOllamaModel,
   initWorkspace,
   openWorkspaceDatabase,
+  recommendedModel,
   resolveWorkspaceRoot,
   SamError,
   type ActionRegistry,
@@ -33,6 +37,8 @@ export function parseAppArgs(
   env: NodeJS.ProcessEnv,
   home: string,
   platform: NodeJS.Platform,
+  /** The computer's memory: picks the 3B model on computers under 16 GB. */
+  memoryBytes: number = totalmem(),
 ): AppCliOptions {
   const values = new Map<string, string>();
   for (let i = 0; i < argv.length; i += 2) {
@@ -47,7 +53,7 @@ export function parseAppArgs(
   if (!Number.isInteger(port) || port < 1 || port > 65_535) {
     throw new SamError('VALIDATION', `--port must be a number from 1 to 65535. ${USAGE}`);
   }
-  const model = values.get('--model') ?? env.SAM_MODEL ?? 'granite4.2:8b';
+  const model = values.get('--model') ?? env.SAM_MODEL ?? recommendedModel(memoryBytes);
   return {
     workspace: values.get('--workspace') ?? resolveWorkspaceRoot(env, home, platform),
     port,
@@ -98,17 +104,32 @@ export async function startApp(
     deps?: ConnectionDeps;
     /** When background jobs first run. Default within 5 seconds. */
     firstRunMs?: number;
+    /**
+     * SAM's own AI engine (llama-server inside SAM.app). Its model is kept in `dir`, by
+     * default the workspace's "ai" folder. Left out: the AI is reached through Ollama.
+     */
+    localAi?: { serverPath: string; dir?: string };
   },
 ): Promise<RunningApp> {
   const workspace = initWorkspace(options.workspace, { name: 'SAM' });
   const db = openWorkspaceDatabase(workspace);
   const ctx = createCtx(db);
+  const engine =
+    options.model === null || options.localAi === undefined
+      ? null
+      : createLocalEngine({
+          serverPath: options.localAi.serverPath,
+          dir: options.localAi.dir ?? join(options.workspace, 'ai'),
+          model: options.model,
+        });
   const model =
     options.chatModel ??
+    engine?.chatModel ??
     (options.model === null ? null : createOllamaModel({ model: options.model }));
   const background = createBackground(ctx, {
     model: options.model,
     chatModel: model,
+    engine,
     ...(options.onError === undefined ? {} : { onError: (_job, e) => options.onError?.(e) }),
     ...(options.deps === undefined ? {} : { deps: options.deps }),
   });
@@ -155,7 +176,7 @@ export async function startApp(
         server.closeAllConnections();
         server.close(() => {
           db.close();
-          resolve();
+          void (engine?.stop() ?? Promise.resolve()).then(resolve);
         });
       }),
   };
