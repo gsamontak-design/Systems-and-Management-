@@ -246,6 +246,17 @@ describe('talking to the local model', () => {
     await expect(down.chat([], { signal: new AbortController().signal })).rejects.toThrow(
       'not running',
     );
+    const slow = createOllamaModel({
+      model: 'm',
+      timeoutMs: 20,
+      fetch: (_u, init) =>
+        new Promise((_r, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new Error('aborted'));
+          });
+        }),
+    });
+    await expect(slow.chat([])).rejects.toThrow('took longer than 0 seconds');
   });
 });
 

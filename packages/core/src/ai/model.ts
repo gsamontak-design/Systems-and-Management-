@@ -137,6 +137,13 @@ async function post(
       signal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]),
     });
   } catch (error) {
+    if (timeout.aborted) {
+      throw new SamError(
+        'CONFLICT',
+        `The local AI took longer than ${String(Math.round(timeoutMs / 1000))} seconds to answer. Try a shorter request, or close other busy apps.`,
+        { cause: error },
+      );
+    }
     throw new SamError(
       'CONFLICT',
       'The local AI is not running. Open Ollama (or your AI app) and try again.',
@@ -183,7 +190,8 @@ export function createOllamaModel(config: LocalModelConfig): ChatModel {
           stream: false,
           think: false,
           keep_alive: '15m',
-          options: { temperature: 0, num_ctx: config.contextTokens ?? 8192 },
+          // A cap on each answer, so a model that starts repeating itself stops.
+          options: { temperature: 0, num_ctx: config.contextTokens ?? 8192, num_predict: 1500 },
           messages: messages.map((m) => ({
             role: m.role,
             content: m.content,
