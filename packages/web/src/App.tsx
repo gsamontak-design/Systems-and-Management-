@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { HelperBubble } from './assistant.js';
 import { JumpTo } from './jump.js';
+import { Logo } from './logo.js';
 import { Mascot } from './mascot.js';
 import { ApiError, call, type User } from './api.js';
 import { ErrorNote, Field, useAction, useLoad } from './ui.js';
@@ -400,7 +401,7 @@ export function App() {
     <div className="shell">
       <nav className="side" aria-label="Main">
         <div className="brand">
-          <span className="logo">S</span>
+          <Logo />
           <span>
             SAM
             <small>Systems and Management</small>
@@ -524,7 +525,7 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
       >
         <Mascot size={84} />
         <div className="brand big">
-          <span className="logo">S</span> SAM
+          <Logo size={40} /> SAM
         </div>
         <h1>{setup ? 'Welcome! Create the owner account' : 'Sign in'}</h1>
         {setup ? (
