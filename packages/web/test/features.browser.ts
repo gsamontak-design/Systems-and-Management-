@@ -1248,6 +1248,18 @@ describe('admin area', () => {
     await h.shot('bulk');
   });
 
+  it('tasks: a weekly task comes back when it is done', async () => {
+    const { page, nav, see } = h;
+    await nav('Tasks');
+    await page.getByLabel('New task').fill('Water the shop plants');
+    await page.getByLabel('Due').fill('2030-01-07');
+    await page.getByLabel('Repeats').selectOption('week');
+    await page.getByRole('button', { name: 'Add task' }).click();
+    await page.locator('.tasks').getByText('every week').waitFor();
+    await page.getByLabel('Done: Water the shop plants').click();
+    await see(/^due (14 Jan|Jan 14,) 2030$/);
+  });
+
   it('website relay: explains a failure, then saves an existing site', async () => {
     const { page, go, see } = h;
     await go('settings', 'Settings');

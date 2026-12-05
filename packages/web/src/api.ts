@@ -63,6 +63,7 @@ export interface Task {
   status: 'open' | 'done';
   priority: 'low' | 'normal' | 'high';
   dueAt: string | null;
+  repeat?: string | null;
   contactId: string | null;
 }
 

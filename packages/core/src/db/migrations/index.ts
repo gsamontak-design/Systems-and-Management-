@@ -1177,4 +1177,17 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE booking_pages DROP COLUMN host_ids;
     `,
   },
+  {
+    version: 32,
+    name: 'repeating_tasks',
+    up: `
+      -- A task that comes back: when done, the next one is made (once) with a later due date.
+      ALTER TABLE tasks ADD COLUMN repeat TEXT CHECK (repeat IS NULL OR repeat IN ('day', 'week', 'month'));
+      ALTER TABLE tasks ADD COLUMN repeated_to TEXT;
+    `,
+    down: `
+      ALTER TABLE tasks DROP COLUMN repeated_to;
+      ALTER TABLE tasks DROP COLUMN repeat;
+    `,
+  },
 ];

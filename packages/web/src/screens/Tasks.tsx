@@ -8,6 +8,7 @@ export function Tasks({ can }: { can: (op: string) => boolean }) {
   const [title, setTitle] = useState('');
   const [priority, setPriority] = useState('normal');
   const [due, setDue] = useState('');
+  const [repeat, setRepeat] = useState('');
   const action = useAction();
   return (
     <>
@@ -35,6 +36,7 @@ export function Tasks({ can }: { can: (op: string) => boolean }) {
                     title,
                     priority,
                     ...(due === '' ? {} : { dueAt: new Date(`${due}T09:00:00`).toISOString() }),
+                    ...(repeat === '' ? {} : { repeat }),
                   },
                 }),
               )
@@ -42,6 +44,7 @@ export function Tasks({ can }: { can: (op: string) => boolean }) {
                 if (ok) {
                   setTitle('');
                   setDue('');
+                  setRepeat('');
                 }
                 list.reload();
               });
@@ -74,6 +77,18 @@ export function Tasks({ can }: { can: (op: string) => boolean }) {
               setDue(e.target.value);
             }}
           />
+          <select
+            aria-label="Repeats"
+            value={repeat}
+            onChange={(e) => {
+              setRepeat(e.target.value);
+            }}
+          >
+            <option value="">once</option>
+            <option value="day">every day</option>
+            <option value="week">every week</option>
+            <option value="month">every month</option>
+          </select>
           <button type="submit" className="primary" disabled={title.trim() === '' || action.busy}>
             Add task
           </button>
@@ -118,6 +133,7 @@ export function Tasks({ can }: { can: (op: string) => boolean }) {
                   {t.dueAt === null ? null : (
                     <Badge tone={late ? 'bad' : 'plain'}>due {day(t.dueAt)}</Badge>
                   )}
+                  {t.repeat == null ? null : <Badge>every {t.repeat}</Badge>}
                 </span>
               </li>
             );
