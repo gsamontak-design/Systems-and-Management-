@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useState, type DragEvent } from 'react';
 import {
+  Clock,
+  GitBranch,
+  Hourglass,
+  Play,
+  Split,
+  UserCheck,
+  Zap,
+  type LucideIcon,
+} from 'lucide-react';
+import {
   Background,
   Controls,
   Handle,
@@ -157,11 +167,32 @@ const KIND_NAMES: Record<string, string> = {
   start: 'Start',
 };
 
+const KIND_ICONS: Record<string, LucideIcon> = {
+  start: Zap,
+  action: Play,
+  wait: Hourglass,
+  wait_for_event: Clock,
+  condition: GitBranch,
+  branch: GitBranch,
+  split: Split,
+  approval: UserCheck,
+};
+
+function KindIcon({ kind }: { kind: string }) {
+  const Icon = KIND_ICONS[kind] ?? Play;
+  return <Icon size={15} strokeWidth={2.2} />;
+}
+
 function StepBox({ data, selected }: NodeProps<Box>) {
   return (
     <div className={`box box-${data.kind} ${selected ? 'selected' : ''}`}>
       {data.start ? null : <Handle type="target" position={Position.Top} />}
-      <span className="box-kind">{KIND_NAMES[data.kind] ?? data.kind}</span>
+      <span className="box-head">
+        <span className="box-icon" aria-hidden="true">
+          <KindIcon kind={data.kind} />
+        </span>
+        <span className="box-kind">{KIND_NAMES[data.kind] ?? data.kind}</span>
+      </span>
       <span className="box-title">{data.title}</span>
       <div className="box-outs">
         {data.outs.map((o, i) => (
