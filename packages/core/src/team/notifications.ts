@@ -32,6 +32,10 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
   'ticket.created': (who) => `${who} opened a support ticket`,
   'ticket.sla_breached': (who) => `A ticket from ${who} is overdue`,
   'workflow.failed': (who) => `An automation failed for ${who}`,
+  'team.mentioned': (who, p) =>
+    `${typeof p.by === 'string' ? p.by : 'Someone'} mentioned you${
+      who === 'Someone' ? '' : ` about ${who}`
+    }: ${typeof p.preview === 'string' ? p.preview : ''}`,
 };
 export const NOTIFY_TYPES = Object.keys(WORDS);
 
@@ -51,7 +55,10 @@ export function listNotifications(
 ): { items: Notification[]; newCount: number } {
   const seen = lastSeen(ctx, userId);
   const types = NOTIFY_TYPES.map(() => '?').join(', ');
-  const mine = `(c.id IS NULL OR c.owner_id IS NULL OR c.owner_id = ?)`;
+  // Mentions go only to the people named; everything else to the contact's owner (or all).
+  const mine = `(CASE WHEN e.type = 'team.mentioned'
+      THEN EXISTS (SELECT 1 FROM json_each(e.properties, '$.userIds') WHERE value = @me)
+      ELSE (c.id IS NULL OR c.owner_id IS NULL OR c.owner_id = @me) END)`;
   const rows = ctx.db
     .prepare(
       `SELECT e.id, e.type, e.contact_id, e.recorded_at, e.properties,
@@ -60,7 +67,7 @@ export function listNotifications(
        WHERE e.type IN (${types}) AND ${mine}
        ORDER BY e.recorded_at DESC, e.id DESC LIMIT ?`,
     )
-    .all(...NOTIFY_TYPES, userId, Math.min(Math.max(limit, 1), 200)) as {
+    .all(...NOTIFY_TYPES, Math.min(Math.max(limit, 1), 200), { me: userId }) as {
     id: string;
     type: string;
     contact_id: string | null;
@@ -75,7 +82,7 @@ export function listNotifications(
         `SELECT COUNT(*) AS n FROM events e LEFT JOIN contacts c ON c.id = e.contact_id
          WHERE e.type IN (${types}) AND ${mine} AND e.recorded_at > ?`,
       )
-      .get(...NOTIFY_TYPES, userId, seen) as { n: number }
+      .get(...NOTIFY_TYPES, seen, { me: userId }) as { n: number }
   ).n;
   return {
     newCount,

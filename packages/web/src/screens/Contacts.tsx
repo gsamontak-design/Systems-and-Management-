@@ -385,7 +385,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
             >
               <input
                 aria-label="New note"
-                placeholder="Add a note"
+                placeholder="Add a note (type @ and a name to tell a teammate)"
                 value={note}
                 onChange={(e) => {
                   setNote(e.target.value);

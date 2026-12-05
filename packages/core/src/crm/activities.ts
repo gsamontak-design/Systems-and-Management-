@@ -7,6 +7,7 @@ import { DEFAULT_PAGE_SIZE, toPage, type Page } from './pagination.js';
 import { notFound, parseInput } from './validation.js';
 import { SamError } from '../errors.js';
 import { recordEvent } from '../events/events.js';
+import { findMentions } from '../team/mentions.js';
 
 /**
  * Tasks (things to do, with a due date and a reminder) and notes (things to remember), on a
@@ -337,6 +338,15 @@ export function addNote(ctx: Ctx, input: z.input<typeof noteCreate>): Note {
       )
       .run(row);
     recordOn(ctx, links, 'note.added', { noteId: row.id, preview: row.body.slice(0, 140) });
+    const mentioned = findMentions(ctx, row.body);
+    if (mentioned.length > 0) {
+      recordOn(ctx, links, 'team.mentioned', {
+        noteId: row.id,
+        userIds: mentioned.map((m) => m.id),
+        by: ctx.actor?.name ?? null,
+        preview: row.body.slice(0, 200),
+      });
+    }
   })();
   return noteFromRow(row);
 }
