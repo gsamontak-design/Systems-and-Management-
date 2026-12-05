@@ -182,7 +182,10 @@ export interface LocalEngineOptions {
   /** Where models, the engine's key and its process id are kept. */
   dir: string;
   model: string;
-  /** How much text the model reads at once. Default 8192 (as with Ollama). */
+  /**
+   * How much text the model reads at once. Default 16384: SAM's instructions and tools alone
+   * are about 8,600 tokens (Ollama cut them silently at 8192; llama-server refuses instead).
+   */
   contextTokens?: number;
   /** The engine stops after this long without a request, to free memory. Default 15 min. */
   idleMs?: number;
@@ -221,7 +224,7 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
   const spawnImpl = options.spawn ?? nodeSpawn;
   const fetchImpl = options.fetch ?? fetch;
   const idleMs = options.idleMs ?? 15 * 60_000;
-  const contextTokens = options.contextTokens ?? 8192;
+  const contextTokens = options.contextTokens ?? 16_384;
 
   let child: ChildProcess | null = null;
   let starting: Promise<{ baseUrl: string; key: string }> | null = null;
@@ -260,6 +263,8 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
       [
         ...['--model', modelPath, '--host', '127.0.0.1', '--port', String(port)],
         ...['--ctx-size', String(contextTokens), '--parallel', '1', '--n-gpu-layers', '999'],
+        // 8-bit memory for the text read so far: half the memory, same answers in practice.
+        ...['--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0', '--flash-attn', 'on'],
         ...['--jinja', '--reasoning', 'off', '--no-webui', '--api-key-file', keyFile],
       ],
       { stdio: ['ignore', 'ignore', 'pipe'] },
