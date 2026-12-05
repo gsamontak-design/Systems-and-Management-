@@ -373,7 +373,7 @@ export function aiTools(): AiTool[] {
     define({
       name: 'money_owed',
       description:
-        'Money customers owe: unpaid invoices, how much each still owes, and which are overdue. Say the amounts.',
+        'Money customers owe: unpaid invoices by number (INV-1001), how much each still owes, and which are overdue. Use it for any question about an invoice. Say the amounts.',
       kind: 'read',
       params: z.object({}).strict(),
       run: (ctx) => ({
@@ -794,7 +794,8 @@ export function aiTools(): AiTool[] {
     }),
     define({
       name: 'create_ticket',
-      description: 'Open a support ticket, optionally for a contact.',
+      description:
+        'Open a support ticket, optionally for a contact. Use the priority the user says (low, normal, high or urgent).',
       kind: 'write',
       params: z
         .object({
