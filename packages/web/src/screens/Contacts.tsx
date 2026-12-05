@@ -26,7 +26,7 @@ import {
   useLoad,
 } from '../ui.js';
 import { ActionButton, show } from '../kit.js';
-import { OwnerFilter, OwnerSelect, ownerName, useTeam } from '../owners.js';
+import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 import { ContactEmails } from './Marketing.js';
 import { PortalCard } from './Service.js';
 import { ConsentCard, ContactTabs, EditContact } from './ContactTools.js';
@@ -43,6 +43,7 @@ export function Contacts({ can }: { can: Can }) {
   const [stage, setStage] = useState('');
   const [owner, setOwner] = useState('');
   const [adding, setAdding] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
   const team = useTeam();
   const list = useLoad<Page<Contact>>('contacts', {
     limit: 100,
@@ -102,6 +103,16 @@ export function Contacts({ can }: { can: Can }) {
         />
       ) : null}
       <ErrorNote error={list.error} />
+      {picked.length > 0 && can('bulkContacts') ? (
+        <BulkBar
+          ids={picked}
+          team={team}
+          done={() => {
+            setPicked([]);
+            list.reload();
+          }}
+        />
+      ) : null}
       {list.data === null ? (
         list.error === null ? (
           <Loading what="contacts" />
@@ -112,6 +123,18 @@ export function Contacts({ can }: { can: Can }) {
         <table className="table">
           <thead>
             <tr>
+              {can('bulkContacts') ? (
+                <th>
+                  <input
+                    type="checkbox"
+                    aria-label="Pick everyone shown"
+                    checked={picked.length > 0 && picked.length === list.data.items.length}
+                    onChange={(e) => {
+                      setPicked(e.target.checked ? (list.data?.items ?? []).map((c) => c.id) : []);
+                    }}
+                  />
+                </th>
+              ) : null}
               <th>Name</th>
               <th>Email</th>
               <th>Stage</th>
@@ -123,6 +146,20 @@ export function Contacts({ can }: { can: Can }) {
           <tbody>
             {list.data.items.map((c) => (
               <tr key={c.id}>
+                {can('bulkContacts') ? (
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`Pick ${personName(c)}`}
+                      checked={picked.includes(c.id)}
+                      onChange={(e) => {
+                        setPicked(
+                          e.target.checked ? [...picked, c.id] : picked.filter((id) => id !== c.id),
+                        );
+                      }}
+                    />
+                  </td>
+                ) : null}
                 <td>
                   <a href={`#/contacts/${c.id}`}>{personName(c)}</a>
                 </td>
@@ -139,6 +176,107 @@ export function Contacts({ can }: { can: Can }) {
         </table>
       )}
     </>
+  );
+}
+
+/** Changes the picked contacts at once: owner, stage, an automation, or archive. */
+function BulkBar({ ids, team, done }: { ids: string[]; team: Team; done: () => void }) {
+  const workflows = useLoad<{ id: string; name: string }[]>('workflows', { status: 'active' });
+  const [kind, setKind] = useState('owner');
+  const [value, setValue] = useState('');
+  const [result, setResult] = useState<string | null>(null);
+  const { busy, error, run } = useAction();
+  const change =
+    kind === 'owner'
+      ? { kind, ownerId: value === '' ? null : value }
+      : kind === 'stage'
+        ? { kind, lifecycleStage: value === '' ? 'lead' : value }
+        : kind === 'automation'
+          ? { kind, workflowId: value }
+          : { kind: 'archive', archived: true };
+  return (
+    <Card title={`${String(ids.length)} picked`}>
+      <div className="row">
+        <select
+          aria-label="Change"
+          value={kind}
+          onChange={(e) => {
+            setKind(e.target.value);
+            setValue('');
+            setResult(null);
+          }}
+        >
+          <option value="owner">Give them an owner</option>
+          <option value="stage">Move them to a stage</option>
+          <option value="automation">Start an automation for them</option>
+          <option value="archive">Archive them</option>
+        </select>
+        {kind === 'owner' ? (
+          <OwnerSelect
+            team={team}
+            value={value === '' ? null : value}
+            label="New owner"
+            onChange={(id) => {
+              setValue(id ?? '');
+            }}
+          />
+        ) : null}
+        {kind === 'stage' ? (
+          <select
+            aria-label="New stage"
+            value={value === '' ? 'lead' : value}
+            onChange={(e) => {
+              setValue(e.target.value);
+            }}
+          >
+            {STAGES.map((st) => (
+              <option key={st} value={st}>
+                {stageText(st)}
+              </option>
+            ))}
+          </select>
+        ) : null}
+        {kind === 'automation' ? (
+          <select
+            aria-label="Automation"
+            value={value}
+            onChange={(e) => {
+              setValue(e.target.value);
+            }}
+          >
+            <option value="">Choose one that is turned on</option>
+            {(workflows.data ?? []).map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+        ) : null}
+        <button
+          type="button"
+          className="primary"
+          disabled={busy || (kind === 'automation' && value === '')}
+          onClick={() => {
+            void run(async () => {
+              const r = await call<{ changed: number; skipped: { reason: string }[] }>(
+                'bulkContacts',
+                { ids, change },
+              );
+              const why = [...new Set(r.skipped.map((x) => x.reason))].join('; ');
+              setResult(
+                `Changed ${String(r.changed)}.` +
+                  (r.skipped.length === 0 ? '' : ` Skipped ${String(r.skipped.length)}: ${why}`),
+              );
+              if (r.skipped.length === 0) done();
+            });
+          }}
+        >
+          Apply
+        </button>
+      </div>
+      <ErrorNote error={error} />
+      {result === null ? null : <p role="status">{result}</p>}
+    </Card>
   );
 }
 

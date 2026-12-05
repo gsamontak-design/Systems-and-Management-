@@ -8,6 +8,7 @@ import {
   createPlaybook,
   EXPORT_KINDS,
   exportCsv,
+  bulkContacts,
   getStageRules,
   saveStageRules,
   deletePlaybook,
@@ -72,6 +73,10 @@ function consentFor(c: Ctx, contactId: string) {
 /** Companies, lists (segments), importing, duplicates, custom fields and consent. */
 export const crmOps: Record<string, Operation> = {
   // ---- Export to a spreadsheet (admins only: it is all the business's data) ----
+  bulkContacts: {
+    permission: 'write',
+    run: (c, a) => bulkContacts(c, as(a)),
+  },
   exportCsv: {
     permission: 'configure',
     reads: true,

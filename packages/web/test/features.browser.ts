@@ -1231,6 +1231,23 @@ describe('admin area', () => {
     await see('· Kim');
   });
 
+  it('contacts: pick a few and change them at once', async () => {
+    const { page, nav, see } = h;
+    await nav('Contacts');
+    await page.getByLabel('Pick Ann Lee').check();
+    await see('1 picked');
+    await page.getByLabel('Change').selectOption('stage');
+    await page.getByLabel('New stage').selectOption('evangelist');
+    await page.getByRole('button', { name: 'Apply' }).click();
+    await page.getByText('1 picked').waitFor({ state: 'hidden' });
+    await page.getByLabel('Stage', { exact: true }).selectOption('evangelist');
+    await page.getByRole('link', { name: 'Ann Lee' }).waitFor();
+    await page.getByLabel('Pick everyone shown').check();
+    await page.getByLabel('Change').selectOption('automation');
+    await page.getByLabel('Automation').waitFor();
+    await h.shot('bulk');
+  });
+
   it('website relay: explains a failure, then saves an existing site', async () => {
     const { page, go, see } = h;
     await go('settings', 'Settings');
