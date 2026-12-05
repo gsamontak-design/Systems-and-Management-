@@ -361,7 +361,8 @@ export function aiTools(): AiTool[] {
     }),
     define({
       name: 'search_help',
-      description: 'Search the help articles (knowledge base) for an answer.',
+      description:
+        "Search the help articles (knowledge base) for an answer, including the business's own rules such as refunds, returns, delivery and opening hours.",
       kind: 'read',
       params: z.object({ query: z.string().trim().min(1).max(300) }).strict(),
       run: (ctx, p) => ({
