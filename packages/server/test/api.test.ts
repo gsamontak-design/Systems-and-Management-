@@ -1,5 +1,5 @@
 import type { AddressInfo } from 'node:net';
-import type { Server } from 'node:http';
+import { request, type Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   listAudit,
@@ -153,6 +153,52 @@ describe('the app API: signing in', () => {
     expect((await sam.call('noSuchThing')).status).toBe(404);
     expect((await sam.call('constructor')).status).toBe(404);
     expect((await fetch(`${base}/api/a-b`, { method: 'POST' })).status).toBe(404);
+  });
+
+  it('refuses a web page that reaches SAM through DNS rebinding', async () => {
+    const ctx = makeCtx();
+    const base = await start(ctx);
+    const { port } = new URL(base);
+    // After rebinding, the browser sends the attacker's name as both Host and Origin.
+    const asSite = (host: string, op: string, body: object) =>
+      new Promise<{ status: number; text: string }>((resolve, reject) => {
+        const data = JSON.stringify(body);
+        const req = request(
+          {
+            host: '127.0.0.1',
+            port,
+            method: 'POST',
+            path: `/api/${op}`,
+            headers: {
+              Host: host,
+              Origin: `http://${host}`,
+              'X-SAM-Request': '1',
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(data),
+            },
+          },
+          (res) => {
+            let text = '';
+            res.on('data', (c: Buffer) => {
+              text += c.toString();
+            });
+            res.on('end', () => {
+              resolve({ status: res.statusCode ?? 0, text });
+            });
+          },
+        );
+        req.on('error', reject);
+        req.end(data);
+      });
+    const owner = { email: 'evil@attacker.example', name: 'Evil', password: PW };
+    const takeover = await asSite(`attacker.example:${port}`, 'setup', owner);
+    expect(takeover.status).toBe(403);
+    expect((await asSite(`attacker.example:${port}`, 'needsSetup', {})).status).toBe(403);
+    expect(ctx.db.prepare('SELECT COUNT(*) AS n FROM users').get()).toEqual({ n: 0 });
+    // SAM's own names still work.
+    for (const host of [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]) {
+      expect((await asSite(host, 'needsSetup', {})).status).toBe(200);
+    }
   });
 });
 
