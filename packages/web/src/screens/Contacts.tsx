@@ -229,6 +229,7 @@ interface SamEvent {
   type: string;
   occurredAt: string;
   source: string;
+  properties: Record<string, unknown>;
 }
 
 export function ContactPage({ id, can }: { id: string; can: Can }) {
@@ -516,6 +517,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
       <ConsentCard contactId={id} can={can} />
       <ContactEmails contactId={id} can={can} />
       <ContactRuns contactId={id} can={can} />
+      {can('logActivity') ? <LogActivity contactId={id} saved={reload} /> : null}
       <ContactPlaybook contactId={id} can={can} saved={reload} />
       {can('portalLinks') ? <PortalCard contactId={id} can={can} /> : null}
       <Card title="Timeline">
@@ -525,6 +527,14 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
             <li key={e.id}>
               <span className="muted small">{when(e.occurredAt)}</span>{' '}
               {e.type.replaceAll('.', ' ').replaceAll('_', ' ')}
+              {e.type === 'call.logged' || e.type === 'meeting.logged' ? (
+                <span className="muted">
+                  {' '}
+                  · {typeof e.properties.outcome === 'string' ? e.properties.outcome : ''}
+                  {typeof e.properties.by === 'string' ? ` by ${e.properties.by}` : ''}
+                  {typeof e.properties.notes === 'string' ? `: ${e.properties.notes}` : ''}
+                </span>
+              ) : null}
             </li>
           ))}
         </ol>
@@ -622,6 +632,99 @@ function ContactRuns({ contactId, can }: { contactId: string; can: (op: string) 
         </div>
       )}
       <ErrorNote error={action.error ?? runs.error} />
+    </Card>
+  );
+}
+
+const OUTCOMES = {
+  call: ['connected', 'left voicemail', 'no answer', 'busy', 'wrong number'],
+  meeting: ['completed', 'no show', 'rescheduled', 'cancelled'],
+} as const;
+
+/** Log a call or meeting that happened outside SAM, so it is on the timeline. */
+function LogActivity({ contactId, saved }: { contactId: string; saved: () => void }) {
+  const [kind, setKind] = useState<'call' | 'meeting'>('call');
+  const [outcome, setOutcome] = useState('connected');
+  const [notes, setNotes] = useState('');
+  const [minutes, setMinutes] = useState('');
+  const [done, setDone] = useState<string | null>(null);
+  const action = useAction();
+  return (
+    <Card title="Log a call or meeting">
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void action
+            .run(() =>
+              call('logActivity', {
+                log: {
+                  contactId,
+                  kind,
+                  outcome,
+                  ...(notes.trim() === '' ? {} : { notes: notes.trim() }),
+                  ...(minutes === '' ? {} : { minutes: Number(minutes) }),
+                },
+              }),
+            )
+            .then((ok) => {
+              if (!ok) return;
+              setDone(`Logged the ${kind}.`);
+              setNotes('');
+              setMinutes('');
+              saved();
+            });
+        }}
+      >
+        <select
+          aria-label="What happened"
+          value={kind}
+          onChange={(e) => {
+            const k = e.target.value as 'call' | 'meeting';
+            setKind(k);
+            setOutcome(OUTCOMES[k][0]);
+          }}
+        >
+          <option value="call">Call</option>
+          <option value="meeting">Meeting</option>
+        </select>
+        <select
+          aria-label="Outcome"
+          value={outcome}
+          onChange={(e) => {
+            setOutcome(e.target.value);
+          }}
+        >
+          {OUTCOMES[kind].map((o) => (
+            <option key={o} value={o}>
+              {o}
+            </option>
+          ))}
+        </select>
+        <input
+          aria-label="Minutes"
+          type="number"
+          min="0"
+          placeholder="Minutes"
+          value={minutes}
+          onChange={(e) => {
+            setMinutes(e.target.value);
+          }}
+        />
+        <input
+          aria-label="What was said"
+          placeholder="What was said (optional)"
+          value={notes}
+          onChange={(e) => {
+            setNotes(e.target.value);
+          }}
+        />
+        <button type="submit" className="primary" disabled={action.busy}>
+          Log it
+        </button>
+      </form>
+      {done === null ? null : <p role="status">{done}</p>}
+      <ErrorNote error={action.error} />
     </Card>
   );
 }

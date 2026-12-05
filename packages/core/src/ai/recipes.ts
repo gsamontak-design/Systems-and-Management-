@@ -135,6 +135,8 @@ export const KNOWN_EVENTS = [
   'deal.stage_changed',
   'deal.won',
   'deal.lost',
+  'call.logged',
+  'meeting.logged',
   'booking.created',
   'booking.cancelled',
   'quote.sent',

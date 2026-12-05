@@ -2,7 +2,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import {
   actorFor,
+  activityCounts,
   addNote,
+  logActivity,
   addObjectField,
   applyChanges,
   askAssistant,
@@ -279,6 +281,12 @@ const OPERATIONS: Record<string, Operation> = {
     run: (c, a) => setContactArchived(c, str(a, 'id'), bool(a, 'archived')),
   },
   addNote: { permission: 'write', run: (c, a) => addNote(c, as(obj(a, 'note'))) },
+  logActivity: { permission: 'write', run: (c, a) => logActivity(c, as(obj(a, 'log'))) },
+  activityCounts: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => activityCounts(c, typeof a.days === 'number' ? a.days : 7),
+  },
 
   // ---- Tasks ----
   tasks: { permission: 'read', reads: true, run: (c, a) => listTasks(c, as(a)) },

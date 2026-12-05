@@ -1148,6 +1148,24 @@ describe('admin area', () => {
     await h.shot('flow-steps');
   });
 
+  it('contacts: log a call with Ann, and see it counted in reports', async () => {
+    const { page, nav, see } = h;
+    await nav('Contacts');
+    await page.getByRole('link', { name: 'Ann Lee' }).first().click();
+    await page.getByLabel('Outcome').selectOption('left voicemail');
+    await page.getByLabel('What was said').fill('Will ring back Monday');
+    await page.getByRole('button', { name: 'Log it' }).click();
+    await see('Logged the call.');
+    await see('left voicemail by Sam: Will ring back Monday');
+    await page.getByLabel('What happened').selectOption('meeting');
+    await page.getByLabel('Minutes').fill('30');
+    await page.getByRole('button', { name: 'Log it' }).click();
+    await see('Logged the meeting.');
+    await nav('Reports');
+    await page.getByRole('cell', { name: 'Sam', exact: true }).waitFor();
+    await h.shot('activity');
+  });
+
   it('contacts: export everyone, and deals, to a spreadsheet file', async () => {
     const { page, nav } = h;
     await nav('Contacts');

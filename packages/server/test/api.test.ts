@@ -394,6 +394,12 @@ describe('the app API: the screens’ operations', () => {
       }),
     ).toContainEqual(expect.objectContaining({ kind: 'post', done: true }));
     await sam.ok('deleteSocialPost', { id: post.id });
+    await sam.ok('logActivity', {
+      log: { contactId: ids.ann, kind: 'call', outcome: 'connected' },
+    });
+    expect(await sam.ok('activityCounts', { days: 1 })).toEqual([
+      { by: 'Sam', calls: 1, connected: 1, meetings: 0 },
+    ]);
     const tl = await sam.ok<{ id: string; link: string }>('createTrackingLink', {
       link: { url: 'https://bloom.example', source: 'fb', medium: 'social', campaign: 'x' },
     });

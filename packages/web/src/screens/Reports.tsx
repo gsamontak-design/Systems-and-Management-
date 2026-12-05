@@ -293,7 +293,60 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
         <Forecast />
         <Attribution />
       </div>
+      <SalesActivity />
     </>
+  );
+}
+
+function SalesActivity() {
+  const [days, setDays] = useState(7);
+  const rows = useLoad<{ by: string; calls: number; connected: number; meetings: number }[]>(
+    'activityCounts',
+    { days },
+  );
+  return (
+    <Card
+      title="Calls and meetings"
+      actions={
+        <select
+          aria-label="Activity period"
+          value={days}
+          onChange={(e) => {
+            setDays(Number(e.target.value));
+          }}
+        >
+          <option value={7}>Last 7 days</option>
+          <option value={30}>Last 30 days</option>
+          <option value={90}>Last 90 days</option>
+        </select>
+      }
+    >
+      <ErrorNote error={rows.error} />
+      {rows.data === null ? null : rows.data.length === 0 ? (
+        <Empty>No calls or meetings logged. Log them from a contact's page.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Who</th>
+              <th>Calls</th>
+              <th>Reached</th>
+              <th>Meetings</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.data.map((r) => (
+              <tr key={r.by}>
+                <td>{r.by}</td>
+                <td>{r.calls}</td>
+                <td>{r.connected}</td>
+                <td>{r.meetings}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Card>
   );
 }
 
