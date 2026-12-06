@@ -161,6 +161,8 @@ export interface AiState extends OllamaStatus {
   engine: 'builtin' | 'ollama';
   /** Size of the one-time download with the built-in engine, else null. */
   downloadBytes: number | null;
+  /** Why the built-in AI cannot run on this computer (too little memory), or null. */
+  unavailable: string | null;
   /** The model SAM uses, or null when the AI is turned off. */
   model: string | null;
   /** The model is downloaded and Ollama is running. */
@@ -407,6 +409,7 @@ export function createBackground(
         name: SAM_AI_NAME,
         engine: 'builtin',
         downloadBytes: e.downloadBytes,
+        unavailable: e.unavailable,
         running: e.running,
         version: null,
         models: e.downloaded && options.model !== null ? [options.model] : [],
@@ -421,6 +424,7 @@ export function createBackground(
       name: SAM_AI_NAME,
       engine: 'ollama',
       downloadBytes: null,
+      unavailable: null,
       ...status,
       model: options.model,
       ready:

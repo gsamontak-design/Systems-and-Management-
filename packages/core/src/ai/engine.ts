@@ -13,12 +13,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
+import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import { SamError } from '../errors.js';
 import { randomToken } from '../security/secrets.js';
 import { createOpenAiCompatibleModel, type ChatModel } from './model.js';
-import type { PullProgress } from './setup.js';
+import { GRANITE_MODELS, recommendedModel, type PullProgress } from './setup.js';
 
 /**
  * "Systems and Management AI": SAM's own local AI. The engine (llama.cpp's llama-server, MIT)
@@ -193,6 +194,8 @@ export interface LocalEngineOptions {
   firstAnswerTimeoutMs?: number;
   /** How long the model may take to load. Default 3 minutes. */
   startTimeoutMs?: number;
+  /** The computer's memory. Under 16 GB the AI is not offered (Sam's decision, 2026-12-06). */
+  memoryBytes?: number;
   /** For tests. */
   spawn?: typeof nodeSpawn;
   fetch?: typeof fetch;
@@ -206,6 +209,8 @@ export interface LocalEngineStatus {
   download: { model: string; status: string; percent: number | null; error: string | null } | null;
   /** Size of the one-time download. */
   downloadBytes: number;
+  /** Why the AI cannot run on this computer, or null. */
+  unavailable: string | null;
 }
 
 export interface LocalEngine {
@@ -235,6 +240,11 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
   let cold = true;
   let idleTimer: NodeJS.Timeout | null = null;
   let download: LocalEngineStatus['download'] = null;
+  const memory = options.memoryBytes ?? totalmem();
+  const unavailable =
+    recommendedModel(memory) === GRANITE_MODELS.standard
+      ? null
+      : `${SAM_AI_NAME} needs a computer with 16 GB of memory; this one has ${String(Math.round(memory / 1024 ** 3))} GB. Everything else in SAM works as usual.`;
 
   const killChild = () => child?.kill('SIGKILL');
 
@@ -251,6 +261,7 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
   }
 
   async function start(): Promise<{ baseUrl: string; key: string }> {
+    if (unavailable !== null) throw new SamError('CONFLICT', unavailable);
     if (!existsSync(modelPath)) {
       if (download !== null && download.error === null) {
         throw new SamError(
@@ -389,9 +400,10 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
       running: child !== null,
       download,
       downloadBytes: f.bytes,
+      unavailable,
     }),
     download: () => {
-      if (existsSync(modelPath)) return;
+      if (unavailable !== null || existsSync(modelPath)) return;
       if (download !== null && download.error === null && download.status !== 'done') return;
       const current = { model: options.model, status: 'starting', percent: 0, error: null } as {
         model: string;

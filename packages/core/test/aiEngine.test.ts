@@ -180,6 +180,7 @@ function engineSetup(options: { failStart?: boolean; idleMs?: number } = {}) {
     serverPath: '/Applications/SAM.app/Contents/Resources/ai/llama-server',
     dir,
     model: 'granite4.2:3b',
+    memoryBytes: 16 * 1024 ** 3,
     spawn: spawnFake,
     fetch: fetchFake,
     idleMs: options.idleMs ?? 60_000,
@@ -238,6 +239,7 @@ describe("SAM's own AI engine", () => {
       serverPath: '/x/llama-server',
       dir,
       model: 'granite4.2:3b',
+      memoryBytes: 16 * 1024 ** 3,
       spawn: (() => new FakeChild()) as unknown as typeof spawn,
       fetch: ((url: string, init?: RequestInit) =>
         url.endsWith('/health')
@@ -255,12 +257,29 @@ describe("SAM's own AI engine", () => {
     await engine.stop();
   });
 
+  it('is not offered on computers under 16 GB', async () => {
+    const engine = createLocalEngine({
+      serverPath: '/x/llama-server',
+      dir: tempDir('small'),
+      model: 'granite4.2:3b',
+      memoryBytes: 8 * 1024 ** 3,
+      fetch: () => Promise.reject(new Error('must not download')),
+    });
+    expect(engine.status().unavailable).toContain('needs a computer with 16 GB of memory');
+    engine.download();
+    expect(engine.status().download).toBeNull();
+    await expect(engine.chatModel.chat([{ role: 'user', content: 'hi' }])).rejects.toThrow(
+      'this one has 8 GB',
+    );
+  });
+
   it('asks for the one-click setup until the model is downloaded', async () => {
     const dir = tempDir('engine');
     const engine = createLocalEngine({
       serverPath: '/nowhere/llama-server',
       dir,
       model: 'granite4.2:8b',
+      memoryBytes: 16 * 1024 ** 3,
       fetch: () => Promise.reject(new Error('offline')),
     });
     await expect(engine.chatModel.chat([{ role: 'user', content: 'hi' }])).rejects.toThrow(

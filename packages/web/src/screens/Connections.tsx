@@ -30,6 +30,7 @@ interface AiState {
   name: string;
   engine: 'builtin' | 'ollama';
   downloadBytes: number | null;
+  unavailable: string | null;
   running: boolean;
   version: string | null;
   models: string[];
@@ -528,6 +529,7 @@ export function AiSetup() {
   const { ai, download, downloading, start } = useAiState();
   const a = ai.data;
   if (a?.engine !== 'builtin' || a.ready) return null;
+  if (a.unavailable !== null) return <p className="muted">{a.unavailable}</p>;
   return <AiSetupBody a={a} download={download} downloading={downloading} start={start} />;
 }
 
@@ -550,7 +552,9 @@ export function LocalAi() {
             </span>
             <Badge tone={a.ready ? 'good' : 'warn'}>{a.ready ? 'Ready' : 'Not ready'}</Badge>
           </div>
-          {a.ready ? (
+          {a.unavailable !== null ? (
+            <p>{a.unavailable}</p>
+          ) : a.ready ? (
             a.download !== null && a.download.error !== null ? (
               <DownloadProgress download={a.download} />
             ) : null

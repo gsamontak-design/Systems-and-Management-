@@ -384,6 +384,7 @@ describe('background work and connections', () => {
             ? null
             : { model: 'granite4.2:8b', status: 'downloading', percent: 40, error: null },
         downloadBytes: 5_347_917_952,
+        unavailable: null,
       }),
       download: () => {
         downloads += 1;

@@ -44,7 +44,7 @@ describe('the sam-app command', () => {
       workspace: tempDir('ws-ai'),
       port: 0,
       model: 'granite4.2:3b',
-      localAi: { serverPath: '/nowhere/llama-server' },
+      localAi: { serverPath: '/nowhere/llama-server', memoryBytes: 16 * 1024 ** 3 },
       deps: {
         fetch: ((url: string) => {
           urls.push(url);

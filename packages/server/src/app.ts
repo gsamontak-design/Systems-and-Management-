@@ -108,7 +108,7 @@ export async function startApp(
      * SAM's own AI engine (llama-server inside SAM.app). Its model is kept in `dir`, by
      * default the workspace's "ai" folder. Left out: the AI is reached through Ollama.
      */
-    localAi?: { serverPath: string; dir?: string };
+    localAi?: { serverPath: string; dir?: string; memoryBytes?: number };
   },
 ): Promise<RunningApp> {
   const workspace = initWorkspace(options.workspace, { name: 'SAM' });
@@ -121,6 +121,9 @@ export async function startApp(
           serverPath: options.localAi.serverPath,
           dir: options.localAi.dir ?? join(options.workspace, 'ai'),
           model: options.model,
+          ...(options.localAi.memoryBytes === undefined
+            ? {}
+            : { memoryBytes: options.localAi.memoryBytes }),
           ...(options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch }),
         });
   // Install, open, use: the one-time model download starts by itself, and is tried again
