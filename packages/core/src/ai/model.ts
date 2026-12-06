@@ -34,6 +34,8 @@ export interface ChatOptions {
   /** Asks for JSON matching this schema instead of free text. */
   jsonSchema?: Record<string, unknown>;
   signal?: AbortSignal;
+  /** Longest answer, in tokens. Default 700. */
+  maxTokens?: number;
 }
 
 export interface ChatReply {
@@ -197,7 +199,11 @@ export function createOllamaModel(config: LocalModelConfig): ChatModel {
           think: false,
           keep_alive: '15m',
           // A cap on each answer, so a model that starts repeating itself stops.
-          options: { temperature: 0, num_ctx: config.contextTokens ?? 8192, num_predict: 700 },
+          options: {
+            temperature: 0,
+            num_ctx: config.contextTokens ?? 8192,
+            num_predict: options.maxTokens ?? 700,
+          },
           messages: messages.map((m) => ({
             role: m.role,
             content: m.content,
@@ -252,7 +258,7 @@ export function createOpenAiCompatibleModel(config: LocalModelConfig): ChatModel
           model: config.model,
           temperature: 0,
           // A cap on each answer, so a model that starts repeating itself stops (as with Ollama).
-          max_tokens: 700,
+          max_tokens: options.maxTokens ?? 700,
           messages: messages.map((m) => ({
             role: m.role,
             content: m.content,

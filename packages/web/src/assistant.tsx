@@ -132,6 +132,12 @@ export function ChatPanel({
     end.current?.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
   }, [chat.turns.length, chat.busy, reduce]);
 
+  // Get the AI ready while the person types, so the first answer comes sooner.
+  const canAsk = can('ask');
+  useEffect(() => {
+    if (canAsk) void call('aiWarm').catch(() => undefined);
+  }, [canAsk]);
+
   const submit = (request: string) => {
     if (request.trim() === '') return;
     chat.send(request.trim());

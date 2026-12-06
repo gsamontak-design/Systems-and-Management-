@@ -130,6 +130,26 @@ export function toolbox(registry: ActionRegistry): Map<string, AiTool> {
   return new Map([...aiTools(), draftWorkflowTool(registry)].map((t) => [t.name, t]));
 }
 
+/**
+ * Reads SAM's instructions and tools into the local AI before the first question (they are
+ * the same at the start of every request, and the engine keeps what it has read), so the
+ * first answer comes much sooner. Makes no changes.
+ */
+export async function warmAssistant(
+  ctx: Ctx,
+  model: ChatModel,
+  options: { registry?: ActionRegistry } = {},
+): Promise<void> {
+  const registry = options.registry ?? builtInActions();
+  await model.chat(
+    [
+      { role: 'system', content: systemPrompt(ctx, registry) },
+      { role: 'user', content: 'Hello' },
+    ],
+    { tools: toolSpecs([...toolbox(registry).values()]), maxTokens: 1 },
+  );
+}
+
 /** Answers one request. Makes no changes: see `applyChanges`. */
 export async function askAssistant(
   ctx: Ctx,
