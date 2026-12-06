@@ -105,10 +105,13 @@ export function findOpenTask(ctx: Ctx, ref: string): { id: string; title: string
     .prepare("SELECT id, title FROM tasks WHERE id = ? AND status = 'open'")
     .get(ref) as { id: string; title: string } | undefined;
   if (byId !== undefined) return byId;
-  const words = ref
+  const all = ref
     .toLowerCase()
     .split(/\s+/)
     .filter((w) => w.length > 2);
+  // "the brochure task" means the task about the brochure.
+  const named = all.filter((w) => !['the', 'task', 'to-do', 'todo', 'job'].includes(w));
+  const words = named.length > 0 ? named : all;
   const open = ctx.db
     .prepare("SELECT id, title FROM tasks WHERE status = 'open' ORDER BY created_at")
     .all() as { id: string; title: string }[];
