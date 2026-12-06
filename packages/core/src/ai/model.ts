@@ -34,6 +34,8 @@ export interface ChatOptions {
   /** Asks for JSON matching this schema instead of free text. */
   jsonSchema?: Record<string, unknown>;
   signal?: AbortSignal;
+  /** Longest answer, in tokens. Default 700. */
+  maxTokens?: number;
 }
 
 export interface ChatReply {
@@ -55,6 +57,8 @@ export interface LocalModelConfig {
   contextTokens?: number;
   /** Per answer. Default 120 seconds (a cold start loads the model first). */
   timeoutMs?: number;
+  /** Sent as a bearer token (SAM's own engine needs one). */
+  apiKey?: string;
   fetch?: typeof fetch;
 }
 
@@ -126,13 +130,17 @@ async function post(
   body: unknown,
   timeoutMs: number,
   signal: AbortSignal | undefined,
+  apiKey?: string,
 ): Promise<Record<string, unknown>> {
   const timeout = AbortSignal.timeout(timeoutMs);
   let res: Response;
   try {
     res = await fetchImpl(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiKey === undefined ? {} : { Authorization: `Bearer ${apiKey}` }),
+      },
       body: JSON.stringify(body),
       signal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]),
     });
@@ -191,7 +199,11 @@ export function createOllamaModel(config: LocalModelConfig): ChatModel {
           think: false,
           keep_alive: '15m',
           // A cap on each answer, so a model that starts repeating itself stops.
-          options: { temperature: 0, num_ctx: config.contextTokens ?? 8192, num_predict: 700 },
+          options: {
+            temperature: 0,
+            num_ctx: config.contextTokens ?? 8192,
+            num_predict: options.maxTokens ?? 700,
+          },
           messages: messages.map((m) => ({
             role: m.role,
             content: m.content,
@@ -245,6 +257,8 @@ export function createOpenAiCompatibleModel(config: LocalModelConfig): ChatModel
         {
           model: config.model,
           temperature: 0,
+          // A cap on each answer, so a model that starts repeating itself stops (as with Ollama).
+          max_tokens: options.maxTokens ?? 700,
           messages: messages.map((m) => ({
             role: m.role,
             content: m.content,
@@ -271,6 +285,7 @@ export function createOpenAiCompatibleModel(config: LocalModelConfig): ChatModel
         },
         config.timeoutMs ?? 120_000,
         options.signal,
+        config.apiKey,
       );
       const choice = (json.choices as { message?: unknown }[] | undefined)?.[0]?.message as
         | {

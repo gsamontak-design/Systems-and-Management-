@@ -106,6 +106,7 @@ export * from './ai/recipes.js';
 export * from './ai/assistant.js';
 export * from './ai/helpers.js';
 export * from './ai/setup.js';
+export * from './ai/engine.js';
 export * from './ai/evals.js';
 export * from './crm/customObjects.js';
 export * from './insights/period.js';

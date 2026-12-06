@@ -5,6 +5,7 @@ import { call, type PlannedChange } from './api.js';
 import type { Definition } from './flow.js';
 import { ErrorNote, useAction } from './ui.js';
 import { FlowPreview } from './screens/Automations.js';
+import { AiSetup } from './screens/Connections.js';
 import { Mascot, type Mood } from './mascot.js';
 
 interface Turn {
@@ -131,6 +132,12 @@ export function ChatPanel({
     end.current?.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
   }, [chat.turns.length, chat.busy, reduce]);
 
+  // Get the AI ready while the person types, so the first answer comes sooner.
+  const canAsk = can('ask');
+  useEffect(() => {
+    if (canAsk) void call('aiWarm').catch(() => undefined);
+  }, [canAsk]);
+
   const submit = (request: string) => {
     if (request.trim() === '') return;
     chat.send(request.trim());
@@ -142,7 +149,7 @@ export function ChatPanel({
       <div className="ai-hello">
         <Mascot mood={mood} size={compact ? 52 : 88} />
         <div>
-          <strong>{greeting ?? 'Hi, I’m SAM’s assistant'}</strong>
+          <strong>{greeting ?? 'Hi, I’m Systems and Management AI'}</strong>
           <p className="muted small">
             {chat.busy
               ? 'Thinking…'
@@ -192,6 +199,9 @@ export function ChatPanel({
         ) : null}
         <div ref={end} />
       </div>
+      {chat.turns.length === 0 || /isn't set up yet|still getting ready/.test(chat.error ?? '') ? (
+        <AiSetup />
+      ) : null}
       <ErrorNote error={chat.error} />
       <form
         className="ask-box"

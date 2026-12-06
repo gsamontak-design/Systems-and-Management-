@@ -27,6 +27,10 @@ interface Status {
 }
 
 interface AiState {
+  name: string;
+  engine: 'builtin' | 'ollama';
+  downloadBytes: number | null;
+  unavailable: string | null;
   running: boolean;
   version: string | null;
   models: string[];
@@ -453,7 +457,8 @@ export function Connections() {
   );
 }
 
-export function LocalAi() {
+/** Loads the AI state, starts the one-time download and keeps checking while it runs. */
+function useAiState() {
   const ai = useLoad<AiState>('aiStatus');
   const download = useAction();
   const reload = ai.reload;
@@ -466,56 +471,144 @@ export function LocalAi() {
       clearInterval(timer);
     };
   }, [downloading, reload]);
+  const start = () => {
+    void download.run(() => call('aiDownload')).then(reload);
+  };
+  return { ai, download, reload, downloading, start };
+}
+
+function DownloadProgress({ download }: { download: NonNullable<AiState['download']> }) {
+  const text =
+    download.error ??
+    (download.status === 'done'
+      ? `${download.model} is downloaded.`
+      : `Downloading ${download.model}: ${download.status}${download.percent === null ? '' : ` ${String(download.percent)}%`}`);
+  return (
+    <>
+      <p role="status">{text}</p>
+      {download.error === null && download.status !== 'done' && download.percent !== null ? (
+        <progress max={100} value={download.percent} aria-label="Download progress" />
+      ) : null}
+    </>
+  );
+}
+
+function AiSetupBody({
+  a,
+  download,
+  downloading,
+  start,
+}: {
+  a: AiState;
+  download: { busy: boolean; error: string | null };
+  downloading: boolean;
+  start: () => void;
+}) {
+  return (
+    <div className="ai-setup">
+      <p>
+        {downloading
+          ? `${a.name} is getting ready on this computer (a one-time download of IBM Granite from Hugging Face). You can keep using SAM meanwhile.`
+          : a.downloadBytes === null
+            ? 'Runs privately on this computer. One-time download from Hugging Face (IBM Granite).'
+            : `Runs privately on this computer. One-time download of about ${(a.downloadBytes / 1e9).toFixed(1)} GB from Hugging Face (IBM Granite).`}
+      </p>
+      {a.download !== null ? <DownloadProgress download={a.download} /> : null}
+      <ErrorNote error={download.error} />
+      {downloading ? null : (
+        <button type="button" className="primary" disabled={download.busy} onClick={start}>
+          Set up Systems and Management AI
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** One-click setup for the built-in AI. Shows nothing once it is ready or when Ollama is used. */
+export function AiSetup() {
+  const { ai, download, downloading, start } = useAiState();
+  const a = ai.data;
+  if (a?.engine !== 'builtin' || a.ready) return null;
+  if (a.unavailable !== null) return <p className="muted">{a.unavailable}</p>;
+  return <AiSetupBody a={a} download={download} downloading={downloading} start={start} />;
+}
+
+export function LocalAi() {
+  const { ai, download, reload, downloading, start } = useAiState();
   if (ai.error !== null) return <ErrorNote error={ai.error} />;
   const a = ai.data;
   if (a === null) return null;
   return (
-    <Card title="Local AI">
-      <div className="row spread">
-        <span>
-          {a.model === null
-            ? 'The local AI is turned off.'
-            : `Model: ${a.model} (runs on this computer)`}
-        </span>
-        <Badge tone={a.ready ? 'good' : 'warn'}>{a.ready ? 'Ready' : 'Not ready'}</Badge>
-      </div>
-      {!a.running ? (
-        <p>
-          Ollama is not running. Install it free from{' '}
-          <a href={a.ollamaDownloadUrl} target="_blank" rel="noreferrer">
-            ollama.com/download
-          </a>
-          , open it, then check again.
-        </p>
+    <Card title={a.name}>
+      {a.engine === 'builtin' ? (
+        <>
+          <div className="row spread">
+            <span>
+              {a.ready
+                ? 'Ready. Runs on this computer; nothing is sent online.'
+                : downloading
+                  ? 'Getting ready…'
+                  : 'Not set up yet.'}
+            </span>
+            <Badge tone={a.ready ? 'good' : 'warn'}>{a.ready ? 'Ready' : 'Not ready'}</Badge>
+          </div>
+          {a.unavailable !== null ? (
+            <p>{a.unavailable}</p>
+          ) : a.ready ? (
+            a.download !== null && a.download.error !== null ? (
+              <DownloadProgress download={a.download} />
+            ) : null
+          ) : (
+            <AiSetupBody a={a} download={download} downloading={downloading} start={start} />
+          )}
+          <div className="row">
+            <button type="button" onClick={reload}>
+              Check again
+            </button>
+          </div>
+        </>
       ) : (
-        <p className="muted">Ollama {a.version ?? ''} is running.</p>
+        <>
+          <div className="row spread">
+            <span>
+              {a.model === null
+                ? 'The local AI is turned off.'
+                : `Model: ${a.model} (runs on this computer)`}
+            </span>
+            <Badge tone={a.ready ? 'good' : 'warn'}>{a.ready ? 'Ready' : 'Not ready'}</Badge>
+          </div>
+          {!a.running ? (
+            <p>
+              Ollama is not running. Install it free from{' '}
+              <a href={a.ollamaDownloadUrl} target="_blank" rel="noreferrer">
+                ollama.com/download
+              </a>
+              , open it, then check again.
+            </p>
+          ) : (
+            <p className="muted">Ollama {a.version ?? ''} is running.</p>
+          )}
+          {a.download !== null ? <DownloadProgress download={a.download} /> : null}
+          <ErrorNote error={download.error} />
+          <div className="row">
+            {a.running && !a.ready && a.model !== null && !downloading ? (
+              <button
+                type="button"
+                className="primary"
+                disabled={download.busy}
+                onClick={() => {
+                  void download.run(() => call('aiDownload')).then(reload);
+                }}
+              >
+                Download the AI model
+              </button>
+            ) : null}
+            <button type="button" onClick={reload}>
+              Check again
+            </button>
+          </div>
+        </>
       )}
-      {a.download !== null ? (
-        <p role="status">
-          {a.download.error ??
-            (a.download.status === 'done'
-              ? `${a.download.model} is downloaded.`
-              : `Downloading ${a.download.model}: ${a.download.status}${a.download.percent === null ? '' : ` ${String(a.download.percent)}%`}`)}
-        </p>
-      ) : null}
-      <ErrorNote error={download.error} />
-      <div className="row">
-        {a.running && !a.ready && a.model !== null && !downloading ? (
-          <button
-            type="button"
-            className="primary"
-            disabled={download.busy}
-            onClick={() => {
-              void download.run(() => call('aiDownload')).then(reload);
-            }}
-          >
-            Download the AI model
-          </button>
-        ) : null}
-        <button type="button" onClick={reload}>
-          Check again
-        </button>
-      </div>
     </Card>
   );
 }

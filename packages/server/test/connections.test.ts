@@ -7,6 +7,7 @@ import {
   saveStripeAccount,
   type OutgoingEmail,
   type OutgoingSms,
+  type LocalEngine,
 } from '@sam/core';
 import type { createSmtpTransport } from '@sam/channels';
 import { createBackground, mailboxFromInput, type ConnectionDeps } from '../src/connections.js';
@@ -368,6 +369,48 @@ describe('background work and connections', () => {
     await bg.connections.aiDownload();
     await bg.connections.aiDownload();
     expect(calls).toBe(1);
+  });
+
+  it('uses SAM’s own engine when SAM.app carries one: no Ollama needed', async () => {
+    let downloaded = false;
+    let downloads = 0;
+    const engine: LocalEngine = {
+      chatModel: { name: 'granite4.2:8b', chat: () => Promise.reject(new Error('unused')) },
+      status: () => ({
+        downloaded,
+        running: false,
+        download:
+          downloads === 0
+            ? null
+            : { model: 'granite4.2:8b', status: 'downloading', percent: 40, error: null },
+        downloadBytes: 5_347_917_952,
+        unavailable: null,
+      }),
+      download: () => {
+        downloads += 1;
+      },
+      stop: () => Promise.resolve(),
+    };
+    const bg = createBackground(makeCtx(), {
+      model: 'granite4.2:8b',
+      engine,
+      deps: { ollama: { fetch: () => Promise.reject(new Error('no Ollama here')) } },
+    });
+    await expect(bg.connections.aiStatus()).resolves.toMatchObject({
+      name: 'Systems and Management AI',
+      engine: 'builtin',
+      ready: false,
+      downloadBytes: 5_347_917_952,
+    });
+    await expect(bg.connections.aiDownload()).resolves.toMatchObject({
+      download: { percent: 40 },
+    });
+    expect(downloads).toBe(1);
+    downloaded = true;
+    await expect(bg.connections.aiStatus()).resolves.toMatchObject({
+      ready: true,
+      models: ['granite4.2:8b'],
+    });
   });
 
   it('cannot download when the AI is turned off', async () => {

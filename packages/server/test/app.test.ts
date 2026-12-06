@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isSamError } from '@sam/core';
 import { parseAppArgs, startApp } from '../src/app.js';
 import { tempDir } from '../../core/test/helpers.js';
@@ -8,7 +8,8 @@ import { tempDir } from '../../core/test/helpers.js';
 describe('the sam-app command', () => {
   it('reads its options', () => {
     const p = (argv: string[], env: NodeJS.ProcessEnv = {}) =>
-      parseAppArgs(argv, env, '/Users/sam', 'darwin');
+      parseAppArgs(argv, env, '/Users/sam', 'darwin', 16 * 1024 ** 3);
+    expect(parseAppArgs([], {}, '/Users/sam', 'darwin', 8 * 1024 ** 3).model).toBe('granite4.2:3b');
     expect(p([])).toEqual({
       workspace: '/Users/sam/Library/Application Support/SAM',
       port: 4100,
@@ -35,6 +36,32 @@ describe('the sam-app command', () => {
     expect(fails(['--bogus', '1'])).toContain('Unknown or empty option --bogus');
     expect(fails(['--port', '70000'])).toContain('--port must be a number');
     expect(fails(['--port', 'abc'])).toContain('--port must be a number');
+  });
+
+  it('starts the one-time AI download by itself when SAM carries its own engine', async () => {
+    const urls: string[] = [];
+    const app = await startApp({
+      workspace: tempDir('ws-ai'),
+      port: 0,
+      model: 'granite4.2:3b',
+      localAi: { serverPath: '/nowhere/llama-server', memoryBytes: 16 * 1024 ** 3 },
+      deps: {
+        fetch: ((url: string) => {
+          urls.push(url);
+          return Promise.reject(new Error('offline'));
+        }) as typeof fetch,
+      },
+    });
+    try {
+      const status = await app.background.connections.aiStatus();
+      expect(status).toMatchObject({ engine: 'builtin', ready: false });
+      expect(status.download).not.toBeNull();
+      await vi.waitFor(async () => {
+        expect((await app.background.connections.aiStatus()).download?.error).not.toBeNull();
+      });
+    } finally {
+      await app.stop();
+    }
   });
 
   it('serves the screens on this computer only, with a strict content policy', async () => {

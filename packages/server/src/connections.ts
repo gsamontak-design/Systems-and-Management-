@@ -50,6 +50,8 @@ import {
   type Ctx,
   type EmailTransport,
   type OllamaStatus,
+  type LocalEngine,
+  SAM_AI_NAME,
   type SmsAccount,
   type SmsTransport,
   type StripeAccount,
@@ -153,6 +155,14 @@ export interface JobState {
 }
 
 export interface AiState extends OllamaStatus {
+  /** What the person sees the AI called. */
+  name: string;
+  /** "builtin": SAM's own engine (in SAM.app); "ollama": an Ollama the person installed. */
+  engine: 'builtin' | 'ollama';
+  /** Size of the one-time download with the built-in engine, else null. */
+  downloadBytes: number | null;
+  /** Why the built-in AI cannot run on this computer (too little memory), or null. */
+  unavailable: string | null;
   /** The model SAM uses, or null when the AI is turned off. */
   model: string | null;
   /** The model is downloaded and Ollama is running. */
@@ -240,6 +250,8 @@ export function createBackground(
     model: string | null;
     /** The local AI for AI steps in automations; made from `model` when left out. */
     chatModel?: ChatModel | null;
+    /** SAM's own engine, when SAM.app carries one (else Ollama is used). */
+    engine?: LocalEngine | null;
     onError?: (job: JobName, error: unknown) => void;
     deps?: ConnectionDeps;
   },
@@ -389,9 +401,30 @@ export function createBackground(
   // ---- The local AI ----
   const ollama = deps.ollama ?? {};
   let download: AiState['download'] = null;
+  const engine = options.engine ?? null;
   async function aiStatus(): Promise<AiState> {
+    if (engine !== null) {
+      const e = engine.status();
+      return {
+        name: SAM_AI_NAME,
+        engine: 'builtin',
+        downloadBytes: e.downloadBytes,
+        unavailable: e.unavailable,
+        running: e.running,
+        version: null,
+        models: e.downloaded && options.model !== null ? [options.model] : [],
+        model: options.model,
+        ready: e.downloaded,
+        download: e.download,
+        ollamaDownloadUrl: 'https://ollama.com/download',
+      };
+    }
     const status = await ollamaStatus(ollama);
     return {
+      name: SAM_AI_NAME,
+      engine: 'ollama',
+      downloadBytes: null,
+      unavailable: null,
       ...status,
       model: options.model,
       ready:
@@ -466,6 +499,10 @@ export function createBackground(
     aiDownload: async () => {
       const model = options.model;
       if (model === null) throw new SamError('CONFLICT', 'The local AI is turned off');
+      if (engine !== null) {
+        engine.download();
+        return aiStatus();
+      }
       const status = await ollamaStatus(ollama);
       if (!status.running) {
         throw new SamError('CONFLICT', 'Ollama is not running. Install or open Ollama first.');
