@@ -230,6 +230,31 @@ describe("SAM's own AI engine", () => {
     expect(engine.status().running).toBe(false);
   });
 
+  it('gives the first answer after a start more time (set by firstAnswerTimeoutMs)', async () => {
+    const dir = tempDir('engine');
+    mkdirSync(join(dir, 'models'), { recursive: true });
+    writeFileSync(join(dir, 'models', MODEL_FILES['granite4.2:3b']?.file ?? ''), 'x');
+    const engine = createLocalEngine({
+      serverPath: '/x/llama-server',
+      dir,
+      model: 'granite4.2:3b',
+      spawn: (() => new FakeChild()) as unknown as typeof spawn,
+      fetch: ((url: string, init?: RequestInit) =>
+        url.endsWith('/health')
+          ? Promise.resolve(new Response('{}'))
+          : new Promise((_, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                reject(new Error('aborted'));
+              });
+            })) as typeof fetch,
+      firstAnswerTimeoutMs: 30,
+    });
+    await expect(engine.chatModel.chat([{ role: 'user', content: 'hi' }])).rejects.toThrow(
+      'took longer than 0 seconds',
+    );
+    await engine.stop();
+  });
+
   it('asks for the one-click setup until the model is downloaded', async () => {
     const dir = tempDir('engine');
     const engine = createLocalEngine({

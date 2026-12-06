@@ -189,6 +189,8 @@ export interface LocalEngineOptions {
   contextTokens?: number;
   /** The engine stops after this long without a request, to free memory. Default 15 min. */
   idleMs?: number;
+  /** How long the first answer after a start may take. Default 5 minutes. */
+  firstAnswerTimeoutMs?: number;
   /** How long the model may take to load. Default 3 minutes. */
   startTimeoutMs?: number;
   /** For tests. */
@@ -229,6 +231,8 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
   let child: ChildProcess | null = null;
   let starting: Promise<{ baseUrl: string; key: string }> | null = null;
   let busy = 0;
+  /** The first answer after a start reads SAM's long instructions from scratch. */
+  let cold = true;
   let idleTimer: NodeJS.Timeout | null = null;
   let download: LocalEngineStatus['download'] = null;
 
@@ -291,6 +295,7 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
     proc.once('exit', () => {
       if (child === proc) {
         child = null;
+        cold = true;
         starting = null;
         rmSync(pidFile, { force: true });
       }
@@ -350,13 +355,17 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
       if (idleTimer !== null) clearTimeout(idleTimer);
       try {
         const { baseUrl, key } = await ensure();
-        return await createOpenAiCompatibleModel({
+        const reply = await createOpenAiCompatibleModel({
           baseUrl,
           model: options.model,
           apiKey: key,
           contextTokens,
           fetch: fetchImpl,
+          // Later answers reuse what the engine already read, so they are much quicker.
+          ...(cold ? { timeoutMs: options.firstAnswerTimeoutMs ?? 300_000 } : {}),
         }).chat(messages, chatOptions);
+        cold = false;
+        return reply;
       } finally {
         busy -= 1;
         if (busy === 0) {
