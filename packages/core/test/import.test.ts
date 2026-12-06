@@ -195,5 +195,5 @@ describe('importContacts', () => {
     expect(report).toMatchObject({ created: 10_000, failed: 0, companiesCreated: 50 });
     // Shared GitHub runners are about 30% slower than a client's Mac; the 5 s bar is for real machines.
     expect(performance.now() - start).toBeLessThan(process.env.CI === 'true' ? 10_000 : 5000);
-  });
+  }, 20_000);
 });
