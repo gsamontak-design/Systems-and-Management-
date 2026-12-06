@@ -777,7 +777,7 @@ export function aiTools(): AiTool[] {
     define({
       name: 'log_call',
       description:
-        'Record a call or meeting the user already had with a contact, and how it went. "I called Ann, no answer" -> {"contact": "Ann", "outcome": "no answer"}.',
+        'Record a call or meeting the user already had with a contact, and how it went. "I called Ann, no answer" -> {"contact": "Ann", "outcome": "no answer"}. Only when the user says they called or met someone: a note is add_note and a customer\'s problem is create_ticket, even when the user says "log".',
       kind: 'write',
       params: z
         .object({
@@ -852,7 +852,7 @@ export function aiTools(): AiTool[] {
     define({
       name: 'create_ticket',
       description:
-        'Open a support ticket, optionally for a contact. Set priority to the word the user says ("low priority" is "low"); leave it out if they say none.',
+        'Open a support ticket (a customer\'s problem, complaint or support request), optionally for a contact. Set priority to the word the user says ("low priority" is "low"); leave it out if they say none.',
       kind: 'write',
       params: z
         .object({
@@ -959,7 +959,7 @@ export function aiTools(): AiTool[] {
     define({
       name: 'create_list',
       description:
-        'Save a list of contacts at one lifecycle stage (e.g. all customers), for emails and automations. Make it straight away without looking anyone up: a list may start empty and fills as people reach the stage.',
+        "Save a list of contacts (people) at one lifecycle stage (e.g. all customers), for emails and automations. Never for jobs: a job for the user's list is create_task. Make it straight away without looking anyone up: a list may start empty and fills as people reach the stage.",
       kind: 'write',
       params: z
         .object({ name: z.string().trim().min(1).max(100), stage: z.enum(LIFECYCLE_STAGES) })
