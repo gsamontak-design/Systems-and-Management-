@@ -121,7 +121,18 @@ export async function startApp(
           serverPath: options.localAi.serverPath,
           dir: options.localAi.dir ?? join(options.workspace, 'ai'),
           model: options.model,
+          ...(options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch }),
         });
+  // Install, open, use: the one-time model download starts by itself, and is tried again
+  // every 5 minutes if it stopped (it carries on where it left off).
+  let retry: NodeJS.Timeout | null = null;
+  if (engine !== null) {
+    engine.download();
+    retry = setInterval(() => {
+      engine.download();
+    }, 5 * 60_000);
+    retry.unref();
+  }
   const model =
     options.chatModel ??
     engine?.chatModel ??
@@ -153,6 +164,7 @@ export async function startApp(
     } catch (error) {
       const busy = (error as { code?: unknown }).code === 'EADDRINUSE';
       if (!busy || i >= tries) {
+        if (retry !== null) clearInterval(retry);
         db.close();
         throw error;
       }
@@ -172,6 +184,7 @@ export async function startApp(
     background,
     stop: () =>
       new Promise<void>((resolve) => {
+        if (retry !== null) clearInterval(retry);
         background.stop();
         server.closeAllConnections();
         server.close(() => {

@@ -199,7 +199,7 @@ export function ChatPanel({
         ) : null}
         <div ref={end} />
       </div>
-      {chat.turns.length === 0 || (chat.error?.includes("isn't set up yet") ?? false) ? (
+      {chat.turns.length === 0 || /isn't set up yet|still getting ready/.test(chat.error ?? '') ? (
         <AiSetup />
       ) : null}
       <ErrorNote error={chat.error} />

@@ -506,9 +506,11 @@ function AiSetupBody({
   return (
     <div className="ai-setup">
       <p>
-        {a.downloadBytes === null
-          ? 'Runs privately on this computer. One-time download from Hugging Face (IBM Granite).'
-          : `Runs privately on this computer. One-time download of about ${(a.downloadBytes / 1e9).toFixed(1)} GB from Hugging Face (IBM Granite).`}
+        {downloading
+          ? `${a.name} is getting ready on this computer (a one-time download of IBM Granite from Hugging Face). You can keep using SAM meanwhile.`
+          : a.downloadBytes === null
+            ? 'Runs privately on this computer. One-time download from Hugging Face (IBM Granite).'
+            : `Runs privately on this computer. One-time download of about ${(a.downloadBytes / 1e9).toFixed(1)} GB from Hugging Face (IBM Granite).`}
       </p>
       {a.download !== null ? <DownloadProgress download={a.download} /> : null}
       <ErrorNote error={download.error} />
@@ -542,7 +544,9 @@ export function LocalAi() {
             <span>
               {a.ready
                 ? 'Ready. Runs on this computer; nothing is sent online.'
-                : 'Not set up yet.'}
+                : downloading
+                  ? 'Getting ready…'
+                  : 'Not set up yet.'}
             </span>
             <Badge tone={a.ready ? 'good' : 'warn'}>{a.ready ? 'Ready' : 'Not ready'}</Badge>
           </div>

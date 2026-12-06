@@ -252,6 +252,12 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
 
   async function start(): Promise<{ baseUrl: string; key: string }> {
     if (!existsSync(modelPath)) {
+      if (download !== null && download.error === null) {
+        throw new SamError(
+          'CONFLICT',
+          `${SAM_AI_NAME} is still getting ready (one-time download, ${String(download.percent ?? 0)}% done). It will answer as soon as it is ready.`,
+        );
+      }
       throw new SamError(
         'CONFLICT',
         `${SAM_AI_NAME} isn't set up yet. Click "Set up ${SAM_AI_NAME}" to download it (one time).`,

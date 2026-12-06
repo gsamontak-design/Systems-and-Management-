@@ -268,6 +268,9 @@ describe("SAM's own AI engine", () => {
     );
     expect(engine.status()).toMatchObject({ downloaded: false, downloadBytes: 5_347_917_952 });
     engine.download();
+    await expect(engine.chatModel.chat([{ role: 'user', content: 'hi' }])).rejects.toThrow(
+      'still getting ready',
+    );
     engine.download(); // a second click while it runs does nothing
     await vi.waitFor(() => {
       expect(engine.status().download?.error).toMatch(/Hugging Face|disk space/);
