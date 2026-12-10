@@ -1,4 +1,5 @@
 import { SamError } from '../errors.js';
+import { companyTotalsSql, moneyTextSql } from './companyTotals.js';
 import type { Ctx } from './context.js';
 import { listCustomFields, type ObjectType } from './customFields.js';
 import { getSegment, segmentMembers } from './segments.js';
@@ -19,6 +20,8 @@ function cell(v: string | number | boolean | null | undefined): string {
   if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
 }
+
+const TOTALS = companyTotalsSql('c.id');
 
 const SQL: Record<ExportKind, { columns: [string, string][]; from: string }> = {
   contacts: {
@@ -43,6 +46,11 @@ const SQL: Record<ExportKind, { columns: [string, string][]; from: string }> = {
       ['Industry', 'c.industry'],
       ['Owner', 'u.name'],
       ['Added', 'c.created_at'],
+      ['Contacts', TOTALS.contacts],
+      ['Open deals', moneyTextSql(TOTALS.openDealCents)],
+      ['Won', moneyTextSql(TOTALS.wonCents)],
+      ['Open tickets', TOTALS.openTickets],
+      ['Last activity', TOTALS.lastActivityAt],
     ],
     from: `companies c LEFT JOIN users u ON u.id = c.owner_id WHERE c.archived_at IS NULL`,
   },
