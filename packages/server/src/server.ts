@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   authenticateApiKey,
   cancelBookingByToken,
+  confirmOptIn,
   answerQuote,
   quoteForToken,
   quoteSummary,
@@ -175,6 +176,9 @@ function unsubscribeToken(ctx: Ctx, token: string) {
   return payload?.kind === 'unsubscribe' ? payload : null;
 }
 
+/** Twin of the relay's BAD_CONFIRM (packages/relay/src/site.ts). */
+const BAD_CONFIRM =
+  '<h1>This link doesn’t work</h1><p>It may be more than a week old or copied wrongly. Fill in the form again to get a new one.</p>';
 const BAD_BOOKING =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to your confirmation email instead.</p>';
 const BAD_QUOTE =
@@ -419,6 +423,41 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
         200,
         'Cancelled',
         `<h1>Your booking is cancelled</h1><p>You’ll get an email to confirm it. ${escapeHtml(businessName(ctx))}</p>`,
+      );
+    },
+  },
+  {
+    // A double opt-in link: nothing happens until the button is pressed.
+    method: 'GET',
+    pattern: /^\/c\/([A-Za-z0-9_.-]+)$/,
+    handler: (ctx, _req, res, token) => {
+      const p = verifyTrackingToken(ctx, token);
+      if (p?.kind !== 'confirm' || ctx.now().toISOString() > p.expiresAt) {
+        sendPage(res, 400, 'Link not valid', BAD_CONFIRM);
+        return;
+      }
+      sendPage(
+        res,
+        200,
+        'Confirm your email',
+        `<h1>Get emails from ${escapeHtml(businessName(ctx))}?</h1>` +
+          `<form method="post"><button type="submit">Yes, send me emails</button></form>`,
+      );
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/c\/([A-Za-z0-9_.-]+)$/,
+    handler: (ctx, _req, res, token) => {
+      if (!confirmOptIn(ctx, token)) {
+        sendPage(res, 400, 'Link not valid', BAD_CONFIRM);
+        return;
+      }
+      sendPage(
+        res,
+        200,
+        'Confirmed',
+        `<h1>Thanks, you’re confirmed</h1><p>You’ll get emails from ${escapeHtml(businessName(ctx))}.</p>`,
       );
     },
   },

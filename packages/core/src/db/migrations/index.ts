@@ -1272,4 +1272,27 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE tickets DROP COLUMN merged_into;
     `,
   },
+  {
+    version: 38,
+    name: 'opt_in_requests',
+    up: `
+      -- Double opt-in: someone ticked "send me emails" on a form that asks them to confirm.
+      -- They are subscribed only when they click the link in the confirmation email.
+      CREATE TABLE opt_in_requests (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        form_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        sent_at TEXT,
+        send_error TEXT,
+        confirmed_at TEXT
+      ) STRICT;
+      CREATE INDEX opt_in_requests_unsent ON opt_in_requests(created_at) WHERE sent_at IS NULL;
+      CREATE INDEX opt_in_requests_contact ON opt_in_requests(contact_id);
+    `,
+    down: `
+      DROP TABLE opt_in_requests;
+    `,
+  },
 ];
