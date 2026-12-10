@@ -40,6 +40,28 @@ export interface User {
   twoStepOn?: boolean;
 }
 
+export interface OutgoingWebhook {
+  id: string;
+  name: string;
+  url: string;
+  events: string[];
+  secret: string;
+  failuresInRow: number;
+  disabledAt: string | null;
+  disabledReason: string | null;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  eventType: string;
+  status: 'pending' | 'sent' | 'failed' | 'cancelled';
+  attempts: number;
+  nextAttemptAt: string | null;
+  responseStatus: number | null;
+  error: string | null;
+  createdAt: string;
+}
+
 export interface TwoStepStatus {
   on: boolean;
   settingUp: boolean;
