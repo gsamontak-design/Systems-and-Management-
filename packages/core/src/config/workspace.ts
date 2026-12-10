@@ -6,6 +6,7 @@ import { openDatabase, type Db } from '../db/database.js';
 import { migrateUp } from '../db/migrate.js';
 import { migrations } from '../db/migrations/index.js';
 import { newId } from '../util/ids.js';
+import { applyPendingRestore } from './backups.js';
 
 /**
  * A workspace is one folder that holds everything for one business: its database, backups,
@@ -109,8 +110,16 @@ export function openWorkspace(rootPath: string): Workspace {
   return toWorkspace(root, manifest);
 }
 
-/** Opens the workspace database and brings its schema up to date. */
-export function openWorkspaceDatabase(workspace: Workspace): Db {
+/**
+ * Opens the workspace database and brings its schema up to date. With `restore` (the SAM
+ * app only, never a second program sharing the folder), a backup chosen in Settings is put
+ * in place first.
+ */
+export function openWorkspaceDatabase(
+  workspace: Workspace,
+  options: { restore?: boolean } = {},
+): Db {
+  if (options.restore === true) applyPendingRestore(workspace);
   const db = openDatabase(workspace.path(DATABASE_FILE));
   try {
     migrateUp(db, migrations);

@@ -2,6 +2,10 @@ import { z } from 'zod';
 import {
   addStarterScoreRules,
   appConnections,
+  backupNow,
+  listBackups,
+  pendingRestore,
+  stageRestore,
   removeAppConnection,
   saveAppConnection,
   sendAppMessage,
@@ -20,8 +24,17 @@ import {
   saveRelayConnection,
   setInboundWebhookDisabled,
   type Ctx,
+  type Workspace,
 } from '@sam/core';
 import { as, bool, checked, obj, str, type Args, type Operation } from '../opkit.js';
+import type { AppOptions } from '../api.js';
+
+function workspaceOf(options: AppOptions): Workspace {
+  if (options.workspace === undefined) {
+    throw new SamError('CONFLICT', 'Backups can only be made in the SAM app');
+  }
+  return options.workspace;
+}
 
 const relayInput = z.union([
   z
@@ -165,5 +178,24 @@ export const adminOps: Record<string, Operation> = {
       }
       return sendDigest(c, email, { now: true });
     },
+  },
+
+  // ---- Backups of the whole workspace ----
+  backups: {
+    permission: 'configure',
+    reads: true,
+    run: (_c, _a, { options }) => ({
+      items: listBackups(workspaceOf(options)),
+      restorePending: pendingRestore(workspaceOf(options)),
+    }),
+  },
+  backupNow: {
+    permission: 'configure',
+    run: (c, _a, { options }) => backupNow(c, workspaceOf(options)),
+  },
+  /** Owner only (manage_team is the owner's alone): it replaces all the business's data. */
+  restoreBackup: {
+    permission: 'manage_team',
+    run: (_c, a, { options }) => stageRestore(workspaceOf(options), str(a, 'name')),
   },
 };

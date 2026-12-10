@@ -2,7 +2,11 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createCtx,
+  initWorkspace,
   isSamError,
+  listBackups,
+  openWorkspaceDatabase,
   saveRelayConnection,
   saveStripeAccount,
   type OutgoingEmail,
@@ -11,7 +15,7 @@ import {
 import type { createSmtpTransport } from '@sam/channels';
 import { createBackground, mailboxFromInput, type ConnectionDeps } from '../src/connections.js';
 import { createSamServer } from '../src/server.js';
-import { makeCtx, type TestCtx } from '../../core/test/helpers.js';
+import { makeCtx, tempDir, type TestCtx } from '../../core/test/helpers.js';
 
 const EMAIL: OutgoingEmail = {
   from: { name: 'Shop', address: 'owner@shop.test' },
@@ -283,6 +287,18 @@ describe('background work and connections', () => {
     await bg.runJob('stripe');
     expect(jobs().stripe).toMatchObject({ active: true, lastError: null });
     bg.stop();
+  });
+
+  it('makes the daily backup only when SAM has its workspace folder', async () => {
+    const workspace = initWorkspace(tempDir('job'), { name: 'Shop' });
+    const ctx = createCtx(openWorkspaceDatabase(workspace));
+    const bg = createBackground(ctx, { model: null, deps: {}, workspace });
+    await bg.runJob('backup');
+    await bg.runJob('backup'); // not again within a day
+    expect(listBackups(workspace).map((b) => b.kind)).toEqual(['automatic']);
+    const none = createBackground(makeCtx(), { model: null, deps: {} });
+    expect(none.connections.status(ctx).jobs.find((j) => j.name === 'backup')?.active).toBe(false);
+    ctx.db.close();
   });
 
   it('starts the jobs on a timer and stops them', async () => {
