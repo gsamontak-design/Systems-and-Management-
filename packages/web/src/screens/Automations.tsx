@@ -78,6 +78,7 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { cheer } from '../mobius.js';
 import { SettingsForm } from './SettingsForm.js';
 
 type Can = (op: string) => boolean;
@@ -1533,6 +1534,7 @@ function TryIt({
                     setLog(r.steps);
                     setNote(runSummary(r.enrollment.status, r.steps, def, labels));
                     onRan(r.steps);
+                    cheer();
                   });
                 }}
               >

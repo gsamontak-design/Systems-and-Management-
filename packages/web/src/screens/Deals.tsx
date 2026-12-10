@@ -14,6 +14,7 @@ import {
   type Task,
 } from '../api.js';
 import { ActionButton } from '../kit.js';
+import { cheer } from '../mobius.js';
 import {
   Badge,
   Card,
@@ -89,7 +90,12 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
       setLosing({ deal, stageId });
       return;
     }
-    void action.run(() => call('moveDeal', { id: deal.id, stageId })).then(deals.reload);
+    void action
+      .run(() => call('moveDeal', { id: deal.id, stageId }))
+      .then((ok) => {
+        if (ok && pipeline.stages.find((st) => st.id === stageId)?.outcome === 'won') cheer();
+        deals.reload();
+      });
   };
   return (
     <>

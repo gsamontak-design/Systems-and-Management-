@@ -24,7 +24,7 @@ import {
 import { HelperBubble } from './assistant.js';
 import { JumpTo } from './jump.js';
 import { Logo } from './logo.js';
-import { Mascot } from './mascot.js';
+import { Mobius } from './mobius.js';
 import { ApiError, call, type User } from './api.js';
 import { ErrorNote, Field, useAction, useLoad } from './ui.js';
 import { Home } from './screens/Home.js';
@@ -244,6 +244,7 @@ export function App() {
   const [state, setState] = useState<'loading' | 'setup' | 'login' | 'in'>('loading');
   const parts = useHash();
   const [theme, toggleTheme] = useTheme();
+  const [helperOpen, setHelperOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -415,11 +416,12 @@ export function App() {
 
   const newCount = notes.data?.newCount ?? 0;
   const top = allowed.filter((m) => m.hidden !== true);
+  const helper = can('ask') && screen !== 'home' && screen !== 'ask' && !mustSetUp;
   const dark =
     theme === 'dark' ||
     (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   return (
-    <div className="shell">
+    <div className={`shell${helper && helperOpen ? ' helper-open' : ''}`}>
       <nav className="side" aria-label="Main">
         <div className="brand">
           <Logo />
@@ -519,8 +521,8 @@ export function App() {
           {page}
         </main>
       </div>
-      {can('ask') && screen !== 'home' && screen !== 'ask' && !mustSetUp ? (
-        <HelperBubble screen={screen} can={can} />
+      {helper ? (
+        <HelperBubble screen={screen} can={can} open={helperOpen} onOpenChange={setHelperOpen} />
       ) : null}
     </div>
   );
@@ -557,7 +559,7 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           });
         }}
       >
-        <Mascot size={84} />
+        <Mobius size={84} />
         <div className="brand big">
           <Logo size={40} /> SAM
         </div>
