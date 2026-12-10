@@ -237,3 +237,9 @@ export async function downloadExport(
     URL.revokeObjectURL(url);
   }, 1000);
 }
+
+/** One kind of record found by the search box (see `searchRecords` in core). */
+export interface SearchGroup {
+  kind: 'contact' | 'company' | 'deal' | 'ticket' | 'task' | 'article';
+  hits: { id: string; title: string; detail: string | null }[];
+}
