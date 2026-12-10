@@ -221,6 +221,18 @@ export function personName(c: {
   return name !== '' ? name : (c.email ?? 'No name');
 }
 
+/** Saves text as a file in the browser's downloads. */
+export function saveFile(filename: string, text: string, type: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
+}
+
 /** Downloads contacts, companies or deals as a CSV file (opens in Excel or Google Sheets). */
 export async function downloadExport(
   kind: 'contacts' | 'companies' | 'deals',
@@ -230,14 +242,15 @@ export async function downloadExport(
     kind,
     ...(segmentId === undefined ? {} : { segmentId }),
   });
-  const url = URL.createObjectURL(new Blob([r.csv], { type: 'text/csv;charset=utf-8' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = r.filename;
-  a.click();
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, 1000);
+  saveFile(r.filename, r.csv, 'text/csv;charset=utf-8');
+}
+
+/** A copy of the workspace database (core's Backup). */
+export interface Backup {
+  name: string;
+  kind: 'automatic' | 'manual' | 'before_restore';
+  sizeBytes: number;
+  createdAt: string;
 }
 
 /** One kind of record found by the search box (see `searchRecords` in core). */

@@ -12,6 +12,7 @@ import {
   type Task,
   type Ticket,
   downloadExport,
+  saveFile,
 } from '../api.js';
 import {
   Badge,
@@ -680,7 +681,60 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
           ))}
         </ol>
       </Card>
+      {can('eraseContact') ? <PrivacyCard contactId={id} /> : null}
     </>
+  );
+}
+
+/** Privacy requests (GDPR / CCPA): a copy of everything about the person, or erasing them. */
+function PrivacyCard({ contactId }: { contactId: string }) {
+  const [typed, setTyped] = useState('');
+  const erase = useAction();
+  return (
+    <Card title="Privacy requests">
+      <p className="muted">
+        If this person asks what you hold about them, download it all as one file. If they ask to be
+        forgotten, erase them: their details are removed for good, your sales and invoice totals
+        stay, and SAM will never email them or import them again by accident.
+      </p>
+      <div className="row">
+        <ActionButton
+          label="Export data"
+          run={async () => {
+            const data = await call<unknown>('exportContactData', { id: contactId });
+            saveFile(
+              `contact-${contactId}.json`,
+              JSON.stringify(data, null, 2),
+              'application/json',
+            );
+          }}
+        />
+      </div>
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void erase
+            .run(() => call('eraseContact', { id: contactId, confirmation: typed }))
+            .then((ok) => {
+              if (ok) go('/contacts');
+            });
+        }}
+      >
+        <Field label="To erase, type their email address (or full name if they have no email)">
+          <input
+            value={typed}
+            onChange={(e) => {
+              setTyped(e.target.value);
+            }}
+          />
+        </Field>
+        <button type="submit" className="danger" disabled={erase.busy || typed.trim() === ''}>
+          Erase permanently
+        </button>
+      </form>
+      <ErrorNote error={erase.error} />
+    </Card>
   );
 }
 

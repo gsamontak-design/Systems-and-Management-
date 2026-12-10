@@ -1475,6 +1475,49 @@ describe('deals: reasons, people and duplicate companies', () => {
   });
 });
 
+describe('backups and privacy', () => {
+  it('backups: back up now, then restore one (finished by restarting SAM)', async () => {
+    const { page, go, see } = h;
+    await go('settings', 'Settings');
+    await see('SAM backs up all your data once a day');
+    await page.getByRole('button', { name: 'Back up now' }).click();
+    await see('Made by you');
+    await page
+      .locator('tr')
+      .filter({ hasText: 'Made by you' })
+      .getByRole('button', { name: 'Restore', exact: true })
+      .click();
+    await see(/Restart SAM to finish restoring/);
+    await h.shot('backups');
+  });
+
+  it('privacy: export everything about a person, then erase them', async () => {
+    const { page, go, see } = h;
+    const c = createContact(h.app.ctx, { email: 'gone@bloom.example', firstName: 'Gwen' });
+    await go(`contacts/${c.id}`, 'Gwen');
+    await see('Privacy requests');
+    const [file] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Export data' }).click(),
+    ]);
+    expect(file.suggestedFilename()).toBe(`contact-${c.id}.json`);
+    const data = JSON.parse(await readFile((await file.path()) ?? '', 'utf8')) as {
+      contact: { email: string };
+    };
+    expect(data.contact.email).toBe('gone@bloom.example');
+    await page.getByLabel(/To erase, type their email/).fill('wrong');
+    await page.getByRole('button', { name: 'Erase permanently' }).click();
+    await see('To erase this contact, type "gone@bloom.example" exactly to confirm');
+    await page.getByLabel(/To erase, type their email/).fill('gone@bloom.example');
+    await page.getByRole('button', { name: 'Erase permanently' }).click();
+    await page
+      .locator('h1')
+      .filter({ hasText: /^Contacts$/ })
+      .waitFor();
+    expect(await page.getByText('gone@bloom.example').count()).toBe(0);
+  });
+});
+
 describe('no problems', () => {
   it('had no errors in the page', () => {
     expect(h.errors).toEqual([]);

@@ -22,6 +22,8 @@ import {
   mergeCompanies,
   saveStuckDays,
   stuckDeals,
+  eraseContact,
+  exportContactData,
   companyBranches,
   getStageRules,
   saveStageRules,
@@ -99,6 +101,16 @@ export const crmOps: Record<string, Operation> = {
   stuckDays: { permission: 'read', reads: true, run: (c) => getStuckDays(c) },
   saveStuckDays: { permission: 'configure', run: (c, a) => saveStuckDays(c, obj(a, 'days')) },
   stuckDeals: { permission: 'read', reads: true, run: (c) => stuckDeals(c) },
+
+  // ---- Privacy requests for one person (owners and admins) ----
+  exportContactData: {
+    permission: 'configure',
+    run: (c, a) => exportContactData(c, str(a, 'id')),
+  },
+  eraseContact: {
+    permission: 'configure',
+    run: (c, a) => eraseContact(c, str(a, 'id'), str(a, 'confirmation')),
+  },
   exportCsv: {
     permission: 'configure',
     reads: true,

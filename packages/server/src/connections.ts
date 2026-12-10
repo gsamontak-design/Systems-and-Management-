@@ -10,6 +10,7 @@ import {
   type SmtpPreset,
 } from '@sam/channels';
 import {
+  autoBackup,
   billRecurringInvoices,
   builtInActions,
   checkOverdueInvoices,
@@ -53,6 +54,7 @@ import {
   type SmsAccount,
   type SmsTransport,
   type StripeAccount,
+  type Workspace,
 } from '@sam/core';
 
 /**
@@ -222,6 +224,7 @@ const JOBS = {
   publish: { label: 'Pages, help centre and bookings on your website', everyMs: 600_000 },
   scores: { label: 'Lead scores and stuck deals', everyMs: 3_600_000 },
   digest: { label: 'Weekly summary email', everyMs: 300_000 },
+  backup: { label: 'Daily backup', everyMs: 3_600_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -242,6 +245,8 @@ export function createBackground(
     chatModel?: ChatModel | null;
     onError?: (job: JobName, error: unknown) => void;
     deps?: ConnectionDeps;
+    /** The workspace folder; the daily backup runs only when it is given. */
+    workspace?: Workspace;
   },
 ): Background {
   const deps = options.deps ?? {};
@@ -324,6 +329,7 @@ export function createBackground(
     service: () => true,
     publish: () => getRelayConnection(ctx) !== null,
     digest: () => readMailbox(ctx) !== null,
+    backup: () => options.workspace !== undefined,
   };
 
   const work: Record<JobName, () => Promise<unknown>> = {
@@ -360,6 +366,10 @@ export function createBackground(
       return Promise.resolve();
     },
     digest: () => sendDigest(ctx, email),
+    backup: () => {
+      if (options.workspace !== undefined) autoBackup(ctx, options.workspace);
+      return Promise.resolve();
+    },
   };
 
   const report =

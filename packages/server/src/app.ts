@@ -101,7 +101,7 @@ export async function startApp(
   },
 ): Promise<RunningApp> {
   const workspace = initWorkspace(options.workspace, { name: 'SAM' });
-  const db = openWorkspaceDatabase(workspace);
+  const db = openWorkspaceDatabase(workspace, { restore: true });
   const ctx = createCtx(db);
   const model =
     options.chatModel ??
@@ -111,6 +111,7 @@ export async function startApp(
     chatModel: model,
     ...(options.onError === undefined ? {} : { onError: (_job, e) => options.onError?.(e) }),
     ...(options.deps === undefined ? {} : { deps: options.deps }),
+    workspace,
   });
   const registry = options.registry ?? background.registry;
   const server = createSamServer({
@@ -120,6 +121,7 @@ export async function startApp(
       registry,
       channels: { email: background.email, sms: background.sms },
       connections: background.connections,
+      workspace,
       ...(options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch }),
     },
     ...(options.webDir === undefined ? {} : { webDir: options.webDir }),

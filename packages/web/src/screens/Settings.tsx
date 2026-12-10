@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { call } from '../api.js';
+import { call, when, type Backup } from '../api.js';
+import { ActionButton } from '../kit.js';
 import { Connections, LocalAi } from './Connections.js';
 import { RelayCard, SettingsTabs } from './Admin.js';
 import { useTeam } from '../owners.js';
-import { Card, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
+import { Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 
 interface SettingsData {
   businessName?: string;
@@ -95,8 +96,75 @@ export function Settings({ can }: { can: (op: string) => boolean }) {
       {can('saveDigestSettings') ? <DigestCard /> : null}
       <Connections />
       {can('connectRelay') ? <RelayCard /> : null}
+      {can('backups') ? <BackupsCard canRestore={can('restoreBackup')} /> : null}
       <LocalAi />
     </>
+  );
+}
+
+const BACKUP_KINDS: Record<Backup['kind'], string> = {
+  automatic: 'Daily',
+  manual: 'Made by you',
+  before_restore: 'Before a restore',
+};
+
+/** Copies of everything: one a day by itself, one whenever asked, and putting one back. */
+function BackupsCard({ canRestore }: { canRestore: boolean }) {
+  const loaded = useLoad<{ items: Backup[]; restorePending: string | null }>('backups');
+  if (loaded.data === null) return <ErrorNote error={loaded.error} />;
+  const { items, restorePending } = loaded.data;
+  return (
+    <Card
+      title="Backups"
+      actions={
+        <ActionButton label="Back up now" run={() => call('backupNow')} done={loaded.reload} />
+      }
+    >
+      <p className="muted">
+        SAM backs up all your data once a day and keeps the last 14 daily copies. Backups you make
+        yourself are kept until you remove them from the backups folder.
+      </p>
+      {restorePending === null ? null : (
+        <p role="status">
+          Restart SAM to finish restoring the backup from{' '}
+          {when(items.find((b) => b.name === restorePending)?.createdAt ?? null)}. Your current data
+          is backed up first.
+        </p>
+      )}
+      {items.length === 0 ? (
+        <Empty>No backups yet.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Made</th>
+              <th>Kind</th>
+              <th>Size</th>
+              {canRestore ? <th /> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((b) => (
+              <tr key={b.name}>
+                <td>{new Date(b.createdAt).toLocaleString()}</td>
+                <td>{BACKUP_KINDS[b.kind]}</td>
+                <td>{(b.sizeBytes / 1_048_576).toFixed(1)} MB</td>
+                {canRestore ? (
+                  <td>
+                    <ActionButton
+                      label="Restore"
+                      confirm={`Put back all your data as it was on ${new Date(b.createdAt).toLocaleString()}? Anything added since then will be replaced (your current data is backed up first).`}
+                      run={() => call('restoreBackup', { name: b.name })}
+                      done={loaded.reload}
+                    />
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Card>
   );
 }
 

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isSamError, SamError } from '../errors.js';
+import { isErasedAddress } from '../channels/consent.js';
 import { parseCsv } from '../util/csv.js';
 import {
   createCompany,
@@ -305,6 +306,16 @@ function importContactRow(
   const email = values.email === undefined ? null : normalizeEmail(values.email);
   const existing = email === null ? null : findContactByEmail(ctx, email);
   if (existing !== null && opts.mode === 'create') return 'skipped';
+  if (
+    existing === null &&
+    ((values.email !== undefined && isErasedAddress(ctx, 'email', values.email)) ||
+      (values.phone !== undefined && isErasedAddress(ctx, 'sms', values.phone)))
+  ) {
+    throw new SamError(
+      'CONFLICT',
+      'This person asked for their data to be erased, so they are not added again',
+    );
+  }
   const companyId = resolveCompany(ctx, values.company, values.companyDomain, companies);
   if (companyId !== undefined) patch.companyId = companyId;
   if (existing !== null) {

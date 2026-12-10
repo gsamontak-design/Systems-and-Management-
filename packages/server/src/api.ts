@@ -120,6 +120,7 @@ import {
   type ChatModel,
   type Ctx,
   type User,
+  type Workspace,
 } from '@sam/core';
 import type { Connections } from './connections.js';
 import { as, bool, checked, obj, optStr, str, type Operation } from './opkit.js';
@@ -149,6 +150,8 @@ export interface AppOptions {
   connections?: Connections;
   /** How Stripe is reached (tests swap it). */
   fetch?: typeof fetch;
+  /** The open workspace folder, for backups (only in the running app). */
+  workspace?: Workspace;
 }
 
 const COOKIE = 'sam_session';
@@ -755,7 +758,7 @@ function checkBrowserSafety(req: IncomingMessage): void {
   }
 }
 
-const SECRET_KEYS = /password|token|secret|key/i;
+const SECRET_KEYS = /password|token|secret|key|confirmation/i;
 
 function redact(value: unknown, depth = 0): unknown {
   if (depth > 4 || value === null || typeof value !== 'object') return value;

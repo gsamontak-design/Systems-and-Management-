@@ -1,7 +1,7 @@
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { afterEach } from 'vitest';
-import { seedEvalWorkspace } from '@sam/core';
+import { createUser, seedEvalWorkspace, type Ctx, type Role } from '@sam/core';
 import { createSamServer } from '../src/server.js';
 import type { AppOptions } from '../src/api.js';
 import { makeCtx } from '../../core/test/helpers.js';
@@ -60,5 +60,26 @@ export async function owner(app: AppOptions = {}) {
     name: 'Sam',
     password: 'correct horse battery',
   });
-  return { ctx, ids, call, ok };
+  return { ctx, ids, call, ok, base };
+}
+
+/** Signs in a new team member with `role`; returns how they call the app API (status only). */
+export async function teammate(ctx: Ctx, base: string, role: Role) {
+  const email = `${role}@bloom.example`;
+  createUser(ctx, { email, name: role, role, password: 'correct horse battery' });
+  const login = await fetch(`${base}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1' },
+    body: JSON.stringify({ email, password: 'correct horse battery' }),
+  });
+  const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+  return async (op: string, args: Record<string, unknown> = {}): Promise<number> => {
+    const res = await fetch(`${base}/api/${op}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1', Cookie: cookie },
+      body: JSON.stringify(args),
+    });
+    await res.body?.cancel();
+    return res.status;
+  };
 }

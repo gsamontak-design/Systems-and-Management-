@@ -22,6 +22,7 @@ export {
   type Workspace,
   type WorkspaceManifest,
 } from './config/workspace.js';
+export * from './config/backups.js';
 export { createCtx, type Ctx } from './crm/context.js';
 export { parseInput } from './crm/validation.js';
 export * from './crm/normalize.js';
@@ -38,6 +39,7 @@ export * from './crm/bulk.js';
 export * from './crm/stuckDeals.js';
 export * from './crm/dealReasons.js';
 export * from './crm/dealContacts.js';
+export * from './crm/privacy.js';
 export * from './crm/logging.js';
 export * from './crm/stageRules.js';
 export * from './crm/activities.js';

@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { builtInActions, drain, getRelayConnection, saveRelayConnection } from '@sam/core';
-import { owner } from './kit.js';
+import {
+  builtInActions,
+  drain,
+  getRelayConnection,
+  initWorkspace,
+  listAudit,
+  saveRelayConnection,
+} from '@sam/core';
+import { owner, teammate } from './kit.js';
+import { tempDir } from '../../core/test/helpers.js';
 
 describe('app API: admin area', () => {
   it('apps: connect Slack, send a test, disconnect', async () => {
@@ -247,5 +255,30 @@ describe('app API: admin area', () => {
     expect((await call('saveDigestSettings', { settings: { on: true } })).status).toBe(400);
     expect(await ok('sendDigestNow')).toEqual({ sent: 1 });
     expect(sent[0]?.to).toBe('sam@bloom.example');
+  });
+
+  it('backups: list, back up now, restore (owner only), and only in the app', async () => {
+    const workspace = initWorkspace(tempDir('ops'), { name: 'Shop' });
+    const { ok, call, ctx, base } = await owner({ workspace });
+    expect(await ok('backups')).toEqual({ items: [], restorePending: null });
+    const made = await ok<{ name: string; kind: string }>('backupNow');
+    expect(made.kind).toBe('manual');
+    const list = await ok<{ items: { name: string }[] }>('backups');
+    expect(list.items.map((b) => b.name)).toEqual([made.name]);
+    expect((await call('restoreBackup', { name: '../data/sam.sqlite' })).status).toBe(404);
+    const staged = await ok<{ message: string }>('restoreBackup', { name: made.name });
+    expect(staged.message).toContain('Restart SAM');
+    expect(await ok('backups')).toMatchObject({ restorePending: made.name });
+    expect(listAudit(ctx, { action: 'app.restoreBackup' }).items).toHaveLength(1);
+
+    const admin = await teammate(ctx, base, 'admin');
+    expect(await admin('backups')).toBe(200);
+    expect(await admin('restoreBackup', { name: made.name })).toBe(403);
+    const staff = await teammate(ctx, base, 'staff');
+    expect(await staff('backups')).toBe(403);
+    expect(await staff('backupNow')).toBe(403);
+
+    const outside = await owner();
+    expect((await outside.call('backupNow')).body.error?.message).toContain('only');
   });
 });
