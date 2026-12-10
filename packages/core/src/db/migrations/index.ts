@@ -1261,4 +1261,26 @@ export const migrations: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
     `,
   },
+  {
+    version: 37,
+    name: 'audit_erasure',
+    up: `
+      -- The activity log still only grows. The one change allowed is erasing a person (privacy
+      -- law): an entry's details may become exactly {"erased":true}; who, what, when and the
+      -- summary stay as they were.
+      DROP TRIGGER audit_log_no_update;
+      CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+      WHEN NEW.id IS NOT OLD.id OR NEW.at IS NOT OLD.at OR NEW.actor_kind IS NOT OLD.actor_kind
+        OR NEW.actor_id IS NOT OLD.actor_id OR NEW.actor_name IS NOT OLD.actor_name
+        OR NEW.action IS NOT OLD.action OR NEW.object_type IS NOT OLD.object_type
+        OR NEW.object_id IS NOT OLD.object_id OR NEW.summary IS NOT OLD.summary
+        OR NEW.details IS NOT '{"erased":true}'
+      BEGIN SELECT RAISE(ABORT, 'the activity log cannot be changed'); END;
+    `,
+    down: `
+      DROP TRIGGER audit_log_no_update;
+      CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+      BEGIN SELECT RAISE(ABORT, 'the activity log cannot be changed'); END;
+    `,
+  },
 ];
