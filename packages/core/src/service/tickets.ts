@@ -602,7 +602,7 @@ export function mergeTickets(
         { details: { needsForce: true } },
       );
     }
-    for (const table of ['ticket_messages', 'messages', 'survey_responses']) {
+    for (const table of ['ticket_messages', 'messages', 'survey_responses', 'files']) {
       ctx.db
         .prepare(`UPDATE ${table} SET ticket_id = ? WHERE ticket_id = ?`)
         .run(primary.id, dup.id);

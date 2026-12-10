@@ -109,6 +109,23 @@ export function findDuplicateContacts(ctx: Ctx): DuplicateGroup[] {
 
 const rank = (s: LifecycleStage) => (s === 'other' ? -1 : LIFECYCLE_STAGES.indexOf(s));
 
+/** Tables whose rows simply point at a contact (no one-per-contact rule), moved on merge. */
+const CONTACT_LINKS = [
+  'identities',
+  'messages',
+  'tasks',
+  'notes',
+  'chats',
+  'tickets',
+  'survey_responses',
+  'bookings',
+  'quotes',
+  'invoices',
+  'recurring_invoices',
+  'custom_records',
+  'files',
+] as const;
+
 /**
  * Merges `duplicateId` into `primaryId`. The primary keeps its values and fills gaps from
  * the duplicate; the further-along lifecycle stage wins; deals move to the primary. The
@@ -127,6 +144,10 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
     ctx.db
       .prepare('UPDATE OR IGNORE deal_contacts SET contact_id = ? WHERE contact_id = ?')
       .run(p.id, d.id);
+    // Everything else that belongs to the duplicate moves too, so deleting it loses nothing.
+    for (const table of CONTACT_LINKS) {
+      ctx.db.prepare(`UPDATE ${table} SET contact_id = ? WHERE contact_id = ?`).run(p.id, d.id);
+    }
     reassignContactEvents(ctx, d.id, p.id);
     ctx.db
       .prepare(
@@ -225,6 +246,7 @@ const COMPANY_LINKS = [
   'quotes',
   'invoices',
   'custom_records',
+  'files',
 ] as const;
 
 /**

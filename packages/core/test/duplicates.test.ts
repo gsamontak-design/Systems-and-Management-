@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { addNote, createTask, listNotes, listTasks } from '../src/crm/activities.js';
 import { createCompany } from '../src/crm/companies.js';
 import { createContact, getContact, setContactArchived } from '../src/crm/contacts.js';
 import { defineCustomField } from '../src/crm/customFields.js';
@@ -107,6 +108,17 @@ describe('mergeContacts', () => {
     const history = contactMergeHistory(ctx, primary.id);
     expect(history).toHaveLength(1);
     expect(history[0]).toMatchObject({ mergedId: dup.id, merged: { email: 'jane@acme.io' } });
+  });
+
+  it("moves the duplicate's notes and tasks instead of losing them", () => {
+    const ctx = makeCtx();
+    const p = createContact(ctx, { firstName: 'Kept' });
+    const d = createContact(ctx, { firstName: 'Twin' });
+    addNote(ctx, { contactId: d.id, body: 'Likes tulips' });
+    createTask(ctx, { title: 'Call back', contactId: d.id });
+    mergeContacts(ctx, p.id, d.id);
+    expect(listNotes(ctx, { contactId: p.id }).map((n) => n.body)).toEqual(['Likes tulips']);
+    expect(listTasks(ctx, { contactId: p.id }).items.map((t) => t.title)).toEqual(['Call back']);
   });
 
   it('keeps the primary stage when it is further along, and treats "other" as lowest', () => {

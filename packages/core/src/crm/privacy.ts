@@ -51,6 +51,7 @@ export function exportContactData(
     company: contact.companyId === null ? null : getCompany(ctx, contact.companyId),
     deals: of('deals'),
     dealRoles: of('deal_contacts'),
+    emailConfirmations: of('opt_in_requests'),
     tickets,
     ticketMessages: children('SELECT * FROM ticket_messages WHERE ticket_id = ?', tickets),
     messages: of('messages'),
