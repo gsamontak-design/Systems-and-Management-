@@ -93,12 +93,64 @@ export function Settings({ can }: { can: (op: string) => boolean }) {
           </div>
         </form>
       </Card>
+      {can('saveLostReasons') ? <LostReasonsCard /> : null}
       {can('saveDigestSettings') ? <DigestCard /> : null}
       <Connections />
       {can('connectRelay') ? <RelayCard /> : null}
       {can('backups') ? <BackupsCard canRestore={can('restoreBackup')} /> : null}
       <LocalAi />
     </>
+  );
+}
+
+/** The reasons the team picks from when a deal is lost, one per line. */
+function LostReasonsCard() {
+  const loaded = useLoad<string[]>('lostReasons');
+  const [text, setText] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const { busy, error, run } = useAction();
+  const shown = text ?? loaded.data?.join('\n') ?? '';
+  return (
+    <Card title="Why deals are lost">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const reasons = shown
+            .split('\n')
+            .map((r) => r.trim())
+            .filter((r) => r !== '');
+          void run(() => call('saveLostReasons', { reasons })).then((ok) => {
+            setSaved(ok);
+            if (ok) {
+              setText(null);
+              loaded.reload();
+            }
+          });
+        }}
+      >
+        <p className="muted">
+          When a deal is lost, the team picks one of these reasons (or types their own). Put one
+          reason on each line.
+        </p>
+        <Field label="Reasons">
+          <textarea
+            rows={6}
+            value={shown}
+            onChange={(e) => {
+              setSaved(false);
+              setText(e.target.value);
+            }}
+          />
+        </Field>
+        <ErrorNote error={error ?? loaded.error} />
+        {saved ? <p className="muted">Saved.</p> : null}
+        <div className="row">
+          <button type="submit" className="primary" disabled={busy}>
+            Save reasons
+          </button>
+        </div>
+      </form>
+    </Card>
   );
 }
 
