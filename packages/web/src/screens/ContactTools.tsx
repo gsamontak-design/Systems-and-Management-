@@ -1021,6 +1021,73 @@ export function Duplicates({ can }: { can: Can }) {
           );
         })
       )}
+      {can('companyDuplicates') ? <CompanyDuplicates can={can} /> : null}
+    </>
+  );
+}
+
+const COMPANY_MATCH: Record<string, string> = {
+  same_domain: 'same website',
+  same_name: 'same name',
+};
+
+/** Companies that look like the same business, merged into the first (oldest) one. */
+function CompanyDuplicates({ can }: { can: Can }) {
+  const groups =
+    useLoad<{ companyIds: string[]; reasons: string[]; companies: Company[] }[]>(
+      'companyDuplicates',
+    );
+  return (
+    <>
+      <h2>Companies that look the same</h2>
+      <p className="muted">
+        Merging keeps the first company and moves its people, deals, tickets, tasks, notes and
+        history from the others onto it. The others are archived.
+      </p>
+      <ErrorNote error={groups.error} />
+      {groups.data === null ? (
+        <Loading what="company duplicates" />
+      ) : groups.data.length === 0 ? (
+        <Empty>No duplicate companies found.</Empty>
+      ) : (
+        groups.data.map((g) => {
+          const [keep, ...others] = g.companies;
+          if (keep === undefined) return null;
+          return (
+            <Card
+              key={g.companyIds.join()}
+              title={`${keep.name} (${g.reasons.map((r) => COMPANY_MATCH[r] ?? r).join(', ')})`}
+            >
+              <ul className="plain">
+                {g.companies.map((c, i) => (
+                  <li key={c.id}>
+                    <a href={`#/companies/${c.id}`}>{c.name}</a>{' '}
+                    <span className="muted">
+                      {c.domain ?? ''} · added {day(c.createdAt)}
+                    </span>{' '}
+                    {i === 0 ? <Badge tone="good">Keep</Badge> : null}
+                  </li>
+                ))}
+              </ul>
+              {can('mergeCompanies') ? (
+                <div className="row">
+                  <ActionButton
+                    primary
+                    label={`Merge into ${keep.name}`}
+                    confirm={`Move everything onto ${keep.name} and archive the others?`}
+                    run={async () => {
+                      for (const o of others) {
+                        await call('mergeCompanies', { primaryId: keep.id, duplicateId: o.id });
+                      }
+                    }}
+                    done={groups.reload}
+                  />
+                </div>
+              ) : null}
+            </Card>
+          );
+        })
+      )}
     </>
   );
 }

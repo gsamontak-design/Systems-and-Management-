@@ -65,3 +65,20 @@ export function companyDomainFromEmail(email: string): string | null {
   const domain = email.slice(email.lastIndexOf('@') + 1);
   return FREE_MAIL.has(domain) ? null : domain;
 }
+
+const COMPANY_SUFFIX =
+  /\s+(inc|incorporated|llc|ltd|limited|co|corp|corporation|company|gmbh|plc|pty|sa|bv|and)$/;
+
+/** A company name for matching: "Bloom & Co., Ltd." and "bloom" both become "bloom". */
+export function normalizeCompanyName(raw: string): string {
+  let name = raw
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+  for (let before = ''; before !== name;) {
+    before = name;
+    name = name.replace(COMPANY_SUFFIX, '');
+  }
+  return name;
+}

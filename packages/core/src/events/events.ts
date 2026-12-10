@@ -221,6 +221,13 @@ export function reassignContactEvents(ctx: Ctx, fromContactId: string, toContact
     .run(toContactId, fromContactId);
 }
 
+/** Moves a company's events onto another company (when companies are merged). */
+export function reassignCompanyEvents(ctx: Ctx, fromCompanyId: string, toCompanyId: string): void {
+  ctx.db
+    .prepare('UPDATE events SET company_id = ? WHERE company_id = ?')
+    .run(toCompanyId, fromCompanyId);
+}
+
 const timelineSchema = z
   .object({
     limit: z.number().int().min(1).max(500).optional(),

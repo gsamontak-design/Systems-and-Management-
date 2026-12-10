@@ -1203,4 +1203,33 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE companies DROP COLUMN parent_id;
     `,
   },
+  {
+    version: 34,
+    name: 'deal_reasons',
+    up: `
+      -- Why a deal was won or lost (cleared when the deal is reopened).
+      ALTER TABLE deals ADD COLUMN reason TEXT;
+    `,
+    down: `
+      ALTER TABLE deals DROP COLUMN reason;
+    `,
+  },
+  {
+    version: 35,
+    name: 'deal_contacts',
+    up: `
+      -- More people on a deal, each with a role. deals.contact_id stays the main contact.
+      CREATE TABLE deal_contacts (
+        deal_id TEXT NOT NULL REFERENCES deals(id) ON DELETE CASCADE,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('decision_maker', 'champion', 'influencer', 'user', 'billing', 'other')),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (deal_id, contact_id)
+      ) STRICT;
+      CREATE INDEX deal_contacts_contact ON deal_contacts(contact_id);
+    `,
+    down: `
+      DROP TABLE deal_contacts;
+    `,
+  },
 ];

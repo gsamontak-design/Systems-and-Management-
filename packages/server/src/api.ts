@@ -15,6 +15,7 @@ import {
   can,
   changePassword,
   contactRecords,
+  contactDeals,
   contactTimeline,
   createContact,
   createDashboard,
@@ -81,6 +82,7 @@ import {
   login,
   logout,
   moveDeal,
+  getStage,
   nextBestActions,
   overview,
   previewWorkflow,
@@ -259,7 +261,7 @@ const OPERATIONS: Record<string, Operation> = {
         nextSteps: nextBestActions(c, contact.id),
         notes: listNotes(c, { contactId: contact.id }),
         tasks: listTasks(c, { contactId: contact.id, limit: 50 }).items,
-        deals: listDeals(c, { contactId: contact.id, limit: 50 }).items,
+        deals: contactDeals(c, contact.id),
         tickets: listTickets(c, { contactId: contact.id, limit: 50 }).items,
         invoices: listInvoices(c, { contactId: contact.id }),
         records: contactRecords(c, contact.id),
@@ -309,7 +311,21 @@ const OPERATIONS: Record<string, Operation> = {
     permission: 'write',
     run: (c, a) => updateDeal(c, str(a, 'id'), as(obj(a, 'patch'))),
   },
-  moveDeal: { permission: 'write', run: (c, a) => moveDeal(c, str(a, 'id'), str(a, 'stageId')) },
+  /** From the app a lost deal needs a reason (automations get "No reason given"). */
+  moveDeal: {
+    permission: 'write',
+    run: (c, a) => {
+      const id = str(a, 'id');
+      const stageId = str(a, 'stageId');
+      const given = optStr(a, 'reason')?.trim();
+      const reason = given === '' ? undefined : given;
+      const lost = getStage(c, stageId).outcome === 'lost';
+      if (lost && reason === undefined && getDeal(c, id).stageId !== stageId) {
+        throw new SamError('VALIDATION', 'Say why the deal was lost');
+      }
+      return moveDeal(c, id, stageId, reason);
+    },
+  },
 
   // ---- Support ----
   tickets: { permission: 'read', reads: true, run: (c, a) => listTickets(c, as(a)) },
