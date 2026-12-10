@@ -41,6 +41,7 @@ export function exportContactData(ctx: Ctx, contactId: string): Record<string, u
     contact,
     company: contact.companyId === null ? null : getCompany(ctx, contact.companyId),
     deals: of('deals'),
+    dealRoles: of('deal_contacts'),
     tickets,
     ticketMessages: children('SELECT * FROM ticket_messages WHERE ticket_id = ?', tickets),
     messages: of('messages'),

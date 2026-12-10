@@ -4,6 +4,7 @@ import { receiveChatMessage } from '../src/channels/chat.js';
 import { sendBlocker, subscribe, suppress, suppressionReason } from '../src/channels/consent.js';
 import { createContact, getContact } from '../src/crm/contacts.js';
 import { createDeal, getDeal } from '../src/crm/deals.js';
+import { addDealContact } from '../src/crm/dealContacts.js';
 import { importContacts } from '../src/crm/import.js';
 import { eraseContact, erasureConfirmation, exportContactData } from '../src/crm/privacy.js';
 import { identify, recordEvent } from '../src/events/events.js';
@@ -40,6 +41,11 @@ describe('exportContactData', () => {
     expect(data.contact).toMatchObject({ email: 'bo@chen.example' });
     expect(data.company).toBeNull();
     expect(data.deals).toEqual([expect.objectContaining({ id: deal.id })]);
+    expect(data.dealRoles).toEqual([]);
+    addDealContact(ctx, deal.id, bo, 'billing');
+    expect(exportContactData(ctx, bo).dealRoles).toEqual([
+      expect.objectContaining({ deal_id: deal.id, role: 'billing' }),
+    ]);
     expect(data.tickets).toHaveLength(1);
     expect(data.invoices).toHaveLength(1);
     expect((data.lineItems as unknown[]).length).toBeGreaterThan(0);
