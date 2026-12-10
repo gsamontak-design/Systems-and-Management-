@@ -13,6 +13,8 @@ import {
   listPipelines,
   receiveChatMessage,
   recordEvent,
+  totpCode,
+  totpStep,
 } from '@sam/core';
 import { startHarness, type Harness } from './harness.js';
 
@@ -1515,6 +1517,43 @@ describe('backups and privacy', () => {
       .filter({ hasText: /^Contacts$/ })
       .waitFor();
     expect(await page.getByText('gone@bloom.example').count()).toBe(0);
+  });
+});
+
+describe('two-step sign-in', () => {
+  it('set up with an authenticator app, sign in with a code, then turn it off', async () => {
+    const { page, go, see, app } = h;
+    await go('team', 'Team');
+    await page.getByRole('button', { name: 'Set up two-step sign-in' }).click();
+    const secret = (await page.getByLabel(/^Key/).inputValue()).replace(/ /g, '');
+    expect(await page.getByLabel(/^Setup link/).inputValue()).toMatch(/^otpauth:\/\/totp\//);
+    const codeAt = (shift: number) => totpCode(secret, totpStep(app.ctx.now()) + shift);
+    await page.getByLabel('2. Type the 6-digit code the app shows').fill(codeAt(0));
+    await page.getByRole('button', { name: 'Turn on' }).click();
+    await see('Save these recovery codes');
+    expect(await page.getByRole('list', { name: 'Recovery codes' }).locator('li').count()).toBe(10);
+    await page.getByRole('button', { name: 'I saved them' }).click();
+    await see('10 recovery codes left.');
+
+    // Signing in now asks for the code after the password.
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await see('Sign in');
+    await page.getByLabel('Email').fill('sam@bloom.example');
+    await page.getByLabel('Password').fill('correct horse battery');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    const codeBox = page.getByLabel(/6-digit code from your authenticator app/);
+    await codeBox.waitFor();
+    await codeBox.fill('000000');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await see('That code is not right');
+    await codeBox.fill(codeAt(1));
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await see('Hottest leads');
+
+    await go('team', 'Team');
+    await page.getByLabel('Or your password').fill('correct horse battery');
+    await page.getByRole('button', { name: 'Turn off two-step sign-in' }).click();
+    await page.getByRole('button', { name: 'Set up two-step sign-in' }).waitFor();
   });
 });
 

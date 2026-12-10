@@ -37,6 +37,14 @@ export interface User {
   role: 'owner' | 'admin' | 'staff' | 'viewer';
   lastLoginAt: string | null;
   disabledAt: string | null;
+  twoStepOn?: boolean;
+}
+
+export interface TwoStepStatus {
+  on: boolean;
+  settingUp: boolean;
+  recoveryCodesLeft: number;
+  requiredForEveryone: boolean;
 }
 
 export interface Page<T> {
