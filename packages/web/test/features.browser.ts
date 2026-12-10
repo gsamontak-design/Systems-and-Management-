@@ -6,8 +6,10 @@ import {
   createCompany,
   createContact,
   createDeal,
+  createTicket,
   ensureDefaultPipeline,
   getContact,
+  getTicket,
   createUser,
   findUserByEmail,
   listPipelines,
@@ -1515,6 +1517,56 @@ describe('backups and privacy', () => {
       .filter({ hasText: /^Contacts$/ })
       .waitFor();
     expect(await page.getByText('gone@bloom.example').count()).toBe(0);
+  });
+});
+
+describe('tickets: merging and who gets them', () => {
+  it('merge a duplicate ticket into another one', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const ida = createContact(ctx, { email: 'ida@mail.example', firstName: 'Ida' });
+    const keep = createTicket(ctx, { subject: 'Vase arrived broken', contactId: ida.id });
+    const dup = createTicket(ctx, {
+      subject: 'Broken vase again',
+      body: 'Photo attached',
+      contactId: ida.id,
+    });
+    await go(`tickets/${dup.id}`, /Broken vase again/);
+    await page.getByRole('button', { name: 'Merge into…' }).click();
+    await page
+      .getByLabel('Merge into ticket')
+      .selectOption({ label: `#${String(keep.number)} Vase arrived broken` });
+    await page.getByRole('button', { name: 'Merge', exact: true }).click();
+    await page
+      .locator('h1')
+      .filter({ hasText: /Vase arrived broken/ })
+      .waitFor();
+    await see('Photo attached');
+    await see(`Ticket #${String(dup.number)} was merged into this one.`);
+    expect(getTicket(ctx, dup.id)).toMatchObject({ status: 'closed', mergedInto: keep.id });
+  });
+
+  it('a rule gives new tickets about refunds to one person', async () => {
+    const { page, go, see } = h;
+    await go('targets', 'Response targets');
+    await page.getByRole('button', { name: 'Add a rule' }).click();
+    await page.getByLabel('Rule 1 words').fill('refund');
+    await page.getByLabel('Sam', { exact: true }).check();
+    await page.getByRole('button', { name: 'Save rules' }).click();
+    await see('Saved.');
+    expect(createTicket(h.app.ctx, { subject: 'Refund for my order' }).assignee).toBe('Sam');
+    expect(createTicket(h.app.ctx, { subject: 'Opening hours?' }).assignee).toBeNull();
+  });
+
+  it('forms: ask people to confirm their email', async () => {
+    const { page, go, see } = h;
+    await go('forms', 'Forms');
+    await page.getByRole('button', { name: 'New form' }).click();
+    await page.getByLabel('Form name').fill('Newsletter');
+    await page.getByLabel(/Ask people to confirm their email/).check();
+    await page.getByRole('button', { name: 'Save form' }).click();
+    await page.locator('h1').filter({ hasText: 'Newsletter' }).waitFor();
+    await see(/people confirm by email first/);
   });
 });
 
