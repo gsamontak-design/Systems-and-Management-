@@ -1738,7 +1738,7 @@ describe('currencies', () => {
   it('set an exchange rate, sell in another currency, see it in the home currency', async () => {
     const { page, go, see } = h;
     await go('settings', 'Settings');
-    const card = page.locator('section.card', { hasText: 'Currencies' }).first();
+    const card = page.locator('section.card').filter({ hasText: 'Currencies' }).first();
     await card.getByLabel('Currency', { exact: true }).fill('eur');
     await card.getByLabel(/How many make 1 USD/).fill('0.8');
     await card.getByRole('button', { name: 'Save rate' }).click();
