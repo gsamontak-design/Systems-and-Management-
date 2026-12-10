@@ -27,7 +27,14 @@ import {
 } from '../ui.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 import { ContactPicker } from './Marketing.js';
+import { CurrencyInput } from '../currency.js';
 import { FilesCard, NotesCard, TasksCard, TimelineCard, type SamEvent } from './RecordCards.js';
+
+/** One board column's totals (core's StageSummary). */
+interface StageSummary {
+  stageId: string;
+  home: { currency: string; amountCents: number; weightedCents: number; unconverted: number };
+}
 
 /** The part each person plays in a deal, in plain words. */
 export const DEAL_ROLES: Record<string, string> = {
@@ -52,6 +59,12 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
     ...(owner === '' ? {} : { ownerId: owner }),
   });
   const stuck = useLoad<{ dealId: string; days: number }[]>('stuckDeals', {}, [deals.data]);
+  // Column totals in the home currency, converted on the server with each deal's rate.
+  const summary = useLoad<StageSummary[]>(
+    pipeline === undefined ? null : 'pipelineSummary',
+    { pipelineId: pipeline?.id, ...(owner === '' ? {} : { ownerId: owner }) },
+    [deals.data],
+  );
   const [adding, setAdding] = useState(false);
   const [over, setOver] = useState<string | null>(null);
   const [losing, setLosing] = useState<{ deal: Deal; stageId: string } | null>(null);
@@ -137,7 +150,7 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
       <div className="board">
         {pipeline.stages.map((s) => {
           const here = deals.data?.items.filter((d) => d.stageId === s.id) ?? [];
-          const total = here.reduce((sum, d) => sum + (d.amountCents ?? 0), 0);
+          const home = summary.data?.find((x) => x.stageId === s.id)?.home;
           return (
             <section
               key={s.id}
@@ -163,8 +176,12 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
               <header>
                 <h2>{s.name}</h2>
                 <span className="muted small">
-                  {here.length} · {money(total, here[0]?.currency ?? 'USD')} ·{' '}
-                  {Math.round(s.probability * 100)}%
+                  {here.length} ·{' '}
+                  {home === undefined ? '…' : money(home.amountCents, home.currency)}
+                  {home !== undefined && home.unconverted > 0
+                    ? ` (+${String(home.unconverted)} without a rate)`
+                    : ''}{' '}
+                  · {Math.round(s.probability * 100)}%
                 </span>
               </header>
               {here.map((d) => (
@@ -252,6 +269,7 @@ function NewDeal({
   const [name, setName] = useState('');
   const [ownerId, setOwnerId] = useState<string | null>(team.meId);
   const [amount, setAmount] = useState('');
+  const [currency, setCurrency] = useState('');
   const [closeDate, setCloseDate] = useState('');
   const { busy, error, run } = useAction();
   return (
@@ -266,6 +284,7 @@ function NewDeal({
                 name,
                 pipelineId: pipeline.id,
                 ...(amount === '' ? {} : { amount: Number(amount) }),
+                ...(currency === '' ? {} : { currency }),
                 ...(closeDate === '' ? {} : { closeDate }),
                 ownerId,
               },
@@ -294,6 +313,9 @@ function NewDeal({
               setAmount(e.target.value);
             }}
           />
+        </Field>
+        <Field label="Currency">
+          <CurrencyInput value={currency} onChange={setCurrency} placeholder="Home currency" />
         </Field>
         <Field label="Expected close">
           <input
@@ -504,6 +526,8 @@ function DealPeople({
 }
 
 interface DealPageData {
+  /** The amount in the home currency, when the deal is in another one. */
+  home: { currency: string; amountCents: number | null } | null;
   deal: Deal;
   pipeline: Pipeline;
   company: { id: string; name: string } | null;
@@ -597,7 +621,17 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
               {stage?.name ?? '—'} ({Math.round((stage?.probability ?? 0) * 100)}% likely)
             </dd>
             <dt>Amount</dt>
-            <dd>{money(d.amountCents, d.currency)}</dd>
+            <dd>
+              {money(d.amountCents, d.currency)}
+              {data.data.home === null ? null : (
+                <span className="muted">
+                  {' '}
+                  {data.data.home.amountCents === null
+                    ? `(no ${d.currency} exchange rate yet)`
+                    : `≈ ${money(data.data.home.amountCents, data.data.home.currency)}`}
+                </span>
+              )}
+            </dd>
             <dt>Expected close</dt>
             <dd>{day(d.closeDate)}</dd>
             {d.reason === null || d.reason === undefined ? null : (

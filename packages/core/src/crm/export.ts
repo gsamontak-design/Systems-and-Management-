@@ -3,6 +3,8 @@ import { companyTotalsSql, moneyTextSql } from './companyTotals.js';
 import type { Ctx } from './context.js';
 import { listCustomFields, type ObjectType } from './customFields.js';
 import { getSegment, segmentMembers } from './segments.js';
+import { DEAL_DAY, convertedSql } from '../revenue/currency.js';
+import { defaultCurrency } from '../revenue/money.js';
 
 /**
  * Exports records to a CSV file that opens in Excel, Numbers or Google Sheets (like
@@ -92,6 +94,20 @@ export function exportCsv(
     throw new SamError('VALIDATION', 'Only contacts can be exported by list');
   }
   const spec = SQL[kind];
+  const home = defaultCurrency(ctx);
+  // Deals also get their amount in the home currency (blank when there's no exchange rate).
+  const columns: [string, string][] =
+    kind === 'deals'
+      ? [
+          ...spec.columns,
+          [
+            `Amount (${home})`,
+            `(SELECT printf('%.2f', v / 100.0) FROM
+              (SELECT ${convertedSql(ctx, 'c.amount_cents', 'c.currency', DEAL_DAY('c'))} AS v)
+              WHERE v IS NOT NULL)`,
+          ],
+        ]
+      : spec.columns;
   const customs = listCustomFields(ctx, OBJECT[kind]);
   let only: Set<string> | null = null;
   let name: string = kind;
@@ -116,11 +132,11 @@ export function exportCsv(
   }
   const rows = ctx.db
     .prepare(
-      `SELECT c.id AS _id, c.custom AS _custom, ${spec.columns.map(([, sql], i) => `${sql} AS c${String(i)}`).join(', ')}
+      `SELECT c.id AS _id, c.custom AS _custom, ${columns.map(([, sql], i) => `${sql} AS c${String(i)}`).join(', ')}
        FROM ${spec.from} ORDER BY c.created_at, c.id LIMIT ${String(MAX_ROWS)}`,
     )
     .all() as Record<string, unknown>[];
-  const header = [...spec.columns.map(([label]) => label), ...customs.map((f) => f.label)];
+  const header = [...columns.map(([label]) => label), ...customs.map((f) => f.label)];
   const lines = [header.map(cell).join(',')];
   let count = 0;
   for (const r of rows) {
@@ -128,7 +144,7 @@ export function exportCsv(
     const custom = JSON.parse(r._custom as string) as Record<string, string | number | boolean>;
     lines.push(
       [
-        ...spec.columns.map((_, i) => r[`c${String(i)}`] as string | number | null),
+        ...columns.map((_, i) => r[`c${String(i)}`] as string | number | null),
         ...customs.map((f) => custom[f.key]),
       ]
         .map(cell)

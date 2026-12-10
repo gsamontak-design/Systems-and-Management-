@@ -186,7 +186,7 @@ describe('SAM in a real browser', () => {
     await page.getByLabel('Emails come from (name)').fill('Bloom');
     await page.getByLabel('Emails come from (address)').fill('hi@bloom.example');
     await page.getByLabel(/Postal address/).fill('1 Market St, Town');
-    await page.getByLabel('Currency').fill('GBP');
+    await page.getByLabel('Home currency').fill('GBP');
     await page.getByRole('button', { name: 'Save settings' }).click();
     await see('Saved.');
 

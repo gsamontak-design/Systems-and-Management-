@@ -14,6 +14,7 @@ import {
   useLoad,
 } from '../ui.js';
 import { ContactPicker } from './Marketing.js';
+import { CurrencyInput } from '../currency.js';
 
 type Can = (op: string) => boolean;
 
@@ -337,6 +338,7 @@ function DocForm({
   const [title, setTitle] = useState(initial?.title ?? '');
   const [days, setDays] = useState(initial?.days ?? (kind === 'quote' ? '30' : '14'));
   const [notes, setNotes] = useState(initial?.notes ?? '');
+  const [currency, setCurrency] = useState('');
   const [lines, setLines] = useState<LineDraft[]>(initial?.lines ?? [blankLine()]);
   const { busy, error, run } = useAction();
   return (
@@ -351,6 +353,7 @@ function DocForm({
             ...(kind === 'invoice' ? { dueDays: Number(days) } : {}),
             ...(kind === 'quote' && initial === undefined ? { validDays: Number(days) } : {}),
             notes: notes.trim() === '' ? null : notes.trim(),
+            ...(currency === '' ? {} : { currency }),
             lines: toLines(lines),
           }),
         );
@@ -373,6 +376,13 @@ function DocForm({
           />
         </Field>
       ) : null}
+      <Field label="Currency">
+        <CurrencyInput
+          value={currency}
+          onChange={setCurrency}
+          placeholder={initial === undefined ? 'Home currency' : 'Unchanged'}
+        />
+      </Field>
       {kind === 'invoice' || initial === undefined ? (
         <Field label={kind === 'quote' ? 'Days to accept (0 = no limit)' : 'Days to pay'}>
           <input

@@ -177,6 +177,8 @@ export interface ReportResult {
   total: number;
   totalText: string;
   chart: string;
+  /** Currencies with no exchange rate, left out of a money report. */
+  missingRates?: string[];
 }
 
 export interface Workflow {
@@ -289,6 +291,23 @@ export interface Backup {
   kind: 'automatic' | 'manual' | 'before_restore';
   sizeBytes: number;
   createdAt: string;
+}
+
+/** A dated exchange rate (core's ExchangeRate): `rate` of `currency` make 1 home unit. */
+export interface ExchangeRate {
+  currency: string;
+  rate: number;
+  day: string;
+  source: 'manual' | 'fetched';
+  updatedAt: string;
+}
+
+/** Home currency, latest rates, and currencies in use with no rate (core's CurrencySetup). */
+export interface CurrencySetup {
+  home: string;
+  rates: ExchangeRate[];
+  missing: string[];
+  autoUpdate: boolean;
 }
 
 /** One kind of record found by the search box (see `searchRecords` in core). */

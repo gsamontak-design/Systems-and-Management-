@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { call, when, type Backup } from '../api.js';
 import { ActionButton } from '../kit.js';
+import { CurrenciesCard } from '../currency.js';
 import { Connections, LocalAi } from './Connections.js';
 import { RelayCard, SettingsTabs } from './Admin.js';
 import { useTeam } from '../owners.js';
@@ -26,7 +27,7 @@ const TEXT_FIELDS: { key: keyof SettingsData; label: string; type?: string; hint
   { key: 'replyTo', label: 'Replies go to (optional)', type: 'email' },
   { key: 'postalAddress', label: 'Postal address (the law asks for it in marketing emails)' },
   { key: 'timezone', label: 'Time zone', hint: 'e.g. Europe/London' },
-  { key: 'defaultCurrency', label: 'Currency', hint: 'e.g. GBP' },
+  { key: 'defaultCurrency', label: 'Home currency', hint: 'e.g. GBP' },
   { key: 'publicBaseUrl', label: 'Tracking link address (optional)', type: 'url' },
 ];
 
@@ -65,7 +66,11 @@ export function Settings({ can }: { can: (op: string) => boolean }) {
                 value={typeof form[f.key] === 'string' ? (form[f.key] as string) : ''}
                 onChange={(e) => {
                   setSaved(false);
-                  setForm({ ...form, [f.key]: e.target.value });
+                  setForm({
+                    ...form,
+                    [f.key]:
+                      f.key === 'defaultCurrency' ? e.target.value.toUpperCase() : e.target.value,
+                  });
                 }}
               />
             </Field>
@@ -93,6 +98,12 @@ export function Settings({ can }: { can: (op: string) => boolean }) {
           </div>
         </form>
       </Card>
+      {can('currencies') ? (
+        <CurrenciesCard
+          key={loaded.data?.defaultCurrency ?? ''}
+          canChange={can('setExchangeRate')}
+        />
+      ) : null}
       {can('saveLostReasons') ? <LostReasonsCard /> : null}
       {can('saveDigestSettings') ? <DigestCard /> : null}
       <Connections />

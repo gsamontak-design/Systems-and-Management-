@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { call, money, moneyByCurrency, type ReportResult } from '../api.js';
 import { Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 import { PeriodPicker } from './Home.js';
+import { MissingRates } from '../currency.js';
 
 interface SavedReport {
   id: string;
@@ -55,6 +56,7 @@ export function Bars({ result }: { result: ReportResult }) {
         </div>
       ))}
       <p className="muted small">Total: {result.totalText}</p>
+      <MissingRates codes={result.missingRates} />
     </div>
   );
 }
@@ -380,6 +382,7 @@ interface ForecastData {
   months: { month: string; expected: string; openDeals: number }[];
   totalExpectedCents: number;
   overdue: { deals: number };
+  otherCurrency: number;
 }
 
 function Forecast() {
@@ -406,6 +409,12 @@ function Forecast() {
           </table>
           {f.data.overdue.deals > 0 ? (
             <p className="warn">{f.data.overdue.deals} deals are past their close date.</p>
+          ) : null}
+          {f.data.otherCurrency > 0 ? (
+            <p className="muted small" role="note">
+              {f.data.otherCurrency} deals or subscriptions are left out: their currency has no
+              exchange rate yet. <a href="#/settings">Add rates in Settings</a>
+            </p>
           ) : null}
         </>
       )}

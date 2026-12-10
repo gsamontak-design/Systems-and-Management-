@@ -185,4 +185,34 @@ describe('app API: money area', () => {
     ).toMatchObject({ recurring: { name: 'Office flowers' }, invoices: [] });
     expect((await call('recurringInvoices', { status: 'odd' })).status).toBe(400);
   });
+
+  it('currencies: rates by hand or fetched, deal board and deal page in the home currency', async () => {
+    const rates = (() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ base: 'GBP', date: '2026-12-02', rates: { EUR: 0.8 } })),
+      )) as typeof fetch;
+    const { ok, call } = await owner({ fetch: rates });
+    expect(await ok('currencies')).toMatchObject({ home: 'GBP', rates: [], missing: [] });
+    const deal = await ok<{ id: string; pipelineId: string }>('createDeal', {
+      deal: { name: 'Paris', amount: 80, currency: 'EUR' },
+    });
+    expect(await ok('currencies')).toMatchObject({ missing: ['EUR'] });
+    expect(await ok('fetchExchangeRates', {})).toMatchObject({ updated: ['EUR'] });
+    expect(await ok('dealPage', { id: deal.id })).toMatchObject({
+      home: { currency: 'GBP', amountCents: 10_000 },
+    });
+    const board = await ok<{ home: { amountCents: number } }[]>('pipelineSummary', {
+      pipelineId: deal.pipelineId,
+    });
+    expect(board.reduce((n, s) => n + s.home.amountCents, 0)).toBe(10_000);
+    await ok('setExchangeRate', { rate: { currency: 'USD', rate: 0.75 } });
+    expect(await ok('rateHistory', { currency: 'USD' })).toMatchObject([{ rate: 0.75 }]);
+    expect(await ok('setRatesAutoUpdate', { on: true })).toMatchObject({ autoUpdate: true });
+    expect(await ok('removeExchangeRate', { currency: 'USD' })).toMatchObject({
+      rates: [{ currency: 'EUR' }],
+    });
+    expect((await call('setExchangeRate', { rate: { currency: 'GBP', rate: 1 } })).status).toBe(
+      400,
+    );
+  });
 });

@@ -9,6 +9,8 @@ import {
   companyTotals,
   dealTimeline,
   getDeal,
+  defaultCurrency,
+  toHomeCents,
   getPipeline,
   listInvoices,
   listNotes,
@@ -219,8 +221,22 @@ export const crmOps: Record<string, Operation> = {
     reads: true,
     run: (c, a) => {
       const deal = getDeal(c, str(a, 'id'));
+      const home = defaultCurrency(c);
       return {
         deal,
+        // The amount in the home currency, at the rate on the deal's close date.
+        home:
+          deal.amountCents === null || deal.currency === home
+            ? null
+            : {
+                currency: home,
+                amountCents: toHomeCents(
+                  c,
+                  deal.amountCents,
+                  deal.currency,
+                  deal.closeDate ?? deal.closedAt?.slice(0, 10) ?? deal.createdAt.slice(0, 10),
+                ),
+              },
         pipeline: getPipeline(c, deal.pipelineId),
         company: deal.companyId === null ? null : getCompany(c, deal.companyId),
         people: dealContacts(c, deal.id),

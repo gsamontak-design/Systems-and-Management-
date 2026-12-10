@@ -103,6 +103,7 @@ import {
   runReport,
   saveReport,
   saveSettings,
+  pipelineSummary,
   setContactArchived,
   setTaskDone,
   setUserDisabled,
@@ -317,6 +318,14 @@ const OPERATIONS: Record<string, Operation> = {
     run: (c) => (listPipelines(c).length === 0 ? [ensureDefaultPipeline(c)] : listPipelines(c)),
   },
   deals: { permission: 'read', reads: true, run: (c, a) => listDeals(c, as(a)) },
+  pipelineSummary: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const ownerId = optStr(a, 'ownerId');
+      return pipelineSummary(c, str(a, 'pipelineId'), ownerId === undefined ? {} : { ownerId });
+    },
+  },
   deal: { permission: 'read', reads: true, run: (c, a) => getDeal(c, str(a, 'id')) },
   createDeal: { permission: 'write', run: (c, a) => createDeal(c, as(obj(a, 'deal'))) },
   updateDeal: {

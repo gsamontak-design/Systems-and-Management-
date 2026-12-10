@@ -1405,4 +1405,22 @@ export const migrations: readonly Migration[] = [
       DROP TABLE outgoing_webhooks;
     `,
   },
+  {
+    version: 43,
+    name: 'exchange_rates',
+    up: `
+      -- Dated exchange rates, Salesforce style: how many of \`currency\` make one unit of the
+      -- business's home currency, from \`day\` until the next rate. Money stays stored in each
+      -- record's own currency; reports convert with the rate in effect on the record's date.
+      CREATE TABLE exchange_rates (
+        currency TEXT NOT NULL CHECK (length(currency) = 3 AND currency = upper(currency)),
+        day TEXT NOT NULL,
+        rate REAL NOT NULL CHECK (rate > 0),
+        source TEXT NOT NULL CHECK (source IN ('manual', 'fetched')),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (currency, day)
+      ) STRICT;
+    `,
+    down: 'DROP TABLE exchange_rates;',
+  },
 ];

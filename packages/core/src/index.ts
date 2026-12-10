@@ -96,6 +96,7 @@ export * from './service/knowledge.js';
 export * from './service/calendar.js';
 export * from './service/booking.js';
 export * from './revenue/money.js';
+export * from './revenue/currency.js';
 export * from './revenue/products.js';
 export * from './revenue/lines.js';
 export * from './revenue/documents.js';

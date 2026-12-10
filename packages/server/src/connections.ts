@@ -10,6 +10,8 @@ import {
   type SmtpPreset,
 } from '@sam/channels';
 import {
+  ratesAutoUpdate,
+  refreshRatesIfDue,
   autoBackup,
   billRecurringInvoices,
   builtInActions,
@@ -228,6 +230,7 @@ const JOBS = {
   digest: { label: 'Weekly summary email', everyMs: 300_000 },
   backup: { label: 'Daily backup', everyMs: 3_600_000 },
   webhooks: { label: 'Outgoing webhooks', everyMs: 15_000 },
+  rates: { label: 'Daily exchange rates', everyMs: 3_600_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -334,6 +337,7 @@ export function createBackground(
     digest: () => readMailbox(ctx) !== null,
     backup: () => options.workspace !== undefined,
     webhooks: () => true,
+    rates: () => ratesAutoUpdate(ctx),
   };
 
   const work: Record<JobName, () => Promise<unknown>> = {
@@ -377,6 +381,7 @@ export function createBackground(
       return Promise.resolve();
     },
     webhooks: () => runOutgoingWebhooks(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    rates: () => refreshRatesIfDue(ctx, fetchImpl),
   };
 
   const report =

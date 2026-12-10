@@ -12,6 +12,7 @@ import {
   getContact,
   getTicket,
   createUser,
+  currencySetup,
   findUserByEmail,
   listPipelines,
   receiveChatMessage,
@@ -1730,6 +1731,31 @@ describe('two-step sign-in', () => {
     await page.getByLabel('Or your password').fill('correct horse battery');
     await page.getByRole('button', { name: 'Turn off two-step sign-in' }).click();
     await page.getByRole('button', { name: 'Set up two-step sign-in' }).waitFor();
+  });
+});
+
+describe('currencies', () => {
+  it('set an exchange rate, sell in another currency, see it in the home currency', async () => {
+    const { page, go, see } = h;
+    await go('settings', 'Settings');
+    const card = page.locator('section.card', { hasText: 'Currencies' }).first();
+    await card.getByLabel('Currency', { exact: true }).fill('eur');
+    await card.getByLabel(/How many make 1 USD/).fill('0.8');
+    await card.getByRole('button', { name: 'Save rate' }).click();
+    await see('1 USD = 0.8 EUR');
+    // The free rates service can't be reached in tests: the card says so plainly.
+    await card.getByRole('button', { name: 'Update rates now' }).click();
+    await see('Could not reach the exchange rates service');
+    await card.getByLabel('Update rates automatically').check();
+    await expect.poll(() => currencySetup(h.app.ctx).autoUpdate).toBe(true);
+    await h.shot('currencies');
+
+    const deal = createDeal(h.app.ctx, { name: 'Paris wedding', amount: 2000, currency: 'EUR' });
+    await go(`deals/${deal.id}`, 'Paris wedding');
+    await see('≈ $2,500.00');
+    createDeal(h.app.ctx, { name: 'Tokyo shop', amount: 900, currency: 'JPY' });
+    await go('reports', 'Reports');
+    await see('their currency has no');
   });
 });
 

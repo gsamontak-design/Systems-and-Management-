@@ -1,4 +1,5 @@
 import { defaultCurrency } from '../revenue/money.js';
+import { DEAL_DAY, convertedSql } from '../revenue/currency.js';
 import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { getCompany } from './companies.js';
@@ -383,26 +384,57 @@ export interface StageSummary {
   probability: number;
   /** Totals per currency code, in cents. */
   totals: Record<string, { count: number; amountCents: number; weightedCents: number }>;
+  /** Everything converted into the home currency; `unconverted` deals have no rate. */
+  home: { currency: string; amountCents: number; weightedCents: number; unconverted: number };
 }
 
 /** Per-stage deal counts, value and probability-weighted value (a simple forecast). */
-export function pipelineSummary(ctx: Ctx, pipelineId: string): StageSummary[] {
+export function pipelineSummary(
+  ctx: Ctx,
+  pipelineId: string,
+  /** Only one owner's deals, or 'none' for deals nobody owns. */
+  options: { ownerId?: string } = {},
+): StageSummary[] {
   const pipeline = getPipeline(ctx, pipelineId);
   const rows = ctx.db
     .prepare(
-      `SELECT stage_id, currency, COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount
-       FROM deals WHERE pipeline_id = ? AND archived_at IS NULL GROUP BY stage_id, currency`,
+      `SELECT stage_id, currency, COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount,
+         SUM(${convertedSql(ctx, 'd.amount_cents', 'd.currency', DEAL_DAY('d'))}) AS home,
+         SUM(amount_cents IS NOT NULL AND
+           ${convertedSql(ctx, 'd.amount_cents', 'd.currency', DEAL_DAY('d'))} IS NULL) AS unconverted
+       FROM deals d WHERE pipeline_id = @pipeline AND archived_at IS NULL AND (@owner IS NULL OR owner_id = @owner OR (@owner = 'none' AND owner_id IS NULL))
+       GROUP BY stage_id, currency`,
     )
-    .all(pipelineId) as { stage_id: string; currency: string; count: number; amount: number }[];
+    .all({ pipeline: pipelineId, owner: options.ownerId ?? null }) as {
+    stage_id: string;
+    currency: string;
+    count: number;
+    amount: number;
+    home: number | null;
+    unconverted: number;
+  }[];
+  const homeCurrency = defaultCurrency(ctx);
   return pipeline.stages.map((s) => {
     const totals: StageSummary['totals'] = {};
+    const home = { currency: homeCurrency, amountCents: 0, weightedCents: 0, unconverted: 0 };
     for (const r of rows.filter((x) => x.stage_id === s.id)) {
       totals[r.currency] = {
         count: r.count,
         amountCents: r.amount,
         weightedCents: Math.round(r.amount * s.probability),
       };
+      home.amountCents += r.home ?? 0;
+      home.unconverted += r.unconverted;
     }
-    return { stageId: s.id, name: s.name, outcome: s.outcome, probability: s.probability, totals };
+    home.amountCents = Math.round(home.amountCents);
+    home.weightedCents = Math.round(home.amountCents * s.probability);
+    return {
+      stageId: s.id,
+      name: s.name,
+      outcome: s.outcome,
+      probability: s.probability,
+      totals,
+      home,
+    };
   });
 }

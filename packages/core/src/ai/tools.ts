@@ -28,6 +28,7 @@ import { searchArticles } from '../service/knowledge.js';
 import { createTicket, listTickets, TICKET_PRIORITIES } from '../service/tickets.js';
 import { createInvoice, listInvoices, receivables, invoiceLabel } from '../revenue/invoices.js';
 import { defaultCurrency, formatMoney } from '../revenue/money.js';
+import { convertCents, currencySetup } from '../revenue/currency.js';
 import { createProduct, listProducts, type Product } from '../revenue/products.js';
 import { createQuote } from '../revenue/quotes.js';
 import { createSegment } from '../crm/segments.js';
@@ -410,6 +411,47 @@ export function aiTools(): AiTool[] {
     }),
 
     define({
+      name: 'exchange_rates',
+      description:
+        'The home currency, exchange rates, currencies missing a rate, and converting an amount between currencies (e.g. 250 EUR in GBP).',
+      kind: 'read',
+      params: z
+        .object({
+          amount: z.number().nonnegative().max(1e11).optional(),
+          from: z
+            .string()
+            .regex(/^[A-Za-z]{3}$/)
+            .optional(),
+          to: z
+            .string()
+            .regex(/^[A-Za-z]{3}$/)
+            .optional(),
+        })
+        .strict(),
+      run: (ctx, p) => {
+        const s = currencySetup(ctx);
+        const from = (p.from ?? s.home).toUpperCase();
+        const to = (p.to ?? s.home).toUpperCase();
+        const cents =
+          p.amount === undefined ? null : convertCents(ctx, Math.round(p.amount * 100), from, to);
+        return {
+          home: s.home,
+          rates: s.rates.map(
+            (r) => `1 ${s.home} = ${String(r.rate)} ${r.currency} (from ${r.day})`,
+          ),
+          missing: s.missing,
+          ...(p.amount === undefined
+            ? {}
+            : {
+                converted:
+                  cents === null
+                    ? `No exchange rate between ${from} and ${to}`
+                    : `${formatMoney(Math.round(p.amount * 100), from)} = ${formatMoney(cents, to)}`,
+              }),
+        };
+      },
+    }),
+    define({
       name: 'next_steps',
       description:
         'What to do next for one contact the user named: overdue to-dos, waiting tickets, unpaid invoices, unanswered quotes.',
@@ -518,6 +560,9 @@ export function aiTools(): AiTool[] {
           ),
           overdueDeals: `${String(f.overdue.deals)} open deals are past their close date (${m(f.overdue.bestCaseCents)})`,
           total: m(f.totalExpectedCents),
+          ...(f.otherCurrency === 0
+            ? {}
+            : { leftOut: `${String(f.otherCurrency)} in currencies with no exchange rate` }),
         };
       },
     }),

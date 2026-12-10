@@ -11,6 +11,7 @@ import {
   toCents,
 } from './money.js';
 import { getProduct } from './products.js';
+import { convertCents } from './currency.js';
 
 /** One line on a quote or invoice. */
 export interface LineItem {
@@ -56,7 +57,10 @@ export const linesInput = z.array(lineInput).min(1).max(200);
 
 type NewLine = Omit<LineItem, 'id'>;
 
-/** Works out each line, checking products exist and are in the document's currency. */
+/**
+ * Works out each line, checking products exist. A product priced in another currency is
+ * converted at today's exchange rate; without a rate it can't be used.
+ */
 export function buildLines(
   ctx: Ctx,
   inputs: z.output<typeof linesInput>,
@@ -64,15 +68,20 @@ export function buildLines(
 ): NewLine[] {
   return inputs.map((l, i) => {
     const product = l.productId === undefined ? null : getProduct(ctx, l.productId);
-    if (product !== null && product.currency !== currency) {
+    const productPrice =
+      product === null
+        ? undefined
+        : convertCents(ctx, product.unitPriceCents, product.currency, currency);
+    if (product !== null && productPrice === null && l.unitPrice === undefined) {
       throw new SamError(
         'VALIDATION',
-        `Line ${String(i + 1)}: ${product.name} is priced in ${product.currency}, not ${currency}`,
+        `Line ${String(i + 1)}: ${product.name} is priced in ${product.currency}, not ${currency}. ` +
+          'Add an exchange rate in Settings > Currencies, or type the price',
       );
     }
     const name = l.name ?? product?.name;
     const unitPriceCents =
-      l.unitPrice === undefined ? product?.unitPriceCents : toCents(l.unitPrice);
+      l.unitPrice === undefined ? (productPrice ?? undefined) : toCents(l.unitPrice);
     if (name === undefined || unitPriceCents === undefined) {
       throw new SamError(
         'VALIDATION',
