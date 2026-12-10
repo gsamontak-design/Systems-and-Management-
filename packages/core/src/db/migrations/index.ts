@@ -1261,4 +1261,15 @@ export const migrations: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
     `,
   },
+  {
+    version: 37,
+    name: 'ticket_merges',
+    up: `
+      -- A duplicate ticket merged into another: closed, pointing at the ticket that carries on.
+      ALTER TABLE tickets ADD COLUMN merged_into TEXT REFERENCES tickets(id) ON DELETE SET NULL;
+    `,
+    down: `
+      ALTER TABLE tickets DROP COLUMN merged_into;
+    `,
+  },
 ];

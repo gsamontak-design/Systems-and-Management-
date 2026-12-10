@@ -22,6 +22,9 @@ import {
   getChat,
   getRelayConnection,
   getServicePolicy,
+  getTicketRules,
+  mergeTickets,
+  saveTicketRules,
   listArticles,
   listBookingPages,
   listBookings,
@@ -229,6 +232,16 @@ export const serviceOps: Record<string, Operation> = {
   saveServicePolicy: {
     permission: 'configure',
     run: (c, a) => saveServicePolicy(c, as(obj(a, 'policy'))),
+  },
+  ticketRules: { permission: 'read', reads: true, run: (c) => getTicketRules(c) },
+  saveTicketRules: { permission: 'configure', run: (c, a) => saveTicketRules(c, a.rules) },
+  mergeTickets: {
+    permission: 'write',
+    run: (c, a, { user }) =>
+      mergeTickets(c, str(a, 'primaryId'), str(a, 'duplicateId'), {
+        force: a.force === true,
+        author: user.name,
+      }),
   },
   lateTickets: {
     permission: 'read',

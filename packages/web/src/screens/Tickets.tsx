@@ -10,6 +10,7 @@ import {
   Field,
   Header,
   Loading,
+  go,
   useAction,
   useLoad,
 } from '../ui.js';
@@ -140,7 +141,11 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
       <Header title={`#${String(t.number)} ${t.subject}`}>
         <Badge tone={tone(t.status)}>{t.status}</Badge>
         <Badge>{t.priority}</Badge>
+        {t.assignee === null ? null : <Badge>{t.assignee}</Badge>}
         {t.contactId === null ? null : <a href={`#/contacts/${t.contactId}`}>Customer</a>}
+        {t.mergedInto === null ? null : (
+          <a href={`#/tickets/${t.mergedInto}`}>Merged into another ticket</a>
+        )}
         {can('updateTicket') ? (
           <select
             aria-label="Priority"
@@ -157,6 +162,7 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
           </select>
         ) : null}
       </Header>
+      {can('mergeTickets') && t.mergedInto === null ? <MergeTicket key={t.id} ticket={t} /> : null}
       <div className="thread">
         {messages.length === 0 ? <Empty>No messages yet.</Empty> : null}
         {messages.map((m) => (
@@ -262,5 +268,80 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
         </Card>
       ) : null}
     </>
+  );
+}
+
+/** "Merge into…": this ticket is a duplicate of another one, which carries on. */
+function MergeTicket({ ticket }: { ticket: Ticket }) {
+  const [open, setOpen] = useState(false);
+  const [into, setInto] = useState('');
+  const action = useAction();
+  const others = useLoad<Page<Ticket>>(open ? 'tickets' : null, { status: OPEN, limit: 200 });
+  const choices = (others.data?.items ?? [])
+    .filter((o) => o.id !== ticket.id)
+    .sort(
+      (a, b) => Number(b.contactId === ticket.contactId) - Number(a.contactId === ticket.contactId),
+    );
+  const merge = (force: boolean) => {
+    void action
+      .run(() => call('mergeTickets', { primaryId: into, duplicateId: ticket.id, force }))
+      .then((ok) => {
+        if (ok) go(`/tickets/${into}`);
+      });
+  };
+  if (!open) {
+    return (
+      <div className="row">
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(true);
+          }}
+        >
+          Merge into…
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="row">
+      <select
+        aria-label="Merge into ticket"
+        value={into}
+        onChange={(e) => {
+          setInto(e.target.value);
+        }}
+      >
+        <option value="">Choose the ticket to keep</option>
+        {choices.map((o) => (
+          <option key={o.id} value={o.id}>
+            #{o.number} {o.subject}
+            {o.contactId === ticket.contactId ? '' : ' (another customer)'}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        className="primary"
+        disabled={into === '' || action.busy}
+        onClick={() => {
+          merge(false);
+        }}
+      >
+        Merge
+      </button>
+      {action.error?.includes('different customers') === true ? (
+        <button
+          type="button"
+          disabled={action.busy}
+          onClick={() => {
+            merge(true);
+          }}
+        >
+          Merge anyway
+        </button>
+      ) : null}
+      <ErrorNote error={action.error ?? others.error} />
+    </div>
   );
 }

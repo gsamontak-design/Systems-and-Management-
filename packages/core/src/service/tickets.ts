@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { getCompany } from '../crm/companies.js';
 import { getContact } from '../crm/contacts.js';
+import { checkOwner, nextInTurn } from '../crm/owners.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { DEFAULT_PAGE_SIZE, toPage, type Page } from '../crm/pagination.js';
 import { notFound, parseInput } from '../crm/validation.js';
@@ -42,6 +43,8 @@ export interface Ticket {
   pendingSince: string | null;
   solvedAt: string | null;
   closedAt: string | null;
+  /** Set when this ticket was a duplicate, merged into (and carried on by) another ticket. */
+  mergedInto: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -76,6 +79,7 @@ interface TicketRow {
   pending_since: string | null;
   solved_at: string | null;
   closed_at: string | null;
+  merged_into: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -109,6 +113,7 @@ const fromRow = (r: TicketRow): Ticket => ({
   pendingSince: r.pending_since,
   solvedAt: r.solved_at,
   closedAt: r.closed_at,
+  mergedInto: r.merged_into,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -180,6 +185,77 @@ function dueTimes(ctx: Ctx, priority: TicketPriority, from: Date) {
     firstResponse: c.add(from, t.firstResponseHours).toISOString(),
     resolution: c.add(from, t.resolutionHours).toISOString(),
   };
+}
+
+// ---- Assignment rules -------------------------------------------------------------------
+
+const ruleSchema = z
+  .object({
+    name: z.string().trim().min(1).max(100).optional(),
+    /** Matches when the subject or first message contains any of these words (any case). */
+    words: z.array(z.string().trim().min(1).max(100)).max(50).optional(),
+    channels: z.array(z.enum(TICKET_CHANNELS)).min(1).max(6).optional(),
+    priorities: z.array(z.enum(TICKET_PRIORITIES)).min(1).max(4).optional(),
+    /** Who gets the ticket; with more than one, they take turns. */
+    userIds: z.array(z.string().min(1)).min(1).max(100),
+  })
+  .strict();
+const rulesSchema = z.array(ruleSchema).max(20);
+export type TicketRule = z.infer<typeof ruleSchema>;
+const RULES_KEY = 'ticket_rules';
+
+function storedRules(ctx: Ctx): (TicketRule & { next: number })[] {
+  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(RULES_KEY) as
+    { value: string } | undefined;
+  return row === undefined ? [] : (JSON.parse(row.value) as (TicketRule & { next: number })[]);
+}
+
+function storeRules(ctx: Ctx, rules: (TicketRule & { next: number })[]): void {
+  ctx.db
+    .prepare(
+      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    )
+    .run(RULES_KEY, JSON.stringify(rules));
+}
+
+/** Who new tickets go to, checked in order; the first rule that matches decides. */
+export function getTicketRules(ctx: Ctx): TicketRule[] {
+  return storedRules(ctx).map(({ next: _next, ...rule }) => rule);
+}
+
+export function saveTicketRules(ctx: Ctx, input: unknown): TicketRule[] {
+  const rules = parseInput(rulesSchema, input, 'assignment rules');
+  for (const r of rules) for (const id of r.userIds) checkOwner(ctx, id);
+  storeRules(
+    ctx,
+    rules.map((r) => ({ ...r, userIds: [...new Set(r.userIds)], next: 0 })),
+  );
+  return getTicketRules(ctx);
+}
+
+/** The team member a new ticket goes to by the rules (taking turns), or null if none match. */
+function assignByRules(
+  ctx: Ctx,
+  t: { subject: string; body: string; channel: TicketChannel; priority: TicketPriority },
+): { name: string; rule: string | null } | null {
+  const rules = storedRules(ctx);
+  const text = `${t.subject} ${t.body}`.toLowerCase();
+  for (const rule of rules) {
+    if (rule.channels !== undefined && !rule.channels.includes(t.channel)) continue;
+    if (rule.priorities !== undefined && !rule.priorities.includes(t.priority)) continue;
+    if (rule.words !== undefined && !rule.words.some((w) => text.includes(w.toLowerCase()))) {
+      continue;
+    }
+    const turn = nextInTurn(ctx, rule.userIds, rule.next);
+    if (turn === null) continue;
+    rule.next = turn.next;
+    storeRules(ctx, rules);
+    const user = ctx.db.prepare('SELECT name FROM users WHERE id = ?').get(turn.id) as {
+      name: string;
+    };
+    return { name: user.name, rule: rule.name ?? null };
+  }
+  return null;
 }
 
 // ---- Tickets ----------------------------------------------------------------------------
@@ -256,6 +332,11 @@ export function createTicket(ctx: Ctx, input: CreateTicketInput): Ticket {
     else if (contactId !== null) companyId = getContact(ctx, contactId).companyId;
     const now = ctx.now();
     const priority = v.priority ?? 'normal';
+    const channel = v.channel ?? 'manual';
+    const routed =
+      v.assignee === undefined
+        ? assignByRules(ctx, { subject: v.subject, body: v.body ?? '', channel, priority })
+        : null;
     const due = dueTimes(ctx, priority, now);
     const next = ctx.db
       .prepare('SELECT coalesce(max(number), 1000) + 1 AS n FROM tickets')
@@ -275,10 +356,10 @@ export function createTicket(ctx: Ctx, input: CreateTicketInput): Ticket {
         next.n,
         v.subject,
         priority,
-        v.channel ?? 'manual',
+        channel,
         contactId,
         companyId,
-        v.assignee ?? null,
+        v.assignee ?? routed?.name ?? null,
         JSON.stringify(v.tags ?? []),
         v.sourceRef ?? null,
         due.firstResponse,
@@ -289,6 +370,8 @@ export function createTicket(ctx: Ctx, input: CreateTicketInput): Ticket {
     if (v.body !== undefined) insertMessage(ctx, id, 'customer', null, v.body, null, at);
     const t = getTicket(ctx, id);
     ticketEvent(ctx, t, 'ticket.created', { channel: t.channel });
+    if (routed !== null)
+      ticketEvent(ctx, t, 'ticket.assigned', { assignee: routed.name, rule: routed.rule });
     return t;
   })();
 }
@@ -357,6 +440,9 @@ export function updateTicket(ctx: Ctx, id: string, patch: UpdateTicketInput): Ti
     const after = getTicket(ctx, id);
     if (after.status !== before.status) {
       ticketEvent(ctx, after, `ticket.${after.status}`, { from: before.status });
+    }
+    if (after.assignee !== null && after.assignee !== before.assignee) {
+      ticketEvent(ctx, after, 'ticket.assigned', { assignee: after.assignee, rule: null });
     }
     return after;
   })();
@@ -440,7 +526,9 @@ export function addCustomerMessage(
         .get(input.externalId) as MessageRow | undefined;
       if (seen !== undefined) return messageFromRow(seen);
     }
-    const t = getTicket(ctx, ticketId);
+    let t = getTicket(ctx, ticketId);
+    // A merged duplicate carries on in the ticket it was merged into.
+    while (t.mergedInto !== null) t = getTicket(ctx, t.mergedInto);
     const at = (input.at ?? ctx.now()).toISOString();
     const id = insertMessage(ctx, t.id, 'customer', null, body, input.externalId ?? null, at);
     if (t.status === 'pending' || t.status === 'solved' || t.status === 'closed') {
@@ -478,6 +566,67 @@ export function replyToTicket(
     if (status !== undefined && status !== t.status) updateTicket(ctx, t.id, { status });
     else ctx.db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(at, t.id);
     return getTicketMessage(ctx, id);
+  })();
+}
+
+/**
+ * Merges a duplicate ticket into the primary one (like HubSpot's "Merge"): its messages and
+ * notes (kept in time order), tags, sent emails and survey answers move to the primary, and
+ * the duplicate is closed with a note pointing to the primary. Events stay on the timeline as
+ * they happened (they can never change); a "ticket.merged" event records the merge.
+ * Tickets of different customers merge only when `force` is set.
+ */
+export function mergeTickets(
+  ctx: Ctx,
+  primaryId: string,
+  duplicateId: string,
+  options: { force?: boolean; author?: string } = {},
+): Ticket {
+  return ctx.db.transaction(() => {
+    const primary = getTicket(ctx, primaryId);
+    const dup = getTicket(ctx, duplicateId);
+    const num = (t: Ticket) => `#${String(t.number)}`;
+    if (primary.id === dup.id) {
+      throw new SamError('VALIDATION', 'A ticket can not be merged into itself');
+    }
+    if (primary.mergedInto !== null || primary.status === 'closed') {
+      throw new SamError('CONFLICT', `Ticket ${num(primary)} is closed; pick an open ticket`);
+    }
+    if (dup.mergedInto !== null) {
+      throw new SamError('CONFLICT', `Ticket ${num(dup)} was already merged`);
+    }
+    if (primary.contactId !== dup.contactId && options.force !== true) {
+      throw new SamError(
+        'CONFLICT',
+        `Tickets ${num(primary)} and ${num(dup)} are from different customers`,
+        { details: { needsForce: true } },
+      );
+    }
+    for (const table of ['ticket_messages', 'messages', 'survey_responses']) {
+      ctx.db
+        .prepare(`UPDATE ${table} SET ticket_id = ? WHERE ticket_id = ?`)
+        .run(primary.id, dup.id);
+    }
+    const tags = [...new Set([...primary.tags, ...dup.tags])].slice(0, 20);
+    if (tags.length !== primary.tags.length) updateTicket(ctx, primary.id, { tags });
+    if (dup.status !== 'closed') updateTicket(ctx, dup.id, { status: 'closed' });
+    const at = timestamp(ctx);
+    const author = options.author ?? null;
+    ctx.db.prepare('UPDATE tickets SET merged_into = ? WHERE id = ?').run(primary.id, dup.id);
+    insertMessage(ctx, dup.id, 'note', author, `Merged into ticket ${num(primary)}.`, null, at);
+    insertMessage(
+      ctx,
+      primary.id,
+      'note',
+      author,
+      `Ticket ${num(dup)} was merged into this one.`,
+      null,
+      at,
+    );
+    ctx.db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(at, primary.id);
+    const after = getTicket(ctx, primary.id);
+    ticketEvent(ctx, after, 'ticket.merged', { mergedTicketId: dup.id, mergedNumber: dup.number });
+    return after;
   })();
 }
 

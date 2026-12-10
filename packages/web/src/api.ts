@@ -100,6 +100,8 @@ export interface Ticket {
   priority: string;
   channel: string;
   contactId: string | null;
+  assignee: string | null;
+  mergedInto: string | null;
   createdAt: string;
   resolutionDueAt: string | null;
 }
