@@ -448,6 +448,15 @@ describe('the app API: the screens’ operations', () => {
     });
     expect(runs[0]?.status).toBe('active');
     expect(await sam.ok('stopRun', { id: runs[0]?.id })).toMatchObject({ status: 'exited' });
+    const ran = await sam.ok<{ enrollment: { status: string }; steps: { outcome: string }[] }>(
+      'runWorkflow',
+      { workflowId: wf.id, contactId: ids.bo },
+    );
+    expect(ran.enrollment.status).toBe('completed');
+    expect(ran.steps.map((s) => s.outcome)).toEqual(['enrolled', 'done', 'completed']);
+    expect((await sam.call('runWorkflow', { workflowId: wf.id, contactId: ids.bo })).status).toBe(
+      409,
+    );
     expect(Array.isArray(await sam.ok('readyMade'))).toBe(true);
     expect(await sam.ok('notifications', { limit: 5 })).toHaveProperty('newCount');
     expect(await sam.ok('notifications')).toHaveProperty('items');

@@ -16,6 +16,7 @@ import {
   enrollmentSteps,
   getEnrollment,
   listEnrollments,
+  runWorkflowNow,
   tick,
 } from '../src/workflows/engine.js';
 import { previewWorkflow } from '../src/workflows/preview.js';
@@ -680,6 +681,59 @@ describe('workflow engine', () => {
       expect.objectContaining({ code: 'NOT_FOUND' }),
     );
     expect(listEnrollments(ctx, { contactId: c.id, status: 'active' })).toHaveLength(1);
+  });
+
+  it('runs one person through every step that is due now, then waits', async () => {
+    const ctx = makeCtx();
+    const wf = active(ctx);
+    const c = createContact(ctx, { email: 'jo@acme.io' });
+    const r = await runWorkflowNow(ctx, registry, wf.id, c.id);
+    expect(r.enrollment.status).toBe('active');
+    expect(r.enrollment.nodeId).toBe('check');
+    expect(r.steps.map((s) => `${s.nodeId ?? '-'}:${s.outcome}`)).toEqual([
+      '-:enrolled',
+      'mark:done',
+      'wait:waiting',
+    ]);
+    expect(getContact(ctx, c.id).lifecycleStage).toBe('lead');
+    // The background engine carries on after the wait, without repeating the first step.
+    ctx.advance(2 * DAY);
+    await drain(ctx, registry);
+    expect(getEnrollment(ctx, r.enrollment.id).status).toBe('completed');
+    expect(listDeals(ctx).items).toHaveLength(1);
+  });
+
+  it('runs a workflow with no waits to the end, and only once at a time', async () => {
+    const ctx = makeCtx();
+    let calls = 0;
+    const slow = builtInActions();
+    slow.register({
+      name: 'slow_step',
+      label: 'Slow step',
+      description: 'Takes a moment',
+      params: z.object({}),
+      run: async () => {
+        calls += 1;
+        await new Promise((r) => setTimeout(r, 20));
+        return {};
+      },
+    });
+    const def = {
+      trigger: { type: 'manual' },
+      entry: 'a',
+      nodes: [{ id: 'a', type: 'action', action: 'slow_step', params: {}, next: null }],
+    };
+    const wf = active(ctx, def, 'Quick', slow);
+    const c = createContact(ctx, { email: 'jo@acme.io' });
+    // The background engine runs while "Run" is still busy: the step happens once.
+    const [r] = await Promise.all([runWorkflowNow(ctx, slow, wf.id, c.id), tick(ctx, slow)]);
+    expect(calls).toBe(1);
+    expect(r.enrollment.status).toBe('completed');
+    expect(r.steps.map((s) => s.outcome)).toEqual(['enrolled', 'done', 'completed']);
+    const draft = createWorkflow(ctx, slow, { name: 'Off', definition: def });
+    await expect(runWorkflowNow(ctx, slow, draft.id, c.id)).rejects.toMatchObject({
+      code: 'VALIDATION',
+    });
   });
 
   it('carries on after a restart with no work lost or repeated', async () => {

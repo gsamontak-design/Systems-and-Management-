@@ -2414,3 +2414,22 @@ button.send {
 .list li[aria-current='true'] {
   background: var(--accent-soft);
 }
+.canvas-toolbar {
+  display: flex;
+  gap: 0.4rem;
+}
+.canvas-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  box-shadow: var(--shadow-lift);
+}
+.box.ran-ok {
+  border-color: var(--good);
+}
+.box.ran-wait {
+  border-color: var(--warn);
+}
+.box.ran-bad {
+  border-color: var(--bad);
+}

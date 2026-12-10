@@ -416,6 +416,27 @@ export function enrollContact(ctx: Ctx, workflowId: string, contactId: string): 
   })();
 }
 
+export interface RunNowResult {
+  enrollment: Enrollment;
+  steps: EnrollmentStep[];
+}
+
+/**
+ * The editor's "Run" button: starts one contact in an active workflow and takes them through
+ * every step that is due now, so the person sees what happened straight away. Waits, "wait
+ * for" and approvals stop it there; the background engine carries on from that point.
+ */
+export async function runWorkflowNow(
+  ctx: Ctx,
+  registry: ActionRegistry,
+  workflowId: string,
+  contactId: string,
+): Promise<RunNowResult> {
+  const started = enrollContact(ctx, workflowId, contactId);
+  await advance(ctx, registry, started.id);
+  return { enrollment: getEnrollment(ctx, started.id), steps: enrollmentSteps(ctx, started.id) };
+}
+
 function finish(
   ctx: Ctx,
   e: Row,
@@ -513,6 +534,22 @@ function reload(ctx: Ctx, id: string): Row {
  * and actions get a stable stepKey so a retried step never repeats an outside effect.
  */
 async function advance(ctx: Ctx, registry: ActionRegistry, enrollmentId: string): Promise<void> {
+  // A "Run now" and the background engine can reach the same run at once: only one moves it.
+  if (advancing.has(enrollmentId)) return;
+  advancing.add(enrollmentId);
+  try {
+    await advanceSteps(ctx, registry, enrollmentId);
+  } finally {
+    advancing.delete(enrollmentId);
+  }
+}
+const advancing = new Set<string>();
+
+async function advanceSteps(
+  ctx: Ctx,
+  registry: ActionRegistry,
+  enrollmentId: string,
+): Promise<void> {
   for (let steps = 0; steps < MAX_STEPS_PER_RUN; steps++) {
     const e = reload(ctx, enrollmentId);
     if (e.status !== 'active' || e.wake_at === null || e.wake_at > iso(ctx.now())) return;

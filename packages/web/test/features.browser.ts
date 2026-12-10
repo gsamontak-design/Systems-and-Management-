@@ -1052,6 +1052,46 @@ describe('admin area', () => {
     await see('Agent said: Thanks!');
   });
 
+  it('automations: save and run from the canvas, and see each step as it ran', async () => {
+    const { page, nav, see } = h;
+    await nav('Contacts');
+    await page.getByRole('button', { name: 'New contact' }).click();
+    await page.getByLabel('First name').fill('Juno');
+    await page.getByRole('button', { name: 'Add contact' }).click();
+    await page.getByRole('heading', { name: 'Juno' }).waitFor();
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByLabel('Name').fill('Call back');
+    await page.getByRole('button', { name: 'Create a task' }).click();
+    await page.getByLabel('title *').fill('Ring {{firstName}}');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page
+      .getByRole('complementary', { name: 'Steps you can add' })
+      .getByRole('button', { name: 'Wait', exact: true })
+      .click();
+    // Run on a new automation saves it first, then asks who to run it for.
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await page.getByRole('button', { name: 'Switch on' }).waitFor();
+    await page.getByRole('button', { name: 'Saved' }).waitFor();
+    await page.getByLabel('Find a contact').fill('Juno');
+    await page.getByRole('button', { name: 'Juno', exact: true }).click();
+    await page.getByRole('button', { name: 'Switch on and run' }).click();
+    await see('Now waiting at “Wait 1 day”. SAM carries on from there by itself.');
+    await page.getByRole('button', { name: 'Pause' }).waitFor();
+    expect(await page.locator('.box.ran-ok').count()).toBe(1);
+    expect(await page.locator('.box.ran-wait').count()).toBe(1);
+    await see(/Runs \(1\)/);
+    await h.shot('automation-run');
+    // Cmd/Ctrl+S saves a change.
+    await page.getByLabel('Name').fill('Call back soon');
+    await page.getByRole('button', { name: 'Save changes' }).waitFor();
+    expect(await page.locator('.box.ran-ok').count()).toBe(1);
+    await page.getByLabel('Name').press('Control+s');
+    await page.getByRole('button', { name: 'Saved' }).waitFor();
+    await nav('Tasks');
+    await see('Ring Juno');
+  });
+
   it('automations: choose a path by a value, with an otherwise path', async () => {
     const { page, nav, see } = h;
     await nav('Automations');

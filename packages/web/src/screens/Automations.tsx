@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import {
   Clock,
   GitBranch,
   Hourglass,
   Play,
+  Save,
   Split,
   UserCheck,
   Zap,
@@ -14,6 +15,7 @@ import {
   Controls,
   Handle,
   MiniMap,
+  Panel,
   Position,
   ReactFlow,
   ReactFlowProvider,
@@ -48,12 +50,16 @@ import {
   outlets,
   problems,
   removeStep,
+  runMarks,
+  runSummary,
   START,
   toCanvas,
   updateStep,
   type Definition,
   type Duration,
   type Position as XY,
+  type RunLogStep,
+  type RunMark,
   type Step,
   type StepType,
   type Trigger,
@@ -193,6 +199,8 @@ interface BoxData extends Record<string, unknown> {
   kind: string;
   outs: { handle: string; label: string }[];
   start: boolean;
+  /** How this step went in the last run from the editor. */
+  ran?: RunMark | undefined;
 }
 type Box = Node<BoxData, 'box'>;
 
@@ -225,7 +233,9 @@ function KindIcon({ kind }: { kind: string }) {
 
 function StepBox({ data, selected }: NodeProps<Box>) {
   return (
-    <div className={`box box-${data.kind} ${selected ? 'selected' : ''}`}>
+    <div
+      className={`box box-${data.kind} ${selected ? 'selected' : ''} ${data.ran === undefined ? '' : `ran-${data.ran}`}`}
+    >
       {data.start ? null : <Handle type="target" position={Position.Top} />}
       <span className="box-head">
         <span className="box-icon" aria-hidden="true">
@@ -251,7 +261,13 @@ function StepBox({ data, selected }: NodeProps<Box>) {
 }
 const NODE_TYPES = { box: StepBox };
 
-function boxes(def: Definition, labels: Record<string, string>, startAt: XY, prev: Box[]): Box[] {
+function boxes(
+  def: Definition,
+  labels: Record<string, string>,
+  startAt: XY,
+  prev: Box[],
+  ran?: Map<string, RunMark>,
+): Box[] {
   const old = new Map(prev.map((n) => [n.id, n]));
   return toCanvas(def, startAt).nodes.map((n) => {
     const keep = old.get(n.id);
@@ -275,6 +291,7 @@ function boxes(def: Definition, labels: Record<string, string>, startAt: XY, pre
               kind: n.step.type,
               outs: outlets(n.step).map((o) => ({ handle: o.handle, label: o.label })),
               start: false,
+              ran: ran?.get(n.id),
             },
     };
   });
@@ -301,16 +318,30 @@ interface CanvasProps {
   onSelect?: (id: string | null) => void;
   startAt: XY;
   onStartMoved?: (p: XY) => void;
+  /** Buttons shown on the canvas, top right (Save and Run). */
+  toolbar?: ReactNode | undefined;
+  /** How each step went in the last run. */
+  ran?: Map<string, RunMark> | undefined;
 }
 
-function Canvas({ def, labels, editable, onChange, onSelect, startAt, onStartMoved }: CanvasProps) {
+function Canvas({
+  def,
+  labels,
+  editable,
+  onChange,
+  onSelect,
+  startAt,
+  onStartMoved,
+  toolbar,
+  ran,
+}: CanvasProps) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Box>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const flow = useReactFlow();
   useEffect(() => {
-    setNodes((prev) => boxes(def, labels, startAt, prev));
+    setNodes((prev) => boxes(def, labels, startAt, prev, ran));
     setEdges((prev) => arrows(def, prev));
-  }, [def, labels, startAt, setNodes, setEdges]);
+  }, [def, labels, startAt, ran, setNodes, setEdges]);
   // Keep every step in view as steps are added or drawn, so none hide under the map.
   const count = def.nodes.length;
   useEffect(() => {
@@ -380,6 +411,11 @@ function Canvas({ def, labels, editable, onChange, onSelect, startAt, onStartMov
         proOptions={{ hideAttribution: true }}
       >
         <Background />
+        {toolbar === undefined ? null : (
+          <Panel position="top-right" className="canvas-toolbar">
+            {toolbar}
+          </Panel>
+        )}
         <Controls showInteractive={false} />
         {editable ? <MiniMap pannable zoomable /> : null}
       </ReactFlow>
@@ -416,6 +452,10 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
   const [startAt, setStartAt] = useState<XY>({ x: 0, y: 0 });
   const [dirty, setDirty] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
+  // The last "Run" from here: how each step went, shown on the canvas.
+  const [ran, setRan] = useState<Map<string, RunMark> | undefined>(undefined);
+  // Bumped by the Run button to bring the "Run it" card into view.
+  const [runAsked, setRunAsked] = useState(0);
   const action = useAction();
   const editable = can('updateWorkflow');
 
@@ -438,6 +478,7 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
     setDef((d) => fn(d));
     setDirty(true);
     setSaved(null);
+    setRan(undefined);
   };
 
   const addFromPalette = (type: StepType, actionName?: string) => {
@@ -488,6 +529,13 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
       setSaved('Saved.');
       loaded.reload();
     });
+  const canSave = editable && !action.busy && name.trim() !== '' && issues.length === 0;
+  const canRun = workflow !== undefined || canSave;
+  const runIt = () => {
+    setSelected(null);
+    setRunAsked((n) => n + 1);
+    if (isNew || dirty) void save();
+  };
 
   if (loaded.error !== null) return <ErrorNote error={loaded.error} />;
   if (!isNew && loaded.data === null) return <Loading what="automation" />;
@@ -508,16 +556,6 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
             {workflow.status}
           </Badge>
         )}
-        {editable ? (
-          <button
-            type="button"
-            className="primary"
-            disabled={action.busy || name.trim() === '' || issues.length > 0}
-            onClick={() => void save()}
-          >
-            {isNew ? 'Create draft' : dirty ? 'Save changes' : 'Saved'}
-          </button>
-        ) : null}
         {workflow !== undefined && can('setWorkflowStatus') ? (
           <button
             type="button"
@@ -580,7 +618,15 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
           }}
         />
       ) : null}
-      <div className="editor">
+      <div
+        className="editor"
+        onKeyDown={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+            e.preventDefault();
+            if (canSave && (isNew || dirty)) void save();
+          }
+        }}
+      >
         {editable ? (
           <aside className="palette" aria-label="Steps you can add">
             <h3>Do something</h3>
@@ -637,6 +683,35 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
             onSelect={setSelected}
             startAt={startAt}
             onStartMoved={setStartAt}
+            ran={ran}
+            toolbar={
+              editable || can('runWorkflow') ? (
+                <>
+                  {editable ? (
+                    <button
+                      type="button"
+                      disabled={!canSave || (!isNew && !dirty)}
+                      title="Save (⌘S / Ctrl+S)"
+                      onClick={() => void save()}
+                    >
+                      <Save size={14} aria-hidden="true" />{' '}
+                      {isNew ? 'Create draft' : dirty ? 'Save changes' : 'Saved'}
+                    </button>
+                  ) : null}
+                  {can('runWorkflow') ? (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={!canRun || action.busy}
+                      title="Run it for someone now"
+                      onClick={runIt}
+                    >
+                      <Play size={14} aria-hidden="true" /> Run
+                    </button>
+                  ) : null}
+                </>
+              ) : undefined
+            }
           />
         </ReactFlowProvider>
         <aside className="inspector" aria-label="Settings">
@@ -680,7 +755,19 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
                 />
               </Field>
               {workflow === undefined ? null : (
-                <TryIt workflowId={id} def={def} status={workflow.status} can={can} />
+                <TryIt
+                  workflowId={id}
+                  def={def}
+                  labels={labels}
+                  status={workflow.status}
+                  dirty={dirty}
+                  asked={runAsked}
+                  can={can}
+                  onRan={(steps) => {
+                    setRan(runMarks(steps));
+                    loaded.reload();
+                  }}
+                />
               )}
               {loaded.data === null ? null : (
                 <RunHistory
@@ -1338,13 +1425,22 @@ function StepEditor({
 function TryIt({
   workflowId,
   def,
+  labels,
   status,
+  dirty,
+  asked,
   can,
+  onRan,
 }: {
   workflowId: string;
   def: Definition;
+  labels: Record<string, string>;
   status: string;
+  dirty: boolean;
+  /** Goes up each time the Run button is pressed: bring this card into view. */
+  asked: number;
   can: Can;
+  onRan: (steps: RunLogStep[]) => void;
 }) {
   const [search, setSearch] = useState('');
   const found = useLoad<Page<Contact>>(search.trim().length < 2 ? null : 'contacts', {
@@ -1354,12 +1450,26 @@ function TryIt({
   const [contact, setContact] = useState<Contact | null>(null);
   const [steps, setSteps] = useState<{ nodeId: string; says: string }[] | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [log, setLog] = useState<RunLogStep[] | null>(null);
   const action = useAction();
+  const searchBox = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (asked === 0) return;
+    searchBox.current?.scrollIntoView({ block: 'nearest' });
+    searchBox.current?.focus();
+  }, [asked]);
+  const off = status !== 'active';
+  const canRun = can('runWorkflow') && (!off || can('setWorkflowStatus'));
+  const stepName = (nodeId: string | null) => {
+    const node = def.nodes.find((n) => n.id === nodeId);
+    return node === undefined ? 'Start' : describeStep(node, labels);
+  };
   return (
-    <Card title="Try it on someone">
+    <Card title="Run it">
       <input
+        ref={searchBox}
         aria-label="Find a contact"
-        placeholder="Type a name or email"
+        placeholder="Who for? Type a name or email"
         value={search}
         onChange={(e) => {
           setSearch(e.target.value);
@@ -1375,6 +1485,7 @@ function TryIt({
                 setContact(c);
                 setSteps(null);
                 setNote(null);
+                setLog(null);
               }}
             >
               {personName(c)}
@@ -1405,18 +1516,27 @@ function TryIt({
             >
               Show what would happen
             </button>
-            {status === 'active' && can('enroll') ? (
+            {canRun ? (
               <button
                 type="button"
                 className="primary"
+                disabled={action.busy || dirty}
+                title={dirty ? 'Save your changes first' : undefined}
                 onClick={() => {
                   void action.run(async () => {
-                    await call('enroll', { workflowId, contactId: contact.id });
-                    setNote(`${personName(contact)} has started.`);
+                    if (off) await call('setWorkflowStatus', { id: workflowId, status: 'active' });
+                    const r = await call<{
+                      enrollment: { status: string };
+                      steps: RunLogStep[];
+                    }>('runWorkflow', { workflowId, contactId: contact.id });
+                    setSteps(null);
+                    setLog(r.steps);
+                    setNote(runSummary(r.enrollment.status, r.steps, def, labels));
+                    onRan(r.steps);
                   });
                 }}
               >
-                Start them now
+                {off ? 'Switch on and run' : 'Run now'}
               </button>
             ) : null}
           </div>
@@ -1429,7 +1549,23 @@ function TryIt({
           ))}
         </ol>
       )}
-      {note === null ? null : <p className="muted">{note}</p>}
+      {note === null ? null : (
+        <p className="muted" role="status">
+          {note}
+        </p>
+      )}
+      {log === null ? null : (
+        <ol className="list" aria-label="What ran">
+          {log
+            .filter((s) => s.nodeId !== null)
+            .map((s, i) => (
+              <li key={i}>
+                {stepName(s.nodeId)}: {s.outcome.replaceAll('_', ' ')}
+                {typeof s.detail.error === 'string' ? ` (${s.detail.error})` : ''}
+              </li>
+            ))}
+        </ol>
+      )}
       <ErrorNote error={action.error} />
     </Card>
   );

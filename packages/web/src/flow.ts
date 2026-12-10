@@ -483,3 +483,43 @@ export function problems(def: Definition): string[] {
   }
   return out;
 }
+
+/** One line of a run's log, as the "runWorkflow" and "enrollment" ops return it. */
+export interface RunLogStep {
+  nodeId: string | null;
+  outcome: string;
+  detail: Record<string, unknown>;
+}
+export type RunMark = 'ok' | 'wait' | 'bad';
+
+const WAITING = new Set(['waiting', 'listening', 'awaiting_approval', 'postponed', 'retrying']);
+const FAILED = new Set(['failed', 'failed_path']);
+
+/** How each step went in a run, for marking its box on the canvas (the last word wins). */
+export function runMarks(steps: RunLogStep[]): Map<string, RunMark> {
+  const out = new Map<string, RunMark>();
+  for (const s of steps) {
+    if (s.nodeId === null || s.outcome === 'enrolled') continue;
+    out.set(s.nodeId, FAILED.has(s.outcome) ? 'bad' : WAITING.has(s.outcome) ? 'wait' : 'ok');
+  }
+  return out;
+}
+
+/** One sentence on where a run got to, e.g. after the "Run" button. */
+export function runSummary(
+  status: string,
+  steps: RunLogStep[],
+  def: Definition,
+  actionLabels: Record<string, string> = {},
+): string {
+  const last = steps.at(-1);
+  const node = def.nodes.find((n) => n.id === last?.nodeId);
+  const where = node === undefined ? '' : `“${describeStep(node, actionLabels)}”`;
+  if (status === 'completed') return 'Finished: every step ran.';
+  if (status === 'failed') {
+    const why = last?.detail.error ?? last?.detail.reason;
+    return `Stopped at ${where || 'a step'}${typeof why === 'string' ? `: ${why}` : '.'}`;
+  }
+  if (status === 'exited') return 'Stopped early: they met the stop rule.';
+  return `Now waiting at ${where || 'a step'}. SAM carries on from there by itself.`;
+}
