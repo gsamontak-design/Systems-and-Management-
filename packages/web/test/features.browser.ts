@@ -1539,14 +1539,14 @@ describe('outgoing webhooks', () => {
     const log = page.getByRole('table', { name: 'Deliveries' });
     await log.getByText('webhook.test').waitFor();
     await log.getByText('Failed').waitFor();
-    await page.getByRole('button', { name: 'Change', exact: true }).click();
+    await page.getByRole('button', { name: 'Change Zapier' }).click();
     await page.getByLabel('Events (comma-separated, * for any)').fill('deal.*');
     await page.getByRole('button', { name: 'Save webhook' }).click();
     await see('https://203.0.113.9/hook · deal.*');
-    await page.getByRole('button', { name: 'Turn off', exact: true }).click();
-    await page.getByRole('button', { name: 'Turn on', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Turn off Zapier' }).click();
+    await page.getByRole('button', { name: 'Turn on Zapier' }).waitFor();
     await h.shot('outgoing-webhooks');
-    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.getByRole('button', { name: 'Delete Zapier' }).click();
     await page.getByRole('button', { name: 'Send a test to Zapier' }).waitFor({ state: 'hidden' });
   });
 });

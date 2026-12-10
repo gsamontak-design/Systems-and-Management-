@@ -714,17 +714,17 @@ function OutgoingWebhooksCard() {
                 open(h);
               }}
             >
-              Change
+              Change {h.name}
             </button>
             <ActionButton
-              label={h.disabledAt === null ? 'Turn off' : 'Turn on'}
+              label={`${h.disabledAt === null ? 'Turn off' : 'Turn on'} ${h.name}`}
               run={() =>
                 call('setOutgoingWebhookDisabled', { id: h.id, disabled: h.disabledAt === null })
               }
               done={hooks.reload}
             />
             <ActionButton
-              label="Delete"
+              label={`Delete ${h.name}`}
               confirm={`Delete the webhook "${h.name}" and its delivery log?`}
               run={() => call('deleteOutgoingWebhook', { id: h.id })}
               done={hooks.reload}
