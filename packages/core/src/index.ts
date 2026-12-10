@@ -90,6 +90,7 @@ export * from './channels/chat.js';
 export * from './channels/replies.js';
 export * from './service/hours.js';
 export * from './service/tickets.js';
+export * from './service/assets.js';
 export * from './service/ticketChannels.js';
 export * from './service/surveys.js';
 export * from './service/knowledge.js';

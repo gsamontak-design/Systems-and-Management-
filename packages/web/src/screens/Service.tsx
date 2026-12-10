@@ -30,6 +30,7 @@ export function SupportTabs({ current, can }: { current: string; can: Can }) {
         { path: 'bookings', label: 'Bookings', show: can('bookingPages') },
         { path: 'targets', label: 'Response targets', show: can('servicePolicy') },
         { path: 'snippets', label: 'Snippets', show: can('snippets') },
+        { path: 'equipment', label: 'Equipment', show: can('assets') },
       ]}
     />
   );

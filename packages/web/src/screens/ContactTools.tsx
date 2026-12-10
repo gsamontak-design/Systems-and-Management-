@@ -23,6 +23,7 @@ import {
   useLoad,
 } from '../ui.js';
 import { FilesCard } from './RecordCards.js';
+import { EquipmentCard } from './Equipment.js';
 import { STAGES, stageText } from '../stages.js';
 import { OwnerSelect, useTeam } from '../owners.js';
 
@@ -302,6 +303,7 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
           </ul>
         )}
       </Card>
+      <EquipmentCard companyId={id} can={can} />
       <FilesCard recordType="company" recordId={id} can={can} />
       <Card title="Timeline">
         {timeline.items.length === 0 ? (

@@ -36,6 +36,14 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
   'ticket.created': (who) => `${who} opened a support ticket`,
   'ticket.sla_breached': (who) => `A ticket from ${who} is overdue`,
   'workflow.failed': (who) => `An automation failed for ${who}`,
+  'asset.renewal_due': (who, p) =>
+    `${typeof p.name === 'string' ? p.name : 'Equipment'} for ${
+      typeof p.for === 'string' ? p.for : who
+    } runs out on ${typeof p.renewsOn === 'string' ? p.renewsOn : 'soon'}`,
+  'email.first_opened': (who, p) =>
+    `${who} opened your email${typeof p.subject === 'string' ? ` “${p.subject}”` : ''}`,
+  'email.first_clicked': (who, p) =>
+    `${who} clicked a link in your email${typeof p.subject === 'string' ? ` “${p.subject}”` : ''}`,
   'webhook.disabled': (_who, p) =>
     `The webhook “${typeof p.name === 'string' ? p.name : 'unnamed'}” was turned off after 20 failed tries in a row. Check the address in Settings > Connections.`,
   'team.mentioned': (who, p) =>

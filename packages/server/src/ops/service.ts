@@ -1,11 +1,18 @@
 import { z } from 'zod';
 import {
+  assetTickets,
   availableSlots,
   bookSlot,
   cancelBooking,
   chatMessages,
   chatWidgetSnippet,
   checkServiceTargets,
+  createAsset,
+  deleteAsset,
+  getAsset,
+  linkTicketAsset,
+  listAssets,
+  updateAsset,
   createArticle,
   createSnippet,
   deleteSnippet,
@@ -52,7 +59,7 @@ import {
   updateArticle,
   updateBookingPage,
 } from '@sam/core';
-import { as, bool, checked, goLive, obj, optNum, str, type Operation } from '../opkit.js';
+import { as, bool, checked, goLive, obj, optNum, optStr, str, type Operation } from '../opkit.js';
 
 const chatStatus = z.enum(['open', 'closed']);
 const bookingStatus = z.enum(['confirmed', 'cancelled']);
@@ -252,6 +259,32 @@ export const serviceOps: Record<string, Operation> = {
         (t) => t.firstResponseBreachedAt !== null || t.resolutionBreachedAt !== null,
       );
     },
+  },
+
+  // ---- Equipment ----
+  assets: { permission: 'read', reads: true, run: (c, a) => listAssets(c, as(a)) },
+  asset: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const asset = getAsset(c, str(a, 'id'));
+      return { asset, tickets: assetTickets(c, asset.id) };
+    },
+  },
+  createAsset: { permission: 'write', run: (c, a) => createAsset(c, as(obj(a, 'asset'))) },
+  updateAsset: {
+    permission: 'write',
+    run: (c, a) => updateAsset(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  deleteAsset: {
+    permission: 'delete',
+    run: (c, a) => {
+      deleteAsset(c, str(a, 'id'));
+    },
+  },
+  linkTicketAsset: {
+    permission: 'write',
+    run: (c, a) => linkTicketAsset(c, str(a, 'ticketId'), optStr(a, 'assetId') ?? null),
   },
 
   // ---- Customer portal ----

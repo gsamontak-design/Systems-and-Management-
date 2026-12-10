@@ -1405,4 +1405,36 @@ export const migrations: readonly Migration[] = [
       DROP TABLE outgoing_webhooks;
     `,
   },
+  {
+    version: 43,
+    name: 'equipment',
+    up: `
+      -- Equipment a customer has (like Halo's assets): a laptop, a server, a software licence.
+      -- renews_on is when its warranty or licence runs out. A ticket can be about one item.
+      CREATE TABLE assets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        kind TEXT NOT NULL DEFAULT 'other',
+        serial TEXT,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'in_repair', 'retired')),
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        purchased_on TEXT,
+        renews_on TEXT,
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX assets_company ON assets(company_id);
+      CREATE INDEX assets_contact ON assets(contact_id);
+      CREATE INDEX assets_renews ON assets(renews_on);
+      ALTER TABLE tickets ADD COLUMN asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL;
+      CREATE INDEX tickets_asset ON tickets(asset_id);
+    `,
+    down: `
+      DROP INDEX tickets_asset;
+      ALTER TABLE tickets DROP COLUMN asset_id;
+      DROP TABLE assets;
+    `,
+  },
 ];

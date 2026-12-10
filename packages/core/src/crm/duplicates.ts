@@ -124,6 +124,7 @@ const CONTACT_LINKS = [
   'recurring_invoices',
   'custom_records',
   'files',
+  'assets',
 ] as const;
 
 /**
@@ -247,6 +248,7 @@ const COMPANY_LINKS = [
   'invoices',
   'custom_records',
   'files',
+  'assets',
 ] as const;
 
 /**

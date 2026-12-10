@@ -132,8 +132,24 @@ export interface Ticket {
   contactId: string | null;
   assignee: string | null;
   mergedInto: string | null;
+  assetId: string | null;
   createdAt: string;
   resolutionDueAt: string | null;
+}
+/** An item of equipment a customer has (core's Asset). */
+export interface Asset {
+  id: string;
+  name: string;
+  kind: string;
+  serial: string | null;
+  status: 'active' | 'in_repair' | 'retired';
+  companyId: string | null;
+  companyName: string | null;
+  contactId: string | null;
+  contactName: string | null;
+  purchasedOn: string | null;
+  renewsOn: string | null;
+  notes: string | null;
 }
 export interface TicketMessage {
   id: string;

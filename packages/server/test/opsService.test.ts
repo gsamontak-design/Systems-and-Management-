@@ -174,6 +174,33 @@ describe('app API: service area', () => {
     expect(await viewer('mergeTickets', { primaryId: a.id, duplicateId: c.id })).toBe(403);
   });
 
+  it('equipment: add, list, change, link to a ticket, delete; viewers only look', async () => {
+    const { ok, call, ctx, base } = await owner();
+    const a = await ok<{ id: string; name: string }>('createAsset', {
+      asset: { name: 'Shop till', kind: 'other', serial: 'T-1', renewsOn: '2027-01-01' },
+    });
+    expect(await ok<unknown[]>('assets', { search: 'T-1' })).toHaveLength(1);
+    expect(await ok('updateAsset', { id: a.id, patch: { status: 'in_repair' } })).toMatchObject({
+      status: 'in_repair',
+    });
+    expect((await call('createAsset', { asset: { name: '' } })).status).toBe(400);
+    const t = await ok<{ id: string }>('createTicket', { ticket: { subject: 'Till is stuck' } });
+    expect(await ok('linkTicketAsset', { ticketId: t.id, assetId: a.id })).toMatchObject({
+      assetId: a.id,
+    });
+    const one = await ok<{ tickets: { id: string }[] }>('asset', { id: a.id });
+    expect(one.tickets.map((x) => x.id)).toEqual([t.id]);
+    const staff = await teammate(ctx, base, 'staff');
+    expect(await staff('linkTicketAsset', { ticketId: t.id })).toBe(200);
+    expect(await staff('deleteAsset', { id: a.id })).toBe(403);
+    const viewer = await teammate(ctx, base, 'viewer');
+    expect(await viewer('assets')).toBe(200);
+    expect(await viewer('createAsset', { asset: { name: 'X' } })).toBe(403);
+    expect(await viewer('linkTicketAsset', { ticketId: t.id, assetId: a.id })).toBe(403);
+    await ok('deleteAsset', { id: a.id });
+    expect(await ok('assets')).toEqual([]);
+  });
+
   it('customer portal: links made, emailed and stopped', async () => {
     const sent: unknown[] = [];
     const email: EmailTransport = {

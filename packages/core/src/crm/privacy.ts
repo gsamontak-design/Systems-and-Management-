@@ -58,6 +58,7 @@ export function exportContactData(
     chats,
     chatMessages: children('SELECT * FROM chat_messages WHERE chat_id = ?', chats),
     notes: of('notes'),
+    equipment: of('assets'),
     tasks: of('tasks'),
     consent: {
       subscriptions: of('subscriptions'),
@@ -149,7 +150,7 @@ export function eraseContact(
     if (contact.email !== null) suppressErased(ctx, 'email', contact.email);
     if (contact.phone !== null) suppressErased(ctx, 'sms', contact.phone);
     // Notes, tasks, consent, scores, automation runs and visitor ids go with the contact;
-    // deals, quotes, invoices and custom records stay, without the person.
+    // deals, quotes, invoices, custom records and equipment stay, without the person.
     run('DELETE FROM contacts WHERE id = ?', id);
     // The activity log keeps who did what and when, but entries about the person lose their
     // details; changes the AI asked for about them lose theirs too (and no longer wait).

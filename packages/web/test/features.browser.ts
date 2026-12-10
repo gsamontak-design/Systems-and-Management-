@@ -1641,6 +1641,37 @@ describe('tickets: merging and who gets them', () => {
     expect(getTicket(ctx, dup.id)).toMatchObject({ status: 'closed', mergedInto: keep.id });
   });
 
+  it('equipment: add an item, link a ticket to it, see it on the company', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const co = createCompany(ctx, { name: 'Fern Studio' });
+    const ivy = createContact(ctx, {
+      email: 'ivy@fern.example',
+      firstName: 'Ivy',
+      companyId: co.id,
+    });
+    const ticket = createTicket(ctx, { subject: 'Laptop will not start', contactId: ivy.id });
+    await go('equipment', 'Equipment');
+    await page.getByRole('button', { name: 'Add equipment' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('Ivy laptop');
+    await page.getByLabel('Kind').selectOption('laptop');
+    await page.getByLabel('Serial number or code').fill('FX-42');
+    await page.getByLabel('Company').selectOption({ label: 'Fern Studio' });
+    await page.getByLabel('Warranty or licence ends').fill('2030-01-31');
+    await page.getByRole('button', { name: 'Save equipment' }).click();
+    await page.locator('h1').filter({ hasText: 'Ivy laptop' }).waitFor();
+    await see('No tickets about this yet.');
+    await go(`tickets/${ticket.id}`, /Laptop will not start/);
+    await page.getByLabel('Equipment').selectOption({ label: 'Ivy laptop (FX-42)' });
+    await page.getByRole('link', { name: 'See equipment' }).click();
+    await page.locator('h1').filter({ hasText: 'Ivy laptop' }).waitFor();
+    await page.getByRole('link', { name: /Laptop will not start/ }).waitFor();
+    expect(getTicket(ctx, ticket.id).assetId).not.toBeNull();
+    await go(`companies/${co.id}`, 'Fern Studio');
+    await see('Equipment (1)');
+    await h.shot('equipment');
+  });
+
   it('a rule gives new tickets about refunds to one person', async () => {
     const { page, go, see } = h;
     await go('targets', 'Response targets');

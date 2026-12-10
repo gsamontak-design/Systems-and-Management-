@@ -45,6 +45,8 @@ export interface Ticket {
   closedAt: string | null;
   /** Set when this ticket was a duplicate, merged into (and carried on by) another ticket. */
   mergedInto: string | null;
+  /** The item of equipment it is about, if any. */
+  assetId: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -80,6 +82,7 @@ interface TicketRow {
   solved_at: string | null;
   closed_at: string | null;
   merged_into: string | null;
+  asset_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -114,6 +117,7 @@ const fromRow = (r: TicketRow): Ticket => ({
   solvedAt: r.solved_at,
   closedAt: r.closed_at,
   mergedInto: r.merged_into,
+  assetId: r.asset_id,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -623,7 +627,10 @@ export function mergeTickets(
       null,
       at,
     );
-    ctx.db.prepare('UPDATE tickets SET updated_at = ? WHERE id = ?').run(at, primary.id);
+    // The kept ticket takes the duplicate's equipment if it had none.
+    ctx.db
+      .prepare('UPDATE tickets SET updated_at = ?, asset_id = coalesce(asset_id, ?) WHERE id = ?')
+      .run(at, dup.assetId, primary.id);
     const after = getTicket(ctx, primary.id);
     ticketEvent(ctx, after, 'ticket.merged', { mergedTicketId: dup.id, mergedNumber: dup.number });
     return after;
@@ -636,6 +643,7 @@ const listSchema = z
     priority: z.enum(TICKET_PRIORITIES).optional(),
     assignee: z.string().min(1).nullable().optional(),
     contactId: z.string().min(1).optional(),
+    assetId: z.string().min(1).optional(),
     limit: z.number().int().min(1).max(500).optional(),
     after: z.string().min(1).optional(),
   })
@@ -662,6 +670,10 @@ export function listTickets(ctx: Ctx, query: z.input<typeof listSchema> = {}): P
   if (q.contactId !== undefined) {
     where.push('contact_id = ?');
     params.push(q.contactId);
+  }
+  if (q.assetId !== undefined) {
+    where.push('asset_id = ?');
+    params.push(q.assetId);
   }
   const sortKey = "coalesce(resolution_due_at, '9999') || '|' || id";
   if (q.after !== undefined) {

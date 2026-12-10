@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { SupportTabs } from './Service.js';
 import { SnippetPicker } from './Snippets.js';
 import { FilesCard } from './RecordCards.js';
+import { AssetPicker } from './Equipment.js';
 import { call, when, type Page, type Ticket, type TicketMessage } from '../api.js';
 import {
   Badge,
@@ -162,6 +163,7 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
             ))}
           </select>
         ) : null}
+        {can('assets') ? <AssetPicker ticket={t} can={can} done={data.reload} /> : null}
       </Header>
       {can('mergeTickets') && t.mergedInto === null ? <MergeTicket key={t.id} ticket={t} /> : null}
       <div className="thread">
