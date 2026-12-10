@@ -150,6 +150,28 @@ export function eraseContact(
     // Notes, tasks, consent, scores, automation runs and visitor ids go with the contact;
     // deals, quotes, invoices and custom records stay, without the person.
     run('DELETE FROM contacts WHERE id = ?', id);
+    // The activity log keeps who did what and when, but entries about the person lose their
+    // details; changes the AI asked for about them lose theirs too (and no longer wait).
+    const needles = [id, contact.email, contact.phone].filter((n): n is string => n !== null);
+    const names = (column: string) =>
+      needles.map(() => `instr(lower(${column}), lower(?)) > 0`).join(' OR ');
+    run(
+      `UPDATE audit_log SET details = '{"erased":true}'
+       WHERE details <> '{"erased":true}'
+         AND ((object_type = 'contact' AND object_id = ?) OR ${names('details')})`,
+      id,
+      ...needles,
+    );
+    run(
+      `UPDATE pending_changes SET args = '{"erased":true}',
+         summary = 'A change about a contact who was erased',
+         status = CASE status WHEN 'waiting' THEN 'declined' ELSE status END,
+         decided_at = coalesce(decided_at, ?)
+       WHERE ${names('args')} OR ${names('summary')}`,
+      timestamp(ctx),
+      ...needles,
+      ...needles,
+    );
     audit(ctx, {
       action: 'contact.erased',
       objectType: 'contact',

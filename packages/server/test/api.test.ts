@@ -8,6 +8,9 @@ import {
   seedEvalWorkspace,
   builtInActions,
   queueChange,
+  createUser,
+  totpCode,
+  totpStep,
   type User,
   type ChatModel,
   type ChatReply,
@@ -129,6 +132,74 @@ describe('the app API: signing in', () => {
     expect((await tab.call('me')).status).toBe(401);
     // Logging out without a session is harmless.
     expect((await client(base).call('logout')).status).toBe(200);
+  });
+
+  it('two-step sign-in: set up, sign in with a code, reset, and require it for everyone', async () => {
+    const { ctx, base, sam } = await signedIn();
+    const code = (secret: string) => totpCode(secret, totpStep(ctx.now()));
+    const { secret, uri } = await sam.ok<{ secret: string; uri: string }>('startTwoStep');
+    expect(uri).toMatch(/^otpauth:\/\/totp\/SAM%3Asam%40bloom\.example\?secret=/);
+    expect((await sam.call('confirmTwoStep', { code: '000000' })).status).toBe(400);
+    const on = await sam.ok<{ recoveryCodes: string[] }>('confirmTwoStep', { code: code(secret) });
+    expect(on.recoveryCodes).toHaveLength(10);
+    expect(await sam.ok('twoStepStatus')).toMatchObject({ on: true, recoveryCodesLeft: 10 });
+
+    // Signing in asks for the code after the right password, and sets no cookie until then.
+    const tab = client(base);
+    const step1 = await tab.call('login', { email: 'sam@bloom.example', password: PW });
+    expect(step1.status).toBe(200);
+    expect(step1.body).toEqual({ needsCode: true });
+    expect(step1.cookie).toBeNull();
+    expect((await tab.call('me')).status).toBe(401);
+    const bad = await tab.call('login', { email: 'sam@bloom.example', password: PW, code: '1' });
+    expect(bad.status).toBe(401);
+    ctx.advance(30_000);
+    const step2 = await tab.call('login', {
+      email: 'sam@bloom.example',
+      password: PW,
+      code: code(secret),
+    });
+    expect(step2.status).toBe(200);
+    expect(step2.body.twoStepSetupNeeded).toBe(false);
+    const recovered = await client(base).call('login', {
+      email: 'sam@bloom.example',
+      password: PW,
+      code: on.recoveryCodes[0],
+    });
+    expect(recovered.status).toBe(200);
+
+    // Required for everyone: Kim can sign in but must set it up before anything else.
+    createUser(
+      { ...ctx, actor: { kind: 'system', id: null, name: null } },
+      {
+        email: 'kim@bloom.example',
+        name: 'Kim',
+        role: 'staff',
+        password: PW,
+      },
+    );
+    const kim = client(base);
+    await kim.ok('login', { email: 'kim@bloom.example', password: PW });
+    expect((await kim.call('setTwoStepRequired', { required: true })).status).toBe(403);
+    expect(await tab.ok('setTwoStepRequired', { required: true })).toBe(true);
+    const me = await kim.ok<{ twoStepSetupNeeded: boolean }>('me');
+    expect(me.twoStepSetupNeeded).toBe(true);
+    const blocked = await kim.call('contacts');
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.error?.message).toContain('two-step sign-in');
+    const kimKey = await kim.ok<{ secret: string }>('startTwoStep');
+    await kim.ok('confirmTwoStep', { code: code(kimKey.secret) });
+    expect((await kim.call('contacts')).status).toBe(200);
+
+    // Kim lost the phone: the owner resets it, and it is logged.
+    const users = await tab.ok<User[]>('users');
+    const kimId = users.find((u) => u.email === 'kim@bloom.example')?.id ?? '';
+    expect((await kim.call('resetTwoStep', { id: kimId })).status).toBe(403);
+    expect(await tab.ok('resetTwoStep', { id: kimId })).toMatchObject({ twoStepOn: false });
+    expect(listAudit(ctx, { action: 'user.two_step_reset' }).items).toHaveLength(1);
+    expect((await kim.call('contacts')).status).toBe(403);
+    expect((await tab.call('turnOffTwoStep', { password: 'wrong one' })).status).toBe(400);
+    expect(await tab.ok('turnOffTwoStep', { password: PW })).toMatchObject({ on: false });
   });
 
   it('refuses requests another website could make', async () => {

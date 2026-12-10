@@ -11,6 +11,13 @@ import {
   sendAppMessage,
   createApiKey,
   createInboundWebhook,
+  createOutgoingWebhook,
+  deleteOutgoingWebhook,
+  listOutgoingWebhooks,
+  listWebhookDeliveries,
+  setOutgoingWebhookDisabled,
+  testOutgoingWebhook,
+  updateOutgoingWebhook,
   getDigestSettings,
   getRelayConnection,
   saveDigestSettings,
@@ -144,6 +151,39 @@ export const adminOps: Record<string, Operation> = {
   setInboundWebhookDisabled: {
     permission: 'configure',
     run: (c, a) => setInboundWebhookDisabled(c, str(a, 'id'), bool(a, 'disabled')),
+  },
+
+  // ---- Outgoing webhooks: SAM posts events to another app ----
+  outgoingWebhooks: { permission: 'configure', reads: true, run: (c) => listOutgoingWebhooks(c) },
+  createOutgoingWebhook: {
+    permission: 'configure',
+    run: (c, a) => createOutgoingWebhook(c, as(obj(a, 'hook'))),
+  },
+  updateOutgoingWebhook: {
+    permission: 'configure',
+    run: (c, a) => updateOutgoingWebhook(c, str(a, 'id'), as(obj(a, 'hook'))),
+  },
+  setOutgoingWebhookDisabled: {
+    permission: 'configure',
+    run: (c, a) => setOutgoingWebhookDisabled(c, str(a, 'id'), bool(a, 'disabled')),
+  },
+  deleteOutgoingWebhook: {
+    permission: 'configure',
+    run: (c, a) => deleteOutgoingWebhook(c, str(a, 'id')),
+  },
+  testOutgoingWebhook: {
+    permission: 'configure',
+    run: (c, a, { options }) =>
+      testOutgoingWebhook(
+        c,
+        str(a, 'id'),
+        options.fetch === undefined ? {} : { fetch: options.fetch },
+      ),
+  },
+  webhookDeliveries: {
+    permission: 'configure',
+    reads: true,
+    run: (c, a) => listWebhookDeliveries(c, str(a, 'id')),
   },
 
   addStarterScoreRules: { permission: 'configure', run: (c) => addStarterScoreRules(c) },

@@ -16,6 +16,8 @@ import {
   listPipelines,
   receiveChatMessage,
   recordEvent,
+  totpCode,
+  totpStep,
 } from '@sam/core';
 import { startHarness, type Harness } from './harness.js';
 
@@ -1660,6 +1662,74 @@ describe('tickets: merging and who gets them', () => {
     await page.getByRole('button', { name: 'Save form' }).click();
     await page.locator('h1').filter({ hasText: 'Newsletter' }).waitFor();
     await see(/people confirm by email first/);
+  });
+});
+
+describe('outgoing webhooks', () => {
+  it('add one, send a test, see the delivery log, change it, turn it off, delete it', async () => {
+    const { page, go, see } = h;
+    await go('settings', 'Settings');
+    await page.getByRole('button', { name: 'Add an outgoing webhook' }).click();
+    await page.getByLabel('Webhook name').fill('Zapier');
+    await page.getByLabel('Address (https://)').fill('https://203.0.113.9/hook');
+    await page.getByLabel('Events (comma-separated, * for any)').fill('deal.won, Bad Pattern');
+    await page.getByRole('button', { name: 'Save webhook' }).click();
+    await see('must look like "deal.won" or "contact.*"');
+    await page.getByLabel('Events (comma-separated, * for any)').fill('deal.won, contact.*');
+    await page.getByRole('button', { name: 'Save webhook' }).click();
+    await see('https://203.0.113.9/hook · deal.won, contact.*');
+    expect(await page.getByLabel(/^Secret for Zapier/).inputValue()).toMatch(/^whsec_/);
+    await page.getByRole('button', { name: 'Send a test to Zapier' }).click();
+    await see("The test didn't arrive: offline in tests");
+    const log = page.getByRole('table', { name: 'Deliveries' });
+    await log.getByText('webhook.test').waitFor();
+    await log.getByText('Failed').waitFor();
+    await page.getByRole('button', { name: 'Change Zapier' }).click();
+    await page.getByLabel('Events (comma-separated, * for any)').fill('deal.*');
+    await page.getByRole('button', { name: 'Save webhook' }).click();
+    await see('https://203.0.113.9/hook · deal.*');
+    await page.getByRole('button', { name: 'Turn off Zapier' }).click();
+    await page.getByRole('button', { name: 'Turn on Zapier' }).waitFor();
+    await h.shot('outgoing-webhooks');
+    await page.getByRole('button', { name: 'Delete Zapier' }).click();
+    await page.getByRole('button', { name: 'Send a test to Zapier' }).waitFor({ state: 'hidden' });
+  });
+});
+
+describe('two-step sign-in', () => {
+  it('set up with an authenticator app, sign in with a code, then turn it off', async () => {
+    const { page, go, see, app } = h;
+    await go('team', 'Team');
+    await page.getByRole('button', { name: 'Set up two-step sign-in' }).click();
+    const secret = (await page.getByLabel(/^Key/).inputValue()).replace(/ /g, '');
+    expect(await page.getByLabel(/^Setup link/).inputValue()).toMatch(/^otpauth:\/\/totp\//);
+    const codeAt = (shift: number) => totpCode(secret, totpStep(app.ctx.now()) + shift);
+    await page.getByLabel('2. Type the 6-digit code the app shows').fill(codeAt(0));
+    await page.getByRole('button', { name: 'Turn on' }).click();
+    await see('Save these recovery codes');
+    expect(await page.getByRole('list', { name: 'Recovery codes' }).locator('li').count()).toBe(10);
+    await page.getByRole('button', { name: 'I saved them' }).click();
+    await see('10 recovery codes left.');
+
+    // Signing in now asks for the code after the password.
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await see('Sign in');
+    await page.getByLabel('Email').fill('sam@bloom.example');
+    await page.getByLabel('Password').fill('correct horse battery');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    const codeBox = page.getByLabel(/6-digit code from your authenticator app/);
+    await codeBox.waitFor();
+    await codeBox.fill('000000');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await see('That code is not right');
+    await codeBox.fill(codeAt(1));
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await see('Hottest leads');
+
+    await go('team', 'Team');
+    await page.getByLabel('Or your password').fill('correct horse battery');
+    await page.getByRole('button', { name: 'Turn off two-step sign-in' }).click();
+    await page.getByRole('button', { name: 'Set up two-step sign-in' }).waitFor();
   });
 });
 

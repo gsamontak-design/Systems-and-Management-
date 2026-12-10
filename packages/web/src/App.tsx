@@ -77,7 +77,7 @@ import { Reports } from './screens/Reports.js';
 import { Automations, AutomationEditor } from './screens/Automations.js';
 import { Approvals } from './screens/Approvals.js';
 import { Records } from './screens/Records.js';
-import { Team } from './screens/Team.js';
+import { Team, YourSignIn } from './screens/Team.js';
 import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
 import { Settings } from './screens/Settings.js';
 import { Activity } from './screens/Activity.js';
@@ -87,6 +87,8 @@ import { Notifications, type NotificationList } from './screens/Notifications.js
 export interface Me {
   user: User;
   operations: string[];
+  /** The business requires two-step sign-in and this person hasn't set it up yet. */
+  twoStepSetupNeeded?: boolean;
 }
 
 /** The menu's sections, in order. Top-level screens name their section in ICONS. */
@@ -197,6 +199,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'approvals', label: 'Approvals', needs: 'pendingChanges' },
   { path: 'records', label: 'Records', needs: 'objects' },
   { path: 'team', label: 'Team', needs: 'users' },
+  { path: 'signin', label: 'Your sign-in', needs: 'twoStepStatus', hidden: true },
   { path: 'settings', label: 'Settings', needs: 'settings' },
   {
     path: 'pipelines',
@@ -253,7 +256,11 @@ export function App() {
   }, [refresh]);
   // The count of new notifications in the menu, checked again on each move.
   const notes = useLoad<NotificationList>(
-    state === 'in' && me?.operations.includes('notifications') === true ? 'notifications' : null,
+    state === 'in' &&
+      me?.twoStepSetupNeeded !== true &&
+      me?.operations.includes('notifications') === true
+      ? 'notifications'
+      : null,
     { limit: 1 },
     [parts.join('/')],
   );
@@ -266,7 +273,8 @@ export function App() {
   const allowed = MENU.filter((m) => me.operations.includes(m.needs));
   // A screen this person may not use (e.g. after someone else signed out) shows Home.
   const [wanted = 'home', id] = parts;
-  const screen = allowed.some((m) => m.path === wanted) ? wanted : 'home';
+  const mustSetUp = me.twoStepSetupNeeded === true;
+  const screen = mustSetUp ? 'signin' : allowed.some((m) => m.path === wanted) ? wanted : 'home';
   const can = (op: string) => me.operations.includes(op);
   const group = MENU.find((m) => m.path === screen)?.group;
   let page: ReactNode;
@@ -367,6 +375,9 @@ export function App() {
     case 'team':
       page = <Team me={me.user} />;
       break;
+    case 'signin':
+      page = <YourSignIn mustSetUp={mustSetUp} onChange={() => void refresh()} />;
+      break;
     case 'settings':
       page = <Settings can={can} />;
       break;
@@ -444,7 +455,7 @@ export function App() {
             {initials(me.user.name)}
           </span>
           <span className="me-text">
-            <a href="#/team">{me.user.name}</a>
+            <a href={can('users') ? '#/team' : '#/signin'}>{me.user.name}</a>
             <span className="muted"> · {me.user.role}</span>
           </span>
           <button
@@ -498,7 +509,7 @@ export function App() {
           {page}
         </main>
       </div>
-      {can('ask') && screen !== 'home' && screen !== 'ask' ? (
+      {can('ask') && screen !== 'home' && screen !== 'ask' && !mustSetUp ? (
         <HelperBubble screen={screen} can={can} />
       ) : null}
     </div>
@@ -509,6 +520,9 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  // Two-step sign-in: after the right password, the code from the authenticator app.
+  const [askCode, setAskCode] = useState(false);
+  const [code, setCode] = useState('');
   const { busy, error, run } = useAction();
   return (
     <div className="signin">
@@ -516,10 +530,20 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
         className="card"
         onSubmit={(e) => {
           e.preventDefault();
-          void run(() =>
-            setup ? call('setup', { name, email, password }) : call('login', { email, password }),
-          ).then((ok) => {
-            if (ok) onDone();
+          let needsCode = false;
+          void run(async () => {
+            if (setup) {
+              await call('setup', { name, email, password });
+              return;
+            }
+            const r = await call<{ needsCode?: boolean }>(
+              'login',
+              askCode ? { email, password, code } : { email, password },
+            );
+            needsCode = r.needsCode === true;
+          }).then((ok) => {
+            if (needsCode) setAskCode(true);
+            else if (ok) onDone();
           });
         }}
       >
@@ -563,6 +587,20 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
             autoComplete={setup ? 'new-password' : 'current-password'}
           />
         </Field>
+        {askCode ? (
+          <Field label="6-digit code from your authenticator app (or a recovery code)">
+            <input
+              value={code}
+              onChange={(e) => {
+                setCode(e.target.value);
+              }}
+              required
+              autoFocus
+              inputMode="numeric"
+              autoComplete="one-time-code"
+            />
+          </Field>
+        ) : null}
         <ErrorNote error={error} />
         <button type="submit" className="primary" disabled={busy}>
           {setup ? 'Create account' : 'Sign in'}

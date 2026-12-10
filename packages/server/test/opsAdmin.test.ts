@@ -107,6 +107,50 @@ describe('app API: admin area', () => {
     ).toBe(400);
   });
 
+  it('outgoing webhooks: make, test, see the log, change, turn off, delete (owner and admin)', async () => {
+    const posts: { url: string; signature: string | null }[] = [];
+    const { ok, call, ctx, base } = await owner({
+      fetch: ((url: string | URL, init?: RequestInit) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        posts.push({ url: String(url), signature: headers['X-SAM-Signature'] ?? null });
+        return Promise.resolve(new Response('ok'));
+      }) as typeof fetch,
+    });
+    const hook = await ok<{ id: string; secret: string }>('createOutgoingWebhook', {
+      hook: { name: 'Zap', url: 'https://203.0.113.9/hook', events: ['deal.won', 'contact.*'] },
+    });
+    expect(hook.secret).toMatch(/^whsec_/);
+    expect(await ok('outgoingWebhooks')).toEqual([expect.objectContaining({ id: hook.id })]);
+    expect(await ok('testOutgoingWebhook', { id: hook.id })).toMatchObject({ status: 'sent' });
+    expect(posts).toEqual([
+      { url: 'https://203.0.113.9/hook', signature: expect.stringMatching(/^sha256=/) as unknown },
+    ]);
+    expect(await ok('webhookDeliveries', { id: hook.id })).toEqual([
+      expect.objectContaining({ eventType: 'webhook.test', status: 'sent', responseStatus: 200 }),
+    ]);
+    expect(
+      await ok('updateOutgoingWebhook', { id: hook.id, hook: { events: ['deal.*'] } }),
+    ).toMatchObject({ events: ['deal.*'] });
+    expect(
+      (
+        await call('createOutgoingWebhook', {
+          hook: { name: 'x', url: 'http://a.example', events: ['a.b'] },
+        })
+      ).status,
+    ).toBe(400);
+    expect(await ok('setOutgoingWebhookDisabled', { id: hook.id, disabled: true })).toMatchObject({
+      disabledAt: expect.any(String) as unknown,
+    });
+    expect(listAudit(ctx, { action: 'app.createOutgoingWebhook' }).items).toHaveLength(1);
+    const admin = await teammate(ctx, base, 'admin');
+    expect(await admin('outgoingWebhooks')).toBe(200);
+    const staff = await teammate(ctx, base, 'staff');
+    expect(await staff('outgoingWebhooks')).toBe(403);
+    expect(await staff('createOutgoingWebhook', { hook: {} })).toBe(403);
+    expect(await ok('deleteOutgoingWebhook', { id: hook.id })).toEqual({ deleted: true });
+    expect((await call('webhookDeliveries', { id: hook.id })).status).toBe(404);
+  });
+
   it('pipelines and starter scoring rules', async () => {
     const { ok, call } = await owner();
     const p = await ok<{ stages: unknown[] }>('createPipeline', {

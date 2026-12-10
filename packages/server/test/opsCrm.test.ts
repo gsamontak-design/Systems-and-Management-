@@ -322,6 +322,7 @@ describe('app API: contacts area', () => {
     });
     expect(data.contact.email).toBe('ann@lee.example');
     expect(data.tasks).toHaveLength(1);
+    await ok('updateContact', { id: ids.ann, patch: { lastName: 'Lee-Smith' } });
     const staff = await teammate(ctx, base, 'staff');
     expect(await staff('exportContactData', { id: ids.ann })).toBe(403);
     expect(await staff('eraseContact', { id: ids.ann, confirmation: 'ann@lee.example' })).toBe(403);
@@ -338,6 +339,10 @@ describe('app API: contacts area', () => {
       'ann@lee.example',
     );
     expect(log).not.toContain('ann@lee.example');
+    // Earlier changes to them stay in the log, without what was typed.
+    const edits = listAudit(ctx, { action: 'app.updateContact' }).items;
+    expect(edits.map((e) => e.details)).toEqual([{ erased: true }]);
+    expect(JSON.stringify(edits)).not.toContain('Lee-Smith');
   });
 
   it('companies come with live totals', async () => {

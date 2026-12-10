@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { call, when, type User } from '../api.js';
-import { Badge, Card, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
+import { call, when, type TwoStepStatus, type User } from '../api.js';
+import { ActionButton, CopyBox } from '../kit.js';
+import { Badge, Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { useTeam } from '../owners.js';
 
 const ROLES: Record<string, string> = {
@@ -36,7 +37,8 @@ export function Team({ me }: { me: User }) {
                 {users.data?.map((u) => (
                   <tr key={u.id}>
                     <td>
-                      {u.name} {u.disabledAt === null ? null : <Badge tone="bad">disabled</Badge>}
+                      {u.name} {u.disabledAt === null ? null : <Badge tone="bad">disabled</Badge>}{' '}
+                      {u.twoStepOn === true ? <Badge tone="good">two-step</Badge> : null}
                     </td>
                     <td>{u.email}</td>
                     <td>
@@ -74,6 +76,14 @@ export function Team({ me }: { me: User }) {
                           {u.disabledAt === null ? 'Disable' : 'Enable'}
                         </button>
                       )}
+                      {u.id !== me.id && u.twoStepOn === true ? (
+                        <ActionButton
+                          label={`Reset two-step for ${u.name}`}
+                          confirm={`Turn off two-step sign-in for ${u.name}? Use this when they lost their phone and recovery codes. They sign in with their password and set it up again.`}
+                          run={() => call('resetTwoStep', { id: u.id })}
+                          done={users.reload}
+                        />
+                      ) : null}
                     </td>
                   </tr>
                 ))}
@@ -150,7 +160,189 @@ export function Team({ me }: { me: User }) {
         </>
       ) : null}
       <ChangePassword />
+      <TwoStepCard canRequire={me.role === 'owner'} />
     </>
+  );
+}
+
+/** Your own sign-in: password and two-step sign-in (open to everyone on the team). */
+export function YourSignIn({ mustSetUp, onChange }: { mustSetUp: boolean; onChange: () => void }) {
+  return (
+    <>
+      <Header title="Your sign-in" />
+      {mustSetUp ? (
+        <p role="status">
+          Your business asks everyone to use two-step sign-in. Set it up below to carry on.
+        </p>
+      ) : null}
+      <TwoStepCard canRequire={false} onChange={onChange} />
+      <ChangePassword />
+    </>
+  );
+}
+
+/** Two-step sign-in with an authenticator app: set up, recovery codes, turn off. */
+function TwoStepCard({ canRequire, onChange }: { canRequire: boolean; onChange?: () => void }) {
+  const status = useLoad<TwoStepStatus>('twoStepStatus');
+  const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null);
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const { busy, error, run } = useAction();
+  if (status.data === null) return <Loading what="two-step sign-in" />;
+  const s = status.data;
+  const after = () => {
+    setCode('');
+    setPassword('');
+    status.reload();
+    onChange?.();
+  };
+  return (
+    <Card title="Two-step sign-in">
+      <p className="muted">
+        After your password, SAM asks for a 6-digit code from an authenticator app on your phone
+        (like Google Authenticator, Microsoft Authenticator or 1Password), so a stolen password
+        alone can&apos;t get in.
+      </p>
+      {codes !== null ? (
+        <>
+          <p role="status">
+            Two-step sign-in is on. Save these recovery codes somewhere safe: each one gets you in
+            once if you lose your phone. They won&apos;t be shown again.
+          </p>
+          <ul aria-label="Recovery codes">
+            {codes.map((c) => (
+              <li key={c}>
+                <code>{c}</code>
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            onClick={() => {
+              setCodes(null);
+              after();
+            }}
+          >
+            I saved them
+          </button>
+        </>
+      ) : s.on ? (
+        <form
+          className="form-grid"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run(() => call('turnOffTwoStep', code === '' ? { password } : { code })).then(
+              (ok) => {
+                if (ok) after();
+              },
+            );
+          }}
+        >
+          <p>
+            <Badge tone="good">on</Badge> {s.recoveryCodesLeft} recovery codes left.
+          </p>
+          <Field label="To turn it off: a code from your app">
+            <input
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              value={code}
+              onChange={(e) => {
+                setCode(e.target.value);
+              }}
+            />
+          </Field>
+          <Field label="Or your password">
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => {
+                setPassword(e.target.value);
+              }}
+            />
+          </Field>
+          <div className="row">
+            <button type="submit" disabled={busy || (code === '' && password === '')}>
+              Turn off two-step sign-in
+            </button>
+          </div>
+        </form>
+      ) : setup !== null ? (
+        <form
+          className="form-grid"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run(async () => {
+              const r = await call<{ recoveryCodes: string[] }>('confirmTwoStep', { code });
+              setSetup(null);
+              setCodes(r.recoveryCodes);
+            });
+          }}
+        >
+          <p>1. In your authenticator app, add an account and type this key (or paste the link).</p>
+          <CopyBox label="Key" value={setup.secret.replace(/(.{4})(?=.)/g, '$1 ')} />
+          <CopyBox label="Setup link" value={setup.uri} />
+          <Field label="2. Type the 6-digit code the app shows">
+            <input
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              required
+              value={code}
+              onChange={(e) => {
+                setCode(e.target.value);
+              }}
+            />
+          </Field>
+          <div className="row">
+            <button type="submit" className="primary" disabled={busy}>
+              Turn on
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void run(() => call('turnOffTwoStep')).then(() => {
+                  setSetup(null);
+                  after();
+                });
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="row">
+          <button
+            type="button"
+            className="primary"
+            disabled={busy}
+            onClick={() => {
+              void run(async () => {
+                setSetup(await call<{ secret: string; uri: string }>('startTwoStep'));
+              });
+            }}
+          >
+            Set up two-step sign-in
+          </button>
+        </div>
+      )}
+      <ErrorNote error={error ?? status.error} />
+      {canRequire ? (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={s.requiredForEveryone}
+            disabled={busy}
+            onChange={(e) => {
+              const required = e.target.checked;
+              void run(() => call('setTwoStepRequired', { required })).then(status.reload);
+            }}
+          />
+          Everyone on the team must use two-step sign-in
+        </label>
+      ) : null}
+    </Card>
   );
 }
 

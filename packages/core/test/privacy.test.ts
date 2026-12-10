@@ -8,7 +8,7 @@ import { addDealContact } from '../src/crm/dealContacts.js';
 import { importContacts } from '../src/crm/import.js';
 import { eraseContact, erasureConfirmation, exportContactData } from '../src/crm/privacy.js';
 import { identify, recordEvent } from '../src/events/events.js';
-import { listAudit } from '../src/team/audit.js';
+import { audit, listAudit } from '../src/team/audit.js';
 import { makeCtx } from './helpers.js';
 
 function seeded() {
@@ -156,6 +156,70 @@ describe('eraseContact', () => {
     const again = createContact(ctx, { email: 'bo@chen.example' });
     subscribe(ctx, again.id, { channel: 'email', basis: 'consent', source: 'form' });
     expect(sendBlocker(ctx, again.id, 'email', 'transactional')).toContain('do-not-send');
+  });
+
+  it('takes the person out of the activity log and the AI change requests', () => {
+    const { ctx, bo } = seeded();
+    const other = createContact(ctx, { email: 'other@x.example' });
+    const log = (args: Record<string, unknown>) =>
+      audit(ctx, {
+        action: 'app.updateContact',
+        summary: 'Sam used updateContact',
+        details: { args },
+      });
+    log({ id: bo, patch: { phone: '+447700900222' } });
+    log({ contact: { email: 'BO@chen.example' } });
+    const kept = log({ id: other.id, patch: { firstName: 'Other' } });
+    const pending = (id: string, args: Record<string, unknown>, status = 'waiting') =>
+      ctx.db
+        .prepare(
+          `INSERT INTO pending_changes (id, tool, args, summary, requested_by, status, created_at)
+           VALUES (?, 'update_contact', ?, 'Change an email', 'Claude', ?, '2026-12-01T00:00:00.000Z')`,
+        )
+        .run(id, JSON.stringify(args), status);
+    pending('p1', { id: bo, email: 'bo@new.example' });
+    pending('p2', { id: bo }, 'applied');
+    pending('p3', { id: other.id });
+    eraseContact(ctx, bo, 'bo@chen.example');
+
+    const logged = listAudit(ctx, { action: 'app.updateContact' }).items;
+    expect(logged.map((e) => e.details)).toEqual([
+      { args: { id: other.id, patch: { firstName: 'Other' } } },
+      { erased: true },
+      { erased: true },
+    ]);
+    expect(logged.find((e) => e.id === kept.id)?.summary).toBe('Sam used updateContact');
+    const changes = ctx.db
+      .prepare('SELECT id, args, summary, status, decided_at FROM pending_changes ORDER BY id')
+      .all() as { id: string; args: string; summary: string; status: string; decided_at: string }[];
+    expect(changes.map((c) => [c.id, c.args, c.status])).toEqual([
+      ['p1', '{"erased":true}', 'declined'],
+      ['p2', '{"erased":true}', 'applied'],
+      ['p3', JSON.stringify({ id: other.id }), 'waiting'],
+    ]);
+    expect(changes[0]?.summary).toContain('erased');
+    expect(changes[0]?.decided_at).not.toBeNull();
+  });
+
+  it('the activity log still cannot be changed in any other way', () => {
+    const { ctx, bo } = seeded();
+    const entry = audit(ctx, { action: 'x.done', summary: 'Did x', details: { a: 1 } });
+    const run = (sql: string) => () => ctx.db.prepare(sql).run();
+    const cannot = /activity log cannot be changed/;
+    expect(run(`UPDATE audit_log SET summary = 'y' WHERE id = '${entry.id}'`)).toThrow(cannot);
+    expect(run(`UPDATE audit_log SET details = '{}' WHERE id = '${entry.id}'`)).toThrow(cannot);
+    expect(
+      run(
+        `UPDATE audit_log SET details = '{"erased":true}', action = 'y' WHERE id = '${entry.id}'`,
+      ),
+    ).toThrow(cannot);
+    expect(run(`DELETE FROM audit_log WHERE id = '${entry.id}'`)).toThrow(cannot);
+    eraseContact(ctx, bo, 'bo@chen.example');
+    expect(listAudit(ctx, { action: 'x.done' }).items[0]?.details).toEqual({ a: 1 });
+    const [erased] = listAudit(ctx, { action: 'contact.erased' }).items;
+    expect(run(`UPDATE audit_log SET details = '{}' WHERE id = '${erased?.id ?? ''}'`)).toThrow(
+      cannot,
+    );
   });
 
   it('erased events can never be changed back or linked to anyone', () => {

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { call, when } from '../api.js';
+import { call, when, type OutgoingWebhook, type WebhookDelivery } from '../api.js';
+import { ActionButton, CopyBox } from '../kit.js';
 import { Badge, Card, ErrorNote, Field, useAction, useLoad } from '../ui.js';
 
 interface Job {
@@ -414,6 +415,7 @@ export function Connections() {
         <ErrorNote error={remove.error} />
       </Card>
       <AppsCard />
+      <OutgoingWebhooksCard />
       <Card title="Background work">
         <table className="table">
           <thead>
@@ -640,5 +642,216 @@ function AppsCard() {
       {note === null ? null : <p role="status">{note}</p>}
       <ErrorNote error={action.error} />
     </Card>
+  );
+}
+
+const DELIVERY: Record<WebhookDelivery['status'], [string, 'good' | 'bad' | 'plain']> = {
+  sent: ['Delivered', 'good'],
+  pending: ['Will try again', 'plain'],
+  failed: ['Failed', 'bad'],
+  cancelled: ['Dropped', 'plain'],
+};
+
+/** Outgoing webhooks: SAM posts events (a won deal, a new contact) to another app. */
+function OutgoingWebhooksCard() {
+  const hooks = useLoad<OutgoingWebhook[]>('outgoingWebhooks');
+  const [editing, setEditing] = useState<OutgoingWebhook | 'new' | null>(null);
+  const [log, setLog] = useState<string | null>(null);
+  const [tests, setTests] = useState(0);
+  const [form, setForm] = useState({ name: '', url: '', events: '' });
+  const action = useAction();
+  if (hooks.data === null) return <ErrorNote error={hooks.error} />;
+  const open = (h: OutgoingWebhook | 'new') => {
+    setEditing(h);
+    setForm(
+      h === 'new'
+        ? { name: '', url: '', events: '' }
+        : { name: h.name, url: h.url, events: h.events.join(', ') },
+    );
+  };
+  return (
+    <Card title="Outgoing webhooks">
+      <p className="muted">
+        Tell another app (Zapier, Make, your own website) when something happens in SAM, such as a
+        won deal or a new contact. SAM posts the details to the app&apos;s https address, signed
+        with a secret so the app knows it came from you.
+      </p>
+      {hooks.data.map((h) => (
+        <div className="connection" key={h.id}>
+          <div className="row spread">
+            <strong>{h.name}</strong>
+            <Badge tone={h.disabledAt === null ? 'good' : 'bad'}>
+              {h.disabledAt === null ? 'On' : 'Off'}
+            </Badge>
+          </div>
+          <p className="muted">
+            {h.url} · {h.events.join(', ')}
+            {h.disabledReason === null ? '' : ` · ${h.disabledReason}`}
+          </p>
+          <CopyBox label={`Secret for ${h.name}`} value={h.secret} />
+          <div className="row">
+            <ActionButton
+              label={`Send a test to ${h.name}`}
+              run={async () => {
+                const d = await call<WebhookDelivery>('testOutgoingWebhook', { id: h.id });
+                setLog(h.id);
+                setTests((n) => n + 1);
+                if (d.status !== 'sent')
+                  throw new Error(`The test didn't arrive: ${d.error ?? ''}`);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setLog(log === h.id ? null : h.id);
+              }}
+            >
+              {log === h.id ? 'Hide deliveries' : 'Deliveries'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                open(h);
+              }}
+            >
+              Change {h.name}
+            </button>
+            <ActionButton
+              label={`${h.disabledAt === null ? 'Turn off' : 'Turn on'} ${h.name}`}
+              run={() =>
+                call('setOutgoingWebhookDisabled', { id: h.id, disabled: h.disabledAt === null })
+              }
+              done={hooks.reload}
+            />
+            <ActionButton
+              label={`Delete ${h.name}`}
+              confirm={`Delete the webhook "${h.name}" and its delivery log?`}
+              run={() => call('deleteOutgoingWebhook', { id: h.id })}
+              done={hooks.reload}
+            />
+          </div>
+          {log === h.id ? <Deliveries key={tests} id={h.id} /> : null}
+        </div>
+      ))}
+      {editing === null ? (
+        <div className="row">
+          <button
+            type="button"
+            onClick={() => {
+              open('new');
+            }}
+          >
+            Add an outgoing webhook
+          </button>
+        </div>
+      ) : (
+        <form
+          className="form-grid"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const hook = {
+              name: form.name,
+              url: form.url,
+              events: form.events
+                .split(',')
+                .map((p) => p.trim())
+                .filter((p) => p !== ''),
+            };
+            void action
+              .run(() =>
+                editing === 'new'
+                  ? call('createOutgoingWebhook', { hook })
+                  : call('updateOutgoingWebhook', { id: editing.id, hook }),
+              )
+              .then((ok) => {
+                if (ok) {
+                  setEditing(null);
+                  hooks.reload();
+                }
+              });
+          }}
+        >
+          <Field label="Webhook name">
+            <input
+              required
+              value={form.name}
+              onChange={(e) => {
+                setForm({ ...form, name: e.target.value });
+              }}
+            />
+          </Field>
+          <Field label="Address (https://)">
+            <input
+              required
+              type="url"
+              placeholder="https://hooks.zapier.com/…"
+              value={form.url}
+              onChange={(e) => {
+                setForm({ ...form, url: e.target.value });
+              }}
+            />
+          </Field>
+          <Field label="Events (comma-separated, * for any)">
+            <input
+              required
+              placeholder="deal.won, contact.*, form.submitted"
+              value={form.events}
+              onChange={(e) => {
+                setForm({ ...form, events: e.target.value });
+              }}
+            />
+          </Field>
+          <div className="row">
+            <button type="submit" className="primary" disabled={action.busy}>
+              Save webhook
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(null);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+      <ErrorNote error={action.error} />
+    </Card>
+  );
+}
+
+function Deliveries({ id }: { id: string }) {
+  const log = useLoad<WebhookDelivery[]>('webhookDeliveries', { id });
+  if (log.data === null) return <ErrorNote error={log.error} />;
+  if (log.data.length === 0) return <p className="muted">Nothing sent yet.</p>;
+  return (
+    <table className="table" aria-label="Deliveries">
+      <thead>
+        <tr>
+          <th>When</th>
+          <th>Event</th>
+          <th>Result</th>
+          <th>Tries</th>
+        </tr>
+      </thead>
+      <tbody>
+        {log.data.map((d) => {
+          const [label, tone] = DELIVERY[d.status];
+          return (
+            <tr key={d.id}>
+              <td>{when(d.createdAt)}</td>
+              <td>{d.eventType}</td>
+              <td>
+                <Badge tone={tone}>{label}</Badge>{' '}
+                {d.error ??
+                  (d.responseStatus === null ? '' : `answered ${String(d.responseStatus)}`)}
+              </td>
+              <td>{d.attempts}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }

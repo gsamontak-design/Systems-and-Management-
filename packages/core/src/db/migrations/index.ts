@@ -1324,4 +1324,85 @@ export const migrations: readonly Migration[] = [
       DROP TABLE opt_in_requests;
     `,
   },
+  {
+    version: 40,
+    name: 'audit_erasure',
+    up: `
+      -- The activity log still only grows. The one change allowed is erasing a person (privacy
+      -- law): an entry's details may become exactly {"erased":true}; who, what, when and the
+      -- summary stay as they were.
+      DROP TRIGGER audit_log_no_update;
+      CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+      WHEN NEW.id IS NOT OLD.id OR NEW.at IS NOT OLD.at OR NEW.actor_kind IS NOT OLD.actor_kind
+        OR NEW.actor_id IS NOT OLD.actor_id OR NEW.actor_name IS NOT OLD.actor_name
+        OR NEW.action IS NOT OLD.action OR NEW.object_type IS NOT OLD.object_type
+        OR NEW.object_id IS NOT OLD.object_id OR NEW.summary IS NOT OLD.summary
+        OR NEW.details IS NOT '{"erased":true}'
+      BEGIN SELECT RAISE(ABORT, 'the activity log cannot be changed'); END;
+    `,
+    down: `
+      DROP TRIGGER audit_log_no_update;
+      CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+      BEGIN SELECT RAISE(ABORT, 'the activity log cannot be changed'); END;
+    `,
+  },
+  {
+    version: 41,
+    name: 'two_step_sign_in',
+    up: `
+      -- Two-step sign-in with an authenticator app. The secret is set when setting up starts;
+      -- two_step_on_at is set once a first code confirms it. The last code's 30-second step
+      -- stops the same code being used twice. Recovery codes are kept only as hashes (JSON).
+      ALTER TABLE users ADD COLUMN two_step_secret TEXT;
+      ALTER TABLE users ADD COLUMN two_step_on_at TEXT;
+      ALTER TABLE users ADD COLUMN two_step_used_step INTEGER;
+      ALTER TABLE users ADD COLUMN two_step_recovery TEXT CHECK (two_step_recovery IS NULL OR json_valid(two_step_recovery));
+    `,
+    down: `
+      ALTER TABLE users DROP COLUMN two_step_recovery;
+      ALTER TABLE users DROP COLUMN two_step_used_step;
+      ALTER TABLE users DROP COLUMN two_step_on_at;
+      ALTER TABLE users DROP COLUMN two_step_secret;
+    `,
+  },
+  {
+    version: 42,
+    name: 'outgoing_webhooks',
+    up: `
+      -- Outgoing webhooks: SAM posts matching events to another app's address, signed with
+      -- the hook's secret. Each try is one row in the delivery log (the last 100 are kept).
+      -- The log keeps only the answer's status code, never the body sent or received.
+      CREATE TABLE outgoing_webhooks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        events TEXT NOT NULL CHECK (json_valid(events)),
+        secret TEXT NOT NULL,
+        failures_in_row INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        disabled_at TEXT,
+        disabled_reason TEXT
+      ) STRICT;
+      CREATE TABLE webhook_deliveries (
+        id TEXT PRIMARY KEY,
+        webhook_id TEXT NOT NULL REFERENCES outgoing_webhooks(id) ON DELETE CASCADE,
+        event_id TEXT,
+        event_type TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed', 'cancelled')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT,
+        response_status INTEGER,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX webhook_deliveries_due ON webhook_deliveries(status, next_attempt_at);
+      CREATE INDEX webhook_deliveries_hook ON webhook_deliveries(webhook_id, id);
+    `,
+    down: `
+      DROP TABLE webhook_deliveries;
+      DROP TABLE outgoing_webhooks;
+    `,
+  },
 ];
