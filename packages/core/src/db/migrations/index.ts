@@ -1261,4 +1261,33 @@ export const migrations: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
     `,
   },
+  {
+    version: 37,
+    name: 'files',
+    up: `
+      -- Files attached to a contact, company, deal or ticket. The bytes are in the workspace's
+      -- files folder under stored_as (a random name); name is the safe name people see.
+      CREATE TABLE files (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        stored_as TEXT NOT NULL UNIQUE,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        company_id TEXT REFERENCES companies(id) ON DELETE CASCADE,
+        deal_id TEXT REFERENCES deals(id) ON DELETE CASCADE,
+        ticket_id TEXT REFERENCES tickets(id) ON DELETE CASCADE,
+        uploaded_by TEXT,
+        created_at TEXT NOT NULL,
+        CHECK ((contact_id IS NOT NULL) + (company_id IS NOT NULL) + (deal_id IS NOT NULL)
+          + (ticket_id IS NOT NULL) = 1)
+      ) STRICT;
+      CREATE INDEX files_contact ON files(contact_id);
+      CREATE INDEX files_company ON files(company_id);
+      CREATE INDEX files_deal ON files(deal_id);
+      CREATE INDEX files_ticket ON files(ticket_id);
+    `,
+    down: `
+      DROP TABLE files;
+    `,
+  },
 ];
