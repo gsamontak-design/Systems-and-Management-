@@ -48,12 +48,13 @@ const minute = (d: Date) => d.toISOString().slice(0, 16);
  */
 export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingPayload | null {
   const payload = verifyTrackingToken(ctx, token);
-  // Survey, booking and quote links have their own pages and never count as a hit.
+  // Survey, booking, quote and confirm links have their own pages and never count as a hit.
   if (
     payload === null ||
     payload.kind === 'survey' ||
     payload.kind === 'booking' ||
-    payload.kind === 'quote'
+    payload.kind === 'quote' ||
+    payload.kind === 'confirm'
   ) {
     return null;
   }

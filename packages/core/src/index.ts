@@ -103,6 +103,7 @@ export * from './revenue/stripe.js';
 export * from './revenue/recurring.js';
 export * from './channels/actions.js';
 export * from './forms/forms.js';
+export * from './forms/optIn.js';
 export * from './forms/pages.js';
 export * from './service/portal.js';
 export * from './inbound/inbound.js';

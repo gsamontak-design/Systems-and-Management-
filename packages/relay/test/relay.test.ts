@@ -54,6 +54,7 @@ import {
   revokePortalLink,
   publishPortal,
   sendPortalLink,
+  sendOptInEmails,
 } from '@sam/core';
 import { fromBase64Url, hmacSha256Hex, seal, toBase64Url } from '../src/crypto.js';
 import { handleSite, verifyToken } from '../src/site.js';
@@ -350,6 +351,91 @@ describe('opens, clicks and unsubscribes through the relay', () => {
     for (let i = 0; i < MAX_TRACKING_ITEMS; i++) store.push('open', 't', 'at');
     expect(store.push('open', 't', 'at')).toBe(false);
     expect(store.push('unsubscribe', 't', 'at')).toBe(true);
+  });
+});
+
+describe('double opt-in through the relay', () => {
+  it('queues only a genuine, unexpired confirm click, and the app subscribes them', async () => {
+    const { ctx, env, fetchImpl, base } = await connected();
+    // Match the relay's real clock, so the week-long link is still fresh.
+    ctx.advance(Date.now() - ctx.now().getTime());
+    saveSettings(ctx, {
+      businessName: 'Bloom <Florist>',
+      fromName: 'Bloom',
+      fromEmail: 'hi@bloom.example',
+      postalAddress: '1 Market St, Springfield',
+      publicBaseUrl: base,
+    });
+    createForm(ctx, {
+      id: 'news',
+      name: 'News',
+      fields: [{ key: 'email', label: 'Email', type: 'email', required: true, saveTo: 'email' }],
+      consentLabel: 'Yes, send me emails',
+      doubleOptIn: true,
+    });
+    const path = base.slice(RELAY.length);
+    const entry = await call(env, `${path}/f/news`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'email=ann%40mail.example&_consent=yes',
+    });
+    expect(entry.status).toBe(200);
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(1);
+    const ann = findContactByEmail(ctx, 'ann@mail.example');
+    expect(getSubscription(ctx, ann?.id ?? '', 'email')).toBeNull();
+
+    const sent: OutgoingEmail[] = [];
+    await sendOptInEmails(ctx, {
+      send: (e) => {
+        sent.push(e);
+        return Promise.resolve({ providerMessageId: 'p' });
+      },
+    });
+    const link = /https:\/\/\S+\/c\/\S+/.exec(sent[0]?.text ?? '')?.[0] ?? '';
+    expect(link.startsWith(base)).toBe(true);
+    const ask = await call(env, link.slice(RELAY.length));
+    expect(ask.status).toBe(200);
+    expect(await ask.text()).toContain('Yes, send me emails');
+
+    // Wrong kinds, forged and expired links are refused and nothing is queued.
+    const unsub = signTrackingToken(ctx, { kind: 'unsubscribe', contactId: 'c', messageId: 'm' });
+    const old = signTrackingToken(ctx, {
+      kind: 'confirm',
+      contactId: ann?.id ?? '',
+      messageId: 'm',
+      expiresAt: '2020-01-01T00:00:00.000Z',
+    });
+    for (const bad of [unsub, old, 'abc.def']) {
+      expect((await call(env, `${path}/c/${bad}`)).status).toBe(400);
+      expect((await call(env, `${path}/c/${bad}`, { method: 'POST' })).status).toBe(400);
+    }
+    // A confirm link can not be used to unsubscribe anyone.
+    const token = link.slice(link.lastIndexOf('/') + 1);
+    expect((await call(env, `${path}/u/${token}`, { method: 'POST' })).status).toBe(400);
+
+    const done = await call(env, link.slice(RELAY.length), { method: 'POST' });
+    expect(await done.text()).toContain('you’re confirmed');
+    expect(await pullRelay(ctx, fetchImpl)).toEqual({ saved: 1, rejected: [] });
+    expect(getSubscription(ctx, ann?.id ?? '', 'email')).toMatchObject({
+      status: 'subscribed',
+      source: 'double_opt_in',
+    });
+    expect(types(ctx, ann?.id ?? '')).toContain('email.confirmed');
+  });
+
+  it('drops a click the app can not use', async () => {
+    const { ctx, env, fetchImpl, base } = await connected();
+    const future = new Date(Date.now() + 86_400_000).toISOString();
+    const token = signTrackingToken(ctx, {
+      kind: 'confirm',
+      contactId: 'gone',
+      messageId: 'gone',
+      expiresAt: future,
+    });
+    expect(
+      (await call(env, `${base.slice(RELAY.length)}/c/${token}`, { method: 'POST' })).status,
+    ).toBe(200);
+    expect((await pullRelay(ctx, fetchImpl)).rejected).toMatchObject([{ kind: 'confirm' }]);
   });
 });
 

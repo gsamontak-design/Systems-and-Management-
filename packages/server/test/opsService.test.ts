@@ -5,7 +5,7 @@ import {
   saveSettings,
   type EmailTransport,
 } from '@sam/core';
-import { owner } from './kit.js';
+import { owner, teammate } from './kit.js';
 
 const relay = {
   url: 'https://relay.invalid',
@@ -141,6 +141,37 @@ describe('app API: service area', () => {
     expect(Array.isArray(await ok('lateTickets'))).toBe(true);
     const bad = { ...policy, low: { firstResponseHours: 10, resolutionHours: 1 } };
     expect((await call('saveServicePolicy', { policy: bad })).status).toBe(400);
+  });
+
+  it('ticket assignment rules and merging tickets', async () => {
+    const { ok, call, ctx, base } = await owner();
+    const me = ctx.db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string };
+    expect(await ok('ticketRules')).toEqual([]);
+    expect(
+      await ok('saveTicketRules', { rules: [{ words: ['refund'], userIds: [me.id] }] }),
+    ).toEqual([{ words: ['refund'], userIds: [me.id] }]);
+    expect((await call('saveTicketRules', { rules: [{ userIds: ['nobody'] }] })).status).toBe(400);
+    const a = await ok<{ id: string; assignee: string | null }>('createTicket', {
+      ticket: { subject: 'Refund please', email: 'zoe@mail.example' },
+    });
+    expect(a.assignee).not.toBeNull();
+    const b = await ok<{ id: string }>('createTicket', {
+      ticket: { subject: 'Again', email: 'zoe@mail.example' },
+    });
+    const c = await ok<{ id: string }>('createTicket', { ticket: { subject: 'Other' } });
+    expect((await call('mergeTickets', { primaryId: a.id, duplicateId: a.id })).status).toBe(400);
+    expect((await call('mergeTickets', { primaryId: a.id, duplicateId: c.id })).status).toBe(409);
+    expect(await ok('mergeTickets', { primaryId: a.id, duplicateId: b.id })).toMatchObject({
+      id: a.id,
+    });
+    expect(
+      await ok('mergeTickets', { primaryId: a.id, duplicateId: c.id, force: true }),
+    ).toMatchObject({ id: a.id });
+    const staff = await teammate(ctx, base, 'staff');
+    expect(await staff('saveTicketRules', { rules: [] })).toBe(403);
+    expect(await staff('ticketRules')).toBe(200);
+    const viewer = await teammate(ctx, base, 'viewer');
+    expect(await viewer('mergeTickets', { primaryId: a.id, duplicateId: c.id })).toBe(403);
   });
 
   it('customer portal: links made, emailed and stopped', async () => {

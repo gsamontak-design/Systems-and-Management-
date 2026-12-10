@@ -20,7 +20,9 @@ export type TrackingPayload =
   /** A booking's cancel link; messageId is the booking's id. */
   | { kind: 'booking'; contactId: string; messageId: string }
   /** A quote's accept link; messageId is the quote's id, label what the page shows. */
-  | { kind: 'quote'; contactId: string; messageId: string; label?: string | undefined };
+  | { kind: 'quote'; contactId: string; messageId: string; label?: string | undefined }
+  /** A double opt-in confirm link; messageId is the request's id. Stops working after expiresAt. */
+  | { kind: 'confirm'; contactId: string; messageId: string; expiresAt: string };
 
 const payloadSchema = z.union([
   z
@@ -63,6 +65,14 @@ const payloadSchema = z.union([
       contactId: z.string().min(1),
       messageId: z.string().min(1),
       label: z.string().max(200).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('confirm'),
+      contactId: z.string().min(1),
+      messageId: z.string().min(1),
+      expiresAt: z.iso.datetime(),
     })
     .strict(),
 ]);

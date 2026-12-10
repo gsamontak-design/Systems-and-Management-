@@ -35,6 +35,7 @@ export const ITEM_KINDS = [
   'quote',
   'view',
   'portal',
+  'confirm',
 ] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 

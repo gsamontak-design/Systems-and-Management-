@@ -21,6 +21,7 @@ import { recordSurveyAnswer } from '../service/surveys.js';
 import { recordArticleFeedback } from '../service/knowledge.js';
 import { receiveRelayBooking } from '../service/booking.js';
 import { answerQuote } from '../revenue/quotes.js';
+import { confirmOptIn } from '../forms/optIn.js';
 import { recordPageView } from '../forms/pages.js';
 import { receivePortalMessage } from '../service/portal.js';
 
@@ -154,7 +155,8 @@ export interface RelayItem {
     | 'booking'
     | 'quote'
     | 'view'
-    | 'portal';
+    | 'portal'
+    | 'confirm';
   data: string;
 }
 
@@ -269,6 +271,12 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
       return;
     case 'portal':
       receivePortalMessage(ctx, parseJson(openSealed(ctx, parseJson(item.data))), { key, at });
+      return;
+    case 'confirm':
+      // A double opt-in click: the signed link itself, applied as if clicked here.
+      if (!confirmOptIn(ctx, item.data, at)) {
+        throw new SamError('VALIDATION', 'The confirm link is not genuine or has expired');
+      }
       return;
   }
 }

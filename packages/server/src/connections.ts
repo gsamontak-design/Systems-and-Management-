@@ -22,6 +22,7 @@ import {
   publishLandingPages,
   publishPortal,
   sendBookingEmails,
+  sendOptInEmails,
   syncBusyTimes,
   getRelayConnection,
   getSmsAccount,
@@ -342,6 +343,8 @@ export function createBackground(
     relay: async () => {
       await pullRelay(ctx, fetchImpl);
       await pushChatReplies(ctx, fetchImpl);
+      // Form entries just collected may be waiting for their confirm email (double opt-in).
+      if (readMailbox(ctx) !== null) await sendOptInEmails(ctx, email);
     },
     stripe: () => syncStripePayments(ctx, fetchImpl),
     invoices: async () => {

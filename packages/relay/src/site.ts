@@ -258,6 +258,8 @@ const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 const BAD_SURVEY =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to the email instead.</p>';
+const BAD_CONFIRM =
+  '<h1>This link doesn’t work</h1><p>It may be more than a week old or copied wrongly. Fill in the form again to get a new one.</p>';
 const BAD_LINK =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. To stop emails, reply to any email with “unsubscribe”.</p>';
 
@@ -370,7 +372,8 @@ export type TokenPayload =
   | { kind: 'unsubscribe'; contactId: string; messageId: string }
   | { kind: 'survey'; contactId: string; messageId: string; survey: 'csat' | 'nps' }
   | { kind: 'booking'; contactId: string; messageId: string }
-  | { kind: 'quote'; contactId: string; messageId: string; label: string };
+  | { kind: 'quote'; contactId: string; messageId: string; label: string }
+  | { kind: 'confirm'; contactId: string; messageId: string; expiresAt: string };
 
 const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 
@@ -400,6 +403,8 @@ export async function verifyToken(
   }
   if (o.kind === 'open' || o.kind === 'unsubscribe' || o.kind === 'booking')
     return { kind: o.kind, ...base };
+  if (o.kind === 'confirm' && isText(o.expiresAt))
+    return { kind: 'confirm', ...base, expiresAt: o.expiresAt };
   if (o.kind === 'survey' && (o.survey === 'csat' || o.survey === 'nps'))
     return { kind: 'survey', ...base, survey: o.survey };
   if (o.kind === 'click' && isText(o.url)) {
@@ -518,6 +523,42 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         200,
         'Unsubscribed',
         `<h1>You’re unsubscribed</h1><p>You won’t get marketing emails from ${escapeHtml(config.businessName)} any more.</p>`,
+      );
+    },
+  },
+  {
+    // A double opt-in link. Like unsubscribe, nothing happens until the button is pressed.
+    // Twin of the app's /c/ pages (server/src/server.ts); core's confirmOptIn applies it.
+    method: 'GET',
+    pattern: /^\/c\/([A-Za-z0-9_.-]+)$/,
+    run: async ({ now }, config, token) => {
+      const p = await verifyToken(config.trackingKey, token);
+      if (p?.kind !== 'confirm' || now().toISOString() > p.expiresAt) {
+        return page(400, 'Link not valid', BAD_CONFIRM);
+      }
+      return page(
+        200,
+        'Confirm your email',
+        `<h1>Get emails from ${escapeHtml(config.businessName)}?</h1>` +
+          `<form method="post"><button type="submit">Yes, send me emails</button></form>`,
+      );
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/c\/([A-Za-z0-9_.-]+)$/,
+    run: async ({ store, now }, config, token) => {
+      const p = await verifyToken(config.trackingKey, token);
+      if (p?.kind !== 'confirm' || now().toISOString() > p.expiresAt) {
+        return page(400, 'Link not valid', BAD_CONFIRM);
+      }
+      if (!store.push('confirm', token, now().toISOString())) {
+        return page(503, 'Try again', '<h1>Please try again later</h1>');
+      }
+      return page(
+        200,
+        'Confirmed',
+        `<h1>Thanks, you’re confirmed</h1><p>You’ll get emails from ${escapeHtml(config.businessName)}.</p>`,
       );
     },
   },
