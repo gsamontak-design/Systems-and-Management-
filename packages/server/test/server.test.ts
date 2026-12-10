@@ -27,7 +27,7 @@ import {
   sendOptInEmails,
   type OutgoingEmail,
 } from '@sam/core';
-import { createSamServer } from '../src/server.js';
+import { createSamServer, isLocalHost } from '../src/server.js';
 import { makeCtx, type TestCtx } from '../../core/test/helpers.js';
 
 let server: Server | undefined;
@@ -58,6 +58,32 @@ function setup() {
 
 const types = (ctx: TestCtx, contactId: string) =>
   contactTimeline(ctx, contactId).items.map((e) => e.type);
+
+describe('local names only', () => {
+  it('knows the names this computer goes by, and nothing else', () => {
+    for (const h of [
+      '127.0.0.1:4100',
+      '127.0.0.1',
+      'localhost:4100',
+      'LOCALHOST:5173',
+      '[::1]:4100',
+    ]) {
+      expect(isLocalHost(h)).toBe(true);
+    }
+    for (const h of [
+      undefined,
+      '',
+      'attacker.example:4100',
+      '127.0.0.1.attacker.example:4100',
+      'localhost.attacker.example',
+      '127.0.0.2:4100',
+      '0.0.0.0:4100',
+      'localhost:4100@evil',
+    ]) {
+      expect(isLocalHost(h)).toBe(false);
+    }
+  });
+});
 
 describe('server basics', () => {
   it('answers health, 404 and 405 with safe headers', async () => {
