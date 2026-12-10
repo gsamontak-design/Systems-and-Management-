@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   listAudit,
   listInvoices,
@@ -495,6 +495,32 @@ describe('the app API: the screens’ operations', () => {
     const settings = await sam.ok('settings');
     await sam.ok('saveSettings', { settings: { ...settings, businessName: 'Bloom & Co' } });
     expect((await sam.ok<{ businessName: string }>('settings')).businessName).toBe('Bloom & Co');
+  });
+
+  it('gets the local AI ready when a chat opens', async () => {
+    const noAi = await signedIn();
+    expect(await noAi.sam.ok('aiWarm')).toEqual({ warming: false });
+    server?.close();
+    const seen: { system: string; maxTokens: number | undefined; tools: number }[] = [];
+    const model: ChatModel = {
+      name: 'test',
+      chat: (messages, options) => {
+        seen.push({
+          system: messages[0]?.content ?? '',
+          maxTokens: options?.maxTokens,
+          tools: options?.tools?.length ?? 0,
+        });
+        return Promise.reject(new Error('not set up'));
+      },
+    };
+    const { sam } = await signedIn({ model });
+    expect(await sam.ok('aiWarm')).toEqual({ warming: true });
+    await vi.waitFor(() => {
+      expect(seen).toHaveLength(1);
+    });
+    expect(seen[0]).toMatchObject({ maxTokens: 1 });
+    expect(seen[0]?.system).toContain('Systems and Management AI');
+    expect(seen[0]?.tools).toBeGreaterThan(10);
   });
 
   it('asks the local AI, and makes its changes only when told to', async () => {

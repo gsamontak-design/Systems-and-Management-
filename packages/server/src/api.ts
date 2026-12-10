@@ -8,6 +8,7 @@ import {
   addObjectField,
   applyChanges,
   askAssistant,
+  warmAssistant,
   attributeRevenue,
   audit,
   authenticateSession,
@@ -622,6 +623,16 @@ const OPERATIONS: Record<string, Operation> = {
         registry,
         ...(v.history === undefined ? {} : { history: v.history }),
       });
+    },
+  },
+  aiWarm: {
+    permission: 'read',
+    reads: true,
+    // Started when a chat opens; the answer does not wait for it, and problems show on asking.
+    run: (c, _a, { options, registry }) => {
+      if (options.model === undefined || options.model === null) return { warming: false };
+      void warmAssistant(c, options.model, { registry }).catch(() => undefined);
+      return { warming: true };
     },
   },
   applyChanges: {

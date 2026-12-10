@@ -725,6 +725,9 @@ describe('the assistant', () => {
     expect(planOf('complete_task', { task: 'the wedding brochure' })).toBe(
       'Mark task “Send the wedding brochure” as done',
     );
+    expect(planOf('complete_task', { task: 'The brochure task' })).toBe(
+      'Mark task “Send the wedding brochure” as done',
+    );
     expect(() => planOf('complete_task', { task: 'walk the dog' })).toThrow('No open task matches');
     expect(() => planOf('complete_task', { task: 'a' })).toThrow('No open task matches');
     createTask(ctx, { title: 'Send the invoice' });
