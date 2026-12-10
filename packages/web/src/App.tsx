@@ -24,7 +24,7 @@ import {
 import { HelperBubble } from './assistant.js';
 import { JumpTo } from './jump.js';
 import { Logo } from './logo.js';
-import { Mascot } from './mascot.js';
+import { Mobius } from './mobius.js';
 import { ApiError, call, type User } from './api.js';
 import { ErrorNote, Field, useAction, useLoad } from './ui.js';
 import { Home } from './screens/Home.js';
@@ -525,7 +525,7 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           });
         }}
       >
-        <Mascot size={112} />
+        <Mobius size={84} />
         <div className="brand big">
           <Logo size={40} /> SAM
         </div>

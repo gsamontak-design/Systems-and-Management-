@@ -72,7 +72,7 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
-import { cheer } from '../mascot.js';
+import { cheer } from '../mobius.js';
 import { SettingsForm } from './SettingsForm.js';
 
 type Can = (op: string) => boolean;

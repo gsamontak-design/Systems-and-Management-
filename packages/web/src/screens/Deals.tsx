@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { call, day, downloadExport, money, type Deal, type Page, type Pipeline } from '../api.js';
 import { ActionButton } from '../kit.js';
-import { cheer } from '../mascot.js';
+import { cheer } from '../mobius.js';
 import { Badge, Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 

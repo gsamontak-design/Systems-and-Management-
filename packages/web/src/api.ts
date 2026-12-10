@@ -9,7 +9,7 @@ export class ApiError extends Error {
 }
 
 let pending = 0;
-/** How many API calls are still waiting for an answer (the mascot runs while slow ones are out). */
+/** How many API calls are still waiting for an answer (the AI strip speeds up while slow ones are out). */
 export function pendingCalls(): number {
   return pending;
 }

@@ -180,10 +180,10 @@ describe('SAM in a real browser', () => {
     await page.getByRole('button', { name: 'Create account' }).click();
     await see('Hottest leads');
     await shot('home');
-    // Lotl, the mascot, cheers when poked.
-    const lotl = page.locator('.ai-hello .mascot');
-    await lotl.click();
-    expect(await lotl.getAttribute('class')).toContain('mascot-happy');
+    // The AI's Möbius strip flares when poked.
+    const strip = page.locator('.ai-hello .ai-mark');
+    await strip.click();
+    expect(await strip.getAttribute('class')).toContain('ai-mark-happy');
 
     // Settings first, so emails and money have a business behind them.
     await nav('Settings');
