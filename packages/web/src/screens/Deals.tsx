@@ -35,6 +35,7 @@ import {
   TimelineCard,
   type SamEvent,
 } from './RecordCards.js';
+import { TimeCard } from './Time.js';
 
 /** The part each person plays in a deal, in plain words. */
 export const DEAL_ROLES: Record<string, string> = {

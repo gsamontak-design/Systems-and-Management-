@@ -23,6 +23,7 @@ import {
   useLoad,
 } from '../ui.js';
 import { FilesCard, HistoryCard } from './RecordCards.js';
+import { EquipmentCard } from './Equipment.js';
 import { STAGES, stageText } from '../stages.js';
 import { OwnerSelect, useTeam } from '../owners.js';
 
