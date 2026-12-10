@@ -5,7 +5,7 @@ import { createContact, findContactByEmail } from '../src/crm/contacts.js';
 import { eraseContact, erasureConfirmation } from '../src/crm/privacy.js';
 import { contactTimeline } from '../src/events/events.js';
 import { createForm, getForm, submitForm, updateForm } from '../src/forms/forms.js';
-import { confirmOptIn, sendOptInEmails } from '../src/forms/optIn.js';
+import { confirmOptIn, requestOptIn, sendOptInEmails } from '../src/forms/optIn.js';
 import { recordTrackingHit } from '../src/inbound/inbound.js';
 import { signTrackingToken } from '../src/security/tracking.js';
 import { saveSettings } from '../src/settings/settings.js';
@@ -166,6 +166,9 @@ describe('double opt-in', () => {
     join(noAddress, 'k1');
     expect(await sendOptInEmails(noAddress, mailbox())).toEqual({ sent: 0, failed: 1 });
     const blank = makeCtx();
+    // Nothing waiting: nothing to do, even before the business details are filled in.
+    expect(await sendOptInEmails(blank, mailbox())).toEqual({ sent: 0, failed: 0 });
+    requestOptIn(blank, createContact(blank, { email: 'b@mail.example' }).id, 'news');
     await expect(sendOptInEmails(blank, mailbox())).rejects.toMatchObject({ code: 'VALIDATION' });
     expect(getForm(noAddress, 'news').doubleOptIn).toBe(true);
   });

@@ -52,14 +52,15 @@ export async function sendOptInEmails(
   ctx: Ctx,
   transport: EmailTransport,
 ): Promise<{ sent: number; failed: number }> {
-  const settings = getSettings(ctx);
-  if (settings === null) throw new SamError('VALIDATION', 'Add your business details first');
-  const base = settings.publicBaseUrl?.replace(/\/+$/, '');
   const rows = ctx.db
     .prepare(
       'SELECT * FROM opt_in_requests WHERE sent_at IS NULL AND expires_at > ? ORDER BY created_at LIMIT 100',
     )
     .all(timestamp(ctx)) as RequestRow[];
+  if (rows.length === 0) return { sent: 0, failed: 0 };
+  const settings = getSettings(ctx);
+  if (settings === null) throw new SamError('VALIDATION', 'Add your business details first');
+  const base = settings.publicBaseUrl?.replace(/\/+$/, '');
   let sent = 0;
   let failed = 0;
   for (const r of rows) {
