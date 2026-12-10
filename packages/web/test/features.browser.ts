@@ -122,6 +122,59 @@ describe('contacts area', () => {
     await see('Ann Lee');
   });
 
+  it('import: companies, then deals that name them; unknown stages are listed as problems', async () => {
+    const { page, go, see } = h;
+    await go('import', 'Import contacts');
+    await page.getByLabel('What are you importing?').selectOption('companies');
+    await see('Import companies');
+    await page.getByLabel('CSV file').setInputFiles({
+      name: 'companies.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('Company,Website,Sector\nRiver Florists,river.example,Flowers\n'),
+    });
+    await see('2. Check the columns (1 rows)');
+    expect(await page.getByLabel('Column Website').inputValue()).toBe('domain');
+    await page.getByRole('button', { name: 'Import 1 rows' }).click();
+    await see(/1 new, 0 updated/);
+    await page.getByLabel('What are you importing?').selectOption('deals');
+    await see('Import deals');
+    await page.getByLabel('CSV file').setInputFiles({
+      name: 'deals.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from(
+        'Deal,Value,Stage,Company\nRiver weddings,"1,500",Proposal,river.example\nOdd one,5,Nope,\n',
+      ),
+    });
+    await see('2. Check the columns (2 rows)');
+    expect(await page.getByLabel('Column Value').inputValue()).toBe('amount');
+    await page.getByRole('button', { name: 'Check first' }).click();
+    await see(/1 new, 0 updated, 0 skipped, 1 with problems/);
+    await see('Line 3: no stage called "Nope"');
+    await page.getByRole('button', { name: 'Import 2 rows' }).click();
+    await see('Imported');
+    await page.getByRole('link', { name: 'See your deals →' }).click();
+    await see('River weddings');
+  });
+
+  it('search: the top box finds records under the pages and opens them', async () => {
+    const { page, go, see } = h;
+    await go('home', /.+/);
+    const box = page.getByRole('combobox', { name: 'Jump to a page' });
+    await box.fill('river');
+    const company = page.getByRole('option', { name: /River Florists/ });
+    await company.waitFor();
+    await see('River weddings');
+    expect(await company.getAttribute('aria-selected')).toBe('true');
+    await box.press('Enter');
+    await see('Flowers');
+    expect(await page.evaluate(() => window.location.hash)).toMatch(/^#\/companies\/.+/);
+    await box.fill('deal');
+    await page.getByRole('option', { name: 'Deals' }).waitFor();
+    expect(await page.getByRole('option').first().textContent()).toBe('Deals');
+    await box.press('Escape');
+    await page.getByRole('listbox').waitFor({ state: 'hidden' });
+  });
+
   it('fields: add own fields, then fill them in on a contact', async () => {
     const { page, go, see } = h;
     await go('fields', 'Fields');

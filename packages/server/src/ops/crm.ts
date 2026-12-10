@@ -41,7 +41,11 @@ import {
   getLeadRotation,
   getSegment,
   getSubscription,
+  importCompanies,
   importContacts,
+  importCustomFields,
+  importDeals,
+  IMPORT_KINDS,
   listCompanies,
   listContacts,
   listCustomFields,
@@ -50,6 +54,7 @@ import {
   parseCsv,
   saveLeadRotation,
   queryContacts,
+  searchRecords,
   segmentMembers,
   segmentSize,
   setDealArchived,
@@ -257,10 +262,11 @@ export const crmOps: Record<string, Operation> = {
     run: (c, a) => {
       const rows = parseCsv(checked(csvInput, a.csv, 'file'));
       const headers = (rows[0] ?? []).map((h) => h.trim());
-      const custom = listCustomFields(c, 'contact').map((f) => f.key);
+      const kind = checked(z.enum(IMPORT_KINDS).default('contacts'), a.kind, 'kind');
+      const custom = importCustomFields(c, kind);
       return {
         headers,
-        mapping: suggestMapping(headers, custom),
+        mapping: suggestMapping(headers, custom, kind),
         rows: Math.max(0, rows.length - 1),
         sample: rows.slice(1, 6),
         customFields: custom,
@@ -270,6 +276,21 @@ export const crmOps: Record<string, Operation> = {
   importContacts: {
     permission: 'write',
     run: (c, a) => importContacts(c, checked(csvInput, a.csv, 'file'), as(obj(a, 'options'))),
+  },
+  importCompanies: {
+    permission: 'write',
+    run: (c, a) => importCompanies(c, checked(csvInput, a.csv, 'file'), as(obj(a, 'options'))),
+  },
+  importDeals: {
+    permission: 'write',
+    run: (c, a) => importDeals(c, checked(csvInput, a.csv, 'file'), as(obj(a, 'options'))),
+  },
+
+  // ---- Search everything ----
+  search: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => searchRecords(c, typeof a.text === 'string' ? a.text : ''),
   },
 
   // ---- Duplicates ----

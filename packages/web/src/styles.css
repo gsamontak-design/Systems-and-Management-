@@ -2403,3 +2403,11 @@ button.send {
     transition: none;
   }
 }
+.jump-list {
+  max-height: 70vh;
+  overflow-y: auto;
+}
+.jump-kind {
+  color: var(--muted);
+  font-size: 0.8em;
+}
