@@ -5,9 +5,9 @@ import { call, type SearchGroup } from './api.js';
 const KINDS: Record<SearchGroup['kind'], [label: string, hash: (id: string) => string]> = {
   contact: ['Contact', (id) => `#/contacts/${id}`],
   company: ['Company', (id) => `#/companies/${id}`],
-  deal: ['Deal', () => '#/deals'],
+  deal: ['Deal', (id) => `#/deals/${id}`],
   ticket: ['Ticket', (id) => `#/tickets/${id}`],
-  task: ['Task', () => '#/tasks'],
+  task: ['Task', (id) => `#/tasks/${id}`],
   article: ['Help article', (id) => `#/help/${id}`],
 };
 

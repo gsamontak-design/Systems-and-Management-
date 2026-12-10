@@ -1,6 +1,19 @@
 import { z } from 'zod';
 import {
+  attachFile,
+  canDeleteFile,
+  deleteFile,
+  listFiles,
+  readRecordFile,
   companyTimeline,
+  companyTotals,
+  dealTimeline,
+  getDeal,
+  getPipeline,
+  listInvoices,
+  listNotes,
+  listQuotes,
+  listTasks,
   contactMergeHistory,
   countContacts,
   createCompany,
@@ -72,7 +85,17 @@ import {
   updateTask,
   type Ctx,
 } from '@sam/core';
-import { as, bool, checked, obj, optStr, str, type Operation } from '../opkit.js';
+import {
+  as,
+  bool,
+  checked,
+  Download,
+  obj,
+  optStr,
+  str,
+  workspaceOf,
+  type Operation,
+} from '../opkit.js';
 
 const channel = z.enum(['email', 'sms']);
 const objectType = z.enum(['contact', 'company', 'deal']);
@@ -105,11 +128,48 @@ export const crmOps: Record<string, Operation> = {
   // ---- Privacy requests for one person (owners and admins) ----
   exportContactData: {
     permission: 'configure',
-    run: (c, a) => exportContactData(c, str(a, 'id')),
+    run: (c, a, { options }) => exportContactData(c, str(a, 'id'), options.workspace),
   },
   eraseContact: {
     permission: 'configure',
-    run: (c, a) => eraseContact(c, str(a, 'id'), str(a, 'confirmation')),
+    run: (c, a, { options }) =>
+      eraseContact(c, str(a, 'id'), str(a, 'confirmation'), options.workspace),
+  },
+
+  // ---- Files on contacts, companies, deals and tickets ----
+  attachFile: {
+    permission: 'write',
+    run: (c, a, { options }) =>
+      attachFile(c, workspaceOf(options, 'Files can only be added'), as(a)),
+  },
+  files: {
+    permission: 'read',
+    reads: true,
+    /** Each with whether this person may delete it (the screen shows Delete only then). */
+    run: (c, a, { user }) =>
+      listFiles(c, as(str(a, 'recordType')), str(a, 'recordId')).map((f) => ({
+        ...f,
+        canDelete: canDeleteFile(f, user),
+      })),
+  },
+  /** Sent as a download (never shown in the browser), not as JSON. */
+  downloadFile: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) => {
+      const { file, bytes } = readRecordFile(
+        c,
+        workspaceOf(options, 'Files can only be opened'),
+        str(a, 'id'),
+      );
+      return new Download(file.name, bytes);
+    },
+  },
+  deleteFile: {
+    permission: 'write',
+    run: (c, a, { user, options }) => {
+      deleteFile(c, workspaceOf(options, 'Files can only be deleted'), str(a, 'id'), user);
+    },
   },
   exportCsv: {
     permission: 'configure',
@@ -152,6 +212,25 @@ export const crmOps: Record<string, Operation> = {
   removeDealContact: {
     permission: 'write',
     run: (c, a) => removeDealContact(c, str(a, 'dealId'), str(a, 'contactId')),
+  },
+  /** One deal's page: its details, people, notes, tasks, quotes, invoices and timeline. */
+  dealPage: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const deal = getDeal(c, str(a, 'id'));
+      return {
+        deal,
+        pipeline: getPipeline(c, deal.pipelineId),
+        company: deal.companyId === null ? null : getCompany(c, deal.companyId),
+        people: dealContacts(c, deal.id),
+        notes: listNotes(c, { dealId: deal.id }),
+        tasks: listTasks(c, { dealId: deal.id, limit: 100 }).items,
+        quotes: listQuotes(c, { dealId: deal.id }),
+        invoices: listInvoices(c, { dealId: deal.id }),
+        timeline: dealTimeline(c, deal.id, { limit: 50 }),
+      };
+    },
   },
   contactDeals: {
     permission: 'read',
@@ -207,7 +286,19 @@ export const crmOps: Record<string, Operation> = {
   },
 
   // ---- Companies ----
-  companies: { permission: 'read', reads: true, run: (c, a) => listCompanies(c, as(a)) },
+  /** Each company comes with its live totals (people, deal values, open tickets, last activity). */
+  companies: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const page = listCompanies(c, as(a));
+      const totals = companyTotals(
+        c,
+        page.items.map((co) => co.id),
+      );
+      return { ...page, items: page.items.map((co) => ({ ...co, totals: totals[co.id] })) };
+    },
+  },
   company: {
     permission: 'read',
     reads: true,
@@ -218,6 +309,7 @@ export const crmOps: Record<string, Operation> = {
         company,
         parent: company.parentId === null ? null : getCompany(c, company.parentId),
         branches: companyBranches(c, id),
+        totals: companyTotals(c, [id])[id],
         contacts: listContacts(c, { companyId: id, limit: 200 }).items,
         timeline: companyTimeline(c, id, { limit: 50 }),
       };

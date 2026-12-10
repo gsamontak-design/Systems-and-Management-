@@ -10,10 +10,11 @@ import { applyPendingRestore } from './backups.js';
 
 /**
  * A workspace is one folder that holds everything for one business: its database, backups,
- * logs and AI model files. Moving or backing up the folder moves or backs up the business.
+ * logs, AI model files and the files attached to records. Moving or backing up the folder
+ * moves or backs up the business.
  */
 export const MANIFEST_FILE = 'sam.workspace.json';
-export const WORKSPACE_DIRS = ['data', 'backups', 'logs', 'models'] as const;
+export const WORKSPACE_DIRS = ['data', 'backups', 'logs', 'models', 'files'] as const;
 export const DATABASE_FILE = join('data', 'sam.sqlite');
 
 const manifestSchema = z

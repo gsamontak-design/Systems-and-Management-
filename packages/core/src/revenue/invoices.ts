@@ -582,19 +582,21 @@ export function checkOverdueInvoices(ctx: Ctx): number {
 
 export function listInvoices(
   ctx: Ctx,
-  options: { status?: InvoiceStatus; contactId?: string; overdue?: boolean } = {},
+  options: { status?: InvoiceStatus; contactId?: string; dealId?: string; overdue?: boolean } = {},
 ): Invoice[] {
   const invoices = (
     ctx.db
       .prepare(
         `SELECT * FROM invoices WHERE (? IS NULL OR status = ?) AND (? IS NULL OR contact_id = ?)
-         ORDER BY number DESC`,
+           AND (? IS NULL OR deal_id = ?) ORDER BY number DESC`,
       )
       .all(
         options.status ?? null,
         options.status ?? null,
         options.contactId ?? null,
         options.contactId ?? null,
+        options.dealId ?? null,
+        options.dealId ?? null,
       ) as InvoiceRow[]
   ).map((r) => fromRow(ctx, r));
   return options.overdue === undefined

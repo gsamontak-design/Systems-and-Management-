@@ -6,6 +6,7 @@ import {
   createCompany,
   createContact,
   createDeal,
+  createTask,
   ensureDefaultPipeline,
   getContact,
   createUser,
@@ -1515,6 +1516,98 @@ describe('backups and privacy', () => {
       .filter({ hasText: /^Contacts$/ })
       .waitFor();
     expect(await page.getByText('gone@bloom.example').count()).toBe(0);
+  });
+});
+
+describe('deal pages, files and company totals', () => {
+  it('a deal has its own page, opened from the board and from search', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const co = createCompany(ctx, { name: 'Oak & Co' });
+    const deal = createDeal(ctx, { name: 'Oak counter', amount: 800, companyId: co.id });
+    await go('deals', 'Deals');
+    await page.getByRole('link', { name: 'Oak counter' }).first().click();
+    await page.locator('h1').filter({ hasText: 'Oak counter' }).waitFor();
+    await see('Expected close');
+    await page.getByRole('link', { name: 'Oak & Co' }).first().waitFor();
+    await page.getByLabel('New note').fill('Wants it by spring');
+    await page.getByLabel('New note').press('Enter');
+    await see('Wants it by spring');
+    await page.getByLabel('New task').fill('Measure the shop');
+    await page.getByLabel('New task').press('Enter');
+    await see('Measure the shop');
+    await see('deal created');
+    await h.shot('deal-page');
+
+    const box = page.getByRole('combobox', { name: 'Jump to a page' });
+    await go('home', /.+/);
+    await box.fill('oak counter');
+    await page.getByRole('option', { name: /Oak counter/ }).click();
+    await page.locator('h1').filter({ hasText: 'Oak counter' }).waitFor();
+    expect(await page.evaluate(() => window.location.hash)).toBe(`#/deals/${deal.id}`);
+  });
+
+  it('search opens a task with it marked on the tasks page', async () => {
+    const { page, go } = h;
+    const task = createTask(h.app.ctx, { title: 'Water the window boxes' });
+    await go('home', /.+/);
+    await page.getByRole('combobox', { name: 'Jump to a page' }).fill('window boxes');
+    await page.getByRole('option', { name: /Water the window boxes/ }).click();
+    const item = page.locator(`#task-${task.id}`);
+    await item.waitFor();
+    expect(await item.getAttribute('aria-current')).toBe('true');
+  });
+
+  it('settings: change the reasons a deal can be lost', async () => {
+    const { page, go, see } = h;
+    await go('settings', 'Settings');
+    await see('Why deals are lost');
+    await page.getByLabel('Reasons').fill('Too dear\nWent quiet');
+    await page.getByRole('button', { name: 'Save reasons' }).click();
+    await see('Saved.');
+    const pipe =
+      listPipelines(h.app.ctx).find((p) => p.stages.some((s) => s.outcome === 'lost')) ??
+      ensureDefaultPipeline(h.app.ctx);
+    const deal = createDeal(h.app.ctx, { name: 'Quiet one', pipelineId: pipe.id });
+    await go(`deals/${deal.id}`, 'Quiet one');
+    const lost = pipe.stages.find((s) => s.outcome === 'lost')?.id ?? '';
+    await page.getByLabel('Change stage').selectOption(lost);
+    await page.getByLabel('Reason').selectOption('Went quiet');
+    await page.getByRole('button', { name: 'Mark as lost' }).click();
+    await see('Went quiet');
+  });
+
+  it('files: add one to a deal, download it, then delete it', async () => {
+    const { page, go, see } = h;
+    const deal = createDeal(h.app.ctx, { name: 'Shop sign' });
+    await go(`deals/${deal.id}`, 'Shop sign');
+    await see('No files yet.');
+    await page.getByLabel('Add a file').setInputFiles({
+      name: 'sign plan.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Gold letters'),
+    });
+    const link = page.getByRole('button', { name: 'sign plan.txt', exact: true });
+    await link.waitFor();
+    const [file] = await Promise.all([page.waitForEvent('download'), link.click()]);
+    expect(file.suggestedFilename()).toBe('sign plan.txt');
+    expect(await readFile((await file.path()) ?? '', 'utf8')).toBe('Gold letters');
+    await h.shot('deal-files');
+    await page.getByRole('button', { name: 'Delete file sign plan.txt' }).click();
+    await see('No files yet.');
+  });
+
+  it('companies: totals on the list and on the page', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const co = createCompany(ctx, { name: 'Totals Ltd' });
+    createContact(ctx, { email: 'tia@totals.example', companyId: co.id });
+    createDeal(ctx, { name: 'Totals deal', amount: 1234, currency: 'EUR', companyId: co.id });
+    await go('companies', 'Companies');
+    await page.locator('tr').filter({ hasText: 'Totals Ltd' }).getByText('€1,234.00').waitFor();
+    await go(`companies/${co.id}`, 'Totals Ltd');
+    await see('Open deals');
+    await see('€1,234.00');
   });
 });
 

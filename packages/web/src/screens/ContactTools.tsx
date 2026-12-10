@@ -1,5 +1,14 @@
 import { useState, type ReactNode } from 'react';
-import { call, day, downloadExport, personName, when, type Contact, type Page } from '../api.js';
+import {
+  call,
+  day,
+  downloadExport,
+  moneyByCurrency,
+  personName,
+  when,
+  type Contact,
+  type Page,
+} from '../api.js';
 import { ActionButton, SpecForm, Tabs, opt, show, type FieldSpec } from '../kit.js';
 import {
   Badge,
@@ -13,6 +22,7 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { FilesCard } from './RecordCards.js';
 import { STAGES, stageText } from '../stages.js';
 import { OwnerSelect, useTeam } from '../owners.js';
 
@@ -44,6 +54,17 @@ interface Company {
   parentId: string | null;
   createdAt: string;
   archivedAt: string | null;
+  /** Live totals (the companies list and page include them). */
+  totals?: CompanyTotals;
+}
+
+/** core's CompanyTotals. */
+interface CompanyTotals {
+  contacts: number;
+  openDealCents: Record<string, number>;
+  wonCents: Record<string, number>;
+  openTickets: number;
+  lastActivityAt: string | null;
 }
 
 interface TimelineEvent {
@@ -123,6 +144,11 @@ export function Companies({ can }: { can: Can }) {
               <th>Name</th>
               <th>Domain</th>
               <th>Industry</th>
+              <th>People</th>
+              <th>Open deals</th>
+              <th>Won</th>
+              <th>Open tickets</th>
+              <th>Last activity</th>
               <th>Added</th>
             </tr>
           </thead>
@@ -134,6 +160,11 @@ export function Companies({ can }: { can: Can }) {
                 </td>
                 <td>{c.domain ?? '—'}</td>
                 <td>{c.industry ?? '—'}</td>
+                <td>{c.totals?.contacts ?? '—'}</td>
+                <td>{moneyByCurrency(c.totals?.openDealCents ?? {})}</td>
+                <td>{moneyByCurrency(c.totals?.wonCents ?? {})}</td>
+                <td>{c.totals?.openTickets ?? '—'}</td>
+                <td>{day(c.totals?.lastActivityAt ?? null)}</td>
                 <td>{day(c.createdAt)}</td>
               </tr>
             ))}
@@ -151,13 +182,14 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
     branches: Company[];
     contacts: Contact[];
     timeline: { items: TimelineEvent[] };
+    totals: CompanyTotals;
   }>('company', { id });
   const [editing, setEditing] = useState(false);
   const team = useTeam();
   const owning = useAction();
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="company" />;
-  const { company: c, parent, branches, contacts, timeline } = data.data;
+  const { company: c, parent, branches, contacts, timeline, totals } = data.data;
   return (
     <>
       <Header title={c.name}>
@@ -230,6 +262,20 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
           {can('updateCompany') ? <ParentPicker company={c} done={data.reload} /> : null}
         </Card>
       )}
+      <Card title="Totals">
+        <dl className="details">
+          <dt>People</dt>
+          <dd>{totals.contacts}</dd>
+          <dt>Open deals</dt>
+          <dd>{moneyByCurrency(totals.openDealCents)}</dd>
+          <dt>Won</dt>
+          <dd>{moneyByCurrency(totals.wonCents)}</dd>
+          <dt>Open tickets</dt>
+          <dd>{totals.openTickets}</dd>
+          <dt>Last activity</dt>
+          <dd>{day(totals.lastActivityAt)}</dd>
+        </dl>
+      </Card>
       {branches.length === 0 ? null : (
         <Card title={`Branches (${String(branches.length)})`}>
           <ul className="plain">
@@ -256,6 +302,7 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
           </ul>
         )}
       </Card>
+      <FilesCard recordType="company" recordId={id} can={can} />
       <Card title="Timeline">
         {timeline.items.length === 0 ? (
           <Empty>Nothing has happened yet.</Empty>

@@ -7,13 +7,27 @@ import {
   personName,
   type Contact,
   type Deal,
+  type Invoice,
   type Page,
   type Pipeline,
+  type Quote,
+  type Task,
 } from '../api.js';
 import { ActionButton } from '../kit.js';
-import { Badge, Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
+import {
+  Badge,
+  Card,
+  Empty,
+  ErrorNote,
+  Field,
+  Header,
+  Loading,
+  useAction,
+  useLoad,
+} from '../ui.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 import { ContactPicker } from './Marketing.js';
+import { FilesCard, NotesCard, TasksCard, TimelineCard, type SamEvent } from './RecordCards.js';
 
 /** The part each person plays in a deal, in plain words. */
 export const DEAL_ROLES: Record<string, string> = {
@@ -149,7 +163,8 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
               <header>
                 <h2>{s.name}</h2>
                 <span className="muted small">
-                  {here.length} · {money(total, here[0]?.currency ?? 'USD')} · {s.probability}%
+                  {here.length} · {money(total, here[0]?.currency ?? 'USD')} ·{' '}
+                  {Math.round(s.probability * 100)}%
                 </span>
               </header>
               {here.map((d) => (
@@ -161,7 +176,9 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
                     e.dataTransfer.setData('text/deal', d.id);
                   }}
                 >
-                  <strong>{d.name}</strong>
+                  <a href={`#/deals/${d.id}`}>
+                    <strong>{d.name}</strong>
+                  </a>
                   <span>{money(d.amountCents, d.currency)}</span>
                   {stuckFor(d.id) === null ? null : (
                     <Badge tone="warn">stuck {String(stuckFor(d.id))} days</Badge>
@@ -387,7 +404,8 @@ function DealPeople({
 }: {
   deal: Deal;
   can: (op: string) => boolean;
-  onClose: () => void;
+  /** Left out on the deal's own page, where the card stays open. */
+  onClose?: () => void;
 }) {
   const people = useLoad<DealPerson[]>('dealContacts', { dealId: deal.id });
   const [contactId, setContactId] = useState('');
@@ -407,9 +425,11 @@ function DealPeople({
     <Card
       title={`People on “${deal.name}”`}
       actions={
-        <button type="button" onClick={onClose}>
-          Close
-        </button>
+        onClose === undefined ? undefined : (
+          <button type="button" onClick={onClose}>
+            Close
+          </button>
+        )
       }
     >
       <ul className="plain">
@@ -480,5 +500,152 @@ function DealPeople({
       ) : null}
       <ErrorNote error={action.error ?? people.error} />
     </Card>
+  );
+}
+
+interface DealPageData {
+  deal: Deal;
+  pipeline: Pipeline;
+  company: { id: string; name: string } | null;
+  people: DealPerson[];
+  notes: { id: string; body: string; createdAt: string }[];
+  tasks: Task[];
+  quotes: Quote[];
+  invoices: Invoice[];
+  timeline: { items: SamEvent[] };
+}
+
+/** One deal on its own page: details, stage, people, notes, tasks, money and what happened. */
+export function DealPage({ id, can }: { id: string; can: (op: string) => boolean }) {
+  const data = useLoad<DealPageData>('dealPage', { id });
+  const [losing, setLosing] = useState<string | null>(null);
+  const team = useTeam();
+  const action = useAction();
+  if (data.error !== null) return <ErrorNote error={data.error} />;
+  if (data.data === null) return <Loading what="deal" />;
+  const {
+    deal: d,
+    pipeline,
+    company,
+    people,
+    notes,
+    tasks,
+    quotes,
+    invoices,
+    timeline,
+  } = data.data;
+  const stage = pipeline.stages.find((s) => s.id === d.stageId);
+  const main = people.find((p) => p.main);
+  const move = (stageId: string) => {
+    if (pipeline.stages.find((st) => st.id === stageId)?.outcome === 'lost') {
+      setLosing(stageId);
+      return;
+    }
+    void action.run(() => call('moveDeal', { id, stageId })).then(data.reload);
+  };
+  return (
+    <>
+      <Header title={d.name}>
+        <Badge>{stage?.name ?? 'stage'}</Badge>
+        <Badge tone="good">{money(d.amountCents, d.currency)}</Badge>
+        {can('moveDeal') ? (
+          <select
+            aria-label="Change stage"
+            value={d.stageId}
+            onChange={(e) => {
+              move(e.target.value);
+            }}
+          >
+            {pipeline.stages.map((st) => (
+              <option key={st.id} value={st.id}>
+                {st.name}
+              </option>
+            ))}
+          </select>
+        ) : null}
+        <OwnerSelect
+          team={team}
+          label="Deal owner"
+          value={d.ownerId}
+          disabled={!can('updateDeal')}
+          onChange={(ownerId) => {
+            void action.run(() => call('updateDeal', { id, patch: { ownerId } })).then(data.reload);
+          }}
+        />
+      </Header>
+      <ErrorNote error={action.error} />
+      <p>
+        <a href="#/deals">← All deals</a>
+      </p>
+      {losing === null ? null : (
+        <LostReason
+          deal={d}
+          stageId={losing}
+          onDone={() => {
+            setLosing(null);
+            data.reload();
+          }}
+        />
+      )}
+      <div className="grid2">
+        <Card title="Details">
+          <dl className="details">
+            <dt>Pipeline</dt>
+            <dd>{pipeline.name}</dd>
+            <dt>Stage</dt>
+            <dd>
+              {stage?.name ?? '—'} ({Math.round((stage?.probability ?? 0) * 100)}% likely)
+            </dd>
+            <dt>Amount</dt>
+            <dd>{money(d.amountCents, d.currency)}</dd>
+            <dt>Expected close</dt>
+            <dd>{day(d.closeDate)}</dd>
+            {d.reason === null || d.reason === undefined ? null : (
+              <>
+                <dt>Why</dt>
+                <dd>{d.reason}</dd>
+              </>
+            )}
+            <dt>Main contact</dt>
+            <dd>
+              {main === undefined ? (
+                '—'
+              ) : (
+                <a href={`#/contacts/${main.contact.id}`}>{personName(main.contact)}</a>
+              )}
+            </dd>
+            <dt>Company</dt>
+            <dd>
+              {company === null ? '—' : <a href={`#/companies/${company.id}`}>{company.name}</a>}
+            </dd>
+            <dt>Owner</dt>
+            <dd>{ownerName(team, d.ownerId)}</dd>
+          </dl>
+        </Card>
+        <DealPeople deal={d} can={can} />
+        <NotesCard link={{ dealId: id }} notes={notes} can={can} saved={data.reload} />
+        <TasksCard link={{ dealId: id }} tasks={tasks} can={can} saved={data.reload} />
+        <Card title="Quotes and invoices">
+          {quotes.length + invoices.length === 0 ? <Empty>None for this deal yet.</Empty> : null}
+          <ul className="list">
+            {quotes.map((q) => (
+              <li key={q.id}>
+                Quote <a href={`#/quotes/${q.id}`}>{q.title}</a> {money(q.totalCents, q.currency)}{' '}
+                <Badge>{q.status}</Badge>
+              </li>
+            ))}
+            {invoices.map((i) => (
+              <li key={i.id}>
+                Invoice <a href={`#/money/${i.id}`}>INV-{i.number}</a>{' '}
+                {money(i.totalCents, i.currency)}{' '}
+                <Badge tone={i.overdue ? 'bad' : 'plain'}>{i.overdue ? 'overdue' : i.status}</Badge>
+              </li>
+            ))}
+          </ul>
+        </Card>
+        <FilesCard recordType="deal" recordId={id} can={can} />
+      </div>
+      <TimelineCard items={timeline.items} error={null} />
+    </>
   );
 }

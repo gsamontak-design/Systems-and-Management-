@@ -1,6 +1,7 @@
 import {
   copyFileSync,
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -8,6 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { join } from 'node:path';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { openDatabase, type Db } from '../db/database.js';
@@ -19,6 +21,10 @@ import { DATABASE_FILE, type Workspace } from './workspace.js';
  * (keeping the newest 14) and one whenever someone asks. Restoring is staged: the chosen copy
  * is checked now and put in place the next time SAM starts, after the current data is itself
  * backed up.
+ *
+ * Files attached to records are copied to `backups/files` as well. A file never changes
+ * after it is added (each has its own random name), so one copy serves every backup, and
+ * restoring a backup puts back any of its files that were deleted since.
  */
 export type BackupKind = 'automatic' | 'manual' | 'before_restore';
 
@@ -61,6 +67,15 @@ function copyDatabase(db: Db, file: string): void {
   renameSync(partial, file);
 }
 
+/** Copies each file in `from` that `to` does not have yet. */
+function copyNewFiles(from: string, to: string): void {
+  if (!existsSync(from)) return;
+  mkdirSync(to, { recursive: true });
+  for (const name of readdirSync(from)) {
+    if (!existsSync(join(to, name))) copyFileSync(join(from, name), join(to, name));
+  }
+}
+
 function writeBackup(db: Db, workspace: Workspace, kind: BackupKind, at: Date): Backup {
   const second = at.toISOString().slice(0, 19);
   const name = `sam-${PREFIX[kind]}-${second.replaceAll(':', '-')}Z.sqlite`;
@@ -69,6 +84,7 @@ function writeBackup(db: Db, workspace: Workspace, kind: BackupKind, at: Date): 
     throw new SamError('CONFLICT', 'A backup was made a moment ago. Try again in a second.');
   }
   copyDatabase(db, file);
+  copyNewFiles(workspace.path('files'), dir(workspace, 'files'));
   return { name, kind, sizeBytes: statSync(file).size, createdAt: `${second}.000Z` };
 }
 
@@ -180,5 +196,6 @@ export function applyPendingRestore(workspace: Workspace, now = new Date()): str
   }
   for (const extra of ['-wal', '-shm']) rmSync(`${target}${extra}`, { force: true });
   copyFileSync(source, target);
+  copyNewFiles(dir(workspace, 'files'), workspace.path('files'));
   return name;
 }

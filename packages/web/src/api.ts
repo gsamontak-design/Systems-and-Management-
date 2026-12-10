@@ -191,6 +191,12 @@ export function money(cents: number | null, currency: string): string {
   }
 }
 
+/** Amounts in several currencies (cents by currency code), e.g. "$1,500.00 + €20.00". */
+export function moneyByCurrency(cents: Record<string, number>): string {
+  const parts = Object.entries(cents).map(([cur, n]) => money(n, cur));
+  return parts.length === 0 ? '—' : parts.join(' + ');
+}
+
 export function day(iso: string | null): string {
   if (iso === null) return '—';
   const d = new Date(iso);
@@ -221,8 +227,8 @@ export function personName(c: {
   return name !== '' ? name : (c.email ?? 'No name');
 }
 
-/** Saves text as a file in the browser's downloads. */
-export function saveFile(filename: string, text: string, type: string): void {
+/** Saves text (or a downloaded file's bytes) as a file in the browser's downloads. */
+export function saveFile(filename: string, text: string | Blob, type: string): void {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement('a');
   a.href = url;

@@ -1,9 +1,11 @@
 import { SamError } from '../errors.js';
 import { suppressErased, suppressionReason } from '../channels/consent.js';
+import type { Workspace } from '../config/workspace.js';
 import { audit } from '../team/audit.js';
 import { getCompany } from './companies.js';
 import { getContact, type Contact } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
+import { eraseFiles, exportPersonFiles } from './files.js';
 
 /**
  * Privacy requests for one person (GDPR / CCPA): a copy of everything SAM holds about them,
@@ -17,8 +19,15 @@ function rows(ctx: Ctx, sql: string, ...params: unknown[]): Row[] {
   return ctx.db.prepare(sql).all(...params) as Row[];
 }
 
-/** Everything about one contact, as one object ready to save as JSON. */
-export function exportContactData(ctx: Ctx, contactId: string): Record<string, unknown> {
+/**
+ * Everything about one contact, as one object ready to save as JSON. With the workspace, their
+ * files (on them and on their tickets) come with their contents, base64 encoded.
+ */
+export function exportContactData(
+  ctx: Ctx,
+  contactId: string,
+  workspace?: Workspace,
+): Record<string, unknown> {
   const contact = getContact(ctx, contactId);
   const id = contactId;
   const of = (table: string) => rows(ctx, `SELECT * FROM ${table} WHERE contact_id = ?`, id);
@@ -78,6 +87,7 @@ export function exportContactData(ctx: Ctx, contactId: string): Record<string, u
     score: of('contact_scores')[0] ?? null,
     websiteVisitorIds: of('identities'),
     mergedDuplicates: rows(ctx, 'SELECT * FROM contact_merges WHERE primary_id = ?', id),
+    files: exportPersonFiles(ctx, workspace, id),
     timeline,
   };
 }
@@ -95,9 +105,15 @@ export function erasureConfirmation(contact: Contact): string {
  * Permanently removes a contact's personal data. `confirmation` must be their email (or
  * name when they have none). Records stay where the business needs the numbers, with the
  * person taken out; their email and phone are kept only as a one-way hash on the
- * do-not-send list, so they are never emailed or imported again by accident.
+ * do-not-send list, so they are never emailed or imported again by accident. Their files
+ * (on them and on their tickets) are deleted from the workspace, backup copies included.
  */
-export function eraseContact(ctx: Ctx, contactId: string, confirmation: string): { erased: true } {
+export function eraseContact(
+  ctx: Ctx,
+  contactId: string,
+  confirmation: string,
+  workspace?: Workspace,
+): { erased: true } {
   const contact = getContact(ctx, contactId);
   const expected = erasureConfirmation(contact);
   if (confirmation.trim().toLowerCase() !== expected.toLowerCase()) {
@@ -108,7 +124,8 @@ export function eraseContact(ctx: Ctx, contactId: string, confirmation: string):
   }
   const id = contactId;
   const run = (sql: string, ...params: unknown[]) => ctx.db.prepare(sql).run(...params);
-  ctx.db.transaction(() => {
+  const removeFileBytes = ctx.db.transaction(() => {
+    const removeBytes = eraseFiles(ctx, workspace, id);
     // Timeline events stay (so counts add up) but lose their details and the person.
     run(
       `UPDATE events SET properties = '{"erased":true}', contact_id = NULL,
@@ -139,6 +156,8 @@ export function eraseContact(ctx: Ctx, contactId: string, confirmation: string):
       objectId: id,
       summary: 'A contact was erased at their request. Their personal data was removed.',
     });
+    return removeBytes;
   })();
+  removeFileBytes();
   return { erased: true };
 }
