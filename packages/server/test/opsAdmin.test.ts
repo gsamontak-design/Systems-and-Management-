@@ -274,6 +274,45 @@ describe('app API: admin area', () => {
     expect((await call('retryEnrollment', { id: run.id })).status).toBe(409);
   });
 
+  it('automation versions, restore, and the automation to start when one fails', async () => {
+    const { ok, call, ctx, base } = await owner();
+    const flow = (days: number) => ({
+      trigger: { type: 'manual' },
+      entry: 'w',
+      nodes: [{ id: 'w', type: 'wait', duration: { days }, next: null }],
+    });
+    const wf = await ok<{ id: string }>('createWorkflow', {
+      name: 'Versions',
+      definition: flow(1),
+    });
+    await ok('updateWorkflow', { id: wf.id, definition: flow(2) });
+    const versions = await ok<{ version: number; current: boolean }[]>('workflowVersions', {
+      id: wf.id,
+    });
+    expect(versions.map((v) => [v.version, v.current])).toEqual([
+      [2, true],
+      [1, false],
+    ]);
+    const back = await ok<{ version: number; definition: unknown }>('restoreWorkflowVersion', {
+      id: wf.id,
+      version: 1,
+    });
+    expect(back).toMatchObject({ version: 3, definition: flow(1) });
+    expect((await call('restoreWorkflowVersion', { id: wf.id, version: 3 })).status).toBe(409);
+    expect((await call('restoreWorkflowVersion', { id: wf.id })).status).toBe(400);
+
+    expect(await ok('errorAutomation')).toBeNull();
+    expect(await ok('setErrorAutomation', { workflowId: wf.id })).toBe(wf.id);
+    expect(await ok('errorAutomation')).toBe(wf.id);
+    expect((await call('setErrorAutomation', { workflowId: 'nope' })).status).toBe(404);
+    expect(await ok('setErrorAutomation', { workflowId: '' })).toBeNull();
+
+    const viewer = await teammate(ctx, base, 'viewer');
+    expect(await viewer('workflowVersions', { id: wf.id })).toBe(200);
+    expect(await viewer('restoreWorkflowVersion', { id: wf.id, version: 2 })).toBe(403);
+    expect(await viewer('setErrorAutomation', { workflowId: wf.id })).toBe(403);
+  });
+
   it('weekly summary: choose who gets it, and send it now', async () => {
     const sent: { to: string; subject: string }[] = [];
     const plain = await owner();
