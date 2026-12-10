@@ -559,7 +559,7 @@ export function createSamServer(options: SamServerOptions): Server {
           if (!isLocalHost(req.headers.host)) {
             throw new HttpError(403, 'Open SAM at http://127.0.0.1');
           }
-                    // A file up to 10 MB arrives base64 encoded (a third larger) in attachFile.
+          // A file up to 10 MB arrives base64 encoded (a third larger) in attachFile.
           const limit = api[1] === 'attachFile' ? 14 * 1024 * 1024 + 4096 : 1024 * 1024;
           const body = req.method === 'POST' ? await readBody(req, limit) : Buffer.alloc(0);
           await handleApi(options.ctx, req, res, api[1] ?? '', body, options.app ?? {});
