@@ -64,6 +64,7 @@ import {
   getEnrollment,
   enrollmentSteps,
   retryEnrollment,
+  runWorkflowNow,
   listInvoices,
   listNotes,
   listObjects,
@@ -526,6 +527,11 @@ const OPERATIONS: Record<string, Operation> = {
   enroll: {
     permission: 'write',
     run: (c, a) => enrollContact(c, str(a, 'workflowId'), str(a, 'contactId')),
+  },
+  runWorkflow: {
+    permission: 'write',
+    run: (c, a, { registry }) =>
+      runWorkflowNow(c, registry, str(a, 'workflowId'), str(a, 'contactId')),
   },
   enrollList: {
     permission: 'write',
