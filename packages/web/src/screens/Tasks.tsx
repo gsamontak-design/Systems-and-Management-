@@ -1,10 +1,24 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { call, day, type Page, type Task } from '../api.js';
 import { Badge, Empty, ErrorNote, Header, Loading, useAction, useLoad } from '../ui.js';
 
-export function Tasks({ can }: { can: (op: string) => boolean }) {
+/** The team's tasks. `focus` (from #/tasks/<id>, e.g. a search result) is shown and marked. */
+export function Tasks({
+  can,
+  focus,
+}: {
+  can: (op: string) => boolean;
+  focus?: string | undefined;
+}) {
   const [status, setStatus] = useState<'open' | 'done'>('open');
   const list = useLoad<Page<Task>>('tasks', { status, limit: 200 });
+  const found = focus !== undefined && list.data?.items.some((t) => t.id === focus) === true;
+  // A finished task is under "Done": look there when it is not in the to-do list.
+  useEffect(() => {
+    if (focus === undefined || list.data === null) return;
+    if (found) document.getElementById(`task-${focus}`)?.scrollIntoView({ block: 'center' });
+    else if (status === 'open') setStatus('done');
+  }, [focus, found, list.data, status]);
   const [title, setTitle] = useState('');
   const [priority, setPriority] = useState('normal');
   const [due, setDue] = useState('');
@@ -106,7 +120,12 @@ export function Tasks({ can }: { can: (op: string) => boolean }) {
           {list.data.items.map((t) => {
             const late = t.status === 'open' && t.dueAt !== null && new Date(t.dueAt) < new Date();
             return (
-              <li key={t.id} className="row between">
+              <li
+                key={t.id}
+                id={`task-${t.id}`}
+                className="row between"
+                aria-current={t.id === focus ? 'true' : undefined}
+              >
                 <label className="row">
                   <input
                     type="checkbox"

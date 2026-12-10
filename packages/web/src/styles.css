@@ -2411,3 +2411,6 @@ button.send {
   color: var(--muted);
   font-size: 0.8em;
 }
+.list li[aria-current='true'] {
+  background: var(--accent-soft);
+}

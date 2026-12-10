@@ -39,7 +39,7 @@ import {
   ListPage,
   Lists,
 } from './screens/ContactTools.js';
-import { Deals } from './screens/Deals.js';
+import { DealPage, Deals } from './screens/Deals.js';
 import {
   ArticlePage,
   BookingPageView,
@@ -320,10 +320,10 @@ export function App() {
       page = id === undefined ? <Campaigns can={can} /> : <CampaignPage id={id} can={can} />;
       break;
     case 'deals':
-      page = <Deals can={can} />;
+      page = id === undefined ? <Deals can={can} /> : <DealPage id={id} can={can} />;
       break;
     case 'tasks':
-      page = <Tasks can={can} />;
+      page = <Tasks can={can} focus={id} />;
       break;
     case 'tickets':
       page = id === undefined ? <Tickets can={can} /> : <TicketPage id={id} can={can} />;

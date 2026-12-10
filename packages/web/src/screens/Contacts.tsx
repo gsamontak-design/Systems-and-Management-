@@ -4,7 +4,6 @@ import {
   day,
   money,
   personName,
-  when,
   type Contact,
   type Deal,
   type Invoice,
@@ -37,6 +36,7 @@ import { STAGES, stageText } from '../stages.js';
 
 import { ContactPlaybook } from './Playbooks.js';
 import { DEAL_ROLES } from './Deals.js';
+import { FilesCard, NotesCard, TasksCard, TimelineCard, type SamEvent } from './RecordCards.js';
 
 type Can = (op: string) => boolean;
 
@@ -364,19 +364,9 @@ interface ContactCard {
   records: { id: string; object: string; name: string }[];
 }
 
-interface SamEvent {
-  id: string;
-  type: string;
-  occurredAt: string;
-  source: string;
-  properties: Record<string, unknown>;
-}
-
 export function ContactPage({ id, can }: { id: string; can: Can }) {
   const card = useLoad<ContactCard>('contact', { id });
   const timeline = useLoad<{ items: SamEvent[] }>('timeline', { id, options: { limit: 30 } });
-  const [note, setNote] = useState('');
-  const [task, setTask] = useState('');
   const [summary, setSummary] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const action = useAction();
@@ -509,119 +499,13 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
             </>
           ) : null}
         </Card>
-        <Card title="Notes">
-          {can('addNote') ? (
-            <form
-              className="row"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void action
-                  .run(() => call('addNote', { note: { contactId: id, body: note } }))
-                  .then((ok) => {
-                    if (ok) setNote('');
-                    reload();
-                  });
-              }}
-            >
-              <input
-                aria-label="New note"
-                placeholder="Add a note (type @ and a name to tell a teammate)"
-                value={note}
-                onChange={(e) => {
-                  setNote(e.target.value);
-                }}
-              />
-              <button type="submit" disabled={note.trim() === ''}>
-                Add
-              </button>
-            </form>
-          ) : null}
-          {card.data.notes.length === 0 ? <Empty>No notes yet.</Empty> : null}
-          <ul className="list">
-            {card.data.notes.map((n) => (
-              <li key={n.id}>
-                <p className="pre">{n.body}</p>
-                <span className="muted small">{when(n.createdAt)}</span>{' '}
-                {can('deleteNote') ? (
-                  <button
-                    type="button"
-                    className="link"
-                    aria-label={`Delete note ${n.body.slice(0, 30)}`}
-                    onClick={() => {
-                      void action.run(() => call('deleteNote', { id: n.id })).then(reload);
-                    }}
-                  >
-                    Delete
-                  </button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </Card>
-        <Card title="Tasks">
-          {can('createTask') ? (
-            <form
-              className="row"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void action
-                  .run(() => call('createTask', { task: { title: task, contactId: id } }))
-                  .then((ok) => {
-                    if (ok) setTask('');
-                    reload();
-                  });
-              }}
-            >
-              <input
-                aria-label="New task"
-                placeholder="Add a task"
-                value={task}
-                onChange={(e) => {
-                  setTask(e.target.value);
-                }}
-              />
-              <button type="submit" disabled={task.trim() === ''}>
-                Add
-              </button>
-            </form>
-          ) : null}
-          <ul className="list">
-            {card.data.tasks.map((t) => (
-              <li key={t.id}>
-                <label className="row">
-                  <input
-                    type="checkbox"
-                    checked={t.status === 'done'}
-                    disabled={!can('setTaskDone')}
-                    onChange={() => {
-                      void call('setTaskDone', { id: t.id, done: t.status !== 'done' }).then(
-                        reload,
-                      );
-                    }}
-                  />
-                  <span className={t.status === 'done' ? 'struck' : ''}>{t.title}</span>
-                </label>
-                {can('deleteTask') ? (
-                  <button
-                    type="button"
-                    className="link"
-                    aria-label={`Delete task ${t.title}`}
-                    onClick={() => {
-                      void action.run(() => call('deleteTask', { id: t.id })).then(reload);
-                    }}
-                  >
-                    Delete
-                  </button>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </Card>
+        <NotesCard link={{ contactId: id }} notes={card.data.notes} can={can} saved={reload} />
+        <TasksCard link={{ contactId: id }} tasks={card.data.tasks} can={can} saved={reload} />
         <Card title="Deals, support and money">
           <ul className="list">
             {card.data.deals.map((d) => (
               <li key={d.id}>
-                Deal: <a href="#/deals">{d.name}</a> {money(d.amountCents, d.currency)}{' '}
+                Deal: <a href={`#/deals/${d.id}`}>{d.name}</a> {money(d.amountCents, d.currency)}{' '}
                 {d.main ? <Badge>main contact</Badge> : null}
                 {d.role === null ? null : <Badge>{DEAL_ROLES[d.role] ?? d.role}</Badge>}
               </li>
@@ -656,31 +540,14 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
           ) : null}
         </Card>
       </div>
+      <FilesCard recordType="contact" recordId={id} can={can} />
       <ConsentCard contactId={id} can={can} />
       <ContactEmails contactId={id} can={can} />
       <ContactRuns contactId={id} can={can} />
       {can('logActivity') ? <LogActivity contactId={id} saved={reload} /> : null}
       <ContactPlaybook contactId={id} can={can} saved={reload} />
       {can('portalLinks') ? <PortalCard contactId={id} can={can} /> : null}
-      <Card title="Timeline">
-        <ErrorNote error={timeline.error} />
-        <ol className="timeline">
-          {timeline.data?.items.map((e) => (
-            <li key={e.id}>
-              <span className="muted small">{when(e.occurredAt)}</span>{' '}
-              {e.type.replaceAll('.', ' ').replaceAll('_', ' ')}
-              {e.type === 'call.logged' || e.type === 'meeting.logged' ? (
-                <span className="muted">
-                  {' '}
-                  · {typeof e.properties.outcome === 'string' ? e.properties.outcome : ''}
-                  {typeof e.properties.by === 'string' ? ` by ${e.properties.by}` : ''}
-                  {typeof e.properties.notes === 'string' ? `: ${e.properties.notes}` : ''}
-                </span>
-              ) : null}
-            </li>
-          ))}
-        </ol>
-      </Card>
+      <TimelineCard items={timeline.data?.items ?? []} error={timeline.error} />
       {can('eraseContact') ? <PrivacyCard contactId={id} /> : null}
     </>
   );

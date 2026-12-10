@@ -1,0 +1,311 @@
+import { useState } from 'react';
+import { ApiError, call, day, saveFile, when, type Task } from '../api.js';
+import { Card, Empty, ErrorNote, useAction, useLoad } from '../ui.js';
+
+type Can = (op: string) => boolean;
+/** The record the notes or tasks belong to. */
+export type RecordLink = { contactId: string } | { dealId: string };
+
+/** Notes on a contact or a deal: add one (with @mentions), read them, delete one. */
+export function NotesCard({
+  link,
+  notes,
+  can,
+  saved,
+}: {
+  link: RecordLink;
+  notes: { id: string; body: string; createdAt: string }[];
+  can: Can;
+  saved: () => void;
+}) {
+  const [note, setNote] = useState('');
+  const action = useAction();
+  return (
+    <Card title="Notes">
+      {can('addNote') ? (
+        <form
+          className="row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void action
+              .run(() => call('addNote', { note: { ...link, body: note } }))
+              .then((ok) => {
+                if (ok) setNote('');
+                saved();
+              });
+          }}
+        >
+          <input
+            aria-label="New note"
+            placeholder="Add a note (type @ and a name to tell a teammate)"
+            value={note}
+            onChange={(e) => {
+              setNote(e.target.value);
+            }}
+          />
+          <button type="submit" disabled={note.trim() === ''}>
+            Add
+          </button>
+        </form>
+      ) : null}
+      <ErrorNote error={action.error} />
+      {notes.length === 0 ? <Empty>No notes yet.</Empty> : null}
+      <ul className="list">
+        {notes.map((n) => (
+          <li key={n.id}>
+            <p className="pre">{n.body}</p>
+            <span className="muted small">{when(n.createdAt)}</span>{' '}
+            {can('deleteNote') ? (
+              <button
+                type="button"
+                className="link"
+                aria-label={`Delete note ${n.body.slice(0, 30)}`}
+                onClick={() => {
+                  void action.run(() => call('deleteNote', { id: n.id })).then(saved);
+                }}
+              >
+                Delete
+              </button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+/** Tasks on a contact or a deal: add one, tick it off, delete it. */
+export function TasksCard({
+  link,
+  tasks,
+  can,
+  saved,
+}: {
+  link: RecordLink;
+  tasks: Task[];
+  can: Can;
+  saved: () => void;
+}) {
+  const [task, setTask] = useState('');
+  const action = useAction();
+  return (
+    <Card title="Tasks">
+      {can('createTask') ? (
+        <form
+          className="row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void action
+              .run(() => call('createTask', { task: { ...link, title: task } }))
+              .then((ok) => {
+                if (ok) setTask('');
+                saved();
+              });
+          }}
+        >
+          <input
+            aria-label="New task"
+            placeholder="Add a task"
+            value={task}
+            onChange={(e) => {
+              setTask(e.target.value);
+            }}
+          />
+          <button type="submit" disabled={task.trim() === ''}>
+            Add
+          </button>
+        </form>
+      ) : null}
+      <ErrorNote error={action.error} />
+      <ul className="list">
+        {tasks.map((t) => (
+          <li key={t.id}>
+            <label className="row">
+              <input
+                type="checkbox"
+                checked={t.status === 'done'}
+                disabled={!can('setTaskDone')}
+                onChange={() => {
+                  void call('setTaskDone', { id: t.id, done: t.status !== 'done' }).then(saved);
+                }}
+              />
+              <span className={t.status === 'done' ? 'struck' : ''}>{t.title}</span>
+            </label>
+            {can('deleteTask') ? (
+              <button
+                type="button"
+                className="link"
+                aria-label={`Delete task ${t.title}`}
+                onClick={() => {
+                  void action.run(() => call('deleteTask', { id: t.id })).then(saved);
+                }}
+              >
+                Delete
+              </button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+export interface SamEvent {
+  id: string;
+  type: string;
+  occurredAt: string;
+  source: string;
+  properties: Record<string, unknown>;
+}
+
+/** What happened to a contact or a deal, newest first. */
+export function TimelineCard({ items, error }: { items: SamEvent[]; error: string | null }) {
+  return (
+    <Card title="Timeline">
+      <ErrorNote error={error} />
+      <ol className="timeline">
+        {items.map((e) => (
+          <li key={e.id}>
+            <span className="muted small">{when(e.occurredAt)}</span>{' '}
+            {e.type.replaceAll('.', ' ').replaceAll('_', ' ')}
+            {e.type === 'call.logged' || e.type === 'meeting.logged' ? (
+              <span className="muted">
+                {' '}
+                · {typeof e.properties.outcome === 'string' ? e.properties.outcome : ''}
+                {typeof e.properties.by === 'string' ? ` by ${e.properties.by}` : ''}
+                {typeof e.properties.notes === 'string' ? `: ${e.properties.notes}` : ''}
+              </span>
+            ) : null}
+          </li>
+        ))}
+      </ol>
+    </Card>
+  );
+}
+
+/** core's RecordFile, with whether the signed-in person may delete it. */
+interface RecordFile {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  uploadedByName: string | null;
+  createdAt: string;
+  canDelete: boolean;
+}
+
+function size(bytes: number): string {
+  return bytes < 1024 * 1024
+    ? `${String(Math.max(1, Math.round(bytes / 1024)))} KB`
+    : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** A chosen file's bytes as base64 (what attachFile takes). */
+function base64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve((reader.result as string).replace(/^data:[^,]*,/, ''));
+    };
+    reader.onerror = () => {
+      reject(new Error('That file could not be read'));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Saves a file attached to a record to the browser's downloads. */
+async function download(file: RecordFile): Promise<void> {
+  const res = await fetch('/api/downloadFile', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1' },
+    body: JSON.stringify({ id: file.id }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+    throw new ApiError(res.status, body.error?.message ?? 'The file could not be downloaded');
+  }
+  saveFile(file.name, await res.blob(), 'application/octet-stream');
+}
+
+/** Files on a contact, company, deal or ticket: add one (up to 10 MB), download, delete. */
+export function FilesCard({
+  recordType,
+  recordId,
+  can,
+}: {
+  recordType: 'contact' | 'company' | 'deal' | 'ticket';
+  recordId: string;
+  can: Can;
+}) {
+  const files = useLoad<RecordFile[]>('files', { recordType, recordId });
+  const action = useAction();
+  return (
+    <Card title="Files">
+      {can('attachFile') ? (
+        <label className="row">
+          <span>Add a file (up to 10 MB)</span>
+          <input
+            type="file"
+            aria-label="Add a file"
+            disabled={action.busy}
+            onChange={(e) => {
+              const input = e.currentTarget;
+              const chosen = input.files?.[0];
+              if (chosen === undefined) return;
+              void action
+                .run(async () => {
+                  if (chosen.size > 10 * 1024 * 1024) {
+                    throw new Error('The file is larger than 10 MB. Attach a smaller one.');
+                  }
+                  await call('attachFile', {
+                    recordType,
+                    recordId,
+                    name: chosen.name,
+                    data: await base64(chosen),
+                  });
+                })
+                .then(() => {
+                  input.value = '';
+                  files.reload();
+                });
+            }}
+          />
+        </label>
+      ) : null}
+      <ErrorNote error={action.error ?? files.error} />
+      {files.data?.length === 0 ? <Empty>No files yet.</Empty> : null}
+      <ul className="list">
+        {(files.data ?? []).map((f) => (
+          <li key={f.id}>
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                void action.run(() => download(f));
+              }}
+            >
+              {f.name}
+            </button>{' '}
+            <span className="muted small">
+              {size(f.sizeBytes)} · {day(f.createdAt)}
+              {f.uploadedByName === null ? '' : ` · ${f.uploadedByName}`}
+            </span>{' '}
+            {f.canDelete && can('deleteFile') ? (
+              <button
+                type="button"
+                className="link"
+                aria-label={`Delete file ${f.name}`}
+                onClick={() => {
+                  void action.run(() => call('deleteFile', { id: f.id })).then(files.reload);
+                }}
+              >
+                Delete
+              </button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}

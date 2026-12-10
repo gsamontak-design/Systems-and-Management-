@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { call, money, type ReportResult } from '../api.js';
+import { call, money, moneyByCurrency, type ReportResult } from '../api.js';
 import { Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 import { PeriodPicker } from './Home.js';
 
@@ -314,11 +314,7 @@ function LostReasons() {
             <tr key={x.reason}>
               <td>{x.reason}</td>
               <td>{x.count === 1 ? '1 deal' : `${String(x.count)} deals`}</td>
-              <td>
-                {Object.entries(x.amountCents)
-                  .map(([cur, cents]) => money(cents, cur))
-                  .join(' + ')}
-              </td>
+              <td>{moneyByCurrency(x.amountCents)}</td>
             </tr>
           ))}
         </tbody>
