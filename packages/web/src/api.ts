@@ -8,7 +8,27 @@ export class ApiError extends Error {
   }
 }
 
+let pending = 0;
+/** How many API calls are still waiting for an answer (the AI strip speeds up while slow ones are out). */
+export function pendingCalls(): number {
+  return pending;
+}
+function setPending(n: number): void {
+  pending = n;
+  // No window in the Node unit tests.
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('sam:busy'));
+}
+
 export async function call<T>(op: string, args: Record<string, unknown> = {}): Promise<T> {
+  setPending(pending + 1);
+  try {
+    return await send<T>(op, args);
+  } finally {
+    setPending(pending - 1);
+  }
+}
+
+async function send<T>(op: string, args: Record<string, unknown>): Promise<T> {
   const res = await fetch(`/api/${op}`, {
     method: 'POST',
     credentials: 'same-origin',
@@ -37,6 +57,36 @@ export interface User {
   role: 'owner' | 'admin' | 'staff' | 'viewer';
   lastLoginAt: string | null;
   disabledAt: string | null;
+  twoStepOn?: boolean;
+}
+
+export interface OutgoingWebhook {
+  id: string;
+  name: string;
+  url: string;
+  events: string[];
+  secret: string;
+  failuresInRow: number;
+  disabledAt: string | null;
+  disabledReason: string | null;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  eventType: string;
+  status: 'pending' | 'sent' | 'failed' | 'cancelled';
+  attempts: number;
+  nextAttemptAt: string | null;
+  responseStatus: number | null;
+  error: string | null;
+  createdAt: string;
+}
+
+export interface TwoStepStatus {
+  on: boolean;
+  settingUp: boolean;
+  recoveryCodesLeft: number;
+  requiredForEveryone: boolean;
 }
 
 export interface Page<T> {
@@ -54,6 +104,7 @@ export interface Contact {
   source: string | null;
   ownerId: string | null;
   createdAt: string;
+  updatedAt: string;
   archivedAt: string | null;
 }
 
@@ -88,6 +139,9 @@ export interface Deal {
   contactId: string | null;
   closeDate: string | null;
   ownerId: string | null;
+  updatedAt: string;
+  /** Why it was won or lost. */
+  reason?: string | null;
 }
 
 export interface Ticket {
@@ -98,8 +152,26 @@ export interface Ticket {
   priority: string;
   channel: string;
   contactId: string | null;
+  assignee: string | null;
+  mergedInto: string | null;
+  assetId: string | null;
   createdAt: string;
   resolutionDueAt: string | null;
+}
+/** An item of equipment a customer has (core's Asset). */
+export interface Asset {
+  id: string;
+  name: string;
+  kind: string;
+  serial: string | null;
+  status: 'active' | 'in_repair' | 'retired';
+  companyId: string | null;
+  companyName: string | null;
+  contactId: string | null;
+  contactName: string | null;
+  purchasedOn: string | null;
+  renewsOn: string | null;
+  notes: string | null;
 }
 export interface TicketMessage {
   id: string;
@@ -143,6 +215,8 @@ export interface ReportResult {
   total: number;
   totalText: string;
   chart: string;
+  /** Currencies with no exchange rate, left out of a money report. */
+  missingRates?: string[];
 }
 
 export interface Workflow {
@@ -189,6 +263,12 @@ export function money(cents: number | null, currency: string): string {
   }
 }
 
+/** Amounts in several currencies (cents by currency code), e.g. "$1,500.00 + €20.00". */
+export function moneyByCurrency(cents: Record<string, number>): string {
+  const parts = Object.entries(cents).map(([cur, n]) => money(n, cur));
+  return parts.length === 0 ? '—' : parts.join(' + ');
+}
+
 export function day(iso: string | null): string {
   if (iso === null) return '—';
   const d = new Date(iso);
@@ -210,6 +290,37 @@ export function when(iso: string | null): string {
       });
 }
 
+/** How long ago, in plain words: "just now", "5 minutes ago", "2 days ago". */
+export function ago(iso: string): string {
+  const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (Number.isNaN(seconds)) return iso;
+  if (seconds < 60) return 'just now';
+  const units: [Intl.RelativeTimeFormatUnit, number][] = [
+    ['year', 31_536_000],
+    ['month', 2_592_000],
+    ['day', 86_400],
+    ['hour', 3600],
+    ['minute', 60],
+  ];
+  const [unit, size] = units.find(([, s]) => seconds >= s) ?? ['minute', 60];
+  return new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(
+    -Math.floor(seconds / size),
+    unit,
+  );
+}
+
+/** One change to a field of a contact, company or deal (core's RecordChange). */
+export interface RecordChange {
+  id: string;
+  field: string;
+  label: string;
+  from: string | null;
+  to: string | null;
+  changedBy: string;
+  changedByName: string;
+  changedAt: string;
+}
+
 export function personName(c: {
   firstName: string | null;
   lastName: string | null;
@@ -217,6 +328,18 @@ export function personName(c: {
 }): string {
   const name = [c.firstName, c.lastName].filter((p) => p !== null && p !== '').join(' ');
   return name !== '' ? name : (c.email ?? 'No name');
+}
+
+/** Saves text (or a downloaded file's bytes) as a file in the browser's downloads. */
+export function saveFile(filename: string, text: string | Blob, type: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
 }
 
 /** Downloads contacts, companies or deals as a CSV file (opens in Excel or Google Sheets). */
@@ -228,12 +351,36 @@ export async function downloadExport(
     kind,
     ...(segmentId === undefined ? {} : { segmentId }),
   });
-  const url = URL.createObjectURL(new Blob([r.csv], { type: 'text/csv;charset=utf-8' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = r.filename;
-  a.click();
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, 1000);
+  saveFile(r.filename, r.csv, 'text/csv;charset=utf-8');
+}
+
+/** A copy of the workspace database (core's Backup). */
+export interface Backup {
+  name: string;
+  kind: 'automatic' | 'manual' | 'before_restore';
+  sizeBytes: number;
+  createdAt: string;
+}
+
+/** A dated exchange rate (core's ExchangeRate): `rate` of `currency` make 1 home unit. */
+export interface ExchangeRate {
+  currency: string;
+  rate: number;
+  day: string;
+  source: 'manual' | 'fetched';
+  updatedAt: string;
+}
+
+/** Home currency, latest rates, and currencies in use with no rate (core's CurrencySetup). */
+export interface CurrencySetup {
+  home: string;
+  rates: ExchangeRate[];
+  missing: string[];
+  autoUpdate: boolean;
+}
+
+/** One kind of record found by the search box (see `searchRecords` in core). */
+export interface SearchGroup {
+  kind: 'contact' | 'company' | 'deal' | 'ticket' | 'task' | 'article';
+  hits: { id: string; title: string; detail: string | null }[];
 }

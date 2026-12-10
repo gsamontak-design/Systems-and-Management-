@@ -1,6 +1,22 @@
 import { z } from 'zod';
 import {
+  attachFile,
+  canDeleteFile,
+  deleteFile,
+  listFiles,
+  recordHistory,
+  readRecordFile,
   companyTimeline,
+  companyTotals,
+  dealTimeline,
+  getDeal,
+  defaultCurrency,
+  toHomeCents,
+  getPipeline,
+  listInvoices,
+  listNotes,
+  listQuotes,
+  listTasks,
   contactMergeHistory,
   countContacts,
   createCompany,
@@ -10,8 +26,20 @@ import {
   exportCsv,
   bulkContacts,
   getStuckDays,
+  getLostReasons,
+  saveLostReasons,
+  lostReasonReport,
+  dealContacts,
+  addDealContact,
+  setDealContactRole,
+  removeDealContact,
+  contactDeals,
+  findDuplicateCompanies,
+  mergeCompanies,
   saveStuckDays,
   stuckDeals,
+  eraseContact,
+  exportContactData,
   companyBranches,
   getStageRules,
   saveStageRules,
@@ -31,7 +59,11 @@ import {
   getLeadRotation,
   getSegment,
   getSubscription,
+  importCompanies,
   importContacts,
+  importCustomFields,
+  importDeals,
+  IMPORT_KINDS,
   listCompanies,
   listContacts,
   listCustomFields,
@@ -40,6 +72,7 @@ import {
   parseCsv,
   saveLeadRotation,
   queryContacts,
+  searchRecords,
   segmentMembers,
   segmentSize,
   setDealArchived,
@@ -55,7 +88,17 @@ import {
   updateTask,
   type Ctx,
 } from '@sam/core';
-import { as, bool, checked, obj, str, type Operation } from '../opkit.js';
+import {
+  as,
+  bool,
+  checked,
+  Download,
+  obj,
+  optStr,
+  str,
+  workspaceOf,
+  type Operation,
+} from '../opkit.js';
 
 const channel = z.enum(['email', 'sms']);
 const objectType = z.enum(['contact', 'company', 'deal']);
@@ -84,6 +127,56 @@ export const crmOps: Record<string, Operation> = {
   stuckDays: { permission: 'read', reads: true, run: (c) => getStuckDays(c) },
   saveStuckDays: { permission: 'configure', run: (c, a) => saveStuckDays(c, obj(a, 'days')) },
   stuckDeals: { permission: 'read', reads: true, run: (c) => stuckDeals(c) },
+
+  // ---- Privacy requests for one person (owners and admins) ----
+  exportContactData: {
+    permission: 'configure',
+    run: (c, a, { options }) => exportContactData(c, str(a, 'id'), options.workspace),
+  },
+  eraseContact: {
+    permission: 'configure',
+    run: (c, a, { options }) =>
+      eraseContact(c, str(a, 'id'), str(a, 'confirmation'), options.workspace),
+  },
+
+  /** Who changed which field of a contact, company or deal, newest first. */
+  history: { permission: 'read', reads: true, run: (c, a) => recordHistory(c, as(a)) },
+
+  // ---- Files on contacts, companies, deals and tickets ----
+  attachFile: {
+    permission: 'write',
+    run: (c, a, { options }) =>
+      attachFile(c, workspaceOf(options, 'Files can only be added'), as(a)),
+  },
+  files: {
+    permission: 'read',
+    reads: true,
+    /** Each with whether this person may delete it (the screen shows Delete only then). */
+    run: (c, a, { user }) =>
+      listFiles(c, as(str(a, 'recordType')), str(a, 'recordId')).map((f) => ({
+        ...f,
+        canDelete: canDeleteFile(f, user),
+      })),
+  },
+  /** Sent as a download (never shown in the browser), not as JSON. */
+  downloadFile: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) => {
+      const { file, bytes } = readRecordFile(
+        c,
+        workspaceOf(options, 'Files can only be opened'),
+        str(a, 'id'),
+      );
+      return new Download(file.name, bytes);
+    },
+  },
+  deleteFile: {
+    permission: 'write',
+    run: (c, a, { user, options }) => {
+      deleteFile(c, workspaceOf(options, 'Files can only be deleted'), str(a, 'id'), user);
+    },
+  },
   exportCsv: {
     permission: 'configure',
     reads: true,
@@ -93,6 +186,76 @@ export const crmOps: Record<string, Operation> = {
         checked(z.enum(EXPORT_KINDS), a.kind, 'kind'),
         typeof a.segmentId === 'string' ? { segmentId: a.segmentId } : {},
       ),
+  },
+
+  // ---- Why deals are lost ----
+  lostReasons: { permission: 'read', reads: true, run: (c) => getLostReasons(c) },
+  saveLostReasons: {
+    permission: 'configure',
+    run: (c, a) => saveLostReasons(c, a.reasons),
+  },
+  lostReasonReport: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => lostReasonReport(c, as(obj(a, 'period'))),
+  },
+
+  // ---- People on a deal ----
+  dealContacts: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => dealContacts(c, str(a, 'dealId')),
+  },
+  addDealContact: {
+    permission: 'write',
+    run: (c, a) =>
+      addDealContact(c, str(a, 'dealId'), str(a, 'contactId'), optStr(a, 'role') ?? 'other'),
+  },
+  setDealContactRole: {
+    permission: 'write',
+    run: (c, a) => setDealContactRole(c, str(a, 'dealId'), str(a, 'contactId'), str(a, 'role')),
+  },
+  removeDealContact: {
+    permission: 'write',
+    run: (c, a) => removeDealContact(c, str(a, 'dealId'), str(a, 'contactId')),
+  },
+  /** One deal's page: its details, people, notes, tasks, quotes, invoices and timeline. */
+  dealPage: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const deal = getDeal(c, str(a, 'id'));
+      const home = defaultCurrency(c);
+      return {
+        deal,
+        // The amount in the home currency, at the rate on the deal's close date.
+        home:
+          deal.amountCents === null || deal.currency === home
+            ? null
+            : {
+                currency: home,
+                amountCents: toHomeCents(
+                  c,
+                  deal.amountCents,
+                  deal.currency,
+                  deal.closeDate ?? deal.closedAt?.slice(0, 10) ?? deal.createdAt.slice(0, 10),
+                ),
+              },
+        pipeline: getPipeline(c, deal.pipelineId),
+        company: deal.companyId === null ? null : getCompany(c, deal.companyId),
+        people: dealContacts(c, deal.id),
+        notes: listNotes(c, { dealId: deal.id }),
+        tasks: listTasks(c, { dealId: deal.id, limit: 100 }).items,
+        quotes: listQuotes(c, { dealId: deal.id }),
+        invoices: listInvoices(c, { dealId: deal.id }),
+        timeline: dealTimeline(c, deal.id, { limit: 50 }),
+      };
+    },
+  },
+  contactDeals: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => contactDeals(c, str(a, 'contactId')),
   },
 
   // ---- What deals need before each stage ----
@@ -143,7 +306,19 @@ export const crmOps: Record<string, Operation> = {
   },
 
   // ---- Companies ----
-  companies: { permission: 'read', reads: true, run: (c, a) => listCompanies(c, as(a)) },
+  /** Each company comes with its live totals (people, deal values, open tickets, last activity). */
+  companies: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const page = listCompanies(c, as(a));
+      const totals = companyTotals(
+        c,
+        page.items.map((co) => co.id),
+      );
+      return { ...page, items: page.items.map((co) => ({ ...co, totals: totals[co.id] })) };
+    },
+  },
   company: {
     permission: 'read',
     reads: true,
@@ -154,6 +329,7 @@ export const crmOps: Record<string, Operation> = {
         company,
         parent: company.parentId === null ? null : getCompany(c, company.parentId),
         branches: companyBranches(c, id),
+        totals: companyTotals(c, [id])[id],
         contacts: listContacts(c, { companyId: id, limit: 200 }).items,
         timeline: companyTimeline(c, id, { limit: 50 }),
       };
@@ -210,10 +386,11 @@ export const crmOps: Record<string, Operation> = {
     run: (c, a) => {
       const rows = parseCsv(checked(csvInput, a.csv, 'file'));
       const headers = (rows[0] ?? []).map((h) => h.trim());
-      const custom = listCustomFields(c, 'contact').map((f) => f.key);
+      const kind = checked(z.enum(IMPORT_KINDS).default('contacts'), a.kind, 'kind');
+      const custom = importCustomFields(c, kind);
       return {
         headers,
-        mapping: suggestMapping(headers, custom),
+        mapping: suggestMapping(headers, custom, kind),
         rows: Math.max(0, rows.length - 1),
         sample: rows.slice(1, 6),
         customFields: custom,
@@ -223,6 +400,21 @@ export const crmOps: Record<string, Operation> = {
   importContacts: {
     permission: 'write',
     run: (c, a) => importContacts(c, checked(csvInput, a.csv, 'file'), as(obj(a, 'options'))),
+  },
+  importCompanies: {
+    permission: 'write',
+    run: (c, a) => importCompanies(c, checked(csvInput, a.csv, 'file'), as(obj(a, 'options'))),
+  },
+  importDeals: {
+    permission: 'write',
+    run: (c, a) => importDeals(c, checked(csvInput, a.csv, 'file'), as(obj(a, 'options'))),
+  },
+
+  // ---- Search everything ----
+  search: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => searchRecords(c, typeof a.text === 'string' ? a.text : ''),
   },
 
   // ---- Duplicates ----
@@ -237,6 +429,19 @@ export const crmOps: Record<string, Operation> = {
   mergeContacts: {
     permission: 'write',
     run: (c, a) => mergeContacts(c, str(a, 'primaryId'), str(a, 'duplicateId')),
+  },
+  companyDuplicates: {
+    permission: 'read',
+    reads: true,
+    run: (c) =>
+      findDuplicateCompanies(c)
+        .slice(0, 100)
+        .map((g) => ({ ...g, companies: g.companyIds.map((id) => getCompany(c, id)) })),
+  },
+  /** Merging moves everything and archives a company, so only owners and admins may. */
+  mergeCompanies: {
+    permission: 'delete',
+    run: (c, a) => mergeCompanies(c, str(a, 'primaryId'), str(a, 'duplicateId')),
   },
   mergeHistory: {
     permission: 'read',

@@ -42,18 +42,47 @@ export function contactForEmail(
 const minute = (d: Date) => d.toISOString().slice(0, 16);
 
 /**
+ * The first open or first click of a one-to-one email (one a person sent, not a campaign
+ * or automation, which send with a "wf:" key) is recorded once more as
+ * `email.first_opened` / `email.first_clicked`, so the contact's owner is told.
+ */
+function firstReaction(
+  ctx: Ctx,
+  payload: { contactId: string; messageId: string },
+  kind: 'opened' | 'clicked',
+  when: Date,
+): void {
+  const message = ctx.db
+    .prepare(
+      `SELECT subject FROM messages WHERE id = ? AND channel = 'email'
+         AND (idempotency_key IS NULL OR idempotency_key NOT LIKE 'wf:%')`,
+    )
+    .get(payload.messageId) as { subject: string | null } | undefined;
+  if (message === undefined) return;
+  recordEvent(ctx, {
+    type: `email.first_${kind}`,
+    contactId: payload.contactId,
+    source: 'tracking',
+    occurredAt: when.toISOString(),
+    properties: { messageId: payload.messageId, subject: message.subject },
+    idempotencyKey: `first-${kind}:${payload.messageId}`,
+  });
+}
+
+/**
  * Records an open, click or unsubscribe from a signed tracking code. Opens and clicks in
  * the same minute count once. Codes for contacts that were deleted are ignored.
  * Returns the checked payload, or null if the code is not genuine.
  */
 export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingPayload | null {
   const payload = verifyTrackingToken(ctx, token);
-  // Survey, booking and quote links have their own pages and never count as a hit.
+  // Survey, booking, quote and confirm links have their own pages and never count as a hit.
   if (
     payload === null ||
     payload.kind === 'survey' ||
     payload.kind === 'booking' ||
-    payload.kind === 'quote'
+    payload.kind === 'quote' ||
+    payload.kind === 'confirm'
   ) {
     return null;
   }
@@ -68,6 +97,7 @@ export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingP
         properties: { messageId: payload.messageId },
         idempotencyKey: `open:${payload.messageId}:${payload.contactId}:${minute(when)}`,
       });
+      firstReaction(ctx, payload, 'opened', when);
     } else if (payload.kind === 'click') {
       recordEvent(ctx, {
         type: 'email.clicked',
@@ -77,6 +107,7 @@ export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingP
         properties: { messageId: payload.messageId, url: payload.url },
         idempotencyKey: `click:${payload.messageId}:${payload.contactId}:${payload.url}:${minute(when)}`,
       });
+      firstReaction(ctx, payload, 'clicked', when);
     } else {
       unsubscribe(
         ctx,

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
 import { defaultCurrency, formatMoney } from '../revenue/money.js';
+import { convertCents } from '../revenue/currency.js';
 import { listRecurringInvoices, periodDate } from '../revenue/recurring.js';
 
 /**
@@ -44,7 +45,7 @@ export interface Forecast {
   /** Open deals with no close date, which the forecast can't place. */
   undated: { deals: number; weightedCents: number; bestCaseCents: number };
   totalExpectedCents: number;
-  /** Deals or recurring invoices in other currencies, left out. */
+  /** Deals or recurring invoices in currencies with no exchange rate, left out. */
   otherCurrency: number;
 }
 
@@ -74,7 +75,9 @@ export function forecast(ctx: Ctx, options: ForecastOptions = {}): Forecast {
   let other = 0;
 
   for (const r of listRecurringInvoices(ctx, { status: 'active' })) {
-    if (r.currency !== currency) {
+    // Other currencies are converted at today's rate; without a rate they are counted apart.
+    const amountCents = convertCents(ctx, r.amountCents, r.currency, currency);
+    if (amountCents === null) {
       other++;
       continue;
     }
@@ -84,7 +87,7 @@ export function forecast(ctx: Ctx, options: ForecastOptions = {}): Forecast {
       if (date < r.nextDate) continue;
       if (monthOf(date) > lastMonth || (r.endDate !== null && date > r.endDate)) break;
       const m = byMonth.get(monthOf(date));
-      if (m !== undefined) m.recurringCents += r.amountCents;
+      if (m !== undefined) m.recurringCents += amountCents;
     }
   }
 
@@ -107,17 +110,25 @@ export function forecast(ctx: Ctx, options: ForecastOptions = {}): Forecast {
   const undated = { deals: 0, weightedCents: 0, bestCaseCents: 0 };
   for (const d of deals) {
     if (d.outcome === 'lost') continue;
-    if (d.currency !== currency) {
+    // Each deal converts at the rate on its close date (Salesforce's dated rates).
+    const amount = convertCents(
+      ctx,
+      d.amount_cents,
+      d.currency,
+      currency,
+      d.close_date ?? d.closed_at?.slice(0, 10),
+    );
+    if (amount === null) {
       other++;
       continue;
     }
     if (d.outcome === 'won') {
       const when = d.close_date ?? d.closed_at?.slice(0, 10) ?? null;
       const m = when === null ? undefined : byMonth.get(monthOf(when));
-      if (m !== undefined) m.wonCents += d.amount_cents;
+      if (m !== undefined) m.wonCents += amount;
       continue;
     }
-    const weighted = Math.round(d.amount_cents * d.probability);
+    const weighted = Math.round(amount * d.probability);
     const bucket =
       d.close_date === null
         ? undated
@@ -128,11 +139,11 @@ export function forecast(ctx: Ctx, options: ForecastOptions = {}): Forecast {
     if ('deals' in bucket) {
       bucket.deals++;
       bucket.weightedCents += weighted;
-      bucket.bestCaseCents += d.amount_cents;
+      bucket.bestCaseCents += amount;
     } else {
       bucket.openDeals++;
       bucket.weightedCents += weighted;
-      bucket.bestCaseCents += d.amount_cents;
+      bucket.bestCaseCents += amount;
     }
   }
   let total = 0;

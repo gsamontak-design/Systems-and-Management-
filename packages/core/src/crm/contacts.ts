@@ -4,6 +4,7 @@ import { findCompanyByDomain, getCompany } from './companies.js';
 import { timestamp, type Ctx } from './context.js';
 import { recordEvent } from '../events/events.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
+import { logChanges } from './history.js';
 import { companyDomainFromEmail, normalizeEmail, normalizePhone } from './normalize.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
 import { checkOwner } from './owners.js';
@@ -263,6 +264,7 @@ export function setContactArchived(ctx: Ctx, id: string, archived: boolean): Con
     ctx.db
       .prepare('UPDATE contacts SET archived_at = ?, updated_at = ? WHERE id = ?')
       .run(archived ? at : null, at, id);
+    logChanges(ctx, 'contact', current, getContact(ctx, id), ['archivedAt']);
     recordEvent(ctx, {
       type: archived ? 'contact.archived' : 'contact.restored',
       contactId: id,
@@ -272,7 +274,7 @@ export function setContactArchived(ctx: Ctx, id: string, archived: boolean): Con
   return getContact(ctx, id);
 }
 
-const TRACKED_FIELDS = [
+export const TRACKED_FIELDS = [
   'email',
   'firstName',
   'lastName',
@@ -283,21 +285,12 @@ const TRACKED_FIELDS = [
   'ownerId',
 ] as const;
 
-/** Writes what changed to the timeline: one `contact.updated`, plus `contact.lifecycle_changed`. */
+/**
+ * Writes what changed to the field history and the timeline: one `contact.updated`, plus
+ * `contact.lifecycle_changed`.
+ */
 function recordChanges(ctx: Ctx, before: Contact, after: Contact): void {
-  const changes: Record<string, { from: unknown; to: unknown }> = {};
-  for (const field of TRACKED_FIELDS) {
-    if (before[field] !== after[field]) changes[field] = { from: before[field], to: after[field] };
-  }
-  const keys = new Set([...Object.keys(before.custom), ...Object.keys(after.custom)]);
-  for (const key of keys) {
-    if (before.custom[key] !== after.custom[key]) {
-      changes[`custom.${key}`] = {
-        from: before.custom[key] ?? null,
-        to: after.custom[key] ?? null,
-      };
-    }
-  }
+  const changes = logChanges(ctx, 'contact', before, after, TRACKED_FIELDS);
   if (Object.keys(changes).length === 0) return;
   recordEvent(ctx, {
     type: 'contact.updated',

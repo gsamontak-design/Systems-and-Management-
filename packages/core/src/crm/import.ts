@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { isSamError, SamError } from '../errors.js';
+import { isErasedAddress } from '../channels/consent.js';
 import { parseCsv } from '../util/csv.js';
-import { createCompany, findCompanyByDomain } from './companies.js';
+import {
+  createCompany,
+  findCompanyByDomain,
+  updateCompany,
+  type CompanyPatch,
+} from './companies.js';
 import {
   createContact,
   findContactByEmail,
@@ -12,7 +18,9 @@ import {
 } from './contacts.js';
 import type { Ctx } from './context.js';
 import { listCustomFields, type CustomFieldDef } from './customFields.js';
+import { createDeal, type DealInput } from './deals.js';
 import { normalizeEmail } from './normalize.js';
+import { ensureDefaultPipeline, listPipelines } from './pipelines.js';
 import { parseInput } from './validation.js';
 
 export const IMPORT_FIELDS = [
@@ -27,8 +35,26 @@ export const IMPORT_FIELDS = [
   'source',
 ] as const;
 export type ImportField = (typeof IMPORT_FIELDS)[number];
-/** Where a CSV column goes: a contact field, `custom.<key>`, or `ignore`. */
-export type ImportTarget = ImportField | `custom.${string}` | 'ignore';
+export const COMPANY_IMPORT_FIELDS = ['name', 'domain', 'industry', 'parent', 'owner'] as const;
+export type CompanyImportField = (typeof COMPANY_IMPORT_FIELDS)[number];
+export const DEAL_IMPORT_FIELDS = [
+  'name',
+  'amount',
+  'currency',
+  'pipeline',
+  'stage',
+  'closeDate',
+  'contactEmail',
+  'company',
+  'owner',
+] as const;
+export type DealImportField = (typeof DEAL_IMPORT_FIELDS)[number];
+/** What a file holds. */
+export const IMPORT_KINDS = ['contacts', 'companies', 'deals'] as const;
+export type ImportKind = (typeof IMPORT_KINDS)[number];
+/** Where a CSV column goes: a field of the kind imported, `custom.<key>`, or `ignore`. */
+export type ImportTarget =
+  ImportField | CompanyImportField | DealImportField | `custom.${string}` | 'ignore';
 
 const SYNONYMS: Record<ImportField, string[]> = {
   email: ['email', 'emailaddress', 'mail', 'workemail', 'businessemail'],
@@ -42,21 +68,43 @@ const SYNONYMS: Record<ImportField, string[]> = {
   source: ['source', 'leadsource', 'origin', 'channel'],
 };
 
+const COMPANY_SYNONYMS: Record<CompanyImportField, string[]> = {
+  name: ['name', 'company', 'companyname', 'organization', 'organisation', 'account', 'business'],
+  domain: ['domain', 'website', 'companywebsite', 'companydomain', 'url', 'web'],
+  industry: ['industry', 'sector', 'type'],
+  parent: ['parent', 'parentcompany', 'headoffice', 'group', 'partof'],
+  owner: ['owner', 'accountowner', 'companyowner', 'salesrep', 'rep'],
+};
+
+const DEAL_SYNONYMS: Record<DealImportField, string[]> = {
+  name: ['name', 'deal', 'dealname', 'opportunity', 'opportunityname', 'title'],
+  amount: ['amount', 'value', 'dealvalue', 'dealamount', 'price', 'total'],
+  currency: ['currency', 'currencycode'],
+  pipeline: ['pipeline', 'pipelinename'],
+  stage: ['stage', 'dealstage', 'pipelinestage', 'status'],
+  closeDate: ['closedate', 'expectedclosedate', 'closingdate', 'expectedclose', 'close'],
+  contactEmail: ['email', 'contactemail', 'emailaddress', 'contact'],
+  company: ['company', 'companyname', 'organization', 'organisation', 'account', 'website'],
+  owner: ['owner', 'dealowner', 'salesrep', 'rep'],
+};
+
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
 /** Guesses where each column goes from its header. Unknown headers are ignored. */
 export function suggestMapping(
   headers: readonly string[],
   customKeys: readonly string[] = [],
+  kind: ImportKind = 'contacts',
 ): Record<string, ImportTarget> {
+  const { fields, synonyms } = SPECS[kind];
   const mapping: Record<string, ImportTarget> = {};
   const used = new Set<ImportTarget>();
   for (const header of headers) {
     const key = squash(header);
-    const field = IMPORT_FIELDS.find((f) => SYNONYMS[f].includes(key));
+    const field = fields.find((f) => synonyms[f]?.includes(key));
     const custom = customKeys.find((k) => squash(k) === key);
     let target: ImportTarget = 'ignore';
-    if (field !== undefined) target = field;
+    if (field !== undefined) target = field as ImportTarget;
     else if (custom !== undefined) target = `custom.${custom}`;
     if (target !== 'ignore' && used.has(target)) target = 'ignore';
     used.add(target);
@@ -133,6 +181,16 @@ function splitName(full: string): { firstName: string; lastName: string | null }
   return { firstName: first, lastName: parts.length > 0 ? parts.join(' ') : null };
 }
 
+/** A live company with this name, ignoring case; the oldest when there are several. */
+function findCompanyByName(ctx: Ctx, name: string): string | null {
+  const byName = ctx.db
+    .prepare(
+      'SELECT id FROM companies WHERE lower(name) = lower(?) AND archived_at IS NULL ORDER BY id',
+    )
+    .get(name) as { id: string } | undefined;
+  return byName?.id ?? null;
+}
+
 function resolveCompany(
   ctx: Ctx,
   name: string | undefined,
@@ -146,20 +204,56 @@ function resolveCompany(
     return createCompany(ctx, { name: name ?? domain, domain }).id;
   }
   if (name === undefined) return undefined;
-  const byName = ctx.db
-    .prepare(
-      'SELECT id FROM companies WHERE lower(name) = lower(?) AND archived_at IS NULL ORDER BY id',
-    )
-    .get(name) as { id: string } | undefined;
-  if (byName !== undefined) return byName.id;
+  const byName = findCompanyByName(ctx, name);
+  if (byName !== null) return byName;
   counter.created++;
   return createCompany(ctx, { name }).id;
+}
+
+/** An existing company named by its website or its name. A row naming an unknown one fails. */
+function companyOrThrow(ctx: Ctx, raw: string): string {
+  const id = findCompanyByDomain(ctx, raw)?.id ?? findCompanyByName(ctx, raw);
+  if (id === null) throw new SamError('VALIDATION', `no company called "${raw}"`);
+  return id;
+}
+
+/** A team member who can sign in, by email or name. */
+function ownerOrThrow(ctx: Ctx, raw: string): string {
+  const row = ctx.db
+    .prepare(
+      `SELECT id FROM users WHERE disabled_at IS NULL
+         AND (lower(email) = lower(?) OR lower(name) = lower(?)) ORDER BY id`,
+    )
+    .get(raw, raw) as { id: string } | undefined;
+  if (row === undefined) throw new SamError('VALIDATION', `no one on the team called "${raw}"`);
+  return row.id;
+}
+
+type ParsedOptions = z.output<typeof optionsSchema>;
+type Values = Partial<Record<string, string>>;
+type Outcome = 'created' | 'updated' | 'skipped';
+
+interface ImportSpec {
+  objectType: 'contact' | 'company' | 'deal';
+  fields: readonly string[];
+  synonyms: Partial<Record<string, string[]>>;
+  /** At least one of these must be mapped, or the file can't be imported. */
+  needs: readonly string[];
+  needsMessage: string;
+  row: (
+    ctx: Ctx,
+    values: Values,
+    custom: Record<string, unknown>,
+    opts: ParsedOptions,
+    companies: { created: number },
+  ) => Outcome;
 }
 
 function validateMapping(
   mapping: Record<string, string>,
   headers: readonly string[],
   customDefs: Map<string, CustomFieldDef>,
+  spec: ImportSpec,
 ): Record<string, ImportTarget> {
   const out: Record<string, ImportTarget> = {};
   const seen = new Set<string>();
@@ -170,7 +264,7 @@ function validateMapping(
         `Mapping names a column that is not in the file: "${header}"`,
       );
     }
-    const isField = (IMPORT_FIELDS as readonly string[]).includes(target);
+    const isField = spec.fields.includes(target);
     const isCustom = target.startsWith('custom.') && customDefs.has(target.slice(7));
     if (!isField && !isCustom && target !== 'ignore') {
       throw new SamError('VALIDATION', `Column "${header}" maps to an unknown field "${target}"`);
@@ -181,34 +275,197 @@ function validateMapping(
     seen.add(target);
     out[header] = target as ImportTarget;
   }
-  const targets = new Set(Object.values(out));
-  if (
-    !['email', 'phone', 'firstName', 'lastName', 'fullName'].some((t) =>
-      targets.has(t as ImportTarget),
-    )
-  ) {
-    throw new SamError(
-      'VALIDATION',
-      'Map at least one of: email, phone, first name, last name or full name',
-    );
+  const targets = new Set<string>(Object.values(out));
+  if (!spec.needs.some((t) => targets.has(t))) {
+    throw new SamError('VALIDATION', spec.needsMessage);
   }
   return out;
 }
 
-/**
- * Imports contacts from CSV text. In `upsert` mode (default) a row whose email already exists
- * fills in that contact's non-empty values; in `create` mode it's skipped. Bad rows are
- * reported and skipped without stopping the import. `dryRun` reports without saving anything.
- */
-export function importContacts(ctx: Ctx, csv: string, options: ImportOptions = {}): ImportReport {
+function importContactRow(
+  ctx: Ctx,
+  values: Values,
+  custom: Record<string, unknown>,
+  opts: ParsedOptions,
+  companies: { created: number },
+): Outcome {
+  const patch: ContactPatch = {};
+  if (values.fullName !== undefined) {
+    const { firstName, lastName } = splitName(values.fullName);
+    patch.firstName = firstName;
+    if (lastName !== null) patch.lastName = lastName;
+  }
+  if (values.firstName !== undefined) patch.firstName = values.firstName;
+  if (values.lastName !== undefined) patch.lastName = values.lastName;
+  if (values.email !== undefined) patch.email = values.email;
+  if (values.phone !== undefined) patch.phone = values.phone;
+  if (values.lifecycleStage !== undefined) patch.lifecycleStage = toStage(values.lifecycleStage);
+  if (values.source !== undefined) patch.source = values.source;
+  if (Object.keys(custom).length > 0) patch.custom = custom;
+
+  const email = values.email === undefined ? null : normalizeEmail(values.email);
+  const existing = email === null ? null : findContactByEmail(ctx, email);
+  if (existing !== null && opts.mode === 'create') return 'skipped';
+  if (
+    existing === null &&
+    ((values.email !== undefined && isErasedAddress(ctx, 'email', values.email)) ||
+      (values.phone !== undefined && isErasedAddress(ctx, 'sms', values.phone)))
+  ) {
+    throw new SamError(
+      'CONFLICT',
+      'This person asked for their data to be erased, so they are not added again',
+    );
+  }
+  const companyId = resolveCompany(ctx, values.company, values.companyDomain, companies);
+  if (companyId !== undefined) patch.companyId = companyId;
+  if (existing !== null) {
+    updateContact(ctx, existing.id, patch);
+    return 'updated';
+  }
+  createContact(ctx, { source: opts.source ?? 'csv import', ...patch });
+  return 'created';
+}
+
+/** A row whose website or name matches a company fills that company in instead of adding one. */
+function importCompanyRow(
+  ctx: Ctx,
+  values: Values,
+  custom: Record<string, unknown>,
+  opts: ParsedOptions,
+): Outcome {
+  const name = values.name ?? values.domain;
+  if (name === undefined) throw new SamError('VALIDATION', 'a company needs a name or website');
+  const patch: CompanyPatch = {};
+  if (values.name !== undefined) patch.name = values.name;
+  if (values.domain !== undefined) patch.domain = values.domain;
+  if (values.industry !== undefined) patch.industry = values.industry;
+  if (values.parent !== undefined) patch.parentId = companyOrThrow(ctx, values.parent);
+  if (values.owner !== undefined) patch.ownerId = ownerOrThrow(ctx, values.owner);
+  if (Object.keys(custom).length > 0) patch.custom = custom;
+  const existing =
+    (values.domain === undefined ? undefined : findCompanyByDomain(ctx, values.domain)?.id) ??
+    (values.name === undefined ? null : findCompanyByName(ctx, values.name));
+  if (existing !== null && opts.mode === 'create') return 'skipped';
+  if (existing !== null) {
+    updateCompany(ctx, existing, patch);
+    return 'updated';
+  }
+  createCompany(ctx, { ...patch, name });
+  return 'created';
+}
+
+/** Money as people type it: "1,250.50", "$900", "EUR 75". */
+function toAmount(raw: string): number {
+  const clean = raw.replace(/[\s,]/g, '').replace(/^[^\d.-]+/, '');
+  if (!/^\d+(\.\d{1,2})?$/.test(clean)) {
+    throw new SamError('VALIDATION', `"${raw}" is not an amount`);
+  }
+  return Number(clean);
+}
+
+function toDate(raw: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}($|T)/.test(raw)) {
+    throw new SamError('VALIDATION', `"${raw}" is not a date like 2026-03-31`);
+  }
+  return raw.slice(0, 10);
+}
+
+/** The pipeline and stage named in a row. Names that match nothing fail the row. */
+function placeDeal(
+  ctx: Ctx,
+  pipelineName: string | undefined,
+  stageName: string | undefined,
+): { pipelineId?: string; stageId?: string } {
+  if (pipelineName === undefined && stageName === undefined) return {};
+  ensureDefaultPipeline(ctx);
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const pipelines = listPipelines(ctx).filter(
+    (p) => pipelineName === undefined || same(p.name, pipelineName),
+  );
+  const pipeline = pipelines[0];
+  if (pipeline === undefined) {
+    throw new SamError('VALIDATION', `no pipeline called "${pipelineName ?? ''}"`);
+  }
+  if (stageName === undefined) return { pipelineId: pipeline.id };
+  const stages = pipelines.flatMap((p) => p.stages.filter((st) => same(st.name, stageName)));
+  const stage = stages[0];
+  if (stage === undefined) {
+    const where = pipelineName === undefined ? '' : ` in the "${pipeline.name}" pipeline`;
+    throw new SamError('VALIDATION', `no stage called "${stageName}"${where}`);
+  }
+  if (stages.length > 1) {
+    throw new SamError(
+      'VALIDATION',
+      `more than one pipeline has a stage called "${stageName}": add a Pipeline column`,
+    );
+  }
+  return { pipelineId: stage.pipelineId, stageId: stage.id };
+}
+
+/** Every row is a new deal. Contacts, companies, pipelines and stages must already exist. */
+function importDealRow(ctx: Ctx, values: Values, custom: Record<string, unknown>): Outcome {
+  if (values.name === undefined) throw new SamError('VALIDATION', 'a deal needs a name');
+  const input: DealInput = { name: values.name, ...placeDeal(ctx, values.pipeline, values.stage) };
+  if (values.amount !== undefined) input.amount = toAmount(values.amount);
+  if (values.currency !== undefined) input.currency = values.currency;
+  if (values.closeDate !== undefined) input.closeDate = toDate(values.closeDate);
+  if (values.contactEmail !== undefined) {
+    const contact = findContactByEmail(ctx, values.contactEmail);
+    if (contact === null) {
+      throw new SamError('VALIDATION', `no contact with email "${values.contactEmail}"`);
+    }
+    input.contactId = contact.id;
+  }
+  if (values.company !== undefined) input.companyId = companyOrThrow(ctx, values.company);
+  if (values.owner !== undefined) input.ownerId = ownerOrThrow(ctx, values.owner);
+  if (Object.keys(custom).length > 0) input.custom = custom;
+  createDeal(ctx, input);
+  return 'created';
+}
+
+const SPECS: Record<ImportKind, ImportSpec> = {
+  contacts: {
+    objectType: 'contact',
+    fields: IMPORT_FIELDS,
+    synonyms: SYNONYMS,
+    needs: ['email', 'phone', 'firstName', 'lastName', 'fullName'],
+    needsMessage: 'Map at least one of: email, phone, first name, last name or full name',
+    row: importContactRow,
+  },
+  companies: {
+    objectType: 'company',
+    fields: COMPANY_IMPORT_FIELDS,
+    synonyms: COMPANY_SYNONYMS,
+    needs: ['name', 'domain'],
+    needsMessage: 'Map a column to the company name or website',
+    row: importCompanyRow,
+  },
+  deals: {
+    objectType: 'deal',
+    fields: DEAL_IMPORT_FIELDS,
+    synonyms: DEAL_SYNONYMS,
+    needs: ['name'],
+    needsMessage: 'Map a column to the deal name',
+    row: importDealRow,
+  },
+};
+
+/** The custom fields a kind of record can have, for matching and mapping columns. */
+export function importCustomFields(ctx: Ctx, kind: ImportKind): string[] {
+  return listCustomFields(ctx, SPECS[kind].objectType).map((f) => f.key);
+}
+
+function runImport(ctx: Ctx, csv: string, options: ImportOptions, kind: ImportKind): ImportReport {
+  const spec = SPECS[kind];
   const opts = parseInput(optionsSchema, options, 'import options');
   const [headerRow, ...dataRows] = parseCsv(csv);
   const headers = (headerRow ?? []).map((h) => h.trim());
-  const customDefs = new Map(listCustomFields(ctx, 'contact').map((d) => [d.key, d]));
+  const customDefs = new Map(listCustomFields(ctx, spec.objectType).map((d) => [d.key, d]));
   const mapping = validateMapping(
-    opts.mapping ?? suggestMapping(headers, [...customDefs.keys()]),
+    opts.mapping ?? suggestMapping(headers, [...customDefs.keys()], kind),
     headers,
     customDefs,
+    spec,
   );
   const report: ImportReport = {
     rows: dataRows.length,
@@ -222,8 +479,8 @@ export function importContacts(ctx: Ctx, csv: string, options: ImportOptions = {
   };
   const companies = { created: 0 };
 
-  const importRow = (cells: string[]): 'created' | 'updated' | 'skipped' => {
-    const values: Partial<Record<ImportField, string>> = {};
+  const importRow = (cells: string[]): Outcome => {
+    const values: Values = {};
     const custom: Record<string, unknown> = {};
     headers.forEach((header, col) => {
       const target = mapping[header] ?? 'ignore';
@@ -233,34 +490,10 @@ export function importContacts(ctx: Ctx, csv: string, options: ImportOptions = {
         const def = customDefs.get(target.slice(7));
         if (def !== undefined) custom[def.key] = coerceCustom(def, value);
       } else {
-        values[target as ImportField] = value;
+        values[target] = value;
       }
     });
-    const patch: ContactPatch = {};
-    if (values.fullName !== undefined) {
-      const { firstName, lastName } = splitName(values.fullName);
-      patch.firstName = firstName;
-      if (lastName !== null) patch.lastName = lastName;
-    }
-    if (values.firstName !== undefined) patch.firstName = values.firstName;
-    if (values.lastName !== undefined) patch.lastName = values.lastName;
-    if (values.email !== undefined) patch.email = values.email;
-    if (values.phone !== undefined) patch.phone = values.phone;
-    if (values.lifecycleStage !== undefined) patch.lifecycleStage = toStage(values.lifecycleStage);
-    if (values.source !== undefined) patch.source = values.source;
-    if (Object.keys(custom).length > 0) patch.custom = custom;
-
-    const email = values.email === undefined ? null : normalizeEmail(values.email);
-    const existing = email === null ? null : findContactByEmail(ctx, email);
-    if (existing !== null && opts.mode === 'create') return 'skipped';
-    const companyId = resolveCompany(ctx, values.company, values.companyDomain, companies);
-    if (companyId !== undefined) patch.companyId = companyId;
-    if (existing !== null) {
-      updateContact(ctx, existing.id, patch);
-      return 'updated';
-    }
-    createContact(ctx, { source: opts.source ?? 'csv import', ...patch });
-    return 'created';
+    return spec.row({ ...ctx, importing: true }, values, custom, opts, companies);
   };
 
   const run = ctx.db.transaction(() => {
@@ -289,4 +522,30 @@ export function importContacts(ctx: Ctx, csv: string, options: ImportOptions = {
     throw error;
   }
   return report;
+}
+
+/**
+ * Imports contacts from CSV text. In `upsert` mode (default) a row whose email already exists
+ * fills in that contact's non-empty values; in `create` mode it's skipped. Bad rows are
+ * reported and skipped without stopping the import. `dryRun` reports without saving anything.
+ */
+export function importContacts(ctx: Ctx, csv: string, options: ImportOptions = {}): ImportReport {
+  return runImport(ctx, csv, options, 'contacts');
+}
+
+/**
+ * Imports companies the same way. A row matches an existing company by website, then by name;
+ * `upsert` fills it in and `create` skips it, so re-importing never makes duplicates.
+ */
+export function importCompanies(ctx: Ctx, csv: string, options: ImportOptions = {}): ImportReport {
+  return runImport(ctx, csv, options, 'companies');
+}
+
+/**
+ * Imports deals the same way. Each row is a new deal; its pipeline, stage, contact (by email)
+ * and company (by website or name) must already exist, or the row is reported, never guessed.
+ * Without a currency column deals use the business's currency.
+ */
+export function importDeals(ctx: Ctx, csv: string, options: ImportOptions = {}): ImportReport {
+  return runImport(ctx, csv, options, 'deals');
 }

@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
-import { call } from '../api.js';
+import { call, when, type Backup } from '../api.js';
+import { ActionButton } from '../kit.js';
+import { CurrenciesCard } from '../currency.js';
 import { Connections, LocalAi } from './Connections.js';
 import { RelayCard, SettingsTabs } from './Admin.js';
 import { useTeam } from '../owners.js';
-import { Card, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
+import { Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 
 interface SettingsData {
   businessName?: string;
@@ -25,7 +27,7 @@ const TEXT_FIELDS: { key: keyof SettingsData; label: string; type?: string; hint
   { key: 'replyTo', label: 'Replies go to (optional)', type: 'email' },
   { key: 'postalAddress', label: 'Postal address (the law asks for it in marketing emails)' },
   { key: 'timezone', label: 'Time zone', hint: 'e.g. Europe/London' },
-  { key: 'defaultCurrency', label: 'Currency', hint: 'e.g. GBP' },
+  { key: 'defaultCurrency', label: 'Home currency', hint: 'e.g. GBP' },
   { key: 'publicBaseUrl', label: 'Tracking link address (optional)', type: 'url' },
 ];
 
@@ -64,7 +66,11 @@ export function Settings({ can }: { can: (op: string) => boolean }) {
                 value={typeof form[f.key] === 'string' ? (form[f.key] as string) : ''}
                 onChange={(e) => {
                   setSaved(false);
-                  setForm({ ...form, [f.key]: e.target.value });
+                  setForm({
+                    ...form,
+                    [f.key]:
+                      f.key === 'defaultCurrency' ? e.target.value.toUpperCase() : e.target.value,
+                  });
                 }}
               />
             </Field>
@@ -92,11 +98,211 @@ export function Settings({ can }: { can: (op: string) => boolean }) {
           </div>
         </form>
       </Card>
+      {can('currencies') ? (
+        <CurrenciesCard
+          key={loaded.data?.defaultCurrency ?? ''}
+          canChange={can('setExchangeRate')}
+        />
+      ) : null}
+      {can('saveLostReasons') ? <LostReasonsCard /> : null}
+      {can('saveApprovalRule') ? <ApprovalRuleCard /> : null}
       {can('saveDigestSettings') ? <DigestCard /> : null}
       <Connections />
       {can('connectRelay') ? <RelayCard /> : null}
+      {can('backups') ? <BackupsCard canRestore={can('restoreBackup')} /> : null}
       <LocalAi />
     </>
+  );
+}
+
+/** The reasons the team picks from when a deal is lost, one per line. */
+function LostReasonsCard() {
+  const loaded = useLoad<string[]>('lostReasons');
+  const [text, setText] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const { busy, error, run } = useAction();
+  const shown = text ?? loaded.data?.join('\n') ?? '';
+  return (
+    <Card title="Why deals are lost">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const reasons = shown
+            .split('\n')
+            .map((r) => r.trim())
+            .filter((r) => r !== '');
+          void run(() => call('saveLostReasons', { reasons })).then((ok) => {
+            setSaved(ok);
+            if (ok) {
+              setText(null);
+              loaded.reload();
+            }
+          });
+        }}
+      >
+        <p className="muted">
+          When a deal is lost, the team picks one of these reasons (or types their own). Put one
+          reason on each line.
+        </p>
+        <Field label="Reasons">
+          <textarea
+            rows={6}
+            value={shown}
+            onChange={(e) => {
+              setSaved(false);
+              setText(e.target.value);
+            }}
+          />
+        </Field>
+        <ErrorNote error={error ?? loaded.error} />
+        {saved ? <p className="muted">Saved.</p> : null}
+        <div className="row">
+          <button type="submit" className="primary" disabled={busy}>
+            Save reasons
+          </button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+interface ApprovalRule {
+  maxDiscountPercent: number | null;
+  maxTotal: number | null;
+}
+
+/** Which quotes need an admin's yes before they are sent. Empty boxes mean no limit. */
+function ApprovalRuleCard() {
+  const loaded = useLoad<ApprovalRule>('approvalRule');
+  const [draft, setDraft] = useState<{ discount: string; total: string } | null>(null);
+  const [saved, setSaved] = useState(false);
+  const { busy, error, run } = useAction();
+  const shown = draft ?? {
+    discount: loaded.data?.maxDiscountPercent?.toString() ?? '',
+    total: loaded.data?.maxTotal?.toString() ?? '',
+  };
+  const edit = (patch: Partial<typeof shown>) => {
+    setSaved(false);
+    setDraft({ ...shown, ...patch });
+  };
+  const num = (t: string) => (t.trim() === '' ? null : Number(t));
+  return (
+    <Card title="Quote approvals">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const rule = { maxDiscountPercent: num(shown.discount), maxTotal: num(shown.total) };
+          void run(() => call('saveApprovalRule', { rule })).then((ok) => {
+            setSaved(ok);
+            if (ok) {
+              setDraft(null);
+              loaded.reload();
+            }
+          });
+        }}
+      >
+        <p className="muted">
+          A quote that goes over these needs an admin or owner to approve it before it can be sent.
+          Leave a box empty for no limit.
+        </p>
+        <Field label="Needs approval when the discount is over (%)">
+          <input
+            type="number"
+            min="0"
+            max="100"
+            step="any"
+            value={shown.discount}
+            onChange={(e) => {
+              edit({ discount: e.target.value });
+            }}
+          />
+        </Field>
+        <Field label="Needs approval when the total is over">
+          <input
+            type="number"
+            min="0"
+            step="0.01"
+            value={shown.total}
+            onChange={(e) => {
+              edit({ total: e.target.value });
+            }}
+          />
+        </Field>
+        <ErrorNote error={error ?? loaded.error} />
+        {saved ? <p className="muted">Saved.</p> : null}
+        <div className="row">
+          <button type="submit" className="primary" disabled={busy}>
+            Save approval rule
+          </button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+const BACKUP_KINDS: Record<Backup['kind'], string> = {
+  automatic: 'Daily',
+  manual: 'Made by you',
+  before_restore: 'Before a restore',
+};
+
+/** Copies of everything: one a day by itself, one whenever asked, and putting one back. */
+function BackupsCard({ canRestore }: { canRestore: boolean }) {
+  const loaded = useLoad<{ items: Backup[]; restorePending: string | null }>('backups');
+  if (loaded.data === null) return <ErrorNote error={loaded.error} />;
+  const { items, restorePending } = loaded.data;
+  return (
+    <Card
+      title="Backups"
+      actions={
+        <ActionButton label="Back up now" run={() => call('backupNow')} done={loaded.reload} />
+      }
+    >
+      <p className="muted">
+        SAM backs up all your data once a day and keeps the last 14 daily copies. Backups you make
+        yourself are kept until you remove them from the backups folder.
+      </p>
+      {restorePending === null ? null : (
+        <p role="status">
+          Restart SAM to finish restoring the backup from{' '}
+          {when(items.find((b) => b.name === restorePending)?.createdAt ?? null)}. Your current data
+          is backed up first.
+        </p>
+      )}
+      {items.length === 0 ? (
+        <Empty>No backups yet.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Made</th>
+              <th>Kind</th>
+              <th>Size</th>
+              {canRestore ? <th /> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((b) => (
+              <tr key={b.name}>
+                <td>{new Date(b.createdAt).toLocaleString()}</td>
+                <td>{BACKUP_KINDS[b.kind]}</td>
+                <td>{(b.sizeBytes / 1_048_576).toFixed(1)} MB</td>
+                {canRestore ? (
+                  <td>
+                    <ActionButton
+                      label="Restore"
+                      confirm={`Put back all your data as it was on ${new Date(b.createdAt).toLocaleString()}? Anything added since then will be replaced (your current data is backed up first).`}
+                      run={() => call('restoreBackup', { name: b.name })}
+                      done={loaded.reload}
+                    />
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Card>
   );
 }
 

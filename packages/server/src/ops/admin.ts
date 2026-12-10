@@ -2,11 +2,22 @@ import { z } from 'zod';
 import {
   addStarterScoreRules,
   appConnections,
+  backupNow,
+  listBackups,
+  pendingRestore,
+  stageRestore,
   removeAppConnection,
   saveAppConnection,
   sendAppMessage,
   createApiKey,
   createInboundWebhook,
+  createOutgoingWebhook,
+  deleteOutgoingWebhook,
+  listOutgoingWebhooks,
+  listWebhookDeliveries,
+  setOutgoingWebhookDisabled,
+  testOutgoingWebhook,
+  updateOutgoingWebhook,
   getDigestSettings,
   getRelayConnection,
   saveDigestSettings,
@@ -21,7 +32,7 @@ import {
   setInboundWebhookDisabled,
   type Ctx,
 } from '@sam/core';
-import { as, bool, checked, obj, str, type Args, type Operation } from '../opkit.js';
+import { as, bool, checked, obj, str, workspaceOf, type Args, type Operation } from '../opkit.js';
 
 const relayInput = z.union([
   z
@@ -142,6 +153,39 @@ export const adminOps: Record<string, Operation> = {
     run: (c, a) => setInboundWebhookDisabled(c, str(a, 'id'), bool(a, 'disabled')),
   },
 
+  // ---- Outgoing webhooks: SAM posts events to another app ----
+  outgoingWebhooks: { permission: 'configure', reads: true, run: (c) => listOutgoingWebhooks(c) },
+  createOutgoingWebhook: {
+    permission: 'configure',
+    run: (c, a) => createOutgoingWebhook(c, as(obj(a, 'hook'))),
+  },
+  updateOutgoingWebhook: {
+    permission: 'configure',
+    run: (c, a) => updateOutgoingWebhook(c, str(a, 'id'), as(obj(a, 'hook'))),
+  },
+  setOutgoingWebhookDisabled: {
+    permission: 'configure',
+    run: (c, a) => setOutgoingWebhookDisabled(c, str(a, 'id'), bool(a, 'disabled')),
+  },
+  deleteOutgoingWebhook: {
+    permission: 'configure',
+    run: (c, a) => deleteOutgoingWebhook(c, str(a, 'id')),
+  },
+  testOutgoingWebhook: {
+    permission: 'configure',
+    run: (c, a, { options }) =>
+      testOutgoingWebhook(
+        c,
+        str(a, 'id'),
+        options.fetch === undefined ? {} : { fetch: options.fetch },
+      ),
+  },
+  webhookDeliveries: {
+    permission: 'configure',
+    reads: true,
+    run: (c, a) => listWebhookDeliveries(c, str(a, 'id')),
+  },
+
   addStarterScoreRules: { permission: 'configure', run: (c) => addStarterScoreRules(c) },
 
   relay: { permission: 'configure', reads: true, run: (c) => relayStatus(c) },
@@ -165,5 +209,24 @@ export const adminOps: Record<string, Operation> = {
       }
       return sendDigest(c, email, { now: true });
     },
+  },
+
+  // ---- Backups of the whole workspace ----
+  backups: {
+    permission: 'configure',
+    reads: true,
+    run: (_c, _a, { options }) => ({
+      items: listBackups(workspaceOf(options)),
+      restorePending: pendingRestore(workspaceOf(options)),
+    }),
+  },
+  backupNow: {
+    permission: 'configure',
+    run: (c, _a, { options }) => backupNow(c, workspaceOf(options)),
+  },
+  /** Owner only (manage_team is the owner's alone): it replaces all the business's data. */
+  restoreBackup: {
+    permission: 'manage_team',
+    run: (_c, a, { options }) => stageRestore(workspaceOf(options), str(a, 'name')),
   },
 };

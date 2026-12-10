@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, call, day, money, personName, when } from '../src/api.js';
+import { ApiError, call, day, money, pendingCalls, personName, when } from '../src/api.js';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -32,6 +32,16 @@ describe('the screens’ API client', () => {
     expect(e).toMatchObject({ status: 403, message: 'Kim (viewer) is not allowed to do that' });
     answer(502, 'Bad gateway');
     await expect(call('me')).rejects.toThrow('Something went wrong (502)');
+  });
+
+  it('counts calls still waiting, including failed ones once they end', async () => {
+    answer(200, '{}');
+    const p = call('me');
+    expect(pendingCalls()).toBe(1);
+    await p;
+    answer(500, 'x');
+    await call('me').catch(() => undefined);
+    expect(pendingCalls()).toBe(0);
   });
 
   it('shows money, dates and names the way people read them', () => {

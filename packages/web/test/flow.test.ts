@@ -16,6 +16,8 @@ import {
   outlets,
   problems,
   removeStep,
+  runMarks,
+  runSummary,
   setOutlet,
   START,
   toCanvas,
@@ -199,5 +201,55 @@ describe('the workflow canvas', () => {
     expect(describeTrigger({ type: 'event', eventType: 'form.submitted' })).toBe(
       'When form.submitted happens',
     );
+  });
+});
+
+describe('run results', () => {
+  const def: Definition = {
+    trigger: { type: 'manual' },
+    entry: 'a',
+    nodes: [
+      { id: 'a', type: 'action', action: 'create_task', params: { title: 'Call' }, next: 'w' },
+      { id: 'w', type: 'wait', duration: { days: 2 }, next: 'b' },
+      { id: 'b', type: 'action', action: 'send_email', next: null },
+    ],
+  };
+  const labels = { create_task: 'Create a task' };
+
+  it('marks each step that ran, waited or failed', () => {
+    const marks = runMarks([
+      { nodeId: null, outcome: 'enrolled', detail: {} },
+      { nodeId: 'a', outcome: 'done', detail: {} },
+      { nodeId: 'w', outcome: 'waiting', detail: {} },
+      { nodeId: 'b', outcome: 'retrying', detail: {} },
+      { nodeId: 'b', outcome: 'failed', detail: {} },
+      { nodeId: null, outcome: 'completed', detail: {} },
+    ]);
+    expect([...marks]).toEqual([
+      ['a', 'ok'],
+      ['w', 'wait'],
+      ['b', 'bad'],
+    ]);
+  });
+
+  it('says where a run got to', () => {
+    expect(runSummary('completed', [], def)).toBe('Finished: every step ran.');
+    expect(
+      runSummary('active', [{ nodeId: 'w', outcome: 'waiting', detail: {} }], def, labels),
+    ).toBe('Now waiting at “Wait 2 days”. SAM carries on from there by itself.');
+    expect(runSummary('active', [], def)).toContain('waiting at a step');
+    expect(
+      runSummary(
+        'failed',
+        [{ nodeId: 'a', outcome: 'failed', detail: { error: 'no mailbox' } }],
+        def,
+        labels,
+      ),
+    ).toBe('Stopped at “Create a task: Call”: no mailbox');
+    expect(
+      runSummary('failed', [{ nodeId: 'x', outcome: 'failed', detail: { reason: 'gone' } }], def),
+    ).toBe('Stopped at a step: gone');
+    expect(runSummary('failed', [], def)).toBe('Stopped at a step.');
+    expect(runSummary('exited', [], def)).toBe('Stopped early: they met the stop rule.');
   });
 });

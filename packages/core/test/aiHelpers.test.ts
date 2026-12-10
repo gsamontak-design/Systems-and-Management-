@@ -78,6 +78,7 @@ describe('AI helpers', () => {
     expect(r).toEqual({
       draft: 'Sorry Ann! We refund within 30 days.',
       articles: [{ title: 'Refunds', slug: 'refunds' }],
+      warnings: [],
     });
     expect(prompt()).toContain('never quote them');
     expect(prompt()).toContain('We refund wilted flowers');
@@ -136,10 +137,11 @@ describe('AI helpers', () => {
         contactId: ann.id,
         tone: 'formal',
       }),
-    ).toEqual({ subject: 'Spring is here', body: 'Hi Ann, tulips are in.' });
+    ).toEqual({ subject: 'Spring is here', body: 'Hi Ann, tulips are in.', warnings: [] });
     expect(await draftEmail(ctx, model('Just a body').m, { about: 'news' })).toEqual({
       subject: 'news',
       body: 'Just a body',
+      warnings: [],
     });
     await expect(draftEmail(ctx, model('x').m, { about: ' ' })).rejects.toSatisfy((e) =>
       isSamError(e, 'VALIDATION'),

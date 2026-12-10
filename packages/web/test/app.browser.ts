@@ -9,6 +9,7 @@ import { tempDir } from '../../core/test/helpers.js';
 
 /** Just the parts of Playwright this test uses (it is installed outside the repo). */
 interface Locator {
+  getAttribute: (name: string) => Promise<string | null>;
   click: (o?: { force?: boolean }) => Promise<void>;
   fill: (text: string) => Promise<void>;
   check: () => Promise<void>;
@@ -179,6 +180,10 @@ describe('SAM in a real browser', () => {
     await page.getByRole('button', { name: 'Create account' }).click();
     await see('Hottest leads');
     await shot('home');
+    // The AI's Möbius strip flares when poked.
+    const strip = page.locator('.ai-hello .ai-mark');
+    await strip.click();
+    expect(await strip.getAttribute('class')).toContain('ai-mark-happy');
 
     // Settings first, so emails and money have a business behind them.
     await nav('Settings');
@@ -186,7 +191,7 @@ describe('SAM in a real browser', () => {
     await page.getByLabel('Emails come from (name)').fill('Bloom');
     await page.getByLabel('Emails come from (address)').fill('hi@bloom.example');
     await page.getByLabel(/Postal address/).fill('1 Market St, Town');
-    await page.getByLabel('Currency').fill('GBP');
+    await page.getByLabel('Home currency').fill('GBP');
     await page.getByRole('button', { name: 'Save settings' }).click();
     await see('Saved.');
 

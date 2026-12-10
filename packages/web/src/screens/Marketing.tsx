@@ -762,6 +762,7 @@ interface Form {
   name: string;
   fields: FormField[];
   consentLabel: string | null;
+  doubleOptIn: boolean;
   submitLabel: string;
   thankYou: string;
   updatedAt: string;
@@ -800,6 +801,7 @@ function FormEditor({
     ],
   );
   const [consent, setConsent] = useState(initial?.consentLabel ?? 'Yes, send me news and offers');
+  const [confirmEmail, setConfirmEmail] = useState(initial?.doubleOptIn ?? false);
   const [submit, setSubmit] = useState(initial?.submitLabel ?? 'Send');
   const [thanks, setThanks] = useState(initial?.thankYou ?? 'Thank you! We will be in touch.');
   const { busy, error, run } = useAction();
@@ -824,6 +826,7 @@ function FormEditor({
               ...(f.saveTo === undefined || f.saveTo === '' ? {} : { saveTo: f.saveTo }),
             })),
             ...(consent.trim() === '' ? {} : { consentLabel: consent }),
+            doubleOptIn: confirmEmail,
             submitLabel: submit,
             thankYou: thanks,
           }),
@@ -956,6 +959,17 @@ function FormEditor({
           }}
         />
       </Field>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={confirmEmail}
+          onChange={(e) => {
+            setConfirmEmail(e.target.checked);
+          }}
+        />
+        Ask people to confirm their email (they get an email with a link, and only get marketing
+        emails after they click it)
+      </label>
       <Field label="Button text">
         <input
           value={submit}
@@ -1106,7 +1120,10 @@ export function FormPage({ id, can }: { id: string; can: Can }) {
             ))}
           </ol>
           {form.consentLabel === null ? null : (
-            <p className="muted">Permission box: “{form.consentLabel}”</p>
+            <p className="muted">
+              Permission box: “{form.consentLabel}”
+              {form.doubleOptIn ? ' · people confirm by email first' : ''}
+            </p>
           )}
           <p className="muted">After sending: “{form.thankYou}”</p>
         </Card>

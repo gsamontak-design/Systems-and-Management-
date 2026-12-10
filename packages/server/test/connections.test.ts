@@ -2,16 +2,23 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createContact,
+  createCtx,
+  createOutgoingWebhook,
+  initWorkspace,
   isSamError,
+  listBackups,
+  openWorkspaceDatabase,
   saveRelayConnection,
   saveStripeAccount,
   type OutgoingEmail,
   type OutgoingSms,
+  type LocalEngine,
 } from '@sam/core';
 import type { createSmtpTransport } from '@sam/channels';
 import { createBackground, mailboxFromInput, type ConnectionDeps } from '../src/connections.js';
 import { createSamServer } from '../src/server.js';
-import { makeCtx, type TestCtx } from '../../core/test/helpers.js';
+import { makeCtx, tempDir, type TestCtx } from '../../core/test/helpers.js';
 
 const EMAIL: OutgoingEmail = {
   from: { name: 'Shop', address: 'owner@shop.test' },
@@ -285,6 +292,37 @@ describe('background work and connections', () => {
     bg.stop();
   });
 
+  it('makes the daily backup only when SAM has its workspace folder', async () => {
+    const workspace = initWorkspace(tempDir('job'), { name: 'Shop' });
+    const ctx = createCtx(openWorkspaceDatabase(workspace));
+    const bg = createBackground(ctx, { model: null, deps: {}, workspace });
+    await bg.runJob('backup');
+    await bg.runJob('backup'); // not again within a day
+    expect(listBackups(workspace).map((b) => b.kind)).toEqual(['automatic']);
+    const none = createBackground(makeCtx(), { model: null, deps: {} });
+    expect(none.connections.status(ctx).jobs.find((j) => j.name === 'backup')?.active).toBe(false);
+    ctx.db.close();
+  });
+
+  it('posts events to outgoing webhooks in the background', async () => {
+    const ctx = makeCtx();
+    const posted: string[] = [];
+    const fetch = ((url: URL) => {
+      posted.push(url.toString());
+      return Promise.resolve(new Response('ok'));
+    }) as unknown as typeof globalThis.fetch;
+    const bg = createBackground(ctx, { model: null, deps: { fetch } });
+    createOutgoingWebhook(ctx, {
+      name: 'Zap',
+      url: 'https://203.0.113.9/hook',
+      events: ['contact.*'],
+    });
+    createContact(ctx, { email: 'ann@bloom.example' });
+    await bg.runJob('webhooks');
+    expect(posted).toEqual(['https://203.0.113.9/hook']);
+    bg.stop();
+  });
+
   it('starts the jobs on a timer and stops them', async () => {
     vi.useFakeTimers();
     try {
@@ -368,6 +406,48 @@ describe('background work and connections', () => {
     await bg.connections.aiDownload();
     await bg.connections.aiDownload();
     expect(calls).toBe(1);
+  });
+
+  it('uses SAM’s own engine when SAM.app carries one: no Ollama needed', async () => {
+    let downloaded = false;
+    let downloads = 0;
+    const engine: LocalEngine = {
+      chatModel: { name: 'granite4.2:8b', chat: () => Promise.reject(new Error('unused')) },
+      status: () => ({
+        downloaded,
+        running: false,
+        download:
+          downloads === 0
+            ? null
+            : { model: 'granite4.2:8b', status: 'downloading', percent: 40, error: null },
+        downloadBytes: 5_347_917_952,
+        unavailable: null,
+      }),
+      download: () => {
+        downloads += 1;
+      },
+      stop: () => Promise.resolve(),
+    };
+    const bg = createBackground(makeCtx(), {
+      model: 'granite4.2:8b',
+      engine,
+      deps: { ollama: { fetch: () => Promise.reject(new Error('no Ollama here')) } },
+    });
+    await expect(bg.connections.aiStatus()).resolves.toMatchObject({
+      name: 'Systems and Management AI',
+      engine: 'builtin',
+      ready: false,
+      downloadBytes: 5_347_917_952,
+    });
+    await expect(bg.connections.aiDownload()).resolves.toMatchObject({
+      download: { percent: 40 },
+    });
+    expect(downloads).toBe(1);
+    downloaded = true;
+    await expect(bg.connections.aiStatus()).resolves.toMatchObject({
+      ready: true,
+      models: ['granite4.2:8b'],
+    });
   });
 
   it('cannot download when the AI is turned off', async () => {

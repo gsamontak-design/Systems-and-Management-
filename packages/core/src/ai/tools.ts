@@ -28,9 +28,12 @@ import { searchArticles } from '../service/knowledge.js';
 import { createTicket, listTickets, TICKET_PRIORITIES } from '../service/tickets.js';
 import { createInvoice, listInvoices, receivables, invoiceLabel } from '../revenue/invoices.js';
 import { defaultCurrency, formatMoney } from '../revenue/money.js';
+import { convertCents, currencySetup } from '../revenue/currency.js';
 import { createProduct, listProducts, type Product } from '../revenue/products.js';
 import { createQuote } from '../revenue/quotes.js';
 import { createSegment } from '../crm/segments.js';
+import { createTemplate } from '../channels/templates.js';
+import { createSocialPost, SOCIAL_CHANNELS } from '../marketing/calendar.js';
 import { listRecurringInvoices, recurringRevenue } from '../revenue/recurring.js';
 import {
   contactRecords,
@@ -105,10 +108,13 @@ export function findOpenTask(ctx: Ctx, ref: string): { id: string; title: string
     .prepare("SELECT id, title FROM tasks WHERE id = ? AND status = 'open'")
     .get(ref) as { id: string; title: string } | undefined;
   if (byId !== undefined) return byId;
-  const words = ref
+  const all = ref
     .toLowerCase()
     .split(/\s+/)
     .filter((w) => w.length > 2);
+  // "the brochure task" means the task about the brochure.
+  const named = all.filter((w) => !['the', 'task', 'to-do', 'todo', 'job'].includes(w));
+  const words = named.length > 0 ? named : all;
   const open = ctx.db
     .prepare("SELECT id, title FROM tasks WHERE status = 'open' ORDER BY created_at")
     .all() as { id: string; title: string }[];
@@ -410,6 +416,47 @@ export function aiTools(): AiTool[] {
     }),
 
     define({
+      name: 'exchange_rates',
+      description:
+        'The home currency, exchange rates, currencies missing a rate, and converting an amount between currencies (e.g. 250 EUR in GBP).',
+      kind: 'read',
+      params: z
+        .object({
+          amount: z.number().nonnegative().max(1e11).optional(),
+          from: z
+            .string()
+            .regex(/^[A-Za-z]{3}$/)
+            .optional(),
+          to: z
+            .string()
+            .regex(/^[A-Za-z]{3}$/)
+            .optional(),
+        })
+        .strict(),
+      run: (ctx, p) => {
+        const s = currencySetup(ctx);
+        const from = (p.from ?? s.home).toUpperCase();
+        const to = (p.to ?? s.home).toUpperCase();
+        const cents =
+          p.amount === undefined ? null : convertCents(ctx, Math.round(p.amount * 100), from, to);
+        return {
+          home: s.home,
+          rates: s.rates.map(
+            (r) => `1 ${s.home} = ${String(r.rate)} ${r.currency} (from ${r.day})`,
+          ),
+          missing: s.missing,
+          ...(p.amount === undefined
+            ? {}
+            : {
+                converted:
+                  cents === null
+                    ? `No exchange rate between ${from} and ${to}`
+                    : `${formatMoney(Math.round(p.amount * 100), from)} = ${formatMoney(cents, to)}`,
+              }),
+        };
+      },
+    }),
+    define({
       name: 'next_steps',
       description:
         'What to do next for one contact the user named: overdue to-dos, waiting tickets, unpaid invoices, unanswered quotes.',
@@ -518,6 +565,9 @@ export function aiTools(): AiTool[] {
           ),
           overdueDeals: `${String(f.overdue.deals)} open deals are past their close date (${m(f.overdue.bestCaseCents)})`,
           total: m(f.totalExpectedCents),
+          ...(f.otherCurrency === 0
+            ? {}
+            : { leftOut: `${String(f.otherCurrency)} in currencies with no exchange rate` }),
         };
       },
     }),
@@ -774,7 +824,7 @@ export function aiTools(): AiTool[] {
     define({
       name: 'log_call',
       description:
-        'Record a call or meeting the user already had with a contact, and how it went. "I called Ann, no answer" -> {"contact": "Ann", "outcome": "no answer"}.',
+        'Record a call or meeting the user already had with a contact, and how it went. "I called Ann, no answer" -> {"contact": "Ann", "outcome": "no answer"}. Only when the user says they called or met someone: a note is add_note and a customer\'s problem is create_ticket, even when the user says "log".',
       kind: 'write',
       params: z
         .object({
@@ -849,7 +899,7 @@ export function aiTools(): AiTool[] {
     define({
       name: 'create_ticket',
       description:
-        'Open a support ticket, optionally for a contact. Set priority to the word the user says ("low priority" is "low"); leave it out if they say none.',
+        'Open a support ticket (a customer\'s problem, complaint or support request), optionally for a contact. Set priority to the word the user says ("low priority" is "low"); leave it out if they say none.',
       kind: 'write',
       params: z
         .object({
@@ -956,7 +1006,7 @@ export function aiTools(): AiTool[] {
     define({
       name: 'create_list',
       description:
-        'Save a list of contacts at one lifecycle stage (e.g. all customers), for emails and automations. Make it straight away without looking anyone up: a list may start empty and fills as people reach the stage.',
+        "Save a list of contacts (people) at one lifecycle stage (e.g. all customers), for emails and automations. Never for jobs: a job for the user's list is create_task. Make it straight away without looking anyone up: a list may start empty and fills as people reach the stage.",
       kind: 'write',
       params: z
         .object({ name: z.string().trim().min(1).max(100), stage: z.enum(LIFECYCLE_STAGES) })
@@ -970,7 +1020,90 @@ export function aiTools(): AiTool[] {
           }).id,
       }),
     }),
+    define({
+      name: 'draft_email',
+      description:
+        'Write a marketing email (newsletter, offer, announcement, follow-up) and save it as a draft in Marketing; it is never sent from here. ' +
+        'You write subject and body yourself: short, friendly, plain sentences, under 150 words, greeting "Hi {{firstName | there}},", signed with the business name. ' +
+        'Use only facts the user gave: no made-up prices, dates, links, codes or phone numbers, and no placeholders like [Name].',
+      kind: 'write',
+      params: z
+        .object({
+          subject: z.string().trim().min(1).max(150),
+          body: z.string().trim().min(1).max(5000),
+        })
+        .strict(),
+      run: (_ctx, p): PreparedWrite => {
+        if (/[\r\n]/.test(p.subject)) {
+          throw new SamError('VALIDATION', 'The subject must be one line');
+        }
+        const words = p.body.split(/\s+/).length;
+        return {
+          summary: `Save email draft “${p.subject}” (${String(words)} words) in Marketing; it is not sent`,
+          apply: (x) =>
+            createTemplate(x, {
+              name: freeName(x, `Draft: ${p.subject}`.slice(0, 90)),
+              subject: p.subject,
+              body: p.body,
+              kind: 'marketing',
+            }).id,
+        };
+      },
+    }),
+    define({
+      name: 'draft_social_post',
+      description:
+        'Write a social media post and plan it on the Marketing calendar (SAM never posts it; the user does). ' +
+        `channel is one of ${SOCIAL_CHANNELS.join(', ')}. Write the text yourself: friendly and plain, up to three hashtags at the end, ` +
+        'no made-up prices, dates, links or codes. inDays is when to post it (default tomorrow).',
+      kind: 'write',
+      params: z
+        .object({
+          channel: z.enum(SOCIAL_CHANNELS),
+          text: z.string().trim().min(1).max(3000),
+          inDays: z.number().int().min(0).max(365).optional(),
+        })
+        .strict(),
+      run: (ctx, p): PreparedWrite => {
+        const limit = POST_LIMITS[p.channel];
+        if (p.text.length > limit) {
+          throw new SamError(
+            'VALIDATION',
+            `A ${p.channel} post can be at most ${String(limit)} characters; this one has ${String(p.text.length)}. Write it shorter.`,
+          );
+        }
+        const day = dayLater(ctx, p.inDays ?? 1).slice(0, 10);
+        return {
+          summary: `Plan a ${p.channel} post for ${day}: “${p.text.length > 80 ? `${p.text.slice(0, 77)}...` : p.text}”`,
+          apply: (x) =>
+            createSocialPost(x, {
+              channel: p.channel,
+              text: p.text,
+              plannedFor: `${day}T09:00:00Z`,
+            }).id,
+        };
+      },
+    }),
   ];
+}
+
+/** Most characters each network takes in one post. */
+const POST_LIMITS: Record<(typeof SOCIAL_CHANNELS)[number], number> = {
+  facebook: 2000,
+  instagram: 2000,
+  linkedin: 2000,
+  x: 280,
+  tiktok: 2000,
+  google: 1500,
+};
+
+/** A template name not yet taken: "Draft: Spring sale", then "Draft: Spring sale (2)". */
+function freeName(ctx: Ctx, name: string): string {
+  const taken = (n: string) =>
+    ctx.db.prepare('SELECT 1 FROM email_templates WHERE name = ?').get(n) !== undefined;
+  let candidate = name;
+  for (let i = 2; taken(candidate); i++) candidate = `${name} (${String(i)})`;
+  return candidate;
 }
 
 /** Checks a tool's arguments; errors read well enough for the AI to fix its request. */

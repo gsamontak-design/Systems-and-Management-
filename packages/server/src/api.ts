@@ -8,6 +8,7 @@ import {
   addObjectField,
   applyChanges,
   askAssistant,
+  warmAssistant,
   attributeRevenue,
   audit,
   authenticateSession,
@@ -15,6 +16,7 @@ import {
   can,
   changePassword,
   contactRecords,
+  contactDeals,
   contactTimeline,
   createContact,
   createDashboard,
@@ -64,6 +66,7 @@ import {
   getEnrollment,
   enrollmentSteps,
   retryEnrollment,
+  runWorkflowNow,
   listInvoices,
   listNotes,
   listObjects,
@@ -79,8 +82,17 @@ import {
   listUsers,
   listWorkflows,
   login,
+  confirmTwoStep,
+  isSamError,
+  resetTwoStep,
+  setTwoStepRequired,
+  startTwoStep,
+  turnOffTwoStep,
+  twoStepSetupNeeded,
+  twoStepStatus,
   logout,
   moveDeal,
+  getStage,
   nextBestActions,
   overview,
   previewWorkflow,
@@ -93,6 +105,7 @@ import {
   runReport,
   saveReport,
   saveSettings,
+  pipelineSummary,
   setContactArchived,
   setTaskDone,
   setUserDisabled,
@@ -106,6 +119,10 @@ import {
   updateTicket,
   updateUser,
   updateWorkflow,
+  listWorkflowVersions,
+  restoreWorkflowVersion,
+  getErrorAutomation,
+  setErrorAutomation,
   ensureDefaultPipeline,
   enrollContact,
   enrollSegment,
@@ -117,16 +134,18 @@ import {
   type AnswerDeps,
   type ChatModel,
   type Ctx,
+  type Session,
   type User,
+  type Workspace,
 } from '@sam/core';
 import type { Connections } from './connections.js';
-import { as, bool, checked, obj, optStr, str, type Operation } from './opkit.js';
+import { as, bool, checked, Download, num, obj, optStr, str, type Operation } from './opkit.js';
 import { crmOps } from './ops/crm.js';
 import { marketingOps } from './ops/marketing.js';
 import { adminOps } from './ops/admin.js';
 import { moneyOps } from './ops/money.js';
 import { serviceOps } from './ops/service.js';
-import { HttpError, parseJsonObject, sendJson } from './http.js';
+import { HttpError, parseJsonObject, sendJson, sendRaw } from './http.js';
 
 /**
  * The app's own API, used by SAM's screens. Each operation is a named, checked door into
@@ -147,6 +166,8 @@ export interface AppOptions {
   connections?: Connections;
   /** How Stripe is reached (tests swap it). */
   fetch?: typeof fetch;
+  /** The open workspace folder, for backups (only in the running app). */
+  workspace?: Workspace;
 }
 
 const COOKIE = 'sam_session';
@@ -259,7 +280,7 @@ const OPERATIONS: Record<string, Operation> = {
         nextSteps: nextBestActions(c, contact.id),
         notes: listNotes(c, { contactId: contact.id }),
         tasks: listTasks(c, { contactId: contact.id, limit: 50 }).items,
-        deals: listDeals(c, { contactId: contact.id, limit: 50 }).items,
+        deals: contactDeals(c, contact.id),
         tickets: listTickets(c, { contactId: contact.id, limit: 50 }).items,
         invoices: listInvoices(c, { contactId: contact.id }),
         records: contactRecords(c, contact.id),
@@ -303,13 +324,35 @@ const OPERATIONS: Record<string, Operation> = {
     run: (c) => (listPipelines(c).length === 0 ? [ensureDefaultPipeline(c)] : listPipelines(c)),
   },
   deals: { permission: 'read', reads: true, run: (c, a) => listDeals(c, as(a)) },
+  pipelineSummary: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const ownerId = optStr(a, 'ownerId');
+      return pipelineSummary(c, str(a, 'pipelineId'), ownerId === undefined ? {} : { ownerId });
+    },
+  },
   deal: { permission: 'read', reads: true, run: (c, a) => getDeal(c, str(a, 'id')) },
   createDeal: { permission: 'write', run: (c, a) => createDeal(c, as(obj(a, 'deal'))) },
   updateDeal: {
     permission: 'write',
     run: (c, a) => updateDeal(c, str(a, 'id'), as(obj(a, 'patch'))),
   },
-  moveDeal: { permission: 'write', run: (c, a) => moveDeal(c, str(a, 'id'), str(a, 'stageId')) },
+  /** From the app a lost deal needs a reason (automations get "No reason given"). */
+  moveDeal: {
+    permission: 'write',
+    run: (c, a) => {
+      const id = str(a, 'id');
+      const stageId = str(a, 'stageId');
+      const given = optStr(a, 'reason')?.trim();
+      const reason = given === '' ? undefined : given;
+      const lost = getStage(c, stageId).outcome === 'lost';
+      if (lost && reason === undefined && getDeal(c, id).stageId !== stageId) {
+        throw new SamError('VALIDATION', 'Say why the deal was lost');
+      }
+      return moveDeal(c, id, stageId, reason);
+    },
+  },
 
   // ---- Support ----
   tickets: { permission: 'read', reads: true, run: (c, a) => listTickets(c, as(a)) },
@@ -527,6 +570,11 @@ const OPERATIONS: Record<string, Operation> = {
     permission: 'write',
     run: (c, a) => enrollContact(c, str(a, 'workflowId'), str(a, 'contactId')),
   },
+  runWorkflow: {
+    permission: 'write',
+    run: (c, a, { registry }) =>
+      runWorkflowNow(c, registry, str(a, 'workflowId'), str(a, 'contactId')),
+  },
   enrollList: {
     permission: 'write',
     run: (c, a) => enrollSegment(c, str(a, 'workflowId'), str(a, 'segmentId')),
@@ -540,6 +588,24 @@ const OPERATIONS: Record<string, Operation> = {
     },
   },
   retryEnrollment: { permission: 'automate', run: (c, a) => retryEnrollment(c, str(a, 'id')) },
+  workflowVersions: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => listWorkflowVersions(c, str(a, 'id')),
+  },
+  restoreWorkflowVersion: {
+    permission: 'automate',
+    run: (c, a, { registry }) =>
+      restoreWorkflowVersion(c, registry, str(a, 'id'), num(a, 'version')),
+  },
+  errorAutomation: { permission: 'read', reads: true, run: (c) => getErrorAutomation(c) },
+  setErrorAutomation: {
+    permission: 'automate',
+    run: (c, a) => {
+      const id = optStr(a, 'workflowId');
+      return setErrorAutomation(c, id === undefined || id === '' ? null : id);
+    },
+  },
   approvals: { permission: 'read', reads: true, run: (c) => listPendingApprovals(c) },
   decideApproval: {
     permission: 'automate',
@@ -557,6 +623,16 @@ const OPERATIONS: Record<string, Operation> = {
         registry,
         ...(v.history === undefined ? {} : { history: v.history }),
       });
+    },
+  },
+  aiWarm: {
+    permission: 'read',
+    reads: true,
+    // Started when a chat opens; the answer does not wait for it, and problems show on asking.
+    run: (c, _a, { options, registry }) => {
+      if (options.model === undefined || options.model === null) return { warming: false };
+      void warmAssistant(c, options.model, { registry }).catch(() => undefined);
+      return { warming: true };
     },
   },
   applyChanges: {
@@ -652,6 +728,33 @@ const OPERATIONS: Record<string, Operation> = {
       return null;
     },
   },
+  // ---- Two-step sign-in (each person for themselves; the owner can reset or require it) ----
+  twoStepStatus: {
+    permission: 'read',
+    reads: true,
+    run: (c, _a, { user }) => twoStepStatus(c, user.id),
+  },
+  startTwoStep: { permission: 'read', run: (c, _a, { user }) => startTwoStep(c, user.id) },
+  confirmTwoStep: {
+    permission: 'read',
+    run: (c, a, { user }) => confirmTwoStep(c, user.id, str(a, 'code')),
+  },
+  turnOffTwoStep: {
+    permission: 'read',
+    run: (c, a, { user }) => {
+      const code = optStr(a, 'code');
+      const password = optStr(a, 'password');
+      return turnOffTwoStep(c, user.id, {
+        ...(code === undefined ? {} : { code }),
+        ...(password === undefined ? {} : { password }),
+      });
+    },
+  },
+  resetTwoStep: { permission: 'manage_team', run: (c, a) => resetTwoStep(c, str(a, 'id')) },
+  setTwoStepRequired: {
+    permission: 'manage_team',
+    run: (c, a) => setTwoStepRequired(c, bool(a, 'required')),
+  },
   // ---- Connections and the local AI ----
   connections: {
     permission: 'configure',
@@ -739,7 +842,16 @@ function checkBrowserSafety(req: IncomingMessage): void {
   }
 }
 
-const SECRET_KEYS = /password|token|secret|key/i;
+/** What someone may still do when the business requires two-step sign-in and they lack it. */
+const SETUP_OPS = new Set([
+  'me',
+  'twoStepStatus',
+  'startTwoStep',
+  'confirmTwoStep',
+  'changePassword',
+]);
+
+const SECRET_KEYS = /password|token|secret|key|confirmation/i;
 
 function redact(value: unknown, depth = 0): unknown {
   if (depth > 4 || value === null || typeof value !== 'object') return value;
@@ -747,7 +859,11 @@ function redact(value: unknown, depth = 0): unknown {
   return Object.fromEntries(
     Object.entries(value).map(([k, v]) => [
       k,
-      SECRET_KEYS.test(k) ? '[hidden]' : redact(v, depth + 1),
+      SECRET_KEYS.test(k)
+        ? '[hidden]'
+        : k === 'data' && typeof v === 'string'
+          ? '[file contents]'
+          : redact(v, depth + 1),
     ]),
   );
 }
@@ -786,9 +902,21 @@ export async function handleApi(
     return;
   }
   if (name === 'login') {
-    const s = login(ctx, str(args, 'email'), str(args, 'password'));
+    let s: Session;
+    try {
+      s = login(ctx, str(args, 'email'), str(args, 'password'), optStr(args, 'code'));
+    } catch (error) {
+      // Right password, two-step sign-in on: the screen asks for the code next.
+      if (!isSamError(error, 'UNAUTHORIZED') || error.details?.needsCode !== true) throw error;
+      sendJson(res, 200, { needsCode: true });
+      return;
+    }
     res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
-    sendJson(res, 200, { user: s.user, operations: operationsFor(s.user) });
+    sendJson(res, 200, {
+      user: s.user,
+      operations: operationsFor(s.user),
+      twoStepSetupNeeded: twoStepSetupNeeded(ctx, s.user),
+    });
     return;
   }
   const token = cookieToken(req);
@@ -805,6 +933,12 @@ export async function handleApi(
   if (!can(user.role, op.permission)) {
     throw new SamError('FORBIDDEN', `${user.name} (${user.role}) is not allowed to do that`);
   }
+  if (!SETUP_OPS.has(name) && twoStepSetupNeeded(ctx, user)) {
+    throw new SamError(
+      'FORBIDDEN',
+      'Your business asks everyone to use two-step sign-in. Set it up first, under Your sign-in.',
+    );
+  }
   const acting: Ctx = { ...ctx, actor: actorFor(user) };
   const result = await op.run(acting, args, { user, options, registry });
   if (op.reads !== true) {
@@ -814,9 +948,35 @@ export async function handleApi(
       details: { args: redact(args) },
     });
   }
+  if (result instanceof Download) {
+    sendRaw(
+      res,
+      200,
+      {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': attachmentHeader(result.name),
+        'Content-Length': result.bytes.length,
+      },
+      result.bytes,
+    );
+    return;
+  }
   sendJson(res, 200, {
-    result: name === 'me' ? { user, operations: operationsFor(user) } : (result ?? null),
+    result:
+      name === 'me'
+        ? {
+            user,
+            operations: operationsFor(user),
+            twoStepSetupNeeded: twoStepSetupNeeded(ctx, user),
+          }
+        : (result ?? null),
   });
+}
+
+/** Content-Disposition for a download: always saved, never shown; any name made safe. */
+export function attachmentHeader(name: string): string {
+  const plain = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  return `attachment; filename="${plain}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
 
 function listUsersCount(ctx: Ctx): number {

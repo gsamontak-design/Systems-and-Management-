@@ -1203,4 +1203,355 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE companies DROP COLUMN parent_id;
     `,
   },
+  {
+    version: 34,
+    name: 'deal_reasons',
+    up: `
+      -- Why a deal was won or lost (cleared when the deal is reopened).
+      ALTER TABLE deals ADD COLUMN reason TEXT;
+    `,
+    down: `
+      ALTER TABLE deals DROP COLUMN reason;
+    `,
+  },
+  {
+    version: 35,
+    name: 'deal_contacts',
+    up: `
+      -- More people on a deal, each with a role. deals.contact_id stays the main contact.
+      CREATE TABLE deal_contacts (
+        deal_id TEXT NOT NULL REFERENCES deals(id) ON DELETE CASCADE,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('decision_maker', 'champion', 'influencer', 'user', 'billing', 'other')),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (deal_id, contact_id)
+      ) STRICT;
+      CREATE INDEX deal_contacts_contact ON deal_contacts(contact_id);
+    `,
+    down: `
+      DROP TABLE deal_contacts;
+    `,
+  },
+  {
+    version: 36,
+    name: 'events_erasure',
+    up: `
+      -- Events stay a permanent record. The one other change allowed is erasing a person
+      -- (privacy law): the details become exactly {"erased":true}, the link to the person is
+      -- cleared, and an erased event can never be linked to anyone again. Type, time and links
+      -- to deals and companies stay, so counts and reports still add up.
+      DROP TRIGGER events_append_only;
+      CREATE TRIGGER events_append_only BEFORE UPDATE ON events
+      WHEN NEW.id IS NOT OLD.id OR NEW.type IS NOT OLD.type
+        OR NEW.occurred_at IS NOT OLD.occurred_at OR NEW.recorded_at IS NOT OLD.recorded_at
+        OR NEW.source IS NOT OLD.source OR NEW.idempotency_key IS NOT OLD.idempotency_key
+        OR (OLD.properties = '{"erased":true}' AND NEW.contact_id IS NOT NULL)
+        OR (NEW.properties IS NOT OLD.properties AND NOT (
+          NEW.properties = '{"erased":true}' AND NEW.contact_id IS NULL
+          AND (NEW.anonymous_id IS NULL OR NEW.anonymous_id = 'erased')))
+      BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+    `,
+    down: `
+      DROP TRIGGER events_append_only;
+      CREATE TRIGGER events_append_only BEFORE UPDATE ON events
+      WHEN NEW.id IS NOT OLD.id OR NEW.type IS NOT OLD.type
+        OR NEW.occurred_at IS NOT OLD.occurred_at OR NEW.recorded_at IS NOT OLD.recorded_at
+        OR NEW.source IS NOT OLD.source OR NEW.properties IS NOT OLD.properties
+        OR NEW.idempotency_key IS NOT OLD.idempotency_key
+      BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+    `,
+  },
+  {
+    version: 37,
+    name: 'files',
+    up: `
+      -- Files attached to a contact, company, deal or ticket. The bytes are in the workspace's
+      -- files folder under stored_as (a random name); name is the safe name people see.
+      CREATE TABLE files (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        stored_as TEXT NOT NULL UNIQUE,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        company_id TEXT REFERENCES companies(id) ON DELETE CASCADE,
+        deal_id TEXT REFERENCES deals(id) ON DELETE CASCADE,
+        ticket_id TEXT REFERENCES tickets(id) ON DELETE CASCADE,
+        uploaded_by TEXT,
+        created_at TEXT NOT NULL,
+        CHECK ((contact_id IS NOT NULL) + (company_id IS NOT NULL) + (deal_id IS NOT NULL)
+          + (ticket_id IS NOT NULL) = 1)
+      ) STRICT;
+      CREATE INDEX files_contact ON files(contact_id);
+      CREATE INDEX files_company ON files(company_id);
+      CREATE INDEX files_deal ON files(deal_id);
+      CREATE INDEX files_ticket ON files(ticket_id);
+    `,
+    down: `
+      DROP TABLE files;
+    `,
+  },
+  {
+    version: 38,
+    name: 'ticket_merges',
+    up: `
+      -- A duplicate ticket merged into another: closed, pointing at the ticket that carries on.
+      ALTER TABLE tickets ADD COLUMN merged_into TEXT REFERENCES tickets(id) ON DELETE SET NULL;
+    `,
+    down: `
+      ALTER TABLE tickets DROP COLUMN merged_into;
+    `,
+  },
+  {
+    version: 39,
+    name: 'opt_in_requests',
+    up: `
+      -- Double opt-in: someone ticked "send me emails" on a form that asks them to confirm.
+      -- They are subscribed only when they click the link in the confirmation email.
+      CREATE TABLE opt_in_requests (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        form_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        sent_at TEXT,
+        send_error TEXT,
+        confirmed_at TEXT
+      ) STRICT;
+      CREATE INDEX opt_in_requests_unsent ON opt_in_requests(created_at) WHERE sent_at IS NULL;
+      CREATE INDEX opt_in_requests_contact ON opt_in_requests(contact_id);
+    `,
+    down: `
+      DROP TABLE opt_in_requests;
+    `,
+  },
+  {
+    version: 40,
+    name: 'audit_erasure',
+    up: `
+      -- The activity log still only grows. The one change allowed is erasing a person (privacy
+      -- law): an entry's details may become exactly {"erased":true}; who, what, when and the
+      -- summary stay as they were.
+      DROP TRIGGER audit_log_no_update;
+      CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+      WHEN NEW.id IS NOT OLD.id OR NEW.at IS NOT OLD.at OR NEW.actor_kind IS NOT OLD.actor_kind
+        OR NEW.actor_id IS NOT OLD.actor_id OR NEW.actor_name IS NOT OLD.actor_name
+        OR NEW.action IS NOT OLD.action OR NEW.object_type IS NOT OLD.object_type
+        OR NEW.object_id IS NOT OLD.object_id OR NEW.summary IS NOT OLD.summary
+        OR NEW.details IS NOT '{"erased":true}'
+      BEGIN SELECT RAISE(ABORT, 'the activity log cannot be changed'); END;
+    `,
+    down: `
+      DROP TRIGGER audit_log_no_update;
+      CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+      BEGIN SELECT RAISE(ABORT, 'the activity log cannot be changed'); END;
+    `,
+  },
+  {
+    version: 41,
+    name: 'two_step_sign_in',
+    up: `
+      -- Two-step sign-in with an authenticator app. The secret is set when setting up starts;
+      -- two_step_on_at is set once a first code confirms it. The last code's 30-second step
+      -- stops the same code being used twice. Recovery codes are kept only as hashes (JSON).
+      ALTER TABLE users ADD COLUMN two_step_secret TEXT;
+      ALTER TABLE users ADD COLUMN two_step_on_at TEXT;
+      ALTER TABLE users ADD COLUMN two_step_used_step INTEGER;
+      ALTER TABLE users ADD COLUMN two_step_recovery TEXT CHECK (two_step_recovery IS NULL OR json_valid(two_step_recovery));
+    `,
+    down: `
+      ALTER TABLE users DROP COLUMN two_step_recovery;
+      ALTER TABLE users DROP COLUMN two_step_used_step;
+      ALTER TABLE users DROP COLUMN two_step_on_at;
+      ALTER TABLE users DROP COLUMN two_step_secret;
+    `,
+  },
+  {
+    version: 42,
+    name: 'outgoing_webhooks',
+    up: `
+      -- Outgoing webhooks: SAM posts matching events to another app's address, signed with
+      -- the hook's secret. Each try is one row in the delivery log (the last 100 are kept).
+      -- The log keeps only the answer's status code, never the body sent or received.
+      CREATE TABLE outgoing_webhooks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        events TEXT NOT NULL CHECK (json_valid(events)),
+        secret TEXT NOT NULL,
+        failures_in_row INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        disabled_at TEXT,
+        disabled_reason TEXT
+      ) STRICT;
+      CREATE TABLE webhook_deliveries (
+        id TEXT PRIMARY KEY,
+        webhook_id TEXT NOT NULL REFERENCES outgoing_webhooks(id) ON DELETE CASCADE,
+        event_id TEXT,
+        event_type TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed', 'cancelled')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT,
+        response_status INTEGER,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX webhook_deliveries_due ON webhook_deliveries(status, next_attempt_at);
+      CREATE INDEX webhook_deliveries_hook ON webhook_deliveries(webhook_id, id);
+    `,
+    down: `
+      DROP TABLE webhook_deliveries;
+      DROP TABLE outgoing_webhooks;
+    `,
+  },
+  {
+    version: 43,
+    name: 'exchange_rates',
+    up: `
+      -- Dated exchange rates, Salesforce style: how many of \`currency\` make one unit of the
+      -- business's home currency, from \`day\` until the next rate. Money stays stored in each
+      -- record's own currency; reports convert with the rate in effect on the record's date.
+      CREATE TABLE exchange_rates (
+        currency TEXT NOT NULL CHECK (length(currency) = 3 AND currency = upper(currency)),
+        day TEXT NOT NULL,
+        rate REAL NOT NULL CHECK (rate > 0),
+        source TEXT NOT NULL CHECK (source IN ('manual', 'fetched')),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (currency, day)
+      ) STRICT;
+    `,
+    down: 'DROP TABLE exchange_rates;',
+  },
+  {
+    version: 44,
+    name: 'equipment',
+    up: `
+      -- Equipment a customer has (like Halo's assets): a laptop, a server, a software licence.
+      -- renews_on is when its warranty or licence runs out. A ticket can be about one item.
+      CREATE TABLE assets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        kind TEXT NOT NULL DEFAULT 'other',
+        serial TEXT,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'in_repair', 'retired')),
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        purchased_on TEXT,
+        renews_on TEXT,
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX assets_company ON assets(company_id);
+      CREATE INDEX assets_contact ON assets(contact_id);
+      CREATE INDEX assets_renews ON assets(renews_on);
+      ALTER TABLE tickets ADD COLUMN asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL;
+      CREATE INDEX tickets_asset ON tickets(asset_id);
+    `,
+    down: `
+      DROP INDEX tickets_asset;
+      ALTER TABLE tickets DROP COLUMN asset_id;
+      DROP TABLE assets;
+    `,
+  },
+  {
+    version: 45,
+    name: 'time_tracking',
+    up: `
+      -- Time worked for customers (on a ticket, a deal or just a company). Billable time is
+      -- drawn from the company's prepaid hours first (oldest block first); what is left is
+      -- billed once: invoice_id is set when it goes on an invoice, and it can't change after.
+      CREATE TABLE time_entries (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        ticket_id TEXT REFERENCES tickets(id) ON DELETE SET NULL,
+        deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        minutes INTEGER NOT NULL CHECK (minutes BETWEEN 1 AND 1440),
+        note TEXT,
+        billable INTEGER NOT NULL CHECK (billable IN (0, 1)),
+        work_date TEXT NOT NULL,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX time_entries_user_date ON time_entries(user_id, work_date);
+      CREATE INDEX time_entries_company ON time_entries(company_id, work_date);
+      CREATE INDEX time_entries_ticket ON time_entries(ticket_id);
+      CREATE INDEX time_entries_deal ON time_entries(deal_id);
+      CREATE INDEX time_entries_invoice ON time_entries(invoice_id);
+      -- Prepaid support hours a company bought.
+      CREATE TABLE hour_blocks (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+        minutes INTEGER NOT NULL CHECK (minutes > 0),
+        starts_on TEXT NOT NULL,
+        expires_on TEXT CHECK (expires_on IS NULL OR expires_on >= starts_on),
+        note TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX hour_blocks_company ON hour_blocks(company_id, starts_on);
+      -- How many minutes of each time entry came out of which block.
+      CREATE TABLE hour_block_uses (
+        block_id TEXT NOT NULL REFERENCES hour_blocks(id) ON DELETE CASCADE,
+        entry_id TEXT NOT NULL REFERENCES time_entries(id) ON DELETE CASCADE,
+        minutes INTEGER NOT NULL CHECK (minutes > 0),
+        PRIMARY KEY (block_id, entry_id)
+      ) STRICT;
+      CREATE INDEX hour_block_uses_entry ON hour_block_uses(entry_id);
+    `,
+    down: `
+      DROP TABLE hour_block_uses;
+      DROP TABLE hour_blocks;
+      DROP TABLE time_entries;
+    `,
+  },
+  {
+    version: 46,
+    name: 'record_changes',
+    up: `
+      -- Field history for contacts, companies and deals: one row per field that changed, with
+      -- the old and new value as JSON. changed_by is a user id, or 'ai', 'automation',
+      -- 'import' or 'system'; changed_by_name keeps the name shown at the time.
+      CREATE TABLE record_changes (
+        id TEXT PRIMARY KEY,
+        record_type TEXT NOT NULL CHECK (record_type IN ('contact', 'company', 'deal')),
+        record_id TEXT NOT NULL,
+        field TEXT NOT NULL,
+        old_value TEXT CHECK (old_value IS NULL OR json_valid(old_value)),
+        new_value TEXT CHECK (new_value IS NULL OR json_valid(new_value)),
+        changed_by TEXT NOT NULL,
+        changed_by_name TEXT,
+        changed_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX record_changes_record ON record_changes(record_type, record_id, id);
+    `,
+    down: `
+      DROP TABLE record_changes;
+    `,
+  },
+  {
+    version: 47,
+    name: 'quote_approvals',
+    up: `
+      -- Discount approvals: when the workspace rule says a quote needs a manager's yes, it
+      -- can't be sent until approved. Changing the lines clears the approval.
+      ALTER TABLE quotes ADD COLUMN approval_status TEXT
+        CHECK (approval_status IS NULL OR approval_status IN ('pending', 'approved', 'rejected'));
+      ALTER TABLE quotes ADD COLUMN approval_requested_by TEXT;
+      ALTER TABLE quotes ADD COLUMN approval_requested_at TEXT;
+      ALTER TABLE quotes ADD COLUMN approval_decided_by TEXT;
+      ALTER TABLE quotes ADD COLUMN approval_decided_at TEXT;
+      ALTER TABLE quotes ADD COLUMN approval_note TEXT;
+    `,
+    down: `
+      ALTER TABLE quotes DROP COLUMN approval_note;
+      ALTER TABLE quotes DROP COLUMN approval_decided_at;
+      ALTER TABLE quotes DROP COLUMN approval_decided_by;
+      ALTER TABLE quotes DROP COLUMN approval_requested_at;
+      ALTER TABLE quotes DROP COLUMN approval_requested_by;
+      ALTER TABLE quotes DROP COLUMN approval_status;
+    `,
+  },
 ];

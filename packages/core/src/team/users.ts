@@ -4,6 +4,7 @@ import { SamError } from '../errors.js';
 import { timestamp, type Actor, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { randomToken, sha256 } from '../security/secrets.js';
+import { matchTotp } from '../security/totp.js';
 import { audit } from './audit.js';
 
 /**
@@ -47,6 +48,8 @@ export interface User {
   updatedAt: string;
   lastLoginAt: string | null;
   disabledAt: string | null;
+  /** Signs in with a code from an authenticator app as well as the password. */
+  twoStepOn: boolean;
 }
 
 interface UserRow {
@@ -59,6 +62,10 @@ interface UserRow {
   updated_at: string;
   last_login_at: string | null;
   disabled_at: string | null;
+  two_step_secret?: string | null;
+  two_step_on_at?: string | null;
+  two_step_used_step?: number | null;
+  two_step_recovery?: string | null;
 }
 
 function fromRow(r: UserRow): User {
@@ -71,6 +78,7 @@ function fromRow(r: UserRow): User {
     updatedAt: r.updated_at,
     lastLoginAt: r.last_login_at,
     disabledAt: r.disabled_at,
+    twoStepOn: r.two_step_on_at != null,
   };
 }
 
@@ -114,7 +122,7 @@ const userSchema = z
 export type UserInput = z.input<typeof userSchema>;
 
 /** Stops anyone but an owner (or SAM's own setup) from managing the team. */
-function requireTeamManager(ctx: Ctx): void {
+export function requireTeamManager(ctx: Ctx): void {
   const a = ctx.actor;
   if (a === undefined || a.kind === 'system') return;
   if (a.kind === 'user' && a.id !== null) {
@@ -310,23 +318,17 @@ export interface Session {
 
 /**
  * Signs in with an email and password and returns a session token (shown once; only its hash
- * is kept). After 10 wrong passwords in 15 minutes the login is locked for a while.
+ * is kept). With two-step sign-in on, `code` (from the authenticator app, or a recovery
+ * code) is needed too. After 10 wrong passwords or codes in 15 minutes the login is locked
+ * for a while.
  */
-export function login(ctx: Ctx, email: string, password: string): Session {
+export function login(ctx: Ctx, email: string, password: string, code?: string): Session {
   const now = ctx.now();
   const address = email.trim().toLowerCase();
-  const since = new Date(now.getTime() - LOCK_MINUTES * 60_000).toISOString();
-  const failed = (
-    ctx.db
-      .prepare(
-        "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'login.failed' AND object_id = ? AND at >= ?",
-      )
-      .get(address, since) as { n: number }
-  ).n;
-  if (failed >= MAX_FAILED) {
+  if (tooManyTries(ctx, 'login.failed', address)) {
     throw new SamError(
       'RATE_LIMITED',
-      `Too many wrong passwords; try again in ${String(LOCK_MINUTES)} minutes`,
+      `Too many wrong passwords or codes; try again in ${String(LOCK_MINUTES)} minutes`,
     );
   }
   const row = ctx.db.prepare('SELECT * FROM users WHERE email = ?').get(address) as
@@ -341,6 +343,22 @@ export function login(ctx: Ctx, email: string, password: string): Session {
       summary: `Failed sign-in for ${address}`,
     });
     throw new SamError('UNAUTHORIZED', 'Wrong email or password');
+  }
+  if (row.two_step_on_at != null) {
+    if (code === undefined || code.trim() === '') {
+      throw new SamError('UNAUTHORIZED', 'Enter the 6-digit code from your authenticator app', {
+        details: { needsCode: true },
+      });
+    }
+    if (!checkSecondFactor(ctx, row.id, code)) {
+      audit(ctx, {
+        action: 'login.failed',
+        objectType: 'login',
+        objectId: address,
+        summary: `Wrong sign-in code for ${address}`,
+      });
+      throw new SamError('UNAUTHORIZED', 'That code is not right. Try the newest one in your app.');
+    }
   }
   const token = randomToken(32);
   const at = now.toISOString();
@@ -366,6 +384,41 @@ export function login(ctx: Ctx, email: string, password: string): Session {
 }
 
 const DUMMY_HASH = hashPassword(randomToken(16));
+
+/** True after 10 failures of `action` for `objectId` in the last 15 minutes. */
+export function tooManyTries(ctx: Ctx, action: string, objectId: string): boolean {
+  const since = new Date(ctx.now().getTime() - LOCK_MINUTES * 60_000).toISOString();
+  const failed = (
+    ctx.db
+      .prepare('SELECT COUNT(*) AS n FROM audit_log WHERE action = ? AND object_id = ? AND at >= ?')
+      .get(action, objectId, since) as { n: number }
+  ).n;
+  return failed >= MAX_FAILED;
+}
+
+/** Recovery codes are typed in any case, with or without the dash. */
+export const normalizeRecoveryCode = (code: string) => code.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * Checks a second-step code: the current one from the authenticator app (each code works
+ * once) or one of the recovery codes (each is used up). True when it was right.
+ */
+export function checkSecondFactor(ctx: Ctx, userId: string, code: string): boolean {
+  const row = ctx.db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow | undefined;
+  if (row?.two_step_secret == null) return false;
+  const step = matchTotp(row.two_step_secret, code, ctx.now(), row.two_step_used_step ?? null);
+  if (step !== null) {
+    ctx.db.prepare('UPDATE users SET two_step_used_step = ? WHERE id = ?').run(step, userId);
+    return true;
+  }
+  const hashes = JSON.parse(row.two_step_recovery ?? '[]') as string[];
+  const hash = sha256(normalizeRecoveryCode(code));
+  if (!hashes.includes(hash)) return false;
+  ctx.db
+    .prepare('UPDATE users SET two_step_recovery = ? WHERE id = ?')
+    .run(JSON.stringify(hashes.filter((h) => h !== hash)), userId);
+  return true;
+}
 
 /** The signed-in user for a session token, or UNAUTHORIZED. */
 export function authenticateSession(ctx: Ctx, token: string | undefined): User {

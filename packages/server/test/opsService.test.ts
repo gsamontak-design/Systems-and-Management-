@@ -5,7 +5,7 @@ import {
   saveSettings,
   type EmailTransport,
 } from '@sam/core';
-import { owner } from './kit.js';
+import { owner, teammate } from './kit.js';
 
 const relay = {
   url: 'https://relay.invalid',
@@ -143,6 +143,64 @@ describe('app API: service area', () => {
     expect((await call('saveServicePolicy', { policy: bad })).status).toBe(400);
   });
 
+  it('ticket assignment rules and merging tickets', async () => {
+    const { ok, call, ctx, base } = await owner();
+    const me = ctx.db.prepare('SELECT id FROM users LIMIT 1').get() as { id: string };
+    expect(await ok('ticketRules')).toEqual([]);
+    expect(
+      await ok('saveTicketRules', { rules: [{ words: ['refund'], userIds: [me.id] }] }),
+    ).toEqual([{ words: ['refund'], userIds: [me.id] }]);
+    expect((await call('saveTicketRules', { rules: [{ userIds: ['nobody'] }] })).status).toBe(400);
+    const a = await ok<{ id: string; assignee: string | null }>('createTicket', {
+      ticket: { subject: 'Refund please', email: 'zoe@mail.example' },
+    });
+    expect(a.assignee).not.toBeNull();
+    const b = await ok<{ id: string }>('createTicket', {
+      ticket: { subject: 'Again', email: 'zoe@mail.example' },
+    });
+    const c = await ok<{ id: string }>('createTicket', { ticket: { subject: 'Other' } });
+    expect((await call('mergeTickets', { primaryId: a.id, duplicateId: a.id })).status).toBe(400);
+    expect((await call('mergeTickets', { primaryId: a.id, duplicateId: c.id })).status).toBe(409);
+    expect(await ok('mergeTickets', { primaryId: a.id, duplicateId: b.id })).toMatchObject({
+      id: a.id,
+    });
+    expect(
+      await ok('mergeTickets', { primaryId: a.id, duplicateId: c.id, force: true }),
+    ).toMatchObject({ id: a.id });
+    const staff = await teammate(ctx, base, 'staff');
+    expect(await staff('saveTicketRules', { rules: [] })).toBe(403);
+    expect(await staff('ticketRules')).toBe(200);
+    const viewer = await teammate(ctx, base, 'viewer');
+    expect(await viewer('mergeTickets', { primaryId: a.id, duplicateId: c.id })).toBe(403);
+  });
+
+  it('equipment: add, list, change, link to a ticket, delete; viewers only look', async () => {
+    const { ok, call, ctx, base } = await owner();
+    const a = await ok<{ id: string; name: string }>('createAsset', {
+      asset: { name: 'Shop till', kind: 'other', serial: 'T-1', renewsOn: '2027-01-01' },
+    });
+    expect(await ok<unknown[]>('assets', { search: 'T-1' })).toHaveLength(1);
+    expect(await ok('updateAsset', { id: a.id, patch: { status: 'in_repair' } })).toMatchObject({
+      status: 'in_repair',
+    });
+    expect((await call('createAsset', { asset: { name: '' } })).status).toBe(400);
+    const t = await ok<{ id: string }>('createTicket', { ticket: { subject: 'Till is stuck' } });
+    expect(await ok('linkTicketAsset', { ticketId: t.id, assetId: a.id })).toMatchObject({
+      assetId: a.id,
+    });
+    const one = await ok<{ tickets: { id: string }[] }>('asset', { id: a.id });
+    expect(one.tickets.map((x) => x.id)).toEqual([t.id]);
+    const staff = await teammate(ctx, base, 'staff');
+    expect(await staff('linkTicketAsset', { ticketId: t.id })).toBe(200);
+    expect(await staff('deleteAsset', { id: a.id })).toBe(403);
+    const viewer = await teammate(ctx, base, 'viewer');
+    expect(await viewer('assets')).toBe(200);
+    expect(await viewer('createAsset', { asset: { name: 'X' } })).toBe(403);
+    expect(await viewer('linkTicketAsset', { ticketId: t.id, assetId: a.id })).toBe(403);
+    await ok('deleteAsset', { id: a.id });
+    expect(await ok('assets')).toEqual([]);
+  });
+
   it('customer portal: links made, emailed and stopped', async () => {
     const sent: unknown[] = [];
     const email: EmailTransport = {
@@ -167,5 +225,43 @@ describe('app API: service area', () => {
     expect(sent).toHaveLength(1);
     const noMail = await owner();
     expect((await noMail.call('sendPortalLink', { contactId: noMail.ids.ann })).status).toBe(409);
+  });
+
+  it('time: log, timesheet, prepaid hours, bill once, who may change it', async () => {
+    const { ok, call, ctx, base } = await owner();
+    const co = await ok<{ id: string }>('createCompany', { company: { name: 'Acme' } });
+    const ticket = await ok<{ id: string }>('createTicket', {
+      ticket: { subject: 'Printer', channel: 'manual', companyId: co.id },
+    });
+    const entry = await ok<{ id: string; companyId: string }>('logTime', {
+      entry: { ticketId: ticket.id, minutes: 90, note: 'Fixed' },
+    });
+    expect(entry.companyId).toBe(co.id);
+    const week = await ok<{ billableMinutes: number; entries: { canChange: boolean }[] }>(
+      'timesheet',
+    );
+    expect(week.billableMinutes).toBe(90);
+    expect(week.entries[0]?.canChange).toBe(true);
+    expect(await ok<unknown[]>('timeEntries', { ticketId: ticket.id })).toHaveLength(1);
+    await ok('addPrepaidHours', { block: { companyId: co.id, hours: 1 } });
+    expect(await ok('hourBalances')).toMatchObject([{ leftMinutes: 0, unbilledMinutes: 30 }]);
+    expect((await call('billTime', { companyId: co.id })).status).toBe(400); // no rate yet
+    expect(await ok('saveHourlyRate', { rate: 60 })).toMatchObject({ rateCents: 6000 });
+    expect(await ok('hourlyRate')).toMatchObject({ rateCents: 6000 });
+    const inv = await ok<{ totalCents: number; status: string }>('billTime', { companyId: co.id });
+    expect(inv).toMatchObject({ totalCents: 3000, status: 'draft' });
+    expect((await call('billTime', { companyId: co.id })).status).toBe(409);
+    expect((await call('deleteTimeEntry', { id: entry.id })).status).toBe(409);
+    const other = await ok<{ id: string }>('logTime', { entry: { companyId: co.id, minutes: 5 } });
+    const staff = await teammate(ctx, base, 'staff');
+    expect(await staff('logTime', { entry: { companyId: co.id, minutes: 5 } })).toBe(200);
+    expect(await staff('updateTimeEntry', { id: other.id, patch: { minutes: 6 } })).toBe(403);
+    expect(await staff('saveHourlyRate', { rate: 1 })).toBe(403);
+    const viewer = await teammate(ctx, base, 'viewer');
+    expect(await viewer('timesheet')).toBe(200);
+    expect(await viewer('logTime', { entry: { companyId: co.id, minutes: 5 } })).toBe(403);
+    expect(await viewer('billTime', { companyId: co.id })).toBe(403);
+    await ok('updateTimeEntry', { id: other.id, patch: { minutes: 10 } });
+    await ok('deleteTimeEntry', { id: other.id });
   });
 });

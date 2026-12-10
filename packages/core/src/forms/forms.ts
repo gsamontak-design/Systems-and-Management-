@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { SamError, isSamError } from '../errors.js';
-import { subscribe } from '../channels/consent.js';
+import { getSubscription, subscribe } from '../channels/consent.js';
 import { escapeHtml } from '../channels/templates.js';
 import { createContact, findContactByEmail, updateContact } from '../crm/contacts.js';
 import { timestamp, type Ctx } from '../crm/context.js';
@@ -8,6 +8,7 @@ import { listCustomFields } from '../crm/customFields.js';
 import { normalizeEmail } from '../crm/normalize.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { recordEvent, type SamEvent } from '../events/events.js';
+import { requestOptIn } from './optIn.js';
 
 /**
  * Website forms: built in SAM, pasted onto any website, and answered through the relay.
@@ -51,6 +52,8 @@ const formSchema = z
     fields: z.array(fieldSchema).min(1).max(30),
     /** Shows a "Yes, send me emails" box; ticking it records consent for email marketing. */
     consentLabel: z.string().trim().min(1).max(300).optional(),
+    /** Double opt-in: ticking the box sends a confirmation email; only the click subscribes. */
+    doubleOptIn: z.boolean().optional(),
     submitLabel: z.string().trim().min(1).max(50).optional(),
     thankYou: z.string().trim().min(1).max(500).optional(),
   })
@@ -62,6 +65,7 @@ export interface Form {
   name: string;
   fields: FormField[];
   consentLabel: string | null;
+  doubleOptIn: boolean;
   submitLabel: string;
   thankYou: string;
   createdAt: string;
@@ -85,6 +89,7 @@ function fromRow(r: FormRow): Form {
     name: d.name,
     fields: d.fields,
     consentLabel: d.consentLabel ?? null,
+    doubleOptIn: d.doubleOptIn ?? false,
     submitLabel: d.submitLabel ?? 'Send',
     thankYou: d.thankYou ?? 'Thank you! We got your details.',
     createdAt: r.created_at,
@@ -177,6 +182,7 @@ export function updateForm(ctx: Ctx, id: string, patch: Partial<Omit<FormInput, 
       name: current.name,
       fields: current.fields,
       ...(current.consentLabel === null ? {} : { consentLabel: current.consentLabel }),
+      ...(current.doubleOptIn ? { doubleOptIn: true } : {}),
       submitLabel: current.submitLabel,
       thankYou: current.thankYou,
       ...patch,
@@ -331,6 +337,7 @@ export function submitForm(
     else contactFields[f.saveTo] = String(value);
   }
   const consent = form.consentLabel !== null && TRUE.has((raw._consent ?? '').trim().toLowerCase());
+  let awaitingConfirmation = false;
   const key = `form:${options.key}`;
   return ctx.db.transaction(() => {
     const already = ctx.db.prepare('SELECT 1 FROM events WHERE idempotency_key = ?').get(key);
@@ -354,7 +361,14 @@ export function submitForm(
         if (!isSamError(error, 'VALIDATION')) throw error;
         Object.assign(answers, patch, newCustom);
       }
-      if (consent) {
+      if (
+        consent &&
+        form.doubleOptIn &&
+        getSubscription(ctx, contact.id, 'email')?.status !== 'subscribed'
+      ) {
+        requestOptIn(ctx, contact.id, form.id);
+        awaitingConfirmation = true;
+      } else if (consent) {
         subscribe(ctx, contact.id, {
           channel: 'email',
           basis: 'consent',
@@ -366,7 +380,14 @@ export function submitForm(
       type: 'form.submitted',
       contactId: contact.id,
       source: 'api',
-      properties: { form: form.id, formName: form.name, answers, consent, ...origin(raw) },
+      properties: {
+        form: form.id,
+        formName: form.name,
+        answers,
+        consent,
+        ...(awaitingConfirmation ? { awaitingConfirmation } : {}),
+        ...origin(raw),
+      },
       ...(options.at === undefined ? {} : { occurredAt: options.at.toISOString() }),
       idempotencyKey: key,
     });

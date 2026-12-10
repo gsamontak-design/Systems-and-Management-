@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { call, money, type ReportResult } from '../api.js';
+import { call, money, moneyByCurrency, type ReportResult } from '../api.js';
 import { Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 import { PeriodPicker } from './Home.js';
+import { MissingRates } from '../currency.js';
 
 interface SavedReport {
   id: string;
@@ -55,6 +56,7 @@ export function Bars({ result }: { result: ReportResult }) {
         </div>
       ))}
       <p className="muted small">Total: {result.totalText}</p>
+      <MissingRates codes={result.missingRates} />
     </div>
   );
 }
@@ -294,7 +296,32 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
         <Attribution />
       </div>
       <SalesActivity />
+      <LostReasons />
     </>
+  );
+}
+
+function LostReasons() {
+  const [period, setPeriod] = useState('last_90_days');
+  const r = useLoad<{
+    rows: { reason: string; count: number; amountCents: Record<string, number> }[];
+  }>('lostReasonReport', { period: { period } });
+  return (
+    <Card title="Why deals are lost" actions={<PeriodPicker value={period} onChange={setPeriod} />}>
+      <ErrorNote error={r.error} />
+      {r.data?.rows.length === 0 ? <Empty>No deals lost in this period.</Empty> : null}
+      <table className="table" aria-label="Why deals are lost">
+        <tbody>
+          {r.data?.rows.map((x) => (
+            <tr key={x.reason}>
+              <td>{x.reason}</td>
+              <td>{x.count === 1 ? '1 deal' : `${String(x.count)} deals`}</td>
+              <td>{moneyByCurrency(x.amountCents)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
   );
 }
 
@@ -355,6 +382,7 @@ interface ForecastData {
   months: { month: string; expected: string; openDeals: number }[];
   totalExpectedCents: number;
   overdue: { deals: number };
+  otherCurrency: number;
 }
 
 function Forecast() {
@@ -381,6 +409,12 @@ function Forecast() {
           </table>
           {f.data.overdue.deals > 0 ? (
             <p className="warn">{f.data.overdue.deals} deals are past their close date.</p>
+          ) : null}
+          {f.data.otherCurrency > 0 ? (
+            <p className="muted small" role="note">
+              {f.data.otherCurrency} deals or subscriptions are left out: their currency has no
+              exchange rate yet. <a href="#/settings">Add rates in Settings</a>
+            </p>
           ) : null}
         </>
       )}

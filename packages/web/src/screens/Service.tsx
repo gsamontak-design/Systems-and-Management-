@@ -30,6 +30,8 @@ export function SupportTabs({ current, can }: { current: string; can: Can }) {
         { path: 'bookings', label: 'Bookings', show: can('bookingPages') },
         { path: 'targets', label: 'Response targets', show: can('servicePolicy') },
         { path: 'snippets', label: 'Snippets', show: can('snippets') },
+        { path: 'equipment', label: 'Equipment', show: can('assets') },
+        { path: 'time', label: 'Time', show: can('timesheet') },
       ]}
     />
   );
@@ -984,7 +986,136 @@ export function Targets({ can }: { can: Can }) {
           {saved ? <p className="muted">Saved.</p> : null}
         </SpecForm>
       </Card>
+      {can('saveTicketRules') ? <TicketRules /> : null}
     </>
+  );
+}
+
+interface TicketRule {
+  name?: string;
+  words?: string[] | undefined;
+  channels?: string[] | undefined;
+  priorities?: string[] | undefined;
+  userIds: string[];
+}
+
+/** Who new tickets go to: the first rule that fits decides; several people take turns. */
+function TicketRules() {
+  const team = useTeam();
+  const loaded = useLoad<TicketRule[]>('ticketRules');
+  const [edited, setEdited] = useState<TicketRule[] | null>(null);
+  const [saved, setSaved] = useState(false);
+  const action = useAction();
+  const rules = edited ?? loaded.data ?? [];
+  const change = (i: number, patch: Partial<TicketRule>) => {
+    setSaved(false);
+    setEdited(rules.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  };
+  const one = (v: string) => (v === '' ? undefined : [v]);
+  return (
+    <Card title="Who gets new tickets">
+      <p className="muted">
+        New tickets from email, chat, forms and the portal go to the first rule that fits. Tick more
+        than one person and they take turns. No rule fits: the ticket stays unassigned.
+      </p>
+      {rules.map((r, i) => (
+        <div className="row filter-row" key={i}>
+          <input
+            aria-label={`Rule ${String(i + 1)} words`}
+            placeholder="Words, e.g. refund, invoice (empty: any)"
+            value={(r.words ?? []).join(', ')}
+            onChange={(e) => {
+              const words = e.target.value
+                .split(',')
+                .map((w) => w.trim())
+                .filter((w) => w !== '');
+              change(i, { words: words.length === 0 ? undefined : words });
+            }}
+          />
+          <select
+            aria-label={`Rule ${String(i + 1)} channel`}
+            value={r.channels?.[0] ?? ''}
+            onChange={(e) => {
+              change(i, { channels: one(e.target.value) });
+            }}
+          >
+            <option value="">From anywhere</option>
+            {['email', 'chat', 'form', 'sms', 'phone', 'manual'].map((c) => (
+              <option key={c} value={c}>
+                By {c}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label={`Rule ${String(i + 1)} priority`}
+            value={r.priorities?.[0] ?? ''}
+            onChange={(e) => {
+              change(i, { priorities: one(e.target.value) });
+            }}
+          >
+            <option value="">Any priority</option>
+            {['urgent', 'high', 'normal', 'low'].map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </select>
+          {team.members.map((m) => (
+            <label key={m.id} className="check">
+              <input
+                type="checkbox"
+                checked={r.userIds.includes(m.id)}
+                onChange={(e) => {
+                  change(i, {
+                    userIds: e.target.checked
+                      ? [...r.userIds, m.id]
+                      : r.userIds.filter((id) => id !== m.id),
+                  });
+                }}
+              />
+              {m.name}
+            </label>
+          ))}
+          <button
+            type="button"
+            aria-label={`Remove rule ${String(i + 1)}`}
+            onClick={() => {
+              setEdited(rules.filter((_, j) => j !== i));
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      ))}
+      <div className="row">
+        <button
+          type="button"
+          onClick={() => {
+            setEdited([...rules, { userIds: [] }]);
+          }}
+        >
+          Add a rule
+        </button>
+        <button
+          type="button"
+          className="primary"
+          disabled={action.busy || edited === null}
+          onClick={() => {
+            void action
+              .run(() => call('saveTicketRules', { rules }))
+              .then((ok) => {
+                if (ok) {
+                  setEdited(null);
+                  setSaved(true);
+                  loaded.reload();
+                }
+              });
+          }}
+        >
+          Save rules
+        </button>
+        {saved ? <span role="status">Saved.</span> : null}
+      </div>
+      <ErrorNote error={action.error ?? loaded.error} />
+    </Card>
   );
 }
 

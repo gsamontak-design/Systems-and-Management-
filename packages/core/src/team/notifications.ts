@@ -1,4 +1,5 @@
 import type { Ctx } from '../crm/context.js';
+import { formatMinutes } from '../service/time.js';
 
 /**
  * Team notifications (like HubSpot's bell): the things someone on the team should hear about,
@@ -27,6 +28,16 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
   'booking.cancelled': (who) => `${who} cancelled an appointment`,
   'quote.accepted': (who) => `${who} accepted a quote`,
   'quote.declined': (who) => `${who} declined a quote`,
+  'quote.approval_requested': (who, p) =>
+    `${typeof p.by === 'string' ? p.by : 'Someone'} asks you to approve quote ${
+      typeof p.number === 'string' ? p.number : ''
+    }${who === 'Someone' ? '' : ` for ${who}`}`,
+  'quote.approval_decided': (who, p) =>
+    `Quote ${typeof p.number === 'string' ? p.number : ''}${who === 'Someone' ? '' : ` for ${who}`} was ${
+      p.decision === 'approved' ? 'approved' : 'rejected'
+    } by ${typeof p.by === 'string' ? p.by : 'an admin'}${
+      typeof p.note === 'string' ? `: ${p.note}` : ''
+    }`,
   'invoice.paid': (who) => `${who} paid an invoice`,
   'deal.won': (who) => `A deal with ${who} was won`,
   'deal.stuck': (_who, p) =>
@@ -35,7 +46,21 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     } for ${typeof p.days === 'number' ? String(p.days) : 'many'} days`,
   'ticket.created': (who) => `${who} opened a support ticket`,
   'ticket.sla_breached': (who) => `A ticket from ${who} is overdue`,
+  'hours.low': (_who, p) =>
+    `${typeof p.companyName === 'string' ? p.companyName : 'A company'} has ${
+      typeof p.leftMinutes === 'number' ? formatMinutes(Math.max(p.leftMinutes, 0)) : 'few'
+    } of prepaid hours left`,
   'workflow.failed': (who) => `An automation failed for ${who}`,
+  'asset.renewal_due': (who, p) =>
+    `${typeof p.name === 'string' ? p.name : 'Equipment'} for ${
+      typeof p.for === 'string' ? p.for : who
+    } runs out on ${typeof p.renewsOn === 'string' ? p.renewsOn : 'soon'}`,
+  'email.first_opened': (who, p) =>
+    `${who} opened your email${typeof p.subject === 'string' ? ` “${p.subject}”` : ''}`,
+  'email.first_clicked': (who, p) =>
+    `${who} clicked a link in your email${typeof p.subject === 'string' ? ` “${p.subject}”` : ''}`,
+  'webhook.disabled': (_who, p) =>
+    `The webhook “${typeof p.name === 'string' ? p.name : 'unnamed'}” was turned off after 20 failed tries in a row. Check the address in Settings > Connections.`,
   'team.mentioned': (who, p) =>
     `${typeof p.by === 'string' ? p.by : 'Someone'} mentioned you${
       who === 'Someone' ? '' : ` about ${who}`
@@ -59,9 +84,14 @@ export function listNotifications(
 ): { items: Notification[]; newCount: number } {
   const seen = lastSeen(ctx, userId);
   const types = NOTIFY_TYPES.map(() => '?').join(', ');
-  // Mentions go only to the people named; everything else to the contact's owner (or all).
+  // Mentions go only to the people named; approval asks to admins and owners, answers to
+  // whoever asked; everything else to the contact's owner (or all).
   const mine = `(CASE WHEN e.type = 'team.mentioned'
       THEN EXISTS (SELECT 1 FROM json_each(e.properties, '$.userIds') WHERE value = @me)
+      WHEN e.type = 'quote.approval_requested'
+      THEN EXISTS (SELECT 1 FROM users WHERE id = @me AND role IN ('owner', 'admin'))
+      WHEN e.type = 'quote.approval_decided'
+      THEN json_extract(e.properties, '$.requestedBy') IS @me
       ELSE (c.id IS NULL OR c.owner_id IS NULL OR c.owner_id = @me) END)`;
   const rows = ctx.db
     .prepare(

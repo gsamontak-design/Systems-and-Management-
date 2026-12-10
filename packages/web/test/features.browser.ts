@@ -2,13 +2,32 @@ import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   actorFor,
+  builtInActions,
+  createWorkflow,
+  enrollContact,
+  getEnrollment,
+  getErrorAutomation,
+  listWorkflows,
+  setWorkflowStatus,
   answerVisitor,
+  createCompany,
+  createContact,
   createDeal,
+  createQuote,
+  createTask,
+  createTicket,
+  ensureDefaultPipeline,
+  getContact,
+  getTicket,
   createUser,
+  currencySetup,
   findUserByEmail,
   listPipelines,
   receiveChatMessage,
   recordEvent,
+  saveApprovalRule,
+  totpCode,
+  totpStep,
 } from '@sam/core';
 import { startHarness, type Harness } from './harness.js';
 
@@ -116,6 +135,59 @@ describe('contacts area', () => {
     await page.getByRole('link', { name: 'Bloom Ltd' }).click();
     await see('People (2)');
     await see('Ann Lee');
+  });
+
+  it('import: companies, then deals that name them; unknown stages are listed as problems', async () => {
+    const { page, go, see } = h;
+    await go('import', 'Import contacts');
+    await page.getByLabel('What are you importing?').selectOption('companies');
+    await see('Import companies');
+    await page.getByLabel('CSV file').setInputFiles({
+      name: 'companies.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('Company,Website,Sector\nRiver Florists,river.example,Flowers\n'),
+    });
+    await see('2. Check the columns (1 rows)');
+    expect(await page.getByLabel('Column Website').inputValue()).toBe('domain');
+    await page.getByRole('button', { name: 'Import 1 rows' }).click();
+    await see(/1 new, 0 updated/);
+    await page.getByLabel('What are you importing?').selectOption('deals');
+    await see('Import deals');
+    await page.getByLabel('CSV file').setInputFiles({
+      name: 'deals.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from(
+        'Deal,Value,Stage,Company\nRiver weddings,"1,500",Proposal,river.example\nOdd one,5,Nope,\n',
+      ),
+    });
+    await see('2. Check the columns (2 rows)');
+    expect(await page.getByLabel('Column Value').inputValue()).toBe('amount');
+    await page.getByRole('button', { name: 'Check first' }).click();
+    await see(/1 new, 0 updated, 0 skipped, 1 with problems/);
+    await see('Line 3: no stage called "Nope"');
+    await page.getByRole('button', { name: 'Import 2 rows' }).click();
+    await see('Imported');
+    await page.getByRole('link', { name: 'See your deals →' }).click();
+    await see('River weddings');
+  });
+
+  it('search: the top box finds records under the pages and opens them', async () => {
+    const { page, go, see } = h;
+    await go('home', /.+/);
+    const box = page.getByRole('combobox', { name: 'Jump to a page' });
+    await box.fill('river');
+    const company = page.getByRole('option', { name: /River Florists/ });
+    await company.waitFor();
+    await see('River weddings');
+    expect(await company.getAttribute('aria-selected')).toBe('true');
+    await box.press('Enter');
+    await see('Flowers');
+    expect(await page.evaluate(() => window.location.hash)).toMatch(/^#\/companies\/.+/);
+    await box.fill('deal');
+    await page.getByRole('option', { name: 'Deals' }).waitFor();
+    expect(await page.getByRole('option').first().textContent()).toBe('Deals');
+    await box.press('Escape');
+    await page.getByRole('listbox').waitFor({ state: 'hidden' });
   });
 
   it('fields: add own fields, then fill them in on a contact', async () => {
@@ -980,6 +1052,46 @@ describe('admin area', () => {
     await see('Agent said: Thanks!');
   });
 
+  it('automations: save and run from the canvas, and see each step as it ran', async () => {
+    const { page, nav, see } = h;
+    await nav('Contacts');
+    await page.getByRole('button', { name: 'New contact' }).click();
+    await page.getByLabel('First name').fill('Juno');
+    await page.getByRole('button', { name: 'Add contact' }).click();
+    await page.getByRole('heading', { name: 'Juno' }).waitFor();
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByLabel('Name').fill('Call back');
+    await page.getByRole('button', { name: 'Create a task' }).click();
+    await page.getByLabel('title *').fill('Ring {{firstName}}');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page
+      .getByRole('complementary', { name: 'Steps you can add' })
+      .getByRole('button', { name: 'Wait', exact: true })
+      .click();
+    // Run on a new automation saves it first, then asks who to run it for.
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    await page.getByRole('button', { name: 'Switch on' }).waitFor();
+    await page.getByRole('button', { name: 'Saved' }).waitFor();
+    await page.getByLabel('Find a contact').fill('Juno');
+    await page.getByRole('button', { name: 'Juno', exact: true }).click();
+    await page.getByRole('button', { name: 'Switch on and run' }).click();
+    await see('Now waiting at “Wait 1 day”. SAM carries on from there by itself.');
+    await page.getByRole('button', { name: 'Pause' }).waitFor();
+    expect(await page.locator('.box.ran-ok').count()).toBe(1);
+    expect(await page.locator('.box.ran-wait').count()).toBe(1);
+    await see(/Runs \(1\)/);
+    await h.shot('automation-run');
+    // Cmd/Ctrl+S saves a change.
+    await page.getByLabel('Name').fill('Call back soon');
+    await page.getByRole('button', { name: 'Save changes' }).waitFor();
+    expect(await page.locator('.box.ran-ok').count()).toBe(1);
+    await page.getByLabel('Name').press('Control+s');
+    await page.getByRole('button', { name: 'Saved' }).waitFor();
+    await nav('Tasks');
+    await see('Ring Juno');
+  });
+
   it('automations: choose a path by a value, with an otherwise path', async () => {
     const { page, nav, see } = h;
     await nav('Automations');
@@ -1333,6 +1445,589 @@ describe('admin area', () => {
     expect(await page.getByLabel('Your public address').inputValue()).toBe(
       'https://relay.example/s/site_abcdefghijklmnop',
     );
+  });
+});
+
+describe('deals: reasons, people and duplicate companies', () => {
+  /** A pipeline with a lost stage. */
+  const lostPipeline = () =>
+    listPipelines(h.app.ctx).find((p) => p.stages.some((s) => s.outcome === 'lost')) ??
+    ensureDefaultPipeline(h.app.ctx);
+  /** The deals board showing that pipeline. */
+  const board = async (name: string) => {
+    await h.go('deals', 'Deals');
+    if ((await h.page.getByLabel('Pipeline', { exact: true }).count()) > 0) {
+      await h.page.getByLabel('Pipeline', { exact: true }).selectOption({ label: name });
+    }
+  };
+
+  it('a lost deal asks why, and reports show why deals are lost', async () => {
+    const { page, go, see } = h;
+    const pipe = lostPipeline();
+    createDeal(h.app.ctx, { name: 'Lost cause', pipelineId: pipe.id, amount: 250 });
+    await board(pipe.name);
+    const lost = pipe.stages.find((s) => s.outcome === 'lost')?.name ?? '';
+    await page.getByLabel('Move Lost cause').selectOption({ label: lost });
+    await see('Why was “Lost cause” lost?');
+    await page.getByLabel('Reason').selectOption('Something else…');
+    await page.getByLabel('In your own words').fill('Chose a cheaper florist');
+    await page.getByRole('button', { name: 'Mark as lost' }).click();
+    await see('Why: Chose a cheaper florist');
+    await go('reports', 'Reports');
+    await page
+      .getByRole('table', { name: 'Why deals are lost' })
+      .getByText('Chose a cheaper florist')
+      .waitFor();
+    await h.shot('lost-reasons');
+  });
+
+  it('a deal has several people with roles, shown on their page too', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const pipe = lostPipeline();
+    const dee = createContact(ctx, {
+      email: 'dee@shop.example',
+      firstName: 'Dee',
+      lastName: 'Main',
+    });
+    const cal = createContact(ctx, {
+      email: 'cal@shop.example',
+      firstName: 'Cal',
+      lastName: 'Champ',
+    });
+    createDeal(ctx, { name: 'Shop fit-out', pipelineId: pipe.id, contactId: dee.id });
+    await board(pipe.name);
+    await page
+      .locator('article')
+      .filter({ hasText: 'Shop fit-out' })
+      .getByRole('button', { name: 'People' })
+      .click();
+    await see('People on “Shop fit-out”');
+    await see('Main contact');
+    await page.getByLabel('Find add a person').fill('cal@shop');
+    await page.getByLabel('Add a person', { exact: true }).selectOption({
+      label: 'Cal Champ <cal@shop.example>',
+    });
+    await page.getByLabel('Their role').selectOption({ label: 'Champion (on our side)' });
+    await page.getByRole('button', { name: 'Add to deal' }).click();
+    await page.getByLabel('Role of Cal Champ').waitFor();
+    await h.shot('deal-people');
+    await go(`contacts/${cal.id}`, 'Cal Champ');
+    await see('Champion (on our side)');
+  });
+
+  it('duplicate companies: found and merged', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const keep = createCompany(ctx, { name: 'Petal Shop', domain: 'petal.example' });
+    const twin = createCompany(ctx, { name: 'Petal Shop Ltd' });
+    const pat = createContact(ctx, { email: 'pat@petal.example', companyId: twin.id });
+    await go('duplicates', 'Duplicates');
+    await see('Companies that look the same');
+    await page.getByRole('button', { name: 'Merge into Petal Shop' }).click();
+    await page.getByRole('button', { name: 'Merge into Petal Shop' }).waitFor({ state: 'hidden' });
+    expect(getContact(ctx, pat.id).companyId).toBe(keep.id);
+  });
+});
+
+describe('backups and privacy', () => {
+  it('backups: back up now, then restore one (finished by restarting SAM)', async () => {
+    const { page, go, see } = h;
+    await go('settings', 'Settings');
+    await see('SAM backs up all your data once a day');
+    await page.getByRole('button', { name: 'Back up now' }).click();
+    await see('Made by you');
+    await page
+      .locator('tr')
+      .filter({ hasText: 'Made by you' })
+      .getByRole('button', { name: 'Restore', exact: true })
+      .click();
+    await see(/Restart SAM to finish restoring/);
+    await h.shot('backups');
+  });
+
+  it('privacy: export everything about a person, then erase them', async () => {
+    const { page, go, see } = h;
+    const c = createContact(h.app.ctx, { email: 'gone@bloom.example', firstName: 'Gwen' });
+    await go(`contacts/${c.id}`, 'Gwen');
+    await see('Privacy requests');
+    const [file] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Export data' }).click(),
+    ]);
+    expect(file.suggestedFilename()).toBe(`contact-${c.id}.json`);
+    const data = JSON.parse(await readFile((await file.path()) ?? '', 'utf8')) as {
+      contact: { email: string };
+    };
+    expect(data.contact.email).toBe('gone@bloom.example');
+    await page.getByLabel(/To erase, type their email/).fill('wrong');
+    await page.getByRole('button', { name: 'Erase permanently' }).click();
+    await see('To erase this contact, type "gone@bloom.example" exactly to confirm');
+    await page.getByLabel(/To erase, type their email/).fill('gone@bloom.example');
+    await page.getByRole('button', { name: 'Erase permanently' }).click();
+    await page
+      .locator('h1')
+      .filter({ hasText: /^Contacts$/ })
+      .waitFor();
+    expect(await page.getByText('gone@bloom.example').count()).toBe(0);
+  });
+});
+
+describe('deal pages, files and company totals', () => {
+  it('a deal has its own page, opened from the board and from search', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const co = createCompany(ctx, { name: 'Oak & Co' });
+    const deal = createDeal(ctx, { name: 'Oak counter', amount: 800, companyId: co.id });
+    await go('deals', 'Deals');
+    await page.getByRole('link', { name: 'Oak counter' }).first().click();
+    await page.locator('h1').filter({ hasText: 'Oak counter' }).waitFor();
+    await see('Expected close');
+    await page.getByRole('link', { name: 'Oak & Co' }).first().waitFor();
+    await page.getByLabel('New note').fill('Wants it by spring');
+    await page.getByLabel('New note').press('Enter');
+    await see('Wants it by spring');
+    await page.getByLabel('New task').fill('Measure the shop');
+    await page.getByLabel('New task').press('Enter');
+    await see('Measure the shop');
+    await see('deal created');
+    await h.shot('deal-page');
+
+    const box = page.getByRole('combobox', { name: 'Jump to a page' });
+    await go('home', /.+/);
+    await box.fill('oak counter');
+    await page.getByRole('option', { name: /Oak counter/ }).click();
+    await page.locator('h1').filter({ hasText: 'Oak counter' }).waitFor();
+    expect(await page.evaluate(() => window.location.hash)).toBe(`#/deals/${deal.id}`);
+  });
+
+  it('search opens a task with it marked on the tasks page', async () => {
+    const { page, go } = h;
+    const task = createTask(h.app.ctx, { title: 'Water the window boxes' });
+    await go('home', /.+/);
+    await page.getByRole('combobox', { name: 'Jump to a page' }).fill('window boxes');
+    await page.getByRole('option', { name: /Water the window boxes/ }).click();
+    const item = page.locator(`#task-${task.id}`);
+    await item.waitFor();
+    expect(await item.getAttribute('aria-current')).toBe('true');
+  });
+
+  it('settings: change the reasons a deal can be lost', async () => {
+    const { page, go, see } = h;
+    await go('settings', 'Settings');
+    await see('Why deals are lost');
+    await page.getByLabel('Reasons').fill('Too dear\nWent quiet');
+    await page.getByRole('button', { name: 'Save reasons' }).click();
+    await see('Saved.');
+    const pipe =
+      listPipelines(h.app.ctx).find((p) => p.stages.some((s) => s.outcome === 'lost')) ??
+      ensureDefaultPipeline(h.app.ctx);
+    const deal = createDeal(h.app.ctx, { name: 'Quiet one', pipelineId: pipe.id });
+    await go(`deals/${deal.id}`, 'Quiet one');
+    const lost = pipe.stages.find((s) => s.outcome === 'lost')?.id ?? '';
+    await page.getByLabel('Change stage').selectOption(lost);
+    await page.getByLabel('Reason').selectOption('Went quiet');
+    await page.getByRole('button', { name: 'Mark as lost' }).click();
+    await see('Went quiet');
+  });
+
+  it('files: add one to a deal, download it, then delete it', async () => {
+    const { page, go, see } = h;
+    const deal = createDeal(h.app.ctx, { name: 'Shop sign' });
+    await go(`deals/${deal.id}`, 'Shop sign');
+    await see('No files yet.');
+    await page.getByLabel('Add a file').setInputFiles({
+      name: 'sign plan.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Gold letters'),
+    });
+    const link = page.getByRole('button', { name: 'sign plan.txt', exact: true });
+    await link.waitFor();
+    const [file] = await Promise.all([page.waitForEvent('download'), link.click()]);
+    expect(file.suggestedFilename()).toBe('sign plan.txt');
+    expect(await readFile((await file.path()) ?? '', 'utf8')).toBe('Gold letters');
+    await h.shot('deal-files');
+    await page.getByRole('button', { name: 'Delete file sign plan.txt' }).click();
+    await see('No files yet.');
+  });
+
+  it('companies: totals on the list and on the page', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const co = createCompany(ctx, { name: 'Totals Ltd' });
+    createContact(ctx, { email: 'tia@totals.example', companyId: co.id });
+    createDeal(ctx, { name: 'Totals deal', amount: 1234, currency: 'EUR', companyId: co.id });
+    await go('companies', 'Companies');
+    await page.locator('tr').filter({ hasText: 'Totals Ltd' }).getByText('€1,234.00').waitFor();
+    await go(`companies/${co.id}`, 'Totals Ltd');
+    await see('Open deals');
+    await see('€1,234.00');
+  });
+});
+
+describe('tickets: merging and who gets them', () => {
+  it('merge a duplicate ticket into another one', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const ida = createContact(ctx, { email: 'ida@mail.example', firstName: 'Ida' });
+    const keep = createTicket(ctx, { subject: 'Vase arrived broken', contactId: ida.id });
+    const dup = createTicket(ctx, {
+      subject: 'Broken vase again',
+      body: 'Photo attached',
+      contactId: ida.id,
+    });
+    await go(`tickets/${dup.id}`, /Broken vase again/);
+    await page.getByRole('button', { name: 'Merge into…' }).click();
+    await page
+      .getByLabel('Merge into ticket')
+      .selectOption({ label: `#${String(keep.number)} Vase arrived broken` });
+    await page.getByRole('button', { name: 'Merge', exact: true }).click();
+    await page
+      .locator('h1')
+      .filter({ hasText: /Vase arrived broken/ })
+      .waitFor();
+    await see('Photo attached');
+    await see(`Ticket #${String(dup.number)} was merged into this one.`);
+    expect(getTicket(ctx, dup.id)).toMatchObject({ status: 'closed', mergedInto: keep.id });
+  });
+
+  it('equipment: add an item, link a ticket to it, see it on the company', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const co = createCompany(ctx, { name: 'Fern Studio' });
+    const ivy = createContact(ctx, {
+      email: 'ivy@fern.example',
+      firstName: 'Ivy',
+      companyId: co.id,
+    });
+    const ticket = createTicket(ctx, { subject: 'Laptop will not start', contactId: ivy.id });
+    await go('equipment', 'Equipment');
+    await page.getByRole('button', { name: 'Add equipment' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('Ivy laptop');
+    await page.getByLabel('Kind').selectOption('laptop');
+    await page.getByLabel('Serial number or code').fill('FX-42');
+    await page.getByLabel('Company').selectOption({ label: 'Fern Studio' });
+    await page.getByLabel('Warranty or licence ends').fill('2030-01-31');
+    await page.getByRole('button', { name: 'Save equipment' }).click();
+    await page.locator('h1').filter({ hasText: 'Ivy laptop' }).waitFor();
+    await see('No tickets about this yet.');
+    await go(`tickets/${ticket.id}`, /Laptop will not start/);
+    await page.getByLabel('Equipment').selectOption({ label: 'Ivy laptop (FX-42)' });
+    await page.getByRole('link', { name: 'See equipment' }).click();
+    await page.locator('h1').filter({ hasText: 'Ivy laptop' }).waitFor();
+    await page.getByRole('link', { name: /Laptop will not start/ }).waitFor();
+    expect(getTicket(ctx, ticket.id).assetId).not.toBeNull();
+    await go(`companies/${co.id}`, 'Fern Studio');
+    await see('Equipment (1)');
+    await h.shot('equipment');
+  });
+
+  it('a rule gives new tickets about refunds to one person', async () => {
+    const { page, go, see } = h;
+    await go('targets', 'Response targets');
+    await page.getByRole('button', { name: 'Add a rule' }).click();
+    await page.getByLabel('Rule 1 words').fill('refund');
+    await page.getByLabel('Sam', { exact: true }).check();
+    await page.getByRole('button', { name: 'Save rules' }).click();
+    await see('Saved.');
+    expect(createTicket(h.app.ctx, { subject: 'Refund for my order' }).assignee).toBe('Sam');
+    expect(createTicket(h.app.ctx, { subject: 'Opening hours?' }).assignee).toBeNull();
+  });
+
+  it('forms: ask people to confirm their email', async () => {
+    const { page, go, see } = h;
+    await go('forms', 'Forms');
+    await page.getByRole('button', { name: 'New form' }).click();
+    await page.getByLabel('Form name').fill('Newsletter');
+    await page.getByLabel(/Ask people to confirm their email/).check();
+    await page.getByRole('button', { name: 'Save form' }).click();
+    await page.locator('h1').filter({ hasText: 'Newsletter' }).waitFor();
+    await see(/people confirm by email first/);
+  });
+});
+
+describe('outgoing webhooks', () => {
+  it('add one, send a test, see the delivery log, change it, turn it off, delete it', async () => {
+    const { page, go, see } = h;
+    await go('settings', 'Settings');
+    await page.getByRole('button', { name: 'Add an outgoing webhook' }).click();
+    await page.getByLabel('Webhook name').fill('Zapier');
+    await page.getByLabel('Address (https://)').fill('https://203.0.113.9/hook');
+    await page.getByLabel('Events (comma-separated, * for any)').fill('deal.won, Bad Pattern');
+    await page.getByRole('button', { name: 'Save webhook' }).click();
+    await see('must look like "deal.won" or "contact.*"');
+    await page.getByLabel('Events (comma-separated, * for any)').fill('deal.won, contact.*');
+    await page.getByRole('button', { name: 'Save webhook' }).click();
+    await see('https://203.0.113.9/hook · deal.won, contact.*');
+    expect(await page.getByLabel(/^Secret for Zapier/).inputValue()).toMatch(/^whsec_/);
+    await page.getByRole('button', { name: 'Send a test to Zapier' }).click();
+    await see("The test didn't arrive: offline in tests");
+    const log = page.getByRole('table', { name: 'Deliveries' });
+    await log.getByText('webhook.test').waitFor();
+    await log.getByText('Failed').waitFor();
+    await page.getByRole('button', { name: 'Change Zapier' }).click();
+    await page.getByLabel('Events (comma-separated, * for any)').fill('deal.*');
+    await page.getByRole('button', { name: 'Save webhook' }).click();
+    await see('https://203.0.113.9/hook · deal.*');
+    await page.getByRole('button', { name: 'Turn off Zapier' }).click();
+    await page.getByRole('button', { name: 'Turn on Zapier' }).waitFor();
+    await h.shot('outgoing-webhooks');
+    await page.getByRole('button', { name: 'Delete Zapier' }).click();
+    await page.getByRole('button', { name: 'Send a test to Zapier' }).waitFor({ state: 'hidden' });
+  });
+});
+
+describe('two-step sign-in', () => {
+  it('set up with an authenticator app, sign in with a code, then turn it off', async () => {
+    const { page, go, see, app } = h;
+    await go('team', 'Team');
+    await page.getByRole('button', { name: 'Set up two-step sign-in' }).click();
+    const secret = (await page.getByLabel(/^Key/).inputValue()).replace(/ /g, '');
+    expect(await page.getByLabel(/^Setup link/).inputValue()).toMatch(/^otpauth:\/\/totp\//);
+    const codeAt = (shift: number) => totpCode(secret, totpStep(app.ctx.now()) + shift);
+    await page.getByLabel('2. Type the 6-digit code the app shows').fill(codeAt(0));
+    await page.getByRole('button', { name: 'Turn on' }).click();
+    await see('Save these recovery codes');
+    expect(await page.getByRole('list', { name: 'Recovery codes' }).locator('li').count()).toBe(10);
+    await page.getByRole('button', { name: 'I saved them' }).click();
+    await see('10 recovery codes left.');
+
+    // Signing in now asks for the code after the password.
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await see('Sign in');
+    await page.getByLabel('Email').fill('sam@bloom.example');
+    await page.getByLabel('Password').fill('correct horse battery');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    const codeBox = page.getByLabel(/6-digit code from your authenticator app/);
+    await codeBox.waitFor();
+    await codeBox.fill('000000');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await see('That code is not right');
+    await codeBox.fill(codeAt(1));
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await see('Hottest leads');
+
+    await go('team', 'Team');
+    await page.getByLabel('Or your password').fill('correct horse battery');
+    await page.getByRole('button', { name: 'Turn off two-step sign-in' }).click();
+    await page.getByRole('button', { name: 'Set up two-step sign-in' }).waitFor();
+  });
+});
+
+describe('currencies', () => {
+  it('set an exchange rate, sell in another currency, see it in the home currency', async () => {
+    const { page, go, see } = h;
+    await go('settings', 'Settings');
+    const card = page.locator('section.card').filter({ hasText: 'Currencies' }).first();
+    await card.getByLabel('Currency', { exact: true }).fill('eur');
+    await card.getByLabel(/How many make 1 USD/).fill('0.8');
+    await card.getByRole('button', { name: 'Save rate' }).click();
+    await see('1 USD = 0.8 EUR');
+    // The free rates service can't be reached in tests: the card says so plainly.
+    await card.getByRole('button', { name: 'Update rates now' }).click();
+    await see('Could not reach the exchange rates service');
+    await card.getByLabel('Update rates automatically').check();
+    await expect.poll(() => currencySetup(h.app.ctx).autoUpdate).toBe(true);
+    await h.shot('currencies');
+
+    const deal = createDeal(h.app.ctx, { name: 'Paris wedding', amount: 2000, currency: 'EUR' });
+    await go(`deals/${deal.id}`, 'Paris wedding');
+    await see('≈ $2,500.00');
+    createDeal(h.app.ctx, { name: 'Tokyo shop', amount: 900, currency: 'JPY' });
+    await go('reports', 'Reports');
+    await see('their currency has no');
+  });
+});
+
+describe('automation power tools', () => {
+  it('a tidy-up step, versions to restore, a catcher for failures and a step-by-step run', async () => {
+    const { page, nav, go, see } = h;
+    const ctx = h.app.ctx;
+    const registry = builtInActions();
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByLabel('Name').fill('Tidy names');
+    await page.getByRole('button', { name: 'Tidy up data' }).click();
+    await page.getByLabel('field *').fill('firstName');
+    await page.getByLabel(/^change/).selectOption('Capitalise Each Word');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await see('Version 1');
+    await page.getByLabel('Name').fill('Tidy first names');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await see('Version 2');
+    await h.shot('versions');
+    await page.getByRole('button', { name: 'Restore version 1' }).click();
+    await see('Version 3');
+
+    // The automation to start when another one fails.
+    const catcher = listWorkflows(ctx).find((w) => w.name === 'Tidy first names');
+    if (catcher === undefined) throw new Error('not saved');
+    setWorkflowStatus(ctx, registry, catcher.id, 'active');
+    await nav('Automations');
+    await page
+      .getByLabel('Automation to start when one fails')
+      .selectOption({ label: 'Tidy first names' });
+    await expect.poll(() => getErrorAutomation(ctx)).toBe(catcher.id);
+
+    // A run that fails: "Ivy" is not a number.
+    const broken = createWorkflow(ctx, registry, {
+      name: 'Add one',
+      definition: {
+        trigger: { type: 'manual' },
+        entry: 'sum',
+        nodes: [
+          {
+            id: 'sum',
+            type: 'action',
+            action: 'tidy_data',
+            params: { field: 'lastName', value: '{{firstName}}', change: 'add', by: '1' },
+            next: null,
+          },
+        ],
+      },
+    });
+    setWorkflowStatus(ctx, registry, broken.id, 'active');
+    const ivy = createContact(ctx, { email: 'ivy@mail.example', firstName: 'ivy' });
+    const run = enrollContact(ctx, broken.id, ivy.id);
+    // Skip the waits between tries.
+    await expect
+      .poll(
+        () => {
+          ctx.db
+            .prepare("UPDATE enrollments SET wake_at = ? WHERE id = ? AND status = 'active'")
+            .run(new Date(0).toISOString(), run.id);
+          return getEnrollment(ctx, run.id).status;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe('failed');
+    await expect.poll(() => getContact(ctx, ivy.id).firstName, { timeout: 15_000 }).toBe('Ivy'); // the catcher ran for Ivy
+    await go(`automations/${broken.id}`, 'Add one');
+    await page.getByRole('button', { name: /^Steps for/ }).click();
+    await see('Error: The value "ivy" is not a number');
+    await h.shot('run-steps');
+    await page.getByRole('button', { name: 'Try again from here' }).click();
+    await page.getByRole('button', { name: 'Try again from here' }).waitFor({ state: 'hidden' });
+    await see(/sum: retried/);
+  });
+});
+
+describe('time and prepaid hours', () => {
+  it('log time on a ticket, see the week, add prepaid hours and bill the rest', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const co = createCompany(ctx, { name: 'Hourly Ltd' });
+    const t = createTicket(ctx, { subject: 'Server is slow', companyId: co.id });
+    await go(`tickets/${t.id}`, /Server is slow/);
+    await page.getByLabel('Hours', { exact: true }).fill('1');
+    await page.getByLabel('Minutes', { exact: true }).fill('30');
+    await page.getByLabel('What you did').fill('Cleared the disk');
+    await page.getByRole('button', { name: 'Log time' }).click();
+    await see(/1h 30m · Sam · .* · Not billed yet/);
+    await go('time', 'Time');
+    await page.getByRole('table', { name: 'My week' }).getByText('1h 30m').first().waitFor();
+    await page.getByLabel(/^Hourly rate/).fill('80');
+    await page.getByRole('button', { name: 'Save rate' }).click();
+    await page.getByRole('button', { name: 'Add prepaid hours' }).click();
+    await page.getByLabel('Company').selectOption({ label: 'Hourly Ltd' });
+    await page.getByLabel('Hours bought').fill('1');
+    await page.getByRole('button', { name: 'Add hours' }).click();
+    const row = page.locator('tr').filter({ hasText: 'Hourly Ltd' });
+    await row.getByText('0m of 1h').waitFor();
+    await row.getByText('30m', { exact: true }).waitFor();
+    await row.getByRole('button', { name: 'Bill unbilled time' }).click();
+    await page.locator('h1').filter({ hasText: /INV-/ }).waitFor();
+    await see('$40.00');
+  });
+});
+
+describe('change history and quote approvals', () => {
+  it('a contact page shows who changed which field', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    if (findUserByEmail(ctx, 'ben@bloom.example') === null) {
+      createUser(ctx, {
+        email: 'ben@bloom.example',
+        name: 'Ben',
+        role: 'staff',
+        password: 'correct horse battery',
+      });
+    }
+    const hal = createContact(ctx, { email: 'hal@history.example', firstName: 'Hal' });
+    await go(`contacts/${hal.id}`, 'Hal');
+    await see('No changes yet.');
+    await page.getByLabel('Owner', { exact: true }).first().selectOption({ label: 'Ben' });
+    const history = page.getByRole('list', { name: 'Change history' });
+    await history.getByText('Owner:').waitFor();
+    expect(await history.textContent()).toMatch(/Owner: empty → Ben, by Sam, just now/);
+    await h.shot('contact-history');
+  });
+
+  it('a quote with a big discount waits for an admin before it can be sent', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    await go('settings', 'Settings');
+    await see('Quote approvals');
+    await page.getByLabel('Needs approval when the discount is over (%)').fill('10');
+    await page.getByRole('button', { name: 'Save approval rule' }).click();
+    await see('Saved.');
+    const ivy = createContact(ctx, { email: 'ivy@approve.example', firstName: 'Ivy' });
+    const q = createQuote(ctx, {
+      title: 'Garden party',
+      contactId: ivy.id,
+      lines: [{ name: 'Lanterns', quantity: 4, unitPrice: 25 }],
+    });
+    await go(`quotes/${q.id}`, /Garden party/);
+    await page.getByRole('button', { name: 'Send by email' }).waitFor();
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await page.getByLabel('Line 1 discount').fill('25');
+    await page.getByRole('button', { name: 'Save quote' }).click();
+    await see('needs approval');
+    await see('because the discount is over 10%');
+    expect(await page.getByRole('button', { name: 'Send by email' }).count()).toBe(0);
+    await page.getByRole('button', { name: 'Ask for approval' }).click();
+    await see('waiting for approval');
+    await page.getByLabel('Approval note').fill('Fine for a regular');
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await see('Approved by Sam: “Fine for a regular”');
+    await page.getByRole('button', { name: 'Send by email' }).waitFor();
+    await h.shot('quote-approval');
+    saveApprovalRule(ctx, { maxDiscountPercent: null, maxTotal: null });
+  });
+});
+
+describe('the helper never covers the page', () => {
+  it('docks beside the page on a wide window, and stays open between screens', async () => {
+    const { page, go } = h;
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await go('contacts', 'Contacts');
+    await page.getByRole('button', { name: 'Open SAM helper' }).click();
+    const panel = page.getByRole('complementary', { name: 'SAM helper' });
+    await panel.waitFor();
+    await page.waitForTimeout(400);
+    const main = await page.locator('main').boundingBox();
+    const side = await panel.boundingBox();
+    expect(main).not.toBeNull();
+    expect(side).not.toBeNull();
+    if (main === null || side === null) return;
+    expect(main.x + main.width).toBeLessThanOrEqual(side.x + 1);
+    await go('deals', 'Deals');
+    await page.getByLabel('Message SAM').waitFor();
+    await page.getByRole('button', { name: 'Close SAM helper' }).click();
+    await panel.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Open SAM helper' }).waitFor();
+  });
+
+  it('floats on a narrow window and closes when you move on', async () => {
+    const { page, go } = h;
+    await page.setViewportSize({ width: 1000, height: 900 });
+    await go('contacts', 'Contacts');
+    await page.getByRole('button', { name: 'Open SAM helper' }).click();
+    await page.getByLabel('Message SAM').waitFor();
+    await go('deals', 'Deals');
+    await page.getByRole('complementary', { name: 'SAM helper' }).waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 1400, height: 900 });
   });
 });
 

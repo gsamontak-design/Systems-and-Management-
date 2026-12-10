@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
 import { defaultCurrency, formatMoney } from '../revenue/money.js';
+import { convertCents } from '../revenue/currency.js';
 import { periodSchema, resolvePeriod, type Period } from './period.js';
 
 /**
@@ -48,7 +49,7 @@ export interface AttributionReport {
   rows: AttributionRow[];
   totalRevenueCents: number;
   totalLeads: number;
-  /** Payments in other currencies, left out of the totals. */
+  /** Payments in currencies with no exchange rate, left out of the totals. */
   otherCurrencyPayments: number;
 }
 
@@ -161,11 +162,13 @@ export function attributeRevenue(ctx: Ctx, options: AttributionOptions = {}): At
   let total = 0;
   let other = 0;
   for (const p of payments) {
-    if (p.currency !== currency) {
+    // Converted at the rate on the day it was paid.
+    const cents = convertCents(ctx, p.amount_cents, p.currency, currency, p.paid_at.slice(0, 10));
+    if (cents === null) {
       other++;
       continue;
     }
-    total += p.amount_cents;
+    total += cents;
     const all = p.contact_id === null ? [] : touchesOf(p.contact_id);
     const before = all.filter((t) => t.at <= p.paid_at);
     const touches = before.length > 0 ? before : all.slice(0, 1);
@@ -177,7 +180,7 @@ export function attributeRevenue(ctx: Ctx, options: AttributionOptions = {}): At
           : model === 'last'
             ? touches.slice(-1)
             : touches;
-    const split = shares(p.amount_cents, credited.length);
+    const split = shares(cents, credited.length);
     const seen = new Set<AttributionRow>();
     credited.forEach((t, i) => {
       const r = row(t);

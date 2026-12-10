@@ -18,6 +18,7 @@ import { fillFields } from '../channels/templates.js';
 import { dateCheckSchedule, dueDateKeys, nextRun } from './schedule.js';
 import { segmentMembers } from '../crm/segments.js';
 import { getSettings } from '../settings/settings.js';
+import { getErrorAutomation } from './errorCatcher.js';
 
 /**
  * The workflow engine. Everything it knows lives in the database, so it can stop at any
@@ -415,6 +416,27 @@ export function enrollContact(ctx: Ctx, workflowId: string, contactId: string): 
   })();
 }
 
+export interface RunNowResult {
+  enrollment: Enrollment;
+  steps: EnrollmentStep[];
+}
+
+/**
+ * The editor's "Run" button: starts one contact in an active workflow and takes them through
+ * every step that is due now, so the person sees what happened straight away. Waits, "wait
+ * for" and approvals stop it there; the background engine carries on from that point.
+ */
+export async function runWorkflowNow(
+  ctx: Ctx,
+  registry: ActionRegistry,
+  workflowId: string,
+  contactId: string,
+): Promise<RunNowResult> {
+  const started = enrollContact(ctx, workflowId, contactId);
+  await advance(ctx, registry, started.id);
+  return { enrollment: getEnrollment(ctx, started.id), steps: enrollmentSteps(ctx, started.id) };
+}
+
 function finish(
   ctx: Ctx,
   e: Row,
@@ -430,12 +452,46 @@ function finish(
     )
     .run(status, at, at, e.id);
   logStep(ctx, e.id, e.node_id, status, { reason, ...detail });
-  recordEvent(ctx, {
+  const failure =
+    status === 'failed'
+      ? {
+          workflowName: getWorkflow(ctx, e.workflow_id).name,
+          step: e.node_id ?? '',
+          error: typeof detail.error === 'string' ? detail.error.slice(0, 1000) : reason,
+        }
+      : {};
+  const event = recordEvent(ctx, {
     type: `workflow.${status}`,
     contactId: e.contact_id,
     source: 'workflow',
-    properties: { workflowId: e.workflow_id, enrollmentId: e.id, reason },
+    properties: { workflowId: e.workflow_id, enrollmentId: e.id, reason, ...failure },
   });
+  if (status === 'failed') startErrorAutomation(ctx, e, event.id);
+}
+
+/**
+ * Starts the workspace's "when an automation fails" automation for the contact, with the
+ * failure event as what started it. Never for its own failures (so it can't loop), and
+ * not while it is already running for them.
+ */
+function startErrorAutomation(ctx: Ctx, failed: Row, eventId: string): void {
+  const catcherId = getErrorAutomation(ctx);
+  if (catcherId === null || catcherId === failed.workflow_id) return;
+  const wf = ctx.db
+    .prepare("SELECT current_version FROM workflows WHERE id = ? AND status = 'active'")
+    .get(catcherId) as { current_version: number } | undefined;
+  if (wf === undefined) return;
+  const contact = ctx.db
+    .prepare('SELECT 1 FROM contacts WHERE id = ? AND archived_at IS NULL')
+    .get(failed.contact_id);
+  const busy = ctx.db
+    .prepare(
+      "SELECT 1 FROM enrollments WHERE workflow_id = ? AND contact_id = ? AND status = 'active'",
+    )
+    .get(catcherId, failed.contact_id);
+  if (contact === undefined || busy !== undefined) return;
+  const def = getWorkflowVersion(ctx, catcherId, wf.current_version);
+  insertEnrollment(ctx, catcherId, wf.current_version, def, failed.contact_id, eventId);
 }
 
 function moveTo(
@@ -478,6 +534,22 @@ function reload(ctx: Ctx, id: string): Row {
  * and actions get a stable stepKey so a retried step never repeats an outside effect.
  */
 async function advance(ctx: Ctx, registry: ActionRegistry, enrollmentId: string): Promise<void> {
+  // A "Run now" and the background engine can reach the same run at once: only one moves it.
+  if (advancing.has(enrollmentId)) return;
+  advancing.add(enrollmentId);
+  try {
+    await advanceSteps(ctx, registry, enrollmentId);
+  } finally {
+    advancing.delete(enrollmentId);
+  }
+}
+const advancing = new Set<string>();
+
+async function advanceSteps(
+  ctx: Ctx,
+  registry: ActionRegistry,
+  enrollmentId: string,
+): Promise<void> {
   for (let steps = 0; steps < MAX_STEPS_PER_RUN; steps++) {
     const e = reload(ctx, enrollmentId);
     if (e.status !== 'active' || e.wake_at === null || e.wake_at > iso(ctx.now())) return;

@@ -13,6 +13,8 @@ export interface Ctx {
   origin?: { workflowId: string; enrollmentId: string } | undefined;
   /** Who is acting, for the activity log. Left out for SAM's own background jobs. */
   actor?: Actor | undefined;
+  /** Set while a CSV import is running, so field history credits the import. */
+  importing?: boolean | undefined;
 }
 
 export type ActorKind = 'user' | 'assistant' | 'mcp' | 'api' | 'workflow' | 'system';
