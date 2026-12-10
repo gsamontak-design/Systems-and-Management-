@@ -162,3 +162,51 @@ export function deleteWorkflow(ctx: Ctx, id: string): void {
   getWorkflow(ctx, id);
   ctx.db.prepare('DELETE FROM workflows WHERE id = ?').run(id);
 }
+
+export interface WorkflowVersionInfo {
+  version: number;
+  createdAt: string;
+  /** How many steps that version had. */
+  steps: number;
+  /** What started it then: "event", "manual", "schedule" ... */
+  trigger: string;
+  /** True for the version in use now. */
+  current: boolean;
+}
+
+/** Every saved version of a workflow, newest first (like n8n's workflow history). */
+export function listWorkflowVersions(ctx: Ctx, id: string): WorkflowVersionInfo[] {
+  const wf = getWorkflow(ctx, id);
+  const rows = ctx.db
+    .prepare(
+      'SELECT version, definition, created_at FROM workflow_versions WHERE workflow_id = ? ORDER BY version DESC',
+    )
+    .all(id) as { version: number; definition: string; created_at: string }[];
+  return rows.map((r) => {
+    const def = JSON.parse(r.definition) as WorkflowDefinition;
+    return {
+      version: r.version,
+      createdAt: r.created_at,
+      steps: def.nodes.length,
+      trigger: def.trigger.type,
+      current: r.version === wf.version,
+    };
+  });
+}
+
+/**
+ * Brings back an older version by saving it again as the newest one. Nothing is lost:
+ * contacts part-way through keep the version they started on.
+ */
+export function restoreWorkflowVersion(
+  ctx: Ctx,
+  registry: ActionRegistry,
+  id: string,
+  version: number,
+): Workflow {
+  const wf = getWorkflow(ctx, id);
+  if (version === wf.version) {
+    throw new SamError('CONFLICT', 'This version is the one in use already');
+  }
+  return updateWorkflow(ctx, registry, id, { definition: getWorkflowVersion(ctx, id, version) });
+}

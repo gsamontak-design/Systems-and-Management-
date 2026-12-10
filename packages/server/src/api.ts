@@ -116,6 +116,10 @@ import {
   updateTicket,
   updateUser,
   updateWorkflow,
+  listWorkflowVersions,
+  restoreWorkflowVersion,
+  getErrorAutomation,
+  setErrorAutomation,
   ensureDefaultPipeline,
   enrollContact,
   enrollSegment,
@@ -132,7 +136,7 @@ import {
   type Workspace,
 } from '@sam/core';
 import type { Connections } from './connections.js';
-import { as, bool, checked, Download, obj, optStr, str, type Operation } from './opkit.js';
+import { as, bool, checked, Download, num, obj, optStr, str, type Operation } from './opkit.js';
 import { crmOps } from './ops/crm.js';
 import { marketingOps } from './ops/marketing.js';
 import { adminOps } from './ops/admin.js';
@@ -568,6 +572,24 @@ const OPERATIONS: Record<string, Operation> = {
     },
   },
   retryEnrollment: { permission: 'automate', run: (c, a) => retryEnrollment(c, str(a, 'id')) },
+  workflowVersions: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => listWorkflowVersions(c, str(a, 'id')),
+  },
+  restoreWorkflowVersion: {
+    permission: 'automate',
+    run: (c, a, { registry }) =>
+      restoreWorkflowVersion(c, registry, str(a, 'id'), num(a, 'version')),
+  },
+  errorAutomation: { permission: 'read', reads: true, run: (c) => getErrorAutomation(c) },
+  setErrorAutomation: {
+    permission: 'automate',
+    run: (c, a) => {
+      const id = optStr(a, 'workflowId');
+      return setErrorAutomation(c, id === undefined || id === '' ? null : id);
+    },
+  },
   approvals: { permission: 'read', reads: true, run: (c) => listPendingApprovals(c) },
   decideApproval: {
     permission: 'automate',

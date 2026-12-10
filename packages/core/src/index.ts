@@ -71,6 +71,8 @@ export * from './workflows/apps.js';
 export * from './workflows/schedule.js';
 export * from './workflows/branch.js';
 export * from './workflows/library.js';
+export * from './workflows/errorCatcher.js';
+export * from './workflows/tidy.js';
 export * from './team/notifications.js';
 export * from './team/mentions.js';
 export * from './marketing/calendar.js';

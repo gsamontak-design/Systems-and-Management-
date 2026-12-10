@@ -2,6 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   actorFor,
+  builtInActions,
+  createWorkflow,
+  enrollContact,
+  getEnrollment,
+  getErrorAutomation,
+  listWorkflows,
+  setWorkflowStatus,
   answerVisitor,
   createCompany,
   createContact,
@@ -1730,6 +1737,80 @@ describe('two-step sign-in', () => {
     await page.getByLabel('Or your password').fill('correct horse battery');
     await page.getByRole('button', { name: 'Turn off two-step sign-in' }).click();
     await page.getByRole('button', { name: 'Set up two-step sign-in' }).waitFor();
+  });
+});
+
+describe('automation power tools', () => {
+  it('a tidy-up step, versions to restore, a catcher for failures and a step-by-step run', async () => {
+    const { page, nav, go, see } = h;
+    const ctx = h.app.ctx;
+    const registry = builtInActions();
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByLabel('Name').fill('Tidy names');
+    await page.getByRole('button', { name: 'Tidy up data' }).click();
+    await page.getByLabel('field *').fill('firstName');
+    await page.getByLabel(/^change/).selectOption('Capitalise Each Word');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await see('Version 1');
+    await page.getByLabel('Name').fill('Tidy first names');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await see('Version 2');
+    await h.shot('versions');
+    await page.getByRole('button', { name: 'Restore version 1' }).click();
+    await see('Version 3');
+
+    // The automation to start when another one fails.
+    const catcher = listWorkflows(ctx).find((w) => w.name === 'Tidy first names');
+    if (catcher === undefined) throw new Error('not saved');
+    setWorkflowStatus(ctx, registry, catcher.id, 'active');
+    await nav('Automations');
+    await page
+      .getByLabel('Automation to start when one fails')
+      .selectOption({ label: 'Tidy first names' });
+    await expect.poll(() => getErrorAutomation(ctx)).toBe(catcher.id);
+
+    // A run that fails: "Ivy" is not a number.
+    const broken = createWorkflow(ctx, registry, {
+      name: 'Add one',
+      definition: {
+        trigger: { type: 'manual' },
+        entry: 'sum',
+        nodes: [
+          {
+            id: 'sum',
+            type: 'action',
+            action: 'tidy_data',
+            params: { field: 'lastName', value: '{{firstName}}', change: 'add', by: '1' },
+            next: null,
+          },
+        ],
+      },
+    });
+    setWorkflowStatus(ctx, registry, broken.id, 'active');
+    const ivy = createContact(ctx, { email: 'ivy@mail.example', firstName: 'ivy' });
+    const run = enrollContact(ctx, broken.id, ivy.id);
+    // Skip the waits between tries.
+    await expect
+      .poll(
+        () => {
+          ctx.db
+            .prepare("UPDATE enrollments SET wake_at = ? WHERE id = ? AND status = 'active'")
+            .run(new Date(0).toISOString(), run.id);
+          return getEnrollment(ctx, run.id).status;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe('failed');
+    await expect.poll(() => getContact(ctx, ivy.id).firstName, { timeout: 15_000 }).toBe('Ivy'); // the catcher ran for Ivy
+    await go(`automations/${broken.id}`, 'Add one');
+    await page.getByRole('button', { name: /^Steps for/ }).click();
+    await see('Error: The value "ivy" is not a number');
+    await h.shot('run-steps');
+    await page.getByRole('button', { name: 'Try again from here' }).click();
+    await page.getByRole('button', { name: 'Try again from here' }).waitFor({ state: 'hidden' });
+    await see(/sum: retried/);
   });
 });
 
