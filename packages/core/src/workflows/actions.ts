@@ -6,6 +6,7 @@ import { getContact, LIFECYCLE_STAGES, updateContact } from '../crm/contacts.js'
 import { fillFields } from '../channels/templates.js';
 import { stepValues } from './values.js';
 import { registerFlowSteps } from './flowSteps.js';
+import { registerTidyStep } from './tidy.js';
 import { createTicket, findTicketBySource, TICKET_PRIORITIES } from '../service/tickets.js';
 import type { Ctx } from '../crm/context.js';
 import { EVENT_TYPE_PATTERN, recordEvent } from '../events/events.js';
@@ -270,5 +271,5 @@ export function builtInActions(): ActionRegistry {
         return undefined;
       },
     });
-  return registerFlowSteps(registry);
+  return registerTidyStep(registerFlowSteps(registry));
 }

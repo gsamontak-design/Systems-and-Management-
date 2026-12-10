@@ -22,7 +22,8 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
-import { FilesCard } from './RecordCards.js';
+import { FilesCard, HistoryCard } from './RecordCards.js';
+import { EquipmentCard } from './Equipment.js';
 import { STAGES, stageText } from '../stages.js';
 import { OwnerSelect, useTeam } from '../owners.js';
 
@@ -53,6 +54,7 @@ interface Company {
   ownerId: string | null;
   parentId: string | null;
   createdAt: string;
+  updatedAt: string;
   archivedAt: string | null;
   /** Live totals (the companies list and page include them). */
   totals?: CompanyTotals;
@@ -302,7 +304,11 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
           </ul>
         )}
       </Card>
+      <EquipmentCard companyId={id} can={can} />
       <FilesCard recordType="company" recordId={id} can={can} />
+      {can('history') ? (
+        <HistoryCard recordType="company" recordId={id} version={c.updatedAt} />
+      ) : null}
       <Card title="Timeline">
         {timeline.items.length === 0 ? (
           <Empty>Nothing has happened yet.</Empty>

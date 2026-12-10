@@ -5,7 +5,7 @@ import {
   type EmailTransport,
   type OutgoingEmail,
 } from '@sam/core';
-import { owner } from './kit.js';
+import { owner, teammate } from './kit.js';
 
 function fakeMail() {
   const sent: OutgoingEmail[] = [];
@@ -94,6 +94,42 @@ describe('app API: money area', () => {
     });
     await ok('deleteQuote', { id: spare.id });
     expect((await call('quote', { id: spare.id })).status).toBe(404);
+  });
+
+  it('quote approvals: staff ask, only admins and owners decide, then it can be sent', async () => {
+    const mail = fakeMail();
+    const { ok, call, ids, ctx, base } = await owner({ channels: { email: mail.email } });
+    expect(await ok('approvalRule')).toEqual({ maxDiscountPercent: null, maxTotal: null });
+    const rule = { maxDiscountPercent: 10, maxTotal: null };
+    expect(await ok('saveApprovalRule', { rule })).toEqual(rule);
+    const q = await ok<{ id: string; approvalStatus: string }>('createQuote', {
+      quote: {
+        title: 'Big discount',
+        contactId: ids.ann,
+        lines: [{ name: 'Bouquet', quantity: 2, unitPrice: 50, discountPercent: 25 }],
+      },
+    });
+    expect(q.approvalStatus).toBe('needed');
+    expect((await call('sendQuote', { id: q.id })).status).toBe(409);
+    const staff = await teammate(ctx, base, 'staff');
+    const admin = await teammate(ctx, base, 'admin');
+    const viewer = await teammate(ctx, base, 'viewer');
+    expect(await staff('saveApprovalRule', { rule })).toBe(403);
+    expect(await viewer('requestQuoteApproval', { id: q.id })).toBe(403);
+    expect(await staff('requestQuoteApproval', { id: q.id })).toBe(200);
+    expect(await staff('decideQuoteApproval', { id: q.id, decision: 'approved' })).toBe(403);
+    expect(await admin('decideQuoteApproval', { id: q.id, decision: 'maybe' })).toBe(400);
+    expect(await admin('decideQuoteApproval', { id: q.id, decision: 'approved' })).toBe(200);
+    const shown = await ok<{ quote: { approvalStatus: string; approvalRequestedByName: string } }>(
+      'quote',
+      { id: q.id },
+    );
+    expect(shown.quote).toMatchObject({
+      approvalStatus: 'approved',
+      approvalRequestedByName: 'staff',
+    });
+    await ok('sendQuote', { id: q.id });
+    expect(mail.sent).toHaveLength(1);
   });
 
   it('invoices: draft, issue, send, remind, pay, void and delete', async () => {

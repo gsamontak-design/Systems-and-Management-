@@ -493,7 +493,7 @@ function runImport(ctx: Ctx, csv: string, options: ImportOptions, kind: ImportKi
         values[target] = value;
       }
     });
-    return spec.row(ctx, values, custom, opts, companies);
+    return spec.row({ ...ctx, importing: true }, values, custom, opts, companies);
   };
 
   const run = ctx.db.transaction(() => {

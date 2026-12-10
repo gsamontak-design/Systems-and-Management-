@@ -6,6 +6,7 @@ import { getCompany } from './companies.js';
 import { getContact } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
 import { recordEvent } from '../events/events.js';
+import { logChanges } from './history.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
 import {
@@ -228,14 +229,14 @@ export function updateDeal(ctx: Ctx, id: string, patch: DealPatch): Deal {
   if (v.contactId !== undefined && v.contactId !== null) getContact(ctx, v.contactId);
   if (v.companyId !== undefined && v.companyId !== null) getCompany(ctx, v.companyId);
   if (v.ownerId !== d.ownerId) checkOwner(ctx, v.ownerId);
-  ctx.db
-    .prepare(
-      `UPDATE deals SET name = @name, amount_cents = @amount_cents, currency = @currency,
+  const save = ctx.db.prepare(
+    `UPDATE deals SET name = @name, amount_cents = @amount_cents, currency = @currency,
          contact_id = @contact_id, company_id = @company_id, close_date = @close_date,
          owner_id = @owner_id, custom = @custom, updated_at = @updated_at
        WHERE id = @id`,
-    )
-    .run({
+  );
+  ctx.db.transaction(() => {
+    save.run({
       id,
       name: v.name ?? d.name,
       amount_cents: v.amount === undefined ? d.amountCents : toCents(v.amount),
@@ -247,7 +248,28 @@ export function updateDeal(ctx: Ctx, id: string, patch: DealPatch): Deal {
       custom: JSON.stringify(applyCustomValues(ctx, 'deal', d.custom, v.custom)),
       updated_at: timestamp(ctx),
     });
+    logDealChanges(ctx, d);
+  })();
   return getDeal(ctx, id);
+}
+
+const HISTORY_FIELDS = [
+  'name',
+  'amountCents',
+  'currency',
+  'contactId',
+  'companyId',
+  'closeDate',
+  'ownerId',
+  'pipelineId',
+  'stageId',
+  'reason',
+  'archivedAt',
+] as const;
+
+/** Writes what changed since `before` to the deal's field history. */
+function logDealChanges(ctx: Ctx, before: Deal): void {
+  logChanges(ctx, 'deal', before, getDeal(ctx, before.id), HISTORY_FIELDS);
 }
 
 const reasonSchema = z.string().trim().min(1).max(200).optional();
@@ -274,6 +296,7 @@ export function moveDeal(ctx: Ctx, id: string, stageId: string, reason?: string)
       )
       .run(stage.pipelineId, stage.id, closedAtFor(stage, at), kept, at, id);
     recordStage(ctx, id, d.stageId, stage.id, at);
+    logDealChanges(ctx, d);
     const base = {
       dealId: id,
       ...(d.contactId === null ? {} : { contactId: d.contactId }),
@@ -301,11 +324,14 @@ export function moveDeal(ctx: Ctx, id: string, stageId: string, reason?: string)
 }
 
 export function setDealArchived(ctx: Ctx, id: string, archived: boolean): Deal {
-  getDeal(ctx, id);
+  const d = getDeal(ctx, id);
   const at = timestamp(ctx);
-  ctx.db
-    .prepare('UPDATE deals SET archived_at = ?, updated_at = ? WHERE id = ?')
-    .run(archived ? at : null, at, id);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare('UPDATE deals SET archived_at = ?, updated_at = ? WHERE id = ?')
+      .run(archived ? at : null, at, id);
+    if ((d.archivedAt !== null) !== archived) logDealChanges(ctx, d);
+  })();
   return getDeal(ctx, id);
 }
 

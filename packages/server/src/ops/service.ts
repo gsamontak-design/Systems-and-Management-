@@ -1,11 +1,29 @@
 import { z } from 'zod';
 import {
+  assetTickets,
+  addHourBlock,
+  billTime,
+  canChangeTimeEntry,
+  deleteTimeEntry,
+  getHourlyRate,
+  hourBalances,
+  listTimeEntries,
+  logTime,
+  saveHourlyRate,
+  timesheet,
+  updateTimeEntry,
   availableSlots,
   bookSlot,
   cancelBooking,
   chatMessages,
   chatWidgetSnippet,
   checkServiceTargets,
+  createAsset,
+  deleteAsset,
+  getAsset,
+  linkTicketAsset,
+  listAssets,
+  updateAsset,
   createArticle,
   createSnippet,
   deleteSnippet,
@@ -52,7 +70,18 @@ import {
   updateArticle,
   updateBookingPage,
 } from '@sam/core';
-import { as, bool, checked, goLive, obj, optNum, str, type Operation } from '../opkit.js';
+import {
+  as,
+  bool,
+  checked,
+  goLive,
+  num,
+  obj,
+  optNum,
+  optStr,
+  str,
+  type Operation,
+} from '../opkit.js';
 
 const chatStatus = z.enum(['open', 'closed']);
 const bookingStatus = z.enum(['confirmed', 'cancelled']);
@@ -253,6 +282,69 @@ export const serviceOps: Record<string, Operation> = {
       );
     },
   },
+
+  // ---- Equipment ----
+  assets: { permission: 'read', reads: true, run: (c, a) => listAssets(c, as(a)) },
+  asset: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const asset = getAsset(c, str(a, 'id'));
+      return { asset, tickets: assetTickets(c, asset.id) };
+    },
+  },
+  createAsset: { permission: 'write', run: (c, a) => createAsset(c, as(obj(a, 'asset'))) },
+  updateAsset: {
+    permission: 'write',
+    run: (c, a) => updateAsset(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  deleteAsset: {
+    permission: 'delete',
+    run: (c, a) => {
+      deleteAsset(c, str(a, 'id'));
+    },
+  },
+  linkTicketAsset: {
+    permission: 'write',
+    run: (c, a) => linkTicketAsset(c, str(a, 'ticketId'), optStr(a, 'assetId') ?? null),
+  },
+  // ---- Time and prepaid hours ----
+  timeEntries: { permission: 'read', reads: true, run: (c, a) => listTimeEntries(c, as(a)) },
+  /** Each entry says whether this person may change it (the screen shows Edit only then). */
+  timesheet: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { user }) => {
+      const sheet = timesheet(c, optStr(a, 'userId') ?? user.id, optStr(a, 'day'));
+      return {
+        ...sheet,
+        entries: sheet.entries.map((e) => ({ ...e, canChange: canChangeTimeEntry(e, user) })),
+      };
+    },
+  },
+  logTime: {
+    permission: 'write',
+    run: (c, a, { user }) => logTime(c, user.id, as(obj(a, 'entry'))),
+  },
+  updateTimeEntry: {
+    permission: 'write',
+    run: (c, a, { user }) => updateTimeEntry(c, str(a, 'id'), as(obj(a, 'patch')), user),
+  },
+  deleteTimeEntry: {
+    permission: 'write',
+    run: (c, a, { user }) => {
+      deleteTimeEntry(c, str(a, 'id'), user);
+    },
+  },
+  hourBalances: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => hourBalances(c, optStr(a, 'companyId')),
+  },
+  addPrepaidHours: { permission: 'write', run: (c, a) => addHourBlock(c, as(obj(a, 'block'))) },
+  billTime: { permission: 'write', run: (c, a) => billTime(c, str(a, 'companyId')) },
+  hourlyRate: { permission: 'read', reads: true, run: (c) => getHourlyRate(c) },
+  saveHourlyRate: { permission: 'configure', run: (c, a) => saveHourlyRate(c, num(a, 'rate')) },
 
   // ---- Customer portal ----
   portalLinks: {

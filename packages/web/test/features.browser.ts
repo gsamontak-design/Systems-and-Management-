@@ -2,10 +2,18 @@ import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   actorFor,
+  builtInActions,
+  createWorkflow,
+  enrollContact,
+  getEnrollment,
+  getErrorAutomation,
+  listWorkflows,
+  setWorkflowStatus,
   answerVisitor,
   createCompany,
   createContact,
   createDeal,
+  createQuote,
   createTask,
   createTicket,
   ensureDefaultPipeline,
@@ -17,6 +25,7 @@ import {
   listPipelines,
   receiveChatMessage,
   recordEvent,
+  saveApprovalRule,
   totpCode,
   totpStep,
 } from '@sam/core';
@@ -1642,6 +1651,37 @@ describe('tickets: merging and who gets them', () => {
     expect(getTicket(ctx, dup.id)).toMatchObject({ status: 'closed', mergedInto: keep.id });
   });
 
+  it('equipment: add an item, link a ticket to it, see it on the company', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const co = createCompany(ctx, { name: 'Fern Studio' });
+    const ivy = createContact(ctx, {
+      email: 'ivy@fern.example',
+      firstName: 'Ivy',
+      companyId: co.id,
+    });
+    const ticket = createTicket(ctx, { subject: 'Laptop will not start', contactId: ivy.id });
+    await go('equipment', 'Equipment');
+    await page.getByRole('button', { name: 'Add equipment' }).click();
+    await page.getByLabel('Name', { exact: true }).fill('Ivy laptop');
+    await page.getByLabel('Kind').selectOption('laptop');
+    await page.getByLabel('Serial number or code').fill('FX-42');
+    await page.getByLabel('Company').selectOption({ label: 'Fern Studio' });
+    await page.getByLabel('Warranty or licence ends').fill('2030-01-31');
+    await page.getByRole('button', { name: 'Save equipment' }).click();
+    await page.locator('h1').filter({ hasText: 'Ivy laptop' }).waitFor();
+    await see('No tickets about this yet.');
+    await go(`tickets/${ticket.id}`, /Laptop will not start/);
+    await page.getByLabel('Equipment').selectOption({ label: 'Ivy laptop (FX-42)' });
+    await page.getByRole('link', { name: 'See equipment' }).click();
+    await page.locator('h1').filter({ hasText: 'Ivy laptop' }).waitFor();
+    await page.getByRole('link', { name: /Laptop will not start/ }).waitFor();
+    expect(getTicket(ctx, ticket.id).assetId).not.toBeNull();
+    await go(`companies/${co.id}`, 'Fern Studio');
+    await see('Equipment (1)');
+    await h.shot('equipment');
+  });
+
   it('a rule gives new tickets about refunds to one person', async () => {
     const { page, go, see } = h;
     await go('targets', 'Response targets');
@@ -1756,6 +1796,164 @@ describe('currencies', () => {
     createDeal(h.app.ctx, { name: 'Tokyo shop', amount: 900, currency: 'JPY' });
     await go('reports', 'Reports');
     await see('their currency has no');
+  });
+});
+
+describe('automation power tools', () => {
+  it('a tidy-up step, versions to restore, a catcher for failures and a step-by-step run', async () => {
+    const { page, nav, go, see } = h;
+    const ctx = h.app.ctx;
+    const registry = builtInActions();
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByLabel('Name').fill('Tidy names');
+    await page.getByRole('button', { name: 'Tidy up data' }).click();
+    await page.getByLabel('field *').fill('firstName');
+    await page.getByLabel(/^change/).selectOption('Capitalise Each Word');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'Create draft' }).click();
+    await see('Version 1');
+    await page.getByLabel('Name').fill('Tidy first names');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await see('Version 2');
+    await h.shot('versions');
+    await page.getByRole('button', { name: 'Restore version 1' }).click();
+    await see('Version 3');
+
+    // The automation to start when another one fails.
+    const catcher = listWorkflows(ctx).find((w) => w.name === 'Tidy first names');
+    if (catcher === undefined) throw new Error('not saved');
+    setWorkflowStatus(ctx, registry, catcher.id, 'active');
+    await nav('Automations');
+    await page
+      .getByLabel('Automation to start when one fails')
+      .selectOption({ label: 'Tidy first names' });
+    await expect.poll(() => getErrorAutomation(ctx)).toBe(catcher.id);
+
+    // A run that fails: "Ivy" is not a number.
+    const broken = createWorkflow(ctx, registry, {
+      name: 'Add one',
+      definition: {
+        trigger: { type: 'manual' },
+        entry: 'sum',
+        nodes: [
+          {
+            id: 'sum',
+            type: 'action',
+            action: 'tidy_data',
+            params: { field: 'lastName', value: '{{firstName}}', change: 'add', by: '1' },
+            next: null,
+          },
+        ],
+      },
+    });
+    setWorkflowStatus(ctx, registry, broken.id, 'active');
+    const ivy = createContact(ctx, { email: 'ivy@mail.example', firstName: 'ivy' });
+    const run = enrollContact(ctx, broken.id, ivy.id);
+    // Skip the waits between tries.
+    await expect
+      .poll(
+        () => {
+          ctx.db
+            .prepare("UPDATE enrollments SET wake_at = ? WHERE id = ? AND status = 'active'")
+            .run(new Date(0).toISOString(), run.id);
+          return getEnrollment(ctx, run.id).status;
+        },
+        { timeout: 15_000 },
+      )
+      .toBe('failed');
+    await expect.poll(() => getContact(ctx, ivy.id).firstName, { timeout: 15_000 }).toBe('Ivy'); // the catcher ran for Ivy
+    await go(`automations/${broken.id}`, 'Add one');
+    await page.getByRole('button', { name: /^Steps for/ }).click();
+    await see('Error: The value "ivy" is not a number');
+    await h.shot('run-steps');
+    await page.getByRole('button', { name: 'Try again from here' }).click();
+    await page.getByRole('button', { name: 'Try again from here' }).waitFor({ state: 'hidden' });
+    await see(/sum: retried/);
+  });
+});
+
+describe('time and prepaid hours', () => {
+  it('log time on a ticket, see the week, add prepaid hours and bill the rest', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const co = createCompany(ctx, { name: 'Hourly Ltd' });
+    const t = createTicket(ctx, { subject: 'Server is slow', companyId: co.id });
+    await go(`tickets/${t.id}`, /Server is slow/);
+    await page.getByLabel('Hours', { exact: true }).fill('1');
+    await page.getByLabel('Minutes', { exact: true }).fill('30');
+    await page.getByLabel('What you did').fill('Cleared the disk');
+    await page.getByRole('button', { name: 'Log time' }).click();
+    await see(/1h 30m · Sam · .* · Not billed yet/);
+    await go('time', 'Time');
+    await page.getByRole('table', { name: 'My week' }).getByText('1h 30m').first().waitFor();
+    await page.getByLabel(/^Hourly rate/).fill('80');
+    await page.getByRole('button', { name: 'Save rate' }).click();
+    await page.getByRole('button', { name: 'Add prepaid hours' }).click();
+    await page.getByLabel('Company').selectOption({ label: 'Hourly Ltd' });
+    await page.getByLabel('Hours bought').fill('1');
+    await page.getByRole('button', { name: 'Add hours' }).click();
+    const row = page.locator('tr').filter({ hasText: 'Hourly Ltd' });
+    await row.getByText('0m of 1h').waitFor();
+    await row.getByText('30m', { exact: true }).waitFor();
+    await row.getByRole('button', { name: 'Bill unbilled time' }).click();
+    await page.locator('h1').filter({ hasText: /INV-/ }).waitFor();
+    await see('$40.00');
+  });
+});
+
+describe('change history and quote approvals', () => {
+  it('a contact page shows who changed which field', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    if (findUserByEmail(ctx, 'ben@bloom.example') === null) {
+      createUser(ctx, {
+        email: 'ben@bloom.example',
+        name: 'Ben',
+        role: 'staff',
+        password: 'correct horse battery',
+      });
+    }
+    const hal = createContact(ctx, { email: 'hal@history.example', firstName: 'Hal' });
+    await go(`contacts/${hal.id}`, 'Hal');
+    await see('No changes yet.');
+    await page.getByLabel('Owner', { exact: true }).first().selectOption({ label: 'Ben' });
+    const history = page.getByRole('list', { name: 'Change history' });
+    await history.getByText('Owner:').waitFor();
+    expect(await history.textContent()).toMatch(/Owner: empty → Ben, by Sam, just now/);
+    await h.shot('contact-history');
+  });
+
+  it('a quote with a big discount waits for an admin before it can be sent', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    await go('settings', 'Settings');
+    await see('Quote approvals');
+    await page.getByLabel('Needs approval when the discount is over (%)').fill('10');
+    await page.getByRole('button', { name: 'Save approval rule' }).click();
+    await see('Saved.');
+    const ivy = createContact(ctx, { email: 'ivy@approve.example', firstName: 'Ivy' });
+    const q = createQuote(ctx, {
+      title: 'Garden party',
+      contactId: ivy.id,
+      lines: [{ name: 'Lanterns', quantity: 4, unitPrice: 25 }],
+    });
+    await go(`quotes/${q.id}`, /Garden party/);
+    await page.getByRole('button', { name: 'Send by email' }).waitFor();
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await page.getByLabel('Line 1 discount').fill('25');
+    await page.getByRole('button', { name: 'Save quote' }).click();
+    await see('needs approval');
+    await see('because the discount is over 10%');
+    expect(await page.getByRole('button', { name: 'Send by email' }).count()).toBe(0);
+    await page.getByRole('button', { name: 'Ask for approval' }).click();
+    await see('waiting for approval');
+    await page.getByLabel('Approval note').fill('Fine for a regular');
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await see('Approved by Sam: “Fine for a regular”');
+    await page.getByRole('button', { name: 'Send by email' }).waitFor();
+    await h.shot('quote-approval');
+    saveApprovalRule(ctx, { maxDiscountPercent: null, maxTotal: null });
   });
 });
 

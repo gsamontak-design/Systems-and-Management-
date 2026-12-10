@@ -1423,4 +1423,135 @@ export const migrations: readonly Migration[] = [
     `,
     down: 'DROP TABLE exchange_rates;',
   },
+  {
+    version: 44,
+    name: 'equipment',
+    up: `
+      -- Equipment a customer has (like Halo's assets): a laptop, a server, a software licence.
+      -- renews_on is when its warranty or licence runs out. A ticket can be about one item.
+      CREATE TABLE assets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        kind TEXT NOT NULL DEFAULT 'other',
+        serial TEXT,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'in_repair', 'retired')),
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        purchased_on TEXT,
+        renews_on TEXT,
+        notes TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX assets_company ON assets(company_id);
+      CREATE INDEX assets_contact ON assets(contact_id);
+      CREATE INDEX assets_renews ON assets(renews_on);
+      ALTER TABLE tickets ADD COLUMN asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL;
+      CREATE INDEX tickets_asset ON tickets(asset_id);
+    `,
+    down: `
+      DROP INDEX tickets_asset;
+      ALTER TABLE tickets DROP COLUMN asset_id;
+      DROP TABLE assets;
+    `,
+  },
+  {
+    version: 45,
+    name: 'time_tracking',
+    up: `
+      -- Time worked for customers (on a ticket, a deal or just a company). Billable time is
+      -- drawn from the company's prepaid hours first (oldest block first); what is left is
+      -- billed once: invoice_id is set when it goes on an invoice, and it can't change after.
+      CREATE TABLE time_entries (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        ticket_id TEXT REFERENCES tickets(id) ON DELETE SET NULL,
+        deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        minutes INTEGER NOT NULL CHECK (minutes BETWEEN 1 AND 1440),
+        note TEXT,
+        billable INTEGER NOT NULL CHECK (billable IN (0, 1)),
+        work_date TEXT NOT NULL,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX time_entries_user_date ON time_entries(user_id, work_date);
+      CREATE INDEX time_entries_company ON time_entries(company_id, work_date);
+      CREATE INDEX time_entries_ticket ON time_entries(ticket_id);
+      CREATE INDEX time_entries_deal ON time_entries(deal_id);
+      CREATE INDEX time_entries_invoice ON time_entries(invoice_id);
+      -- Prepaid support hours a company bought.
+      CREATE TABLE hour_blocks (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+        minutes INTEGER NOT NULL CHECK (minutes > 0),
+        starts_on TEXT NOT NULL,
+        expires_on TEXT CHECK (expires_on IS NULL OR expires_on >= starts_on),
+        note TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX hour_blocks_company ON hour_blocks(company_id, starts_on);
+      -- How many minutes of each time entry came out of which block.
+      CREATE TABLE hour_block_uses (
+        block_id TEXT NOT NULL REFERENCES hour_blocks(id) ON DELETE CASCADE,
+        entry_id TEXT NOT NULL REFERENCES time_entries(id) ON DELETE CASCADE,
+        minutes INTEGER NOT NULL CHECK (minutes > 0),
+        PRIMARY KEY (block_id, entry_id)
+      ) STRICT;
+      CREATE INDEX hour_block_uses_entry ON hour_block_uses(entry_id);
+    `,
+    down: `
+      DROP TABLE hour_block_uses;
+      DROP TABLE hour_blocks;
+      DROP TABLE time_entries;
+    `,
+  },
+  {
+    version: 46,
+    name: 'record_changes',
+    up: `
+      -- Field history for contacts, companies and deals: one row per field that changed, with
+      -- the old and new value as JSON. changed_by is a user id, or 'ai', 'automation',
+      -- 'import' or 'system'; changed_by_name keeps the name shown at the time.
+      CREATE TABLE record_changes (
+        id TEXT PRIMARY KEY,
+        record_type TEXT NOT NULL CHECK (record_type IN ('contact', 'company', 'deal')),
+        record_id TEXT NOT NULL,
+        field TEXT NOT NULL,
+        old_value TEXT CHECK (old_value IS NULL OR json_valid(old_value)),
+        new_value TEXT CHECK (new_value IS NULL OR json_valid(new_value)),
+        changed_by TEXT NOT NULL,
+        changed_by_name TEXT,
+        changed_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX record_changes_record ON record_changes(record_type, record_id, id);
+    `,
+    down: `
+      DROP TABLE record_changes;
+    `,
+  },
+  {
+    version: 47,
+    name: 'quote_approvals',
+    up: `
+      -- Discount approvals: when the workspace rule says a quote needs a manager's yes, it
+      -- can't be sent until approved. Changing the lines clears the approval.
+      ALTER TABLE quotes ADD COLUMN approval_status TEXT
+        CHECK (approval_status IS NULL OR approval_status IN ('pending', 'approved', 'rejected'));
+      ALTER TABLE quotes ADD COLUMN approval_requested_by TEXT;
+      ALTER TABLE quotes ADD COLUMN approval_requested_at TEXT;
+      ALTER TABLE quotes ADD COLUMN approval_decided_by TEXT;
+      ALTER TABLE quotes ADD COLUMN approval_decided_at TEXT;
+      ALTER TABLE quotes ADD COLUMN approval_note TEXT;
+    `,
+    down: `
+      ALTER TABLE quotes DROP COLUMN approval_note;
+      ALTER TABLE quotes DROP COLUMN approval_decided_at;
+      ALTER TABLE quotes DROP COLUMN approval_decided_by;
+      ALTER TABLE quotes DROP COLUMN approval_requested_at;
+      ALTER TABLE quotes DROP COLUMN approval_requested_by;
+      ALTER TABLE quotes DROP COLUMN approval_status;
+    `,
+  },
 ];

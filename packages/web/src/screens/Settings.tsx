@@ -105,6 +105,7 @@ export function Settings({ can }: { can: (op: string) => boolean }) {
         />
       ) : null}
       {can('saveLostReasons') ? <LostReasonsCard /> : null}
+      {can('saveApprovalRule') ? <ApprovalRuleCard /> : null}
       {can('saveDigestSettings') ? <DigestCard /> : null}
       <Connections />
       {can('connectRelay') ? <RelayCard /> : null}
@@ -158,6 +159,80 @@ function LostReasonsCard() {
         <div className="row">
           <button type="submit" className="primary" disabled={busy}>
             Save reasons
+          </button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+interface ApprovalRule {
+  maxDiscountPercent: number | null;
+  maxTotal: number | null;
+}
+
+/** Which quotes need an admin's yes before they are sent. Empty boxes mean no limit. */
+function ApprovalRuleCard() {
+  const loaded = useLoad<ApprovalRule>('approvalRule');
+  const [draft, setDraft] = useState<{ discount: string; total: string } | null>(null);
+  const [saved, setSaved] = useState(false);
+  const { busy, error, run } = useAction();
+  const shown = draft ?? {
+    discount: loaded.data?.maxDiscountPercent?.toString() ?? '',
+    total: loaded.data?.maxTotal?.toString() ?? '',
+  };
+  const edit = (patch: Partial<typeof shown>) => {
+    setSaved(false);
+    setDraft({ ...shown, ...patch });
+  };
+  const num = (t: string) => (t.trim() === '' ? null : Number(t));
+  return (
+    <Card title="Quote approvals">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const rule = { maxDiscountPercent: num(shown.discount), maxTotal: num(shown.total) };
+          void run(() => call('saveApprovalRule', { rule })).then((ok) => {
+            setSaved(ok);
+            if (ok) {
+              setDraft(null);
+              loaded.reload();
+            }
+          });
+        }}
+      >
+        <p className="muted">
+          A quote that goes over these needs an admin or owner to approve it before it can be sent.
+          Leave a box empty for no limit.
+        </p>
+        <Field label="Needs approval when the discount is over (%)">
+          <input
+            type="number"
+            min="0"
+            max="100"
+            step="any"
+            value={shown.discount}
+            onChange={(e) => {
+              edit({ discount: e.target.value });
+            }}
+          />
+        </Field>
+        <Field label="Needs approval when the total is over">
+          <input
+            type="number"
+            min="0"
+            step="0.01"
+            value={shown.total}
+            onChange={(e) => {
+              edit({ total: e.target.value });
+            }}
+          />
+        </Field>
+        <ErrorNote error={error ?? loaded.error} />
+        {saved ? <p className="muted">Saved.</p> : null}
+        <div className="row">
+          <button type="submit" className="primary" disabled={busy}>
+            Save approval rule
           </button>
         </div>
       </form>

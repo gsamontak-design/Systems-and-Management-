@@ -28,7 +28,15 @@ import {
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 import { ContactPicker } from './Marketing.js';
 import { CurrencyInput } from '../currency.js';
-import { FilesCard, NotesCard, TasksCard, TimelineCard, type SamEvent } from './RecordCards.js';
+import {
+  FilesCard,
+  HistoryCard,
+  NotesCard,
+  TasksCard,
+  TimelineCard,
+  type SamEvent,
+} from './RecordCards.js';
+import { TimeCard } from './Time.js';
 
 /** One board column's totals (core's StageSummary). */
 interface StageSummary {
@@ -678,8 +686,12 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
           </ul>
         </Card>
         <FilesCard recordType="deal" recordId={id} can={can} />
+        <TimeCard dealId={id} can={can} />
       </div>
       <TimelineCard items={timeline.items} error={null} />
+      {can('history') ? (
+        <HistoryCard recordType="deal" recordId={id} version={d.updatedAt} />
+      ) : null}
     </>
   );
 }

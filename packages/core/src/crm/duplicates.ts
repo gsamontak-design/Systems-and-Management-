@@ -1,8 +1,15 @@
 import { SamError } from '../errors.js';
-import { getCompany, isBranchOf, type Company } from './companies.js';
-import { getContact, LIFECYCLE_STAGES, type Contact, type LifecycleStage } from './contacts.js';
+import { getCompany, isBranchOf, logCompanyChanges, type Company } from './companies.js';
+import {
+  getContact,
+  LIFECYCLE_STAGES,
+  TRACKED_FIELDS,
+  type Contact,
+  type LifecycleStage,
+} from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
 import { recordEvent, reassignCompanyEvents, reassignContactEvents } from '../events/events.js';
+import { logChanges, moveHistory } from './history.js';
 import { normalizeCompanyName, normalizeDomain } from './normalize.js';
 
 export type DuplicateReason = 'same_phone' | 'same_email_alias' | 'same_name_and_company';
@@ -124,6 +131,7 @@ const CONTACT_LINKS = [
   'recurring_invoices',
   'custom_records',
   'files',
+  'assets',
 ] as const;
 
 /**
@@ -149,6 +157,7 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
       ctx.db.prepare(`UPDATE ${table} SET contact_id = ? WHERE contact_id = ?`).run(p.id, d.id);
     }
     reassignContactEvents(ctx, d.id, p.id);
+    moveHistory(ctx, 'contact', d.id, p.id);
     ctx.db
       .prepare(
         `INSERT INTO contact_merges (id, primary_id, merged_id, merged_snapshot, merged_at)
@@ -173,6 +182,7 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
         at,
         p.id,
       );
+    logChanges(ctx, 'contact', p, getContact(ctx, p.id), TRACKED_FIELDS);
     recordEvent(ctx, {
       type: 'contact.merged',
       contactId: p.id,
@@ -247,11 +257,14 @@ const COMPANY_LINKS = [
   'invoices',
   'custom_records',
   'files',
+  'assets',
+  'time_entries',
+  'hour_blocks',
 ] as const;
 
 /**
  * Merges `duplicateId` into `primaryId`: its people, deals, tickets, tasks, notes, quotes,
- * invoices, records, branches and timeline move to the primary, which fills its empty fields
+ * invoices, records, time, prepaid hours, branches and timeline move to the primary, which fills its empty fields
  * from the duplicate. The duplicate is archived (not deleted) and the merge is recorded.
  */
 export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string): Company {
@@ -273,6 +286,7 @@ export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string)
     }
     ctx.db.prepare('UPDATE companies SET parent_id = ? WHERE parent_id = ?').run(p.id, d.id);
     reassignCompanyEvents(ctx, d.id, p.id);
+    moveHistory(ctx, 'company', d.id, p.id);
     // The duplicate gives up its domain (domains are unique) so the primary can take it.
     ctx.db
       .prepare(
@@ -295,6 +309,7 @@ export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string)
         at,
         p.id,
       );
+    logCompanyChanges(ctx, p);
     recordEvent(ctx, {
       type: 'company.merged',
       companyId: p.id,

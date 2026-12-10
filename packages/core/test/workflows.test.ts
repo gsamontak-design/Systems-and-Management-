@@ -205,6 +205,7 @@ describe('action registry', () => {
       'stop_automations',
       'add_note',
       'move_deal',
+      'tidy_data',
     ]);
     expect(() =>
       reg.register({

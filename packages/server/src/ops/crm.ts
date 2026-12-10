@@ -4,6 +4,7 @@ import {
   canDeleteFile,
   deleteFile,
   listFiles,
+  recordHistory,
   readRecordFile,
   companyTimeline,
   companyTotals,
@@ -137,6 +138,9 @@ export const crmOps: Record<string, Operation> = {
     run: (c, a, { options }) =>
       eraseContact(c, str(a, 'id'), str(a, 'confirmation'), options.workspace),
   },
+
+  /** Who changed which field of a contact, company or deal, newest first. */
+  history: { permission: 'read', reads: true, run: (c, a) => recordHistory(c, as(a)) },
 
   // ---- Files on contacts, companies, deals and tickets ----
   attachFile: {

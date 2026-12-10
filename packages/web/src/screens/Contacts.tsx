@@ -36,7 +36,14 @@ import { STAGES, stageText } from '../stages.js';
 
 import { ContactPlaybook } from './Playbooks.js';
 import { DEAL_ROLES } from './Deals.js';
-import { FilesCard, NotesCard, TasksCard, TimelineCard, type SamEvent } from './RecordCards.js';
+import {
+  FilesCard,
+  HistoryCard,
+  NotesCard,
+  TasksCard,
+  TimelineCard,
+  type SamEvent,
+} from './RecordCards.js';
 
 type Can = (op: string) => boolean;
 
@@ -548,6 +555,9 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
       <ContactPlaybook contactId={id} can={can} saved={reload} />
       {can('portalLinks') ? <PortalCard contactId={id} can={can} /> : null}
       <TimelineCard items={timeline.data?.items ?? []} error={timeline.error} />
+      {can('history') ? (
+        <HistoryCard recordType="contact" recordId={id} version={c.updatedAt} />
+      ) : null}
       {can('eraseContact') ? <PrivacyCard contactId={id} /> : null}
     </>
   );
