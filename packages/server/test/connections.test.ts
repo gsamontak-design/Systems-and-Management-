@@ -2,7 +2,9 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createContact,
   createCtx,
+  createOutgoingWebhook,
   initWorkspace,
   isSamError,
   listBackups,
@@ -299,6 +301,25 @@ describe('background work and connections', () => {
     const none = createBackground(makeCtx(), { model: null, deps: {} });
     expect(none.connections.status(ctx).jobs.find((j) => j.name === 'backup')?.active).toBe(false);
     ctx.db.close();
+  });
+
+  it('posts events to outgoing webhooks in the background', async () => {
+    const ctx = makeCtx();
+    const posted: string[] = [];
+    const fetch = ((url: URL) => {
+      posted.push(url.toString());
+      return Promise.resolve(new Response('ok'));
+    }) as unknown as typeof globalThis.fetch;
+    const bg = createBackground(ctx, { model: null, deps: { fetch } });
+    createOutgoingWebhook(ctx, {
+      name: 'Zap',
+      url: 'https://203.0.113.9/hook',
+      events: ['contact.*'],
+    });
+    createContact(ctx, { email: 'ann@bloom.example' });
+    await bg.runJob('webhooks');
+    expect(posted).toEqual(['https://203.0.113.9/hook']);
+    bg.stop();
   });
 
   it('starts the jobs on a timer and stops them', async () => {

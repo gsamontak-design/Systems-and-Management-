@@ -31,6 +31,7 @@ import {
   pullRelay,
   pushChatReplies,
   recomputeScores,
+  runOutgoingWebhooks,
   checkStuckDeals,
   sendDigest,
   registerEmailActions,
@@ -225,6 +226,7 @@ const JOBS = {
   scores: { label: 'Lead scores and stuck deals', everyMs: 3_600_000 },
   digest: { label: 'Weekly summary email', everyMs: 300_000 },
   backup: { label: 'Daily backup', everyMs: 3_600_000 },
+  webhooks: { label: 'Outgoing webhooks', everyMs: 15_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -330,6 +332,7 @@ export function createBackground(
     publish: () => getRelayConnection(ctx) !== null,
     digest: () => readMailbox(ctx) !== null,
     backup: () => options.workspace !== undefined,
+    webhooks: () => true,
   };
 
   const work: Record<JobName, () => Promise<unknown>> = {
@@ -370,6 +373,7 @@ export function createBackground(
       if (options.workspace !== undefined) autoBackup(ctx, options.workspace);
       return Promise.resolve();
     },
+    webhooks: () => runOutgoingWebhooks(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
   };
 
   const report =

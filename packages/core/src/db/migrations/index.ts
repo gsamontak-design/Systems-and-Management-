@@ -1302,4 +1302,44 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE users DROP COLUMN two_step_secret;
     `,
   },
+  {
+    version: 39,
+    name: 'outgoing_webhooks',
+    up: `
+      -- Outgoing webhooks: SAM posts matching events to another app's address, signed with
+      -- the hook's secret. Each try is one row in the delivery log (the last 100 are kept).
+      -- The log keeps only the answer's status code, never the body sent or received.
+      CREATE TABLE outgoing_webhooks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        events TEXT NOT NULL CHECK (json_valid(events)),
+        secret TEXT NOT NULL,
+        failures_in_row INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        disabled_at TEXT,
+        disabled_reason TEXT
+      ) STRICT;
+      CREATE TABLE webhook_deliveries (
+        id TEXT PRIMARY KEY,
+        webhook_id TEXT NOT NULL REFERENCES outgoing_webhooks(id) ON DELETE CASCADE,
+        event_id TEXT,
+        event_type TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed', 'cancelled')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT,
+        response_status INTEGER,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX webhook_deliveries_due ON webhook_deliveries(status, next_attempt_at);
+      CREATE INDEX webhook_deliveries_hook ON webhook_deliveries(webhook_id, id);
+    `,
+    down: `
+      DROP TABLE webhook_deliveries;
+      DROP TABLE outgoing_webhooks;
+    `,
+  },
 ];

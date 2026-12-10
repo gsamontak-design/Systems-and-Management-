@@ -54,6 +54,7 @@ export * from './security/secrets.js';
 export * from './security/apiKeys.js';
 export * from './security/tracking.js';
 export * from './security/inboundWebhooks.js';
+export * from './events/outgoingWebhooks.js';
 export * from './security/totp.js';
 export * from './workflows/definition.js';
 export * from './workflows/actions.js';

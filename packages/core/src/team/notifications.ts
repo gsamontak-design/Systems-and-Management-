@@ -36,6 +36,8 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
   'ticket.created': (who) => `${who} opened a support ticket`,
   'ticket.sla_breached': (who) => `A ticket from ${who} is overdue`,
   'workflow.failed': (who) => `An automation failed for ${who}`,
+  'webhook.disabled': (_who, p) =>
+    `The webhook “${typeof p.name === 'string' ? p.name : 'unnamed'}” was turned off after 20 failed tries in a row. Check the address in Settings > Connections.`,
   'team.mentioned': (who, p) =>
     `${typeof p.by === 'string' ? p.by : 'Someone'} mentioned you${
       who === 'Someone' ? '' : ` about ${who}`
