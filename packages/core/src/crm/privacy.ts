@@ -142,6 +142,10 @@ export function eraseContact(
       'DELETE FROM ticket_messages WHERE ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)',
       id,
     );
+    run(
+      'UPDATE time_entries SET note = NULL WHERE ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)',
+      id,
+    );
     run("UPDATE tickets SET subject = '(erased)', contact_id = NULL WHERE contact_id = ?", id);
     run('DELETE FROM chats WHERE contact_id = ? OR lower(visitor_email) = ?', id, contact.email);
     run('DELETE FROM bookings WHERE contact_id = ? OR lower(email) = ?', id, contact.email);

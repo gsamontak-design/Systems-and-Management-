@@ -31,6 +31,7 @@ export function SupportTabs({ current, can }: { current: string; can: Can }) {
         { path: 'targets', label: 'Response targets', show: can('servicePolicy') },
         { path: 'snippets', label: 'Snippets', show: can('snippets') },
         { path: 'equipment', label: 'Equipment', show: can('assets') },
+        { path: 'time', label: 'Time', show: can('timesheet') },
       ]}
     />
   );

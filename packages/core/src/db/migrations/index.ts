@@ -1437,4 +1437,56 @@ export const migrations: readonly Migration[] = [
       DROP TABLE assets;
     `,
   },
+  {
+    version: 44,
+    name: 'time_tracking',
+    up: `
+      -- Time worked for customers (on a ticket, a deal or just a company). Billable time is
+      -- drawn from the company's prepaid hours first (oldest block first); what is left is
+      -- billed once: invoice_id is set when it goes on an invoice, and it can't change after.
+      CREATE TABLE time_entries (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        ticket_id TEXT REFERENCES tickets(id) ON DELETE SET NULL,
+        deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        minutes INTEGER NOT NULL CHECK (minutes BETWEEN 1 AND 1440),
+        note TEXT,
+        billable INTEGER NOT NULL CHECK (billable IN (0, 1)),
+        work_date TEXT NOT NULL,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX time_entries_user_date ON time_entries(user_id, work_date);
+      CREATE INDEX time_entries_company ON time_entries(company_id, work_date);
+      CREATE INDEX time_entries_ticket ON time_entries(ticket_id);
+      CREATE INDEX time_entries_deal ON time_entries(deal_id);
+      CREATE INDEX time_entries_invoice ON time_entries(invoice_id);
+      -- Prepaid support hours a company bought.
+      CREATE TABLE hour_blocks (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+        minutes INTEGER NOT NULL CHECK (minutes > 0),
+        starts_on TEXT NOT NULL,
+        expires_on TEXT CHECK (expires_on IS NULL OR expires_on >= starts_on),
+        note TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX hour_blocks_company ON hour_blocks(company_id, starts_on);
+      -- How many minutes of each time entry came out of which block.
+      CREATE TABLE hour_block_uses (
+        block_id TEXT NOT NULL REFERENCES hour_blocks(id) ON DELETE CASCADE,
+        entry_id TEXT NOT NULL REFERENCES time_entries(id) ON DELETE CASCADE,
+        minutes INTEGER NOT NULL CHECK (minutes > 0),
+        PRIMARY KEY (block_id, entry_id)
+      ) STRICT;
+      CREATE INDEX hour_block_uses_entry ON hour_block_uses(entry_id);
+    `,
+    down: `
+      DROP TABLE hour_block_uses;
+      DROP TABLE hour_blocks;
+      DROP TABLE time_entries;
+    `,
+  },
 ];

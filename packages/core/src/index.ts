@@ -98,6 +98,7 @@ export * from './service/surveys.js';
 export * from './service/knowledge.js';
 export * from './service/calendar.js';
 export * from './service/booking.js';
+export * from './service/time.js';
 export * from './revenue/money.js';
 export * from './revenue/products.js';
 export * from './revenue/lines.js';

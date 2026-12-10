@@ -1,4 +1,5 @@
 import type { Ctx } from '../crm/context.js';
+import { formatMinutes } from '../service/time.js';
 
 /**
  * Team notifications (like HubSpot's bell): the things someone on the team should hear about,
@@ -35,6 +36,10 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     } for ${typeof p.days === 'number' ? String(p.days) : 'many'} days`,
   'ticket.created': (who) => `${who} opened a support ticket`,
   'ticket.sla_breached': (who) => `A ticket from ${who} is overdue`,
+  'hours.low': (_who, p) =>
+    `${typeof p.companyName === 'string' ? p.companyName : 'A company'} has ${
+      typeof p.leftMinutes === 'number' ? formatMinutes(Math.max(p.leftMinutes, 0)) : 'few'
+    } of prepaid hours left`,
   'workflow.failed': (who) => `An automation failed for ${who}`,
   'asset.renewal_due': (who, p) =>
     `${typeof p.name === 'string' ? p.name : 'Equipment'} for ${
