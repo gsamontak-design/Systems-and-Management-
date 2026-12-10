@@ -10,6 +10,16 @@ import {
   exportCsv,
   bulkContacts,
   getStuckDays,
+  getLostReasons,
+  saveLostReasons,
+  lostReasonReport,
+  dealContacts,
+  addDealContact,
+  setDealContactRole,
+  removeDealContact,
+  contactDeals,
+  findDuplicateCompanies,
+  mergeCompanies,
   saveStuckDays,
   stuckDeals,
   companyBranches,
@@ -55,7 +65,7 @@ import {
   updateTask,
   type Ctx,
 } from '@sam/core';
-import { as, bool, checked, obj, str, type Operation } from '../opkit.js';
+import { as, bool, checked, obj, optStr, str, type Operation } from '../opkit.js';
 
 const channel = z.enum(['email', 'sms']);
 const objectType = z.enum(['contact', 'company', 'deal']);
@@ -93,6 +103,43 @@ export const crmOps: Record<string, Operation> = {
         checked(z.enum(EXPORT_KINDS), a.kind, 'kind'),
         typeof a.segmentId === 'string' ? { segmentId: a.segmentId } : {},
       ),
+  },
+
+  // ---- Why deals are lost ----
+  lostReasons: { permission: 'read', reads: true, run: (c) => getLostReasons(c) },
+  saveLostReasons: {
+    permission: 'configure',
+    run: (c, a) => saveLostReasons(c, a.reasons),
+  },
+  lostReasonReport: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => lostReasonReport(c, as(obj(a, 'period'))),
+  },
+
+  // ---- People on a deal ----
+  dealContacts: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => dealContacts(c, str(a, 'dealId')),
+  },
+  addDealContact: {
+    permission: 'write',
+    run: (c, a) =>
+      addDealContact(c, str(a, 'dealId'), str(a, 'contactId'), optStr(a, 'role') ?? 'other'),
+  },
+  setDealContactRole: {
+    permission: 'write',
+    run: (c, a) => setDealContactRole(c, str(a, 'dealId'), str(a, 'contactId'), str(a, 'role')),
+  },
+  removeDealContact: {
+    permission: 'write',
+    run: (c, a) => removeDealContact(c, str(a, 'dealId'), str(a, 'contactId')),
+  },
+  contactDeals: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => contactDeals(c, str(a, 'contactId')),
   },
 
   // ---- What deals need before each stage ----
@@ -237,6 +284,19 @@ export const crmOps: Record<string, Operation> = {
   mergeContacts: {
     permission: 'write',
     run: (c, a) => mergeContacts(c, str(a, 'primaryId'), str(a, 'duplicateId')),
+  },
+  companyDuplicates: {
+    permission: 'read',
+    reads: true,
+    run: (c) =>
+      findDuplicateCompanies(c)
+        .slice(0, 100)
+        .map((g) => ({ ...g, companies: g.companyIds.map((id) => getCompany(c, id)) })),
+  },
+  /** Merging moves everything and archives a company, so only owners and admins may. */
+  mergeCompanies: {
+    permission: 'delete',
+    run: (c, a) => mergeCompanies(c, str(a, 'primaryId'), str(a, 'duplicateId')),
   },
   mergeHistory: {
     permission: 'read',

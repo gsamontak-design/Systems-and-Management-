@@ -36,6 +36,8 @@ export interface Deal {
   updatedAt: string;
   closedAt: string | null;
   archivedAt: string | null;
+  /** Why it was won or lost; null while the deal is open. */
+  reason: string | null;
 }
 
 interface DealRow {
@@ -54,6 +56,7 @@ interface DealRow {
   updated_at: string;
   closed_at: string | null;
   archived_at: string | null;
+  reason: string | null;
 }
 
 export interface StageChange {
@@ -113,11 +116,15 @@ function fromRow(r: DealRow): Deal {
     updatedAt: r.updated_at,
     closedAt: r.closed_at,
     archivedAt: r.archived_at,
+    reason: r.reason,
   };
 }
 
 const toCents = (n: number | null | undefined): number | null =>
   n === undefined || n === null ? null : Math.round(n * 100);
+
+/** What a lost deal says when nobody gave a reason (automations and older callers). */
+export const NO_REASON = 'No reason given';
 
 function closedAtFor(stage: PipelineStage, at: string): string | null {
   return stage.outcome === 'open' ? null : at;
@@ -181,16 +188,18 @@ export function createDeal(ctx: Ctx, input: DealInput): Deal {
     updated_at: at,
     closed_at: closedAtFor(stage, at),
     archived_at: null,
+    reason: stage.outcome === 'lost' ? NO_REASON : null,
   };
   checkStageRules(ctx, fromRow(row), stage.id);
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
         `INSERT INTO deals (id, name, pipeline_id, stage_id, amount_cents, currency, contact_id,
-           company_id, close_date, owner_id, custom, created_at, updated_at, closed_at, archived_at)
+           company_id, close_date, owner_id, custom, created_at, updated_at, closed_at, archived_at,
+           reason)
          VALUES (@id, @name, @pipeline_id, @stage_id, @amount_cents, @currency, @contact_id,
            @company_id, @close_date, @owner_id, @custom, @created_at, @updated_at, @closed_at,
-           @archived_at)`,
+           @archived_at, @reason)`,
       )
       .run(row);
     recordStage(ctx, row.id, null, stage.id, at);
@@ -240,22 +249,29 @@ export function updateDeal(ctx: Ctx, id: string, patch: DealPatch): Deal {
   return getDeal(ctx, id);
 }
 
+const reasonSchema = z.string().trim().min(1).max(200).optional();
+
 /**
  * Moves a deal to a stage (which may be in another pipeline). Moving into a won or lost
  * stage closes it; moving back to an open stage reopens it. Every move is recorded.
+ * `reason` says why it was won or lost; a lost deal without one gets "No reason given".
  */
-export function moveDeal(ctx: Ctx, id: string, stageId: string): Deal {
+export function moveDeal(ctx: Ctx, id: string, stageId: string, reason?: string): Deal {
+  const why = parseInput(reasonSchema, reason, 'reason');
   const d = getDeal(ctx, id);
   const stage = getStage(ctx, stageId);
   if (stage.id === d.stageId) return d;
   checkStageRules(ctx, d, stage.id);
   const at = timestamp(ctx);
+  const kept =
+    stage.outcome === 'open' ? null : (why ?? (stage.outcome === 'lost' ? NO_REASON : null));
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
-        `UPDATE deals SET pipeline_id = ?, stage_id = ?, closed_at = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE deals SET pipeline_id = ?, stage_id = ?, closed_at = ?, reason = ?, updated_at = ?
+         WHERE id = ?`,
       )
-      .run(stage.pipelineId, stage.id, closedAtFor(stage, at), at, id);
+      .run(stage.pipelineId, stage.id, closedAtFor(stage, at), kept, at, id);
     recordStage(ctx, id, d.stageId, stage.id, at);
     const base = {
       dealId: id,
@@ -272,7 +288,11 @@ export function moveDeal(ctx: Ctx, id: string, stageId: string): Deal {
       recordEvent(ctx, {
         ...base,
         type: stage.outcome === 'won' ? 'deal.won' : 'deal.lost',
-        properties: { amountCents: d.amountCents, currency: d.currency },
+        properties: {
+          amountCents: d.amountCents,
+          currency: d.currency,
+          ...(kept === null ? {} : { reason: kept }),
+        },
       });
     }
   })();

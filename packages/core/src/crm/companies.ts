@@ -91,17 +91,23 @@ function assertDomainFree(ctx: Ctx, domain: string | null, selfId?: string): voi
   }
 }
 
+/** True when `id` is `ofId` itself or one of its branches (at any depth). */
+export function isBranchOf(ctx: Ctx, id: string, ofId: string): boolean {
+  for (let at: string | null = id, i = 0; at !== null && i < 100; i++) {
+    if (at === ofId) return true;
+    const row = ctx.db.prepare('SELECT parent_id FROM companies WHERE id = ?').get(at) as
+      { parent_id: string | null } | undefined;
+    at = row?.parent_id ?? null;
+  }
+  return false;
+}
+
 /** The parent must exist and must not be the company itself or one of its own branches. */
 function checkParent(ctx: Ctx, parentId: string | null | undefined, selfId?: string): void {
   if (parentId === undefined || parentId === null) return;
   getCompany(ctx, parentId);
-  for (let at: string | null = parentId, i = 0; at !== null && i < 100; i++) {
-    if (at === selfId) {
-      throw new SamError('VALIDATION', 'A company cannot belong to itself or one of its branches');
-    }
-    const row = ctx.db.prepare('SELECT parent_id FROM companies WHERE id = ?').get(at) as
-      { parent_id: string | null } | undefined;
-    at = row?.parent_id ?? null;
+  if (selfId !== undefined && isBranchOf(ctx, parentId, selfId)) {
+    throw new SamError('VALIDATION', 'A company cannot belong to itself or one of its branches');
   }
 }
 

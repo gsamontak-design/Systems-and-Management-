@@ -181,4 +181,81 @@ describe('app API: contacts area', () => {
     });
     expect(p.name).toBe('Weddings');
   });
+  it('lost deals: the app asks why, the list of reasons and the report', async () => {
+    const { ok, call, ids } = await owner();
+    const [pipe] = await ok<{ stages: { id: string; outcome: string }[] }[]>('pipelines');
+    const lost = pipe?.stages.find((st) => st.outcome === 'lost')?.id ?? '';
+    const won = pipe?.stages.find((st) => st.outcome === 'won')?.id ?? '';
+    const deal = await ok<{ id: string }>('createDeal', {
+      deal: { name: 'Wedding', contactId: ids.ann, amount: 300 },
+    });
+    const refused = await call('moveDeal', { id: deal.id, stageId: lost, reason: '  ' });
+    expect(refused.body.error?.message).toBe('Say why the deal was lost');
+    expect(await ok('moveDeal', { id: deal.id, stageId: lost, reason: 'Price' })).toMatchObject({
+      reason: 'Price',
+    });
+    // Moving into the stage it is already in needs nothing.
+    await ok('moveDeal', { id: deal.id, stageId: lost });
+    expect(await ok('moveDeal', { id: deal.id, stageId: won })).toMatchObject({ reason: null });
+    await ok('moveDeal', { id: deal.id, stageId: lost, reason: 'No budget' });
+    expect(await ok<string[]>('lostReasons')).toContain('No budget');
+    expect(await ok('saveLostReasons', { reasons: ['Too far'] })).toEqual(['Too far']);
+    expect((await call('saveLostReasons', { reasons: [] })).status).toBe(400);
+    const report = await ok<{ rows: unknown[] }>('lostReasonReport', {
+      period: { period: 'this_year' },
+    });
+    expect(report.rows).toEqual([{ reason: 'No budget', count: 1, amountCents: { GBP: 30000 } }]);
+    expect((await call('lostReasonReport', { period: { period: 'soon' } })).status).toBe(400);
+  });
+
+  it('people on a deal: add with a role, change, list both ways, remove', async () => {
+    const { ok, call, ids } = await owner();
+    const deal = await ok<{ id: string }>('createDeal', {
+      deal: { name: 'Shop fit-out', contactId: ids.ann },
+    });
+    await ok('addDealContact', { dealId: deal.id, contactId: ids.bo, role: 'champion' });
+    await ok('setDealContactRole', { dealId: deal.id, contactId: ids.bo, role: 'billing' });
+    const list = await ok<{ contact: { id: string }; role: string | null; main: boolean }[]>(
+      'dealContacts',
+      { dealId: deal.id },
+    );
+    expect(list.map((x) => [x.contact.id, x.role, x.main])).toEqual([
+      [ids.ann, null, true],
+      [ids.bo, 'billing', false],
+    ]);
+    const card = await ok<{ deals: { id: string; role: string | null }[] }>('contact', {
+      id: ids.bo,
+    });
+    expect(card.deals).toEqual([expect.objectContaining({ id: deal.id, role: 'billing' })]);
+    expect(await ok<unknown[]>('contactDeals', { contactId: ids.bo })).toHaveLength(1);
+    expect((await call('addDealContact', { dealId: deal.id, contactId: ids.bo })).status).toBe(409);
+    expect(
+      (await call('setDealContactRole', { dealId: deal.id, contactId: ids.bo, role: 'boss' }))
+        .status,
+    ).toBe(400);
+    await ok('removeDealContact', { dealId: deal.id, contactId: ids.bo });
+    expect(await ok<unknown[]>('contactDeals', { contactId: ids.bo })).toEqual([]);
+  });
+
+  it('company duplicates: found, merged by an owner, not by staff', async () => {
+    const { ok, call } = await owner();
+    const a = await ok<{ id: string }>('createCompany', {
+      company: { name: 'Lee Studio', domain: 'lee.example' },
+    });
+    const b = await ok<{ id: string }>('createCompany', { company: { name: 'Lee Studio Ltd' } });
+    const groups =
+      await ok<{ companyIds: string[]; companies: { id: string }[] }[]>('companyDuplicates');
+    expect(groups.map((g) => g.companies.map((c) => c.id))).toEqual([[a.id, b.id]]);
+    expect((await call('mergeCompanies', { primaryId: a.id, duplicateId: a.id })).status).toBe(400);
+    await ok('createUser', {
+      user: { email: 'kim@bloom.example', name: 'Kim', role: 'staff', password: 'kim password 1' },
+    });
+    await ok('login', { email: 'kim@bloom.example', password: 'kim password 1' });
+    expect((await call('mergeCompanies', { primaryId: a.id, duplicateId: b.id })).status).toBe(403);
+    await ok('login', { email: 'sam@bloom.example', password: 'correct horse battery' });
+    expect(await ok('mergeCompanies', { primaryId: a.id, duplicateId: b.id })).toMatchObject({
+      id: a.id,
+    });
+    expect(await ok('companyDuplicates')).toEqual([]);
+  });
 });
