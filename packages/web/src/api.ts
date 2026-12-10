@@ -84,6 +84,7 @@ export interface Contact {
   source: string | null;
   ownerId: string | null;
   createdAt: string;
+  updatedAt: string;
   archivedAt: string | null;
 }
 
@@ -118,6 +119,7 @@ export interface Deal {
   contactId: string | null;
   closeDate: string | null;
   ownerId: string | null;
+  updatedAt: string;
   /** Why it was won or lost. */
   reason?: string | null;
 }
@@ -264,6 +266,37 @@ export function when(iso: string | null): string {
         hour: '2-digit',
         minute: '2-digit',
       });
+}
+
+/** How long ago, in plain words: "just now", "5 minutes ago", "2 days ago". */
+export function ago(iso: string): string {
+  const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (Number.isNaN(seconds)) return iso;
+  if (seconds < 60) return 'just now';
+  const units: [Intl.RelativeTimeFormatUnit, number][] = [
+    ['year', 31_536_000],
+    ['month', 2_592_000],
+    ['day', 86_400],
+    ['hour', 3600],
+    ['minute', 60],
+  ];
+  const [unit, size] = units.find(([, s]) => seconds >= s) ?? ['minute', 60];
+  return new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(
+    -Math.floor(seconds / size),
+    unit,
+  );
+}
+
+/** One change to a field of a contact, company or deal (core's RecordChange). */
+export interface RecordChange {
+  id: string;
+  field: string;
+  label: string;
+  from: string | null;
+  to: string | null;
+  changedBy: string;
+  changedByName: string;
+  changedAt: string;
 }
 
 export function personName(c: {

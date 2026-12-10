@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ApiError, call, day, saveFile, when, type Task } from '../api.js';
+import { ago, ApiError, call, day, saveFile, when, type RecordChange, type Task } from '../api.js';
 import { Card, Empty, ErrorNote, useAction, useLoad } from '../ui.js';
 
 type Can = (op: string) => boolean;
@@ -306,6 +306,68 @@ export function FilesCard({
           </li>
         ))}
       </ul>
+    </Card>
+  );
+}
+
+/** Who changed which field and when, newest first: "Owner: Ana → Ben, by Sam, 2 days ago". */
+export function HistoryCard({
+  recordType,
+  recordId,
+  version,
+}: {
+  recordType: 'contact' | 'company' | 'deal';
+  recordId: string;
+  /** The record's last change time, so the list loads again after an edit. */
+  version: string | undefined;
+}) {
+  const first = useLoad<{ items: RecordChange[]; nextCursor: string | null }>(
+    'history',
+    { type: recordType, id: recordId, limit: 20 },
+    [version],
+  );
+  const [older, setOlder] = useState<{ items: RecordChange[]; nextCursor: string | null }>({
+    items: [],
+    nextCursor: null,
+  });
+  const action = useAction();
+  const items = [...(first.data?.items ?? []), ...older.items];
+  const next = older.items.length > 0 ? older.nextCursor : (first.data?.nextCursor ?? null);
+  return (
+    <Card title="History">
+      <ErrorNote error={action.error ?? first.error} />
+      {first.data?.items.length === 0 ? <Empty>No changes yet.</Empty> : null}
+      <ul className="list" aria-label="Change history">
+        {items.map((c) => (
+          <li key={c.id}>
+            <strong>{c.label}:</strong> {c.from ?? 'empty'} → {c.to ?? 'empty'}
+            <span className="muted small">
+              , by {c.changedByName}, <span title={when(c.changedAt)}>{ago(c.changedAt)}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {next === null ? null : (
+        <button
+          type="button"
+          className="link"
+          disabled={action.busy}
+          onClick={() => {
+            void action.run(async () => {
+              const page = await call<{ items: RecordChange[]; nextCursor: string | null }>(
+                'history',
+                { type: recordType, id: recordId, limit: 20, after: next },
+              );
+              setOlder((o) => ({
+                items: [...o.items, ...page.items],
+                nextCursor: page.nextCursor,
+              }));
+            });
+          }}
+        >
+          Show older changes
+        </button>
+      )}
     </Card>
   );
 }

@@ -13,6 +13,7 @@ import {
   createCompany,
   createContact,
   createDeal,
+  createQuote,
   createTask,
   createTicket,
   ensureDefaultPipeline,
@@ -23,6 +24,7 @@ import {
   listPipelines,
   receiveChatMessage,
   recordEvent,
+  saveApprovalRule,
   totpCode,
   totpStep,
 } from '@sam/core';
@@ -1871,6 +1873,61 @@ describe('time and prepaid hours', () => {
     await row.getByRole('button', { name: 'Bill unbilled time' }).click();
     await page.locator('h1').filter({ hasText: /INV-/ }).waitFor();
     await see('$40.00');
+  });
+});
+
+describe('change history and quote approvals', () => {
+  it('a contact page shows who changed which field', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    if (findUserByEmail(ctx, 'ben@bloom.example') === null) {
+      createUser(ctx, {
+        email: 'ben@bloom.example',
+        name: 'Ben',
+        role: 'staff',
+        password: 'correct horse battery',
+      });
+    }
+    const hal = createContact(ctx, { email: 'hal@history.example', firstName: 'Hal' });
+    await go(`contacts/${hal.id}`, 'Hal');
+    await see('No changes yet.');
+    await page.getByLabel('Owner', { exact: true }).first().selectOption({ label: 'Ben' });
+    const history = page.getByRole('list', { name: 'Change history' });
+    await history.getByText('Owner:').waitFor();
+    expect(await history.textContent()).toMatch(/Owner: empty → Ben, by Sam, just now/);
+    await h.shot('contact-history');
+  });
+
+  it('a quote with a big discount waits for an admin before it can be sent', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    await go('settings', 'Settings');
+    await see('Quote approvals');
+    await page.getByLabel('Needs approval when the discount is over (%)').fill('10');
+    await page.getByRole('button', { name: 'Save approval rule' }).click();
+    await see('Saved.');
+    const ivy = createContact(ctx, { email: 'ivy@approve.example', firstName: 'Ivy' });
+    const q = createQuote(ctx, {
+      title: 'Garden party',
+      contactId: ivy.id,
+      lines: [{ name: 'Lanterns', quantity: 4, unitPrice: 25 }],
+    });
+    await go(`quotes/${q.id}`, /Garden party/);
+    await page.getByRole('button', { name: 'Send by email' }).waitFor();
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await page.getByLabel('Line 1 discount').fill('25');
+    await page.getByRole('button', { name: 'Save quote' }).click();
+    await see('needs approval');
+    await see('because the discount is over 10%');
+    expect(await page.getByRole('button', { name: 'Send by email' }).count()).toBe(0);
+    await page.getByRole('button', { name: 'Ask for approval' }).click();
+    await see('waiting for approval');
+    await page.getByLabel('Approval note').fill('Fine for a regular');
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await see('Approved by Sam: “Fine for a regular”');
+    await page.getByRole('button', { name: 'Send by email' }).waitFor();
+    await h.shot('quote-approval');
+    saveApprovalRule(ctx, { maxDiscountPercent: null, maxTotal: null });
   });
 });
 

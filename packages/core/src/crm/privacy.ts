@@ -6,6 +6,7 @@ import { getCompany } from './companies.js';
 import { getContact, type Contact } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
 import { eraseFiles, exportPersonFiles } from './files.js';
+import { eraseHistory } from './history.js';
 
 /**
  * Privacy requests for one person (GDPR / CCPA): a copy of everything SAM holds about them,
@@ -89,6 +90,11 @@ export function exportContactData(
     score: of('contact_scores')[0] ?? null,
     websiteVisitorIds: of('identities'),
     mergedDuplicates: rows(ctx, 'SELECT * FROM contact_merges WHERE primary_id = ?', id),
+    fieldHistory: rows(
+      ctx,
+      "SELECT * FROM record_changes WHERE record_type = 'contact' AND record_id = ? ORDER BY id",
+      id,
+    ),
     files: exportPersonFiles(ctx, workspace, id),
     timeline,
   };
@@ -156,6 +162,7 @@ export function eraseContact(
     // Notes, tasks, consent, scores, automation runs and visitor ids go with the contact;
     // deals, quotes, invoices, custom records and equipment stay, without the person.
     run('DELETE FROM contacts WHERE id = ?', id);
+    eraseHistory(ctx, 'contact', id);
     // The activity log keeps who did what and when, but entries about the person lose their
     // details; changes the AI asked for about them lose theirs too (and no longer wait).
     const needles = [id, contact.email, contact.phone].filter((n): n is string => n !== null);

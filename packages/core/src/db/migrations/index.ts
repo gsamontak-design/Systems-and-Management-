@@ -1489,4 +1489,51 @@ export const migrations: readonly Migration[] = [
       DROP TABLE time_entries;
     `,
   },
+  {
+    version: 45,
+    name: 'record_changes',
+    up: `
+      -- Field history for contacts, companies and deals: one row per field that changed, with
+      -- the old and new value as JSON. changed_by is a user id, or 'ai', 'automation',
+      -- 'import' or 'system'; changed_by_name keeps the name shown at the time.
+      CREATE TABLE record_changes (
+        id TEXT PRIMARY KEY,
+        record_type TEXT NOT NULL CHECK (record_type IN ('contact', 'company', 'deal')),
+        record_id TEXT NOT NULL,
+        field TEXT NOT NULL,
+        old_value TEXT CHECK (old_value IS NULL OR json_valid(old_value)),
+        new_value TEXT CHECK (new_value IS NULL OR json_valid(new_value)),
+        changed_by TEXT NOT NULL,
+        changed_by_name TEXT,
+        changed_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX record_changes_record ON record_changes(record_type, record_id, id);
+    `,
+    down: `
+      DROP TABLE record_changes;
+    `,
+  },
+  {
+    version: 46,
+    name: 'quote_approvals',
+    up: `
+      -- Discount approvals: when the workspace rule says a quote needs a manager's yes, it
+      -- can't be sent until approved. Changing the lines clears the approval.
+      ALTER TABLE quotes ADD COLUMN approval_status TEXT
+        CHECK (approval_status IS NULL OR approval_status IN ('pending', 'approved', 'rejected'));
+      ALTER TABLE quotes ADD COLUMN approval_requested_by TEXT;
+      ALTER TABLE quotes ADD COLUMN approval_requested_at TEXT;
+      ALTER TABLE quotes ADD COLUMN approval_decided_by TEXT;
+      ALTER TABLE quotes ADD COLUMN approval_decided_at TEXT;
+      ALTER TABLE quotes ADD COLUMN approval_note TEXT;
+    `,
+    down: `
+      ALTER TABLE quotes DROP COLUMN approval_note;
+      ALTER TABLE quotes DROP COLUMN approval_decided_at;
+      ALTER TABLE quotes DROP COLUMN approval_decided_by;
+      ALTER TABLE quotes DROP COLUMN approval_requested_at;
+      ALTER TABLE quotes DROP COLUMN approval_requested_by;
+      ALTER TABLE quotes DROP COLUMN approval_status;
+    `,
+  },
 ];

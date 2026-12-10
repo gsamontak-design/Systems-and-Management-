@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from './context.js';
 import { recordEvent } from '../events/events.js';
+import { logChanges } from './history.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
 import { normalizeDomain } from './normalize.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
@@ -191,22 +192,42 @@ export function updateCompany(ctx: Ctx, id: string, patch: CompanyPatch): Compan
     custom: JSON.stringify(applyCustomValues(ctx, 'company', current.custom, v.custom)),
     updated_at: timestamp(ctx),
   };
-  ctx.db
-    .prepare(
-      `UPDATE companies SET name = @name, domain = @domain, industry = @industry,
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        `UPDATE companies SET name = @name, domain = @domain, industry = @industry,
        owner_id = @owner_id, parent_id = @parent_id, custom = @custom, updated_at = @updated_at
        WHERE id = @id`,
-    )
-    .run(next);
+      )
+      .run(next);
+    logCompanyChanges(ctx, current);
+  })();
   return getCompany(ctx, id);
 }
 
+export const COMPANY_HISTORY_FIELDS = [
+  'name',
+  'domain',
+  'industry',
+  'ownerId',
+  'parentId',
+  'archivedAt',
+] as const;
+
+/** Writes what changed since `before` to the company's field history. */
+export function logCompanyChanges(ctx: Ctx, before: Company): void {
+  logChanges(ctx, 'company', before, getCompany(ctx, before.id), COMPANY_HISTORY_FIELDS);
+}
+
 export function setCompanyArchived(ctx: Ctx, id: string, archived: boolean): Company {
-  getCompany(ctx, id);
+  const current = getCompany(ctx, id);
   const at = timestamp(ctx);
-  ctx.db
-    .prepare('UPDATE companies SET archived_at = ?, updated_at = ? WHERE id = ?')
-    .run(archived ? at : null, at, id);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare('UPDATE companies SET archived_at = ?, updated_at = ? WHERE id = ?')
+      .run(archived ? at : null, at, id);
+    if ((current.archivedAt !== null) !== archived) logCompanyChanges(ctx, current);
+  })();
   return getCompany(ctx, id);
 }
 

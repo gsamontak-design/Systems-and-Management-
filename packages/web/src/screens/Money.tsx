@@ -66,7 +66,19 @@ interface FullQuote extends Quote, Totals {
   sentAt: string | null;
   decidedBy: string | null;
   decisionNote: string | null;
+  approvalStatus: 'needed' | 'pending' | 'approved' | 'rejected' | null;
+  approvalReason: string | null;
+  approvalRequestedByName: string | null;
+  approvalDecidedByName: string | null;
+  approvalNote: string | null;
 }
+
+const APPROVAL_WORDS = {
+  needed: 'needs approval',
+  pending: 'waiting for approval',
+  approved: 'approved',
+  rejected: 'not approved',
+} as const;
 
 interface Product {
   id: string;
@@ -112,6 +124,7 @@ interface LineDraft {
   name: string;
   quantity: string;
   unitPrice: string;
+  discountPercent: string;
   taxPercent: string;
 }
 
@@ -120,6 +133,7 @@ const blankLine = (): LineDraft => ({
   name: '',
   quantity: '1',
   unitPrice: '',
+  discountPercent: '',
   taxPercent: '',
 });
 
@@ -131,6 +145,7 @@ function toLines(drafts: LineDraft[]) {
       ...(d.name.trim() === '' ? {} : { name: d.name.trim() }),
       quantity: Number(d.quantity),
       ...(d.unitPrice === '' ? {} : { unitPrice: Number(d.unitPrice) }),
+      ...(d.discountPercent === '' ? {} : { discountPercent: Number(d.discountPercent) }),
       ...(d.taxPercent === '' ? {} : { taxPercent: Number(d.taxPercent) }),
     }));
 }
@@ -140,6 +155,7 @@ const fromLine = (l: Line): LineDraft => ({
   name: l.name,
   quantity: String(l.quantity),
   unitPrice: (l.unitPriceCents / 100).toFixed(2),
+  discountPercent: l.discountBp === 0 ? '' : String(l.discountBp / 100),
   taxPercent: l.taxRateBp === 0 ? '' : String(l.taxRateBp / 100),
 });
 
@@ -164,6 +180,7 @@ function LinesEditor({
             <th>Item</th>
             <th>Qty</th>
             <th>Price each</th>
+            <th>Discount %</th>
             <th>Tax %</th>
             <th />
           </tr>
@@ -230,6 +247,19 @@ function LinesEditor({
                     value={l.unitPrice}
                     onChange={(e) => {
                       set(i, { unitPrice: e.target.value });
+                    }}
+                  />
+                </td>
+                <td>
+                  <input
+                    aria-label={`Line ${n} discount`}
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="any"
+                    value={l.discountPercent}
+                    onChange={(e) => {
+                      set(i, { discountPercent: e.target.value });
                     }}
                   />
                 </td>
@@ -865,9 +895,12 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
   const one = useLoad<{ quote: FullQuote; link: string | null }>('quote', { id });
   const [editing, setEditing] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [approvalNote, setApprovalNote] = useState('');
   if (one.error !== null) return <ErrorNote error={one.error} />;
   if (one.data === null) return <Loading what="quote" />;
   const q = one.data.quote;
+  const blocked =
+    q.status === 'draft' && q.approvalStatus !== null && q.approvalStatus !== 'approved';
   const label = `Q-${String(q.number)}`;
   const reload = (text: string) => () => {
     setNote(text);
@@ -877,6 +910,19 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
     <>
       <Header title={`${label} ${q.title}`}>
         <Badge tone={tone(q.status)}>{q.status}</Badge>
+        {q.approvalStatus === null ? null : (
+          <Badge
+            tone={
+              q.approvalStatus === 'approved'
+                ? 'good'
+                : q.approvalStatus === 'rejected'
+                  ? 'bad'
+                  : 'plain'
+            }
+          >
+            {APPROVAL_WORDS[q.approvalStatus]}
+          </Badge>
+        )}
       </Header>
       <MoneyTabs current="quotes" can={can} />
       <p>
@@ -900,7 +946,7 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
             Edit
           </button>
         ) : null}
-        {(q.status === 'draft' || q.status === 'sent') && can('sendQuote') ? (
+        {(q.status === 'draft' || q.status === 'sent') && !blocked && can('sendQuote') ? (
           <ActionButton
             label={q.status === 'sent' ? 'Send again' : 'Send by email'}
             primary
@@ -943,6 +989,66 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
           />
         ) : null}
       </div>
+      {blocked ? (
+        <Card title="Approval">
+          <p>
+            {q.approvalStatus === 'pending'
+              ? `Waiting for an admin to say yes${
+                  q.approvalRequestedByName === null
+                    ? ''
+                    : ` (asked by ${q.approvalRequestedByName})`
+                }.`
+              : q.approvalStatus === 'rejected'
+                ? `Not approved by ${q.approvalDecidedByName ?? 'an admin'}${
+                    q.approvalNote === null ? '.' : `: “${q.approvalNote}”`
+                  } Change the prices, or ask again.`
+                : `An admin must approve this quote before it is sent, because ${
+                    q.approvalReason ?? 'of your approval rule'
+                  }.`}
+          </p>
+          <div className="row">
+            {q.approvalStatus !== 'pending' && can('requestQuoteApproval') ? (
+              <ActionButton
+                label="Ask for approval"
+                primary
+                run={() => call('requestQuoteApproval', { id })}
+                done={reload('Asked for approval. Admins see it in their notifications.')}
+              />
+            ) : null}
+            {can('decideQuoteApproval') ? (
+              <>
+                <input
+                  aria-label="Approval note"
+                  placeholder="Note (optional)"
+                  value={approvalNote}
+                  onChange={(e) => {
+                    setApprovalNote(e.target.value);
+                  }}
+                />
+                <ActionButton
+                  label="Approve"
+                  run={() =>
+                    call('decideQuoteApproval', { id, decision: 'approved', note: approvalNote })
+                  }
+                  done={reload('Approved. It can be sent now.')}
+                />
+                <ActionButton
+                  label="Reject"
+                  run={() =>
+                    call('decideQuoteApproval', { id, decision: 'rejected', note: approvalNote })
+                  }
+                  done={reload('Not approved.')}
+                />
+              </>
+            ) : null}
+          </div>
+        </Card>
+      ) : q.approvalStatus === 'approved' && q.approvalDecidedByName !== null ? (
+        <p className="muted">
+          Approved by {q.approvalDecidedByName}
+          {q.approvalNote === null ? '.' : `: “${q.approvalNote}”`}
+        </p>
+      ) : null}
       {editing ? (
         <Card title={`Edit ${label}`}>
           <DocForm

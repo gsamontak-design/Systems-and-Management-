@@ -27,8 +27,14 @@ import {
 } from '../ui.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 import { ContactPicker } from './Marketing.js';
-import { FilesCard, NotesCard, TasksCard, TimelineCard, type SamEvent } from './RecordCards.js';
-import { TimeCard } from './Time.js';
+import {
+  FilesCard,
+  HistoryCard,
+  NotesCard,
+  TasksCard,
+  TimelineCard,
+  type SamEvent,
+} from './RecordCards.js';
 
 /** The part each person plays in a deal, in plain words. */
 export const DEAL_ROLES: Record<string, string> = {
@@ -648,6 +654,9 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
         <TimeCard dealId={id} can={can} />
       </div>
       <TimelineCard items={timeline.items} error={null} />
+      {can('history') ? (
+        <HistoryCard recordType="deal" recordId={id} version={d.updatedAt} />
+      ) : null}
     </>
   );
 }

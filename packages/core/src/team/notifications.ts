@@ -28,6 +28,16 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
   'booking.cancelled': (who) => `${who} cancelled an appointment`,
   'quote.accepted': (who) => `${who} accepted a quote`,
   'quote.declined': (who) => `${who} declined a quote`,
+  'quote.approval_requested': (who, p) =>
+    `${typeof p.by === 'string' ? p.by : 'Someone'} asks you to approve quote ${
+      typeof p.number === 'string' ? p.number : ''
+    }${who === 'Someone' ? '' : ` for ${who}`}`,
+  'quote.approval_decided': (who, p) =>
+    `Quote ${typeof p.number === 'string' ? p.number : ''}${who === 'Someone' ? '' : ` for ${who}`} was ${
+      p.decision === 'approved' ? 'approved' : 'rejected'
+    } by ${typeof p.by === 'string' ? p.by : 'an admin'}${
+      typeof p.note === 'string' ? `: ${p.note}` : ''
+    }`,
   'invoice.paid': (who) => `${who} paid an invoice`,
   'deal.won': (who) => `A deal with ${who} was won`,
   'deal.stuck': (_who, p) =>
@@ -74,9 +84,14 @@ export function listNotifications(
 ): { items: Notification[]; newCount: number } {
   const seen = lastSeen(ctx, userId);
   const types = NOTIFY_TYPES.map(() => '?').join(', ');
-  // Mentions go only to the people named; everything else to the contact's owner (or all).
+  // Mentions go only to the people named; approval asks to admins and owners, answers to
+  // whoever asked; everything else to the contact's owner (or all).
   const mine = `(CASE WHEN e.type = 'team.mentioned'
       THEN EXISTS (SELECT 1 FROM json_each(e.properties, '$.userIds') WHERE value = @me)
+      WHEN e.type = 'quote.approval_requested'
+      THEN EXISTS (SELECT 1 FROM users WHERE id = @me AND role IN ('owner', 'admin'))
+      WHEN e.type = 'quote.approval_decided'
+      THEN json_extract(e.properties, '$.requestedBy') IS @me
       ELSE (c.id IS NULL OR c.owner_id IS NULL OR c.owner_id = @me) END)`;
   const rows = ctx.db
     .prepare(

@@ -439,6 +439,19 @@ describe('app API: contacts area', () => {
     ).toBe(409);
   });
 
+  it('history: every change to a contact, company or deal, with who made it', async () => {
+    const { ok, call, ctx, base, ids } = await owner();
+    await ok('updateContact', { id: ids.ann, patch: { firstName: 'Annie' } });
+    const page = await ok<{ items: { label: string; to: string; changedByName: string }[] }>(
+      'history',
+      { type: 'contact', id: ids.ann },
+    );
+    expect(page.items[0]).toMatchObject({ label: 'First name', to: 'Annie', changedByName: 'Sam' });
+    expect((await call('history', { type: 'invoice', id: ids.ann })).status).toBe(400);
+    const viewer = await teammate(ctx, base, 'viewer');
+    expect(await viewer('history', { type: 'contact', id: ids.ann })).toBe(200);
+  });
+
   it('download names are made safe for the header', () => {
     expect(attachmentHeader('a"b\\c.txt')).toBe(
       `attachment; filename="a_b_c.txt"; filename*=UTF-8''a%22b%5Cc.txt`,

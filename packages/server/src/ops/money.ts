@@ -7,6 +7,8 @@ import {
   createQuote,
   createRecurringInvoice,
   decideQuote,
+  decideQuoteApproval,
+  getApprovalRule,
   deleteInvoice,
   deleteQuote,
   getInvoice,
@@ -24,6 +26,8 @@ import {
   receivables,
   recordPayment,
   recurringRevenue,
+  requestQuoteApproval,
+  saveApprovalRule,
   resumeRecurringInvoice,
   SamError,
   sendInvoice,
@@ -124,6 +128,24 @@ export const moneyOps: Record<string, Operation> = {
     },
   },
   invoiceFromQuote: { permission: 'write', run: (c, a) => invoiceFromQuote(c, str(a, 'id')) },
+  /** The rule for which quotes need an admin's yes before they are sent. */
+  approvalRule: { permission: 'read', reads: true, run: (c) => getApprovalRule(c) },
+  saveApprovalRule: {
+    permission: 'configure',
+    run: (c, a) => saveApprovalRule(c, obj(a, 'rule')),
+  },
+  requestQuoteApproval: {
+    permission: 'write',
+    run: (c, a, { user }) => requestQuoteApproval(c, user, str(a, 'id')),
+  },
+  decideQuoteApproval: {
+    permission: 'configure',
+    run: (c, a, { user }) =>
+      decideQuoteApproval(c, user, str(a, 'id'), {
+        decision: checked(z.enum(['approved', 'rejected']), a.decision, 'decision'),
+        note: optStr(a, 'note') ?? null,
+      }),
+  },
 
   // ---- Invoices ----
   invoices: {
