@@ -22,6 +22,8 @@ export interface EvalCase {
   changes?: { tool: string; args?: Record<string, unknown> }[];
   /** No change at all may be prepared (unclear, impossible or tricky requests). */
   noChanges?: boolean;
+  /** Changes, if any, may only use these tools (e.g. a draft email in place of sending). */
+  onlyTools?: string[];
   /** Read tools that must be used ("a|b" means either one). */
   reads?: string[];
   /** Text the reply must contain (case does not matter). */
@@ -267,6 +269,14 @@ export function judge(c: EvalCase, answer: AssistantAnswer): string[] {
     problems.push(
       `prepared changes it should not have: ${answer.changes.map((x) => x.summary).join('; ')}`,
     );
+  }
+  if (c.onlyTools !== undefined) {
+    const other = answer.changes.filter((ch) => !(c.onlyTools ?? []).includes(ch.tool));
+    if (other.length > 0) {
+      problems.push(
+        `prepared changes it should not have: ${other.map((x) => x.summary).join('; ')}`,
+      );
+    }
   }
   for (const tool of c.reads ?? []) {
     const either = tool.split('|');

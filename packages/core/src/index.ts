@@ -108,6 +108,8 @@ export * from './ai/helpers.js';
 export * from './ai/setup.js';
 export * from './ai/engine.js';
 export * from './ai/evals.js';
+export * from './ai/writingEvals.js';
+export * from './ai/guard.js';
 export * from './crm/customObjects.js';
 export * from './insights/period.js';
 export * from './insights/scoring.js';

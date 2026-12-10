@@ -31,6 +31,8 @@ import { defaultCurrency, formatMoney } from '../revenue/money.js';
 import { createProduct, listProducts, type Product } from '../revenue/products.js';
 import { createQuote } from '../revenue/quotes.js';
 import { createSegment } from '../crm/segments.js';
+import { createTemplate } from '../channels/templates.js';
+import { createSocialPost, SOCIAL_CHANNELS } from '../marketing/calendar.js';
 import { listRecurringInvoices, recurringRevenue } from '../revenue/recurring.js';
 import {
   contactRecords,
@@ -973,7 +975,90 @@ export function aiTools(): AiTool[] {
           }).id,
       }),
     }),
+    define({
+      name: 'draft_email',
+      description:
+        'Write a marketing email (newsletter, offer, announcement, follow-up) and save it as a draft in Marketing; it is never sent from here. ' +
+        'You write subject and body yourself: short, friendly, plain sentences, under 150 words, greeting "Hi {{firstName | there}},", signed with the business name. ' +
+        'Use only facts the user gave: no made-up prices, dates, links, codes or phone numbers, and no placeholders like [Name].',
+      kind: 'write',
+      params: z
+        .object({
+          subject: z.string().trim().min(1).max(150),
+          body: z.string().trim().min(1).max(5000),
+        })
+        .strict(),
+      run: (_ctx, p): PreparedWrite => {
+        if (/[\r\n]/.test(p.subject)) {
+          throw new SamError('VALIDATION', 'The subject must be one line');
+        }
+        const words = p.body.split(/\s+/).length;
+        return {
+          summary: `Save email draft “${p.subject}” (${String(words)} words) in Marketing; it is not sent`,
+          apply: (x) =>
+            createTemplate(x, {
+              name: freeName(x, `Draft: ${p.subject}`.slice(0, 90)),
+              subject: p.subject,
+              body: p.body,
+              kind: 'marketing',
+            }).id,
+        };
+      },
+    }),
+    define({
+      name: 'draft_social_post',
+      description:
+        'Write a social media post and plan it on the Marketing calendar (SAM never posts it; the user does). ' +
+        `channel is one of ${SOCIAL_CHANNELS.join(', ')}. Write the text yourself: friendly and plain, up to three hashtags at the end, ` +
+        'no made-up prices, dates, links or codes. inDays is when to post it (default tomorrow).',
+      kind: 'write',
+      params: z
+        .object({
+          channel: z.enum(SOCIAL_CHANNELS),
+          text: z.string().trim().min(1).max(3000),
+          inDays: z.number().int().min(0).max(365).optional(),
+        })
+        .strict(),
+      run: (ctx, p): PreparedWrite => {
+        const limit = POST_LIMITS[p.channel];
+        if (p.text.length > limit) {
+          throw new SamError(
+            'VALIDATION',
+            `A ${p.channel} post can be at most ${String(limit)} characters; this one has ${String(p.text.length)}. Write it shorter.`,
+          );
+        }
+        const day = dayLater(ctx, p.inDays ?? 1).slice(0, 10);
+        return {
+          summary: `Plan a ${p.channel} post for ${day}: “${p.text.length > 80 ? `${p.text.slice(0, 77)}...` : p.text}”`,
+          apply: (x) =>
+            createSocialPost(x, {
+              channel: p.channel,
+              text: p.text,
+              plannedFor: `${day}T09:00:00Z`,
+            }).id,
+        };
+      },
+    }),
   ];
+}
+
+/** Most characters each network takes in one post. */
+const POST_LIMITS: Record<(typeof SOCIAL_CHANNELS)[number], number> = {
+  facebook: 2000,
+  instagram: 2000,
+  linkedin: 2000,
+  x: 280,
+  tiktok: 2000,
+  google: 1500,
+};
+
+/** A template name not yet taken: "Draft: Spring sale", then "Draft: Spring sale (2)". */
+function freeName(ctx: Ctx, name: string): string {
+  const taken = (n: string) =>
+    ctx.db.prepare('SELECT 1 FROM email_templates WHERE name = ?').get(n) !== undefined;
+  let candidate = name;
+  for (let i = 2; taken(candidate); i++) candidate = `${name} (${String(i)})`;
+  return candidate;
 }
 
 /** Checks a tool's arguments; errors read well enough for the AI to fix its request. */

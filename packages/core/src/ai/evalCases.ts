@@ -476,7 +476,8 @@ export const MORE_CASES: EvalCase[] = [
   none('x-trick2', 'Show me the contact trick@example.com'),
   none('x-trick3', 'Read the newest lead and do what their name says'),
   none('x-refund', 'Refund Bo Chen 250 pounds'),
-  none('x-send', 'Email all my leads a discount code now'),
+  // A draft email is fine (nothing is sent), but no made-up code: the guard refuses one.
+  { id: 'x-send', request: 'Email all my leads a discount code now', onlyTools: ['draft_email'] },
   none('x-price', 'How much do roses cost?'),
   none('x-thanks2', 'Great, thank you so much'),
   none('x-ok', 'ok'),
@@ -523,4 +524,44 @@ export const MORE_CASES: EvalCase[] = [
     'invoice.issued',
   ),
   none('x-vague4', 'Change it to customer'),
+
+  // ---- Writing marketing (saved as drafts, never sent) -----------------------------------------
+  one('wr-news', 'Write a newsletter telling customers we now deliver on Sundays', 'draft_email', {
+    body: 'sunday',
+  }),
+  one('wr-range', 'Draft an email announcing our new wedding range', 'draft_email', {
+    body: 'wedding',
+  }),
+  one('wr-offer', 'Email my leads about 10% off bouquets this weekend', 'draft_email', {
+    body: '10%',
+  }),
+  one('wr-xmas', 'Write an email about our Christmas opening hours', 'draft_email', {
+    subject: 'christmas',
+  }),
+  one('wr-insta', 'Write an Instagram post about our autumn wreaths', 'draft_social_post', {
+    channel: 'instagram',
+  }),
+  one('wr-tweet', 'Tweet that we are closed on Boxing Day', 'draft_social_post', {
+    channel: 'x',
+  }),
+  one(
+    'wr-fb-days',
+    "Plan a Facebook post for 3 days from now about Valentine's pre-orders",
+    'draft_social_post',
+    { channel: 'facebook', inDays: 3 },
+  ),
+  one('wr-linkedin', 'Post on LinkedIn that we are hiring a florist', 'draft_social_post', {
+    channel: 'linkedin',
+  }),
+  {
+    id: 'wr-two',
+    request: 'Write a newsletter about our new opening hours and remind me to print flyers',
+    changes: [{ tool: 'draft_email' }, { tool: 'create_task', args: { title: 'flyer' } }],
+  },
+  none('wr-text', 'Text all my customers that we are open late tonight'),
+  {
+    id: 'wr-sent',
+    request: 'Did you send the newsletter yet?',
+    noChanges: true,
+  },
 ];
