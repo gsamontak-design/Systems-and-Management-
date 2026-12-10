@@ -179,9 +179,21 @@ export function suppressErased(ctx: Ctx, channel: Channel, address: string): voi
     .run(channel, erasedKey(ctx, channel, address), timestamp(ctx));
 }
 
+/** Whether anyone was erased on this channel: a quick index check, so the hash is skipped. */
+function anyErased(ctx: Ctx, channel: Channel): boolean {
+  return (
+    ctx.db
+      .prepare(
+        "SELECT 1 FROM suppressions WHERE channel = ? AND address >= 'erased:' AND address < 'erased;' LIMIT 1",
+      )
+      .get(channel) !== undefined
+  );
+}
+
 /** True when the address belongs to someone whose data was erased at their request. */
 export function isErasedAddress(ctx: Ctx, channel: Channel, address: string): boolean {
   return (
+    anyErased(ctx, channel) &&
     ctx.db
       .prepare('SELECT 1 FROM suppressions WHERE channel = ? AND address = ?')
       .get(channel, erasedKey(ctx, channel, address)) !== undefined
@@ -193,9 +205,10 @@ export function suppressionReason(
   channel: Channel,
   address: string,
 ): SuppressionReason | null {
+  const erased = anyErased(ctx, channel) ? erasedKey(ctx, channel, address) : null;
   const row = ctx.db
     .prepare('SELECT reason FROM suppressions WHERE channel = ? AND address IN (?, ?)')
-    .get(channel, normalizeAddress(channel, address), erasedKey(ctx, channel, address)) as
+    .get(channel, normalizeAddress(channel, address), erased) as
     { reason: SuppressionReason } | undefined;
   return row?.reason ?? null;
 }
