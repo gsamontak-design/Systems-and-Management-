@@ -1589,10 +1589,7 @@ describe('deal pages, files and company totals', () => {
     });
     const link = page.getByRole('button', { name: 'sign plan.txt', exact: true });
     await link.waitFor();
-    const [file] = await Promise.all([
-      page.waitForEvent('download'),
-      link.click(),
-    ]);
+    const [file] = await Promise.all([page.waitForEvent('download'), link.click()]);
     expect(file.suggestedFilename()).toBe('sign plan.txt');
     expect(await readFile((await file.path()) ?? '', 'utf8')).toBe('Gold letters');
     await h.shot('deal-files');

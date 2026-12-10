@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { readdirSync, rmSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { applyPendingRestore, backupNow, stageRestore } from '../src/config/backups.js';
 import { initWorkspace, openWorkspaceDatabase, type Workspace } from '../src/config/workspace.js';
