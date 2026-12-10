@@ -103,6 +103,59 @@ describe('app API: contacts area', () => {
     expect((await call('customFields', { objectType: 'pets' })).status).toBe(400);
   });
 
+  it('import companies and deals: preview by kind, dry run, then import', async () => {
+    const { ok, call } = await owner();
+    const companies = 'Company,Website,Sector\nRiver Florists,river.example,Flowers\n';
+    const preview = await ok<{ mapping: Record<string, string>; customFields: string[] }>(
+      'importPreview',
+      { csv: companies, kind: 'companies' },
+    );
+    expect(preview.mapping).toEqual({ Company: 'name', Website: 'domain', Sector: 'industry' });
+    expect(
+      await ok('importCompanies', { csv: companies, options: { dryRun: true } }),
+    ).toMatchObject({ created: 1, dryRun: true });
+    expect(await ok('importCompanies', { csv: companies })).toMatchObject({ created: 1 });
+    expect(await ok('importCompanies', { csv: companies })).toMatchObject({ updated: 1 });
+    const deals =
+      'Deal,Value,Company,Stage\nRiver weddings,500,river.example,Nope\nRiver,9,River Florists,\n';
+    const dealPreview = await ok<{ mapping: Record<string, string> }>('importPreview', {
+      csv: deals,
+      kind: 'deals',
+    });
+    expect(dealPreview.mapping).toMatchObject({ Deal: 'name', Value: 'amount', Stage: 'stage' });
+    expect(await ok('importDeals', { csv: deals })).toMatchObject({
+      created: 1,
+      failed: 1,
+      errors: [{ line: 2, message: 'no stage called "Nope"' }],
+    });
+    expect((await call('importPreview', { csv: deals, kind: 'pets' })).status).toBe(400);
+    expect((await call('importDeals', { csv: '' })).status).toBe(400);
+  });
+
+  it('search: finds records of every kind; viewers may search but not import', async () => {
+    const { ok, call } = await owner();
+    await ok('createCompany', { company: { name: 'Lee Studio', domain: 'lee.example' } });
+    const found = await ok<{ kind: string; hits: { title: string }[] }[]>('search', {
+      text: 'lee',
+    });
+    expect(found.map((g) => g.kind)).toContain('company');
+    expect(found.find((g) => g.kind === 'company')?.hits[0]?.title).toBe('Lee Studio');
+    expect(await ok('search', { text: 'l' })).toEqual([]);
+    expect(await ok('search')).toEqual([]);
+    await ok('createUser', {
+      user: {
+        email: 'vi@bloom.example',
+        name: 'Vi',
+        role: 'viewer',
+        password: 'correct horse battery',
+      },
+    });
+    await ok('login', { email: 'vi@bloom.example', password: 'correct horse battery' });
+    expect((await ok<unknown[]>('search', { text: 'lee' })).length).toBeGreaterThan(0);
+    expect((await call('importCompanies', { csv: 'name\nX' })).status).toBe(403);
+    expect((await call('importDeals', { csv: 'name\nX' })).status).toBe(403);
+  });
+
   it('duplicates: found with the people, merged, and remembered', async () => {
     const { ok, ids } = await owner();
     const twin = await ok<{ id: string }>('createContact', {
