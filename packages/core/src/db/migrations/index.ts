@@ -1283,4 +1283,23 @@ export const migrations: readonly Migration[] = [
       BEGIN SELECT RAISE(ABORT, 'the activity log cannot be changed'); END;
     `,
   },
+  {
+    version: 38,
+    name: 'two_step_sign_in',
+    up: `
+      -- Two-step sign-in with an authenticator app. The secret is set when setting up starts;
+      -- two_step_on_at is set once a first code confirms it. The last code's 30-second step
+      -- stops the same code being used twice. Recovery codes are kept only as hashes (JSON).
+      ALTER TABLE users ADD COLUMN two_step_secret TEXT;
+      ALTER TABLE users ADD COLUMN two_step_on_at TEXT;
+      ALTER TABLE users ADD COLUMN two_step_used_step INTEGER;
+      ALTER TABLE users ADD COLUMN two_step_recovery TEXT CHECK (two_step_recovery IS NULL OR json_valid(two_step_recovery));
+    `,
+    down: `
+      ALTER TABLE users DROP COLUMN two_step_recovery;
+      ALTER TABLE users DROP COLUMN two_step_used_step;
+      ALTER TABLE users DROP COLUMN two_step_on_at;
+      ALTER TABLE users DROP COLUMN two_step_secret;
+    `,
+  },
 ];

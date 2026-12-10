@@ -80,6 +80,14 @@ import {
   listUsers,
   listWorkflows,
   login,
+  confirmTwoStep,
+  isSamError,
+  resetTwoStep,
+  setTwoStepRequired,
+  startTwoStep,
+  turnOffTwoStep,
+  twoStepSetupNeeded,
+  twoStepStatus,
   logout,
   moveDeal,
   getStage,
@@ -119,6 +127,7 @@ import {
   type AnswerDeps,
   type ChatModel,
   type Ctx,
+  type Session,
   type User,
   type Workspace,
 } from '@sam/core';
@@ -671,6 +680,33 @@ const OPERATIONS: Record<string, Operation> = {
       return null;
     },
   },
+  // ---- Two-step sign-in (each person for themselves; the owner can reset or require it) ----
+  twoStepStatus: {
+    permission: 'read',
+    reads: true,
+    run: (c, _a, { user }) => twoStepStatus(c, user.id),
+  },
+  startTwoStep: { permission: 'read', run: (c, _a, { user }) => startTwoStep(c, user.id) },
+  confirmTwoStep: {
+    permission: 'read',
+    run: (c, a, { user }) => confirmTwoStep(c, user.id, str(a, 'code')),
+  },
+  turnOffTwoStep: {
+    permission: 'read',
+    run: (c, a, { user }) => {
+      const code = optStr(a, 'code');
+      const password = optStr(a, 'password');
+      return turnOffTwoStep(c, user.id, {
+        ...(code === undefined ? {} : { code }),
+        ...(password === undefined ? {} : { password }),
+      });
+    },
+  },
+  resetTwoStep: { permission: 'manage_team', run: (c, a) => resetTwoStep(c, str(a, 'id')) },
+  setTwoStepRequired: {
+    permission: 'manage_team',
+    run: (c, a) => setTwoStepRequired(c, bool(a, 'required')),
+  },
   // ---- Connections and the local AI ----
   connections: {
     permission: 'configure',
@@ -758,6 +794,15 @@ function checkBrowserSafety(req: IncomingMessage): void {
   }
 }
 
+/** What someone may still do when the business requires two-step sign-in and they lack it. */
+const SETUP_OPS = new Set([
+  'me',
+  'twoStepStatus',
+  'startTwoStep',
+  'confirmTwoStep',
+  'changePassword',
+]);
+
 const SECRET_KEYS = /password|token|secret|key|confirmation/i;
 
 function redact(value: unknown, depth = 0): unknown {
@@ -805,9 +850,21 @@ export async function handleApi(
     return;
   }
   if (name === 'login') {
-    const s = login(ctx, str(args, 'email'), str(args, 'password'));
+    let s: Session;
+    try {
+      s = login(ctx, str(args, 'email'), str(args, 'password'), optStr(args, 'code'));
+    } catch (error) {
+      // Right password, two-step sign-in on: the screen asks for the code next.
+      if (!isSamError(error, 'UNAUTHORIZED') || error.details?.needsCode !== true) throw error;
+      sendJson(res, 200, { needsCode: true });
+      return;
+    }
     res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
-    sendJson(res, 200, { user: s.user, operations: operationsFor(s.user) });
+    sendJson(res, 200, {
+      user: s.user,
+      operations: operationsFor(s.user),
+      twoStepSetupNeeded: twoStepSetupNeeded(ctx, s.user),
+    });
     return;
   }
   const token = cookieToken(req);
@@ -824,6 +881,12 @@ export async function handleApi(
   if (!can(user.role, op.permission)) {
     throw new SamError('FORBIDDEN', `${user.name} (${user.role}) is not allowed to do that`);
   }
+  if (!SETUP_OPS.has(name) && twoStepSetupNeeded(ctx, user)) {
+    throw new SamError(
+      'FORBIDDEN',
+      'Your business asks everyone to use two-step sign-in. Set it up first, under Your sign-in.',
+    );
+  }
   const acting: Ctx = { ...ctx, actor: actorFor(user) };
   const result = await op.run(acting, args, { user, options, registry });
   if (op.reads !== true) {
@@ -834,7 +897,14 @@ export async function handleApi(
     });
   }
   sendJson(res, 200, {
-    result: name === 'me' ? { user, operations: operationsFor(user) } : (result ?? null),
+    result:
+      name === 'me'
+        ? {
+            user,
+            operations: operationsFor(user),
+            twoStepSetupNeeded: twoStepSetupNeeded(ctx, user),
+          }
+        : (result ?? null),
   });
 }
 
