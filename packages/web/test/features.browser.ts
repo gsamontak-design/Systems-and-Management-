@@ -1336,6 +1336,40 @@ describe('admin area', () => {
   });
 });
 
+describe('the helper never covers the page', () => {
+  it('docks beside the page on a wide window, and stays open between screens', async () => {
+    const { page, go } = h;
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await go('contacts', 'Contacts');
+    await page.getByRole('button', { name: 'Open SAM helper' }).click();
+    const panel = page.getByRole('complementary', { name: 'SAM helper' });
+    await panel.waitFor();
+    await page.waitForTimeout(400);
+    const main = await page.locator('main').boundingBox();
+    const side = await panel.boundingBox();
+    expect(main).not.toBeNull();
+    expect(side).not.toBeNull();
+    if (main === null || side === null) return;
+    expect(main.x + main.width).toBeLessThanOrEqual(side.x + 1);
+    await go('deals', 'Deals');
+    await page.getByLabel('Message SAM').waitFor();
+    await page.getByRole('button', { name: 'Close SAM helper' }).click();
+    await panel.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Open SAM helper' }).waitFor();
+  });
+
+  it('floats on a narrow window and closes when you move on', async () => {
+    const { page, go } = h;
+    await page.setViewportSize({ width: 1000, height: 900 });
+    await go('contacts', 'Contacts');
+    await page.getByRole('button', { name: 'Open SAM helper' }).click();
+    await page.getByLabel('Message SAM').waitFor();
+    await go('deals', 'Deals');
+    await page.getByRole('complementary', { name: 'SAM helper' }).waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 1400, height: 900 });
+  });
+});
+
 describe('no problems', () => {
   it('had no errors in the page', () => {
     expect(h.errors).toEqual([]);

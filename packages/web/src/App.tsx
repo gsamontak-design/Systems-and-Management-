@@ -237,6 +237,7 @@ export function App() {
   const [state, setState] = useState<'loading' | 'setup' | 'login' | 'in'>('loading');
   const parts = useHash();
   const [theme, toggleTheme] = useTheme();
+  const [helperOpen, setHelperOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -394,11 +395,12 @@ export function App() {
 
   const newCount = notes.data?.newCount ?? 0;
   const top = allowed.filter((m) => m.hidden !== true);
+  const helper = can('ask') && screen !== 'home' && screen !== 'ask';
   const dark =
     theme === 'dark' ||
     (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   return (
-    <div className="shell">
+    <div className={`shell${helper && helperOpen ? ' helper-open' : ''}`}>
       <nav className="side" aria-label="Main">
         <div className="brand">
           <Logo />
@@ -498,8 +500,8 @@ export function App() {
           {page}
         </main>
       </div>
-      {can('ask') && screen !== 'home' && screen !== 'ask' ? (
-        <HelperBubble screen={screen} can={can} />
+      {helper ? (
+        <HelperBubble screen={screen} can={can} open={helperOpen} onOpenChange={setHelperOpen} />
       ) : null}
     </div>
   );

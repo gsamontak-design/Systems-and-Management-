@@ -313,76 +313,100 @@ export function Changes({
   );
 }
 
+/** Below this width there is no room beside the page, so the helper floats over it instead. */
+const DOCK_QUERY = '(min-width: 1100px)';
+
 /**
- * The floating helper on every screen: a small mascot button that opens a chat with
- * suggestions for the screen you are on. It grows out of its button and shrinks back into it.
+ * The helper on every screen: a small mascot button that opens a chat with suggestions for
+ * the screen you are on. On a wide window it docks as a column on the right and the page
+ * narrows to make room, so it never covers anything; on a narrow one it floats as a card
+ * and closes when you move to another screen.
  */
-export function HelperBubble({ screen, can }: { screen: string; can: (op: string) => boolean }) {
-  const [open, setOpen] = useState(false);
+export function HelperBubble({
+  screen,
+  can,
+  open,
+  onOpenChange,
+}: {
+  screen: string;
+  can: (op: string) => boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const reduce = useReducedMotion() === true;
-  // A new screen closes the helper, so it never covers the page you moved to.
+  // On a narrow window a new screen closes the floating helper, so it never covers the page.
   useEffect(() => {
-    setOpen(false);
-  }, [screen]);
+    if (!window.matchMedia(DOCK_QUERY).matches) onOpenChange(false);
+    // Only a change of screen closes it (onOpenChange from useState never changes).
+  }, [screen, onOpenChange]);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') onOpenChange(false);
     };
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [open, onOpenChange]);
 
   return (
-    <div className="helper">
+    <>
       <AnimatePresence>
         {open ? (
-          <motion.section
+          <motion.aside
             key="panel"
-            className="helper-panel"
-            role="dialog"
+            className="helper-dock"
             aria-label="SAM helper"
-            initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0, transition: { duration: 0.22, ease: EASE_OUT } }}
+            initial={reduce ? { opacity: 0 } : { opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0, transition: { duration: 0.24, ease: EASE_OUT } }}
             exit={
               reduce
                 ? { opacity: 0, transition: { duration: 0.12 } }
-                : { opacity: 0, scale: 0.97, y: 6, transition: { duration: 0.15, ease: EASE_OUT } }
+                : { opacity: 0, x: 12, transition: { duration: 0.15, ease: EASE_OUT } }
             }
           >
-            <button
-              type="button"
-              className="helper-close"
-              aria-label="Close SAM helper"
-              onClick={() => {
-                setOpen(false);
-              }}
-            >
-              <X aria-hidden="true" size={16} />
-            </button>
-            <ChatPanel
-              can={can}
-              compact
-              label="Message SAM"
-              suggestions={suggestionsFor(screen)}
-              greeting="How can I help here?"
-            />
-          </motion.section>
+            <div className="helper-panel">
+              <button
+                type="button"
+                className="helper-close"
+                aria-label="Close SAM helper"
+                onClick={() => {
+                  onOpenChange(false);
+                }}
+              >
+                <X aria-hidden="true" size={16} />
+              </button>
+              <ChatPanel
+                can={can}
+                compact
+                label="Message SAM"
+                suggestions={suggestionsFor(screen)}
+                greeting="How can I help here?"
+              />
+            </div>
+          </motion.aside>
         ) : null}
       </AnimatePresence>
-      <button
-        type="button"
-        className={`helper-button ${open ? 'open' : ''}`}
-        aria-label={open ? 'Hide SAM helper' : 'Open SAM helper'}
-        aria-expanded={open}
-        onClick={() => {
-          setOpen((o) => !o);
-        }}
-      >
-        <Mascot size={46} />
-      </button>
-    </div>
+      <AnimatePresence>
+        {open ? null : (
+          <motion.button
+            key="launcher"
+            type="button"
+            className="helper-button"
+            aria-label="Open SAM helper"
+            aria-expanded={false}
+            initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.8 }}
+            animate={{ opacity: 1, scale: 1, transition: { duration: 0.2, ease: EASE_OUT } }}
+            exit={{ opacity: 0, transition: { duration: 0.1 } }}
+            onClick={() => {
+              onOpenChange(true);
+            }}
+          >
+            <Mascot size={46} />
+          </motion.button>
+        )}
+      </AnimatePresence>
+    </>
   );
 }
