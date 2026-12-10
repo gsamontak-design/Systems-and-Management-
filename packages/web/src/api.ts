@@ -88,6 +88,8 @@ export interface Deal {
   contactId: string | null;
   closeDate: string | null;
   ownerId: string | null;
+  /** Why it was won or lost. */
+  reason?: string | null;
 }
 
 export interface Ticket {

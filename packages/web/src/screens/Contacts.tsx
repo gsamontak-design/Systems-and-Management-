@@ -35,6 +35,7 @@ export { STAGES, stageText } from '../stages.js';
 import { STAGES, stageText } from '../stages.js';
 
 import { ContactPlaybook } from './Playbooks.js';
+import { DEAL_ROLES } from './Deals.js';
 
 type Can = (op: string) => boolean;
 
@@ -356,7 +357,7 @@ interface ContactCard {
   nextSteps: { action: string; why: string }[];
   notes: { id: string; body: string; createdAt: string }[];
   tasks: Task[];
-  deals: Deal[];
+  deals: (Deal & { role: string | null; main: boolean })[];
   tickets: Ticket[];
   invoices: Invoice[];
   records: { id: string; object: string; name: string }[];
@@ -619,7 +620,9 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
           <ul className="list">
             {card.data.deals.map((d) => (
               <li key={d.id}>
-                Deal: <a href="#/deals">{d.name}</a> {money(d.amountCents, d.currency)}
+                Deal: <a href="#/deals">{d.name}</a> {money(d.amountCents, d.currency)}{' '}
+                {d.main ? <Badge>main contact</Badge> : null}
+                {d.role === null ? null : <Badge>{DEAL_ROLES[d.role] ?? d.role}</Badge>}
               </li>
             ))}
             {card.data.tickets.map((t) => (

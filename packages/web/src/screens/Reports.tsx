@@ -294,7 +294,36 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
         <Attribution />
       </div>
       <SalesActivity />
+      <LostReasons />
     </>
+  );
+}
+
+function LostReasons() {
+  const [period, setPeriod] = useState('last_90_days');
+  const r = useLoad<{
+    rows: { reason: string; count: number; amountCents: Record<string, number> }[];
+  }>('lostReasonReport', { period: { period } });
+  return (
+    <Card title="Why deals are lost" actions={<PeriodPicker value={period} onChange={setPeriod} />}>
+      <ErrorNote error={r.error} />
+      {r.data?.rows.length === 0 ? <Empty>No deals lost in this period.</Empty> : null}
+      <table className="table" aria-label="Why deals are lost">
+        <tbody>
+          {r.data?.rows.map((x) => (
+            <tr key={x.reason}>
+              <td>{x.reason}</td>
+              <td>{x.count === 1 ? '1 deal' : `${String(x.count)} deals`}</td>
+              <td>
+                {Object.entries(x.amountCents)
+                  .map(([cur, cents]) => money(cents, cur))
+                  .join(' + ')}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
   );
 }
 

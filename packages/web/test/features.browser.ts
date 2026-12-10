@@ -3,7 +3,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   actorFor,
   answerVisitor,
+  createCompany,
+  createContact,
   createDeal,
+  ensureDefaultPipeline,
+  getContact,
   createUser,
   findUserByEmail,
   listPipelines,
@@ -1333,6 +1337,88 @@ describe('admin area', () => {
     expect(await page.getByLabel('Your public address').inputValue()).toBe(
       'https://relay.example/s/site_abcdefghijklmnop',
     );
+  });
+});
+
+describe('deals: reasons, people and duplicate companies', () => {
+  /** A pipeline with a lost stage. */
+  const lostPipeline = () =>
+    listPipelines(h.app.ctx).find((p) => p.stages.some((s) => s.outcome === 'lost')) ??
+    ensureDefaultPipeline(h.app.ctx);
+  /** The deals board showing that pipeline. */
+  const board = async (name: string) => {
+    await h.go('deals', 'Deals');
+    if ((await h.page.getByLabel('Pipeline', { exact: true }).count()) > 0) {
+      await h.page.getByLabel('Pipeline', { exact: true }).selectOption({ label: name });
+    }
+  };
+
+  it('a lost deal asks why, and reports show why deals are lost', async () => {
+    const { page, go, see } = h;
+    const pipe = lostPipeline();
+    createDeal(h.app.ctx, { name: 'Lost cause', pipelineId: pipe.id, amount: 250 });
+    await board(pipe.name);
+    const lost = pipe.stages.find((s) => s.outcome === 'lost')?.name ?? '';
+    await page.getByLabel('Move Lost cause').selectOption({ label: lost });
+    await see('Why was “Lost cause” lost?');
+    await page.getByLabel('Reason').selectOption('Something else…');
+    await page.getByLabel('In your own words').fill('Chose a cheaper florist');
+    await page.getByRole('button', { name: 'Mark as lost' }).click();
+    await see('Why: Chose a cheaper florist');
+    await go('reports', 'Reports');
+    await page
+      .getByRole('table', { name: 'Why deals are lost' })
+      .getByText('Chose a cheaper florist')
+      .waitFor();
+    await h.shot('lost-reasons');
+  });
+
+  it('a deal has several people with roles, shown on their page too', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const pipe = lostPipeline();
+    const dee = createContact(ctx, {
+      email: 'dee@shop.example',
+      firstName: 'Dee',
+      lastName: 'Main',
+    });
+    const cal = createContact(ctx, {
+      email: 'cal@shop.example',
+      firstName: 'Cal',
+      lastName: 'Champ',
+    });
+    createDeal(ctx, { name: 'Shop fit-out', pipelineId: pipe.id, contactId: dee.id });
+    await board(pipe.name);
+    await page
+      .locator('article')
+      .filter({ hasText: 'Shop fit-out' })
+      .getByRole('button', { name: 'People' })
+      .click();
+    await see('People on “Shop fit-out”');
+    await see('Main contact');
+    await page.getByLabel('Find add a person').fill('cal@shop');
+    await page.getByLabel('Add a person', { exact: true }).selectOption({
+      label: 'Cal Champ <cal@shop.example>',
+    });
+    await page.getByLabel('Their role').selectOption({ label: 'Champion (on our side)' });
+    await page.getByRole('button', { name: 'Add to deal' }).click();
+    await page.getByLabel('Role of Cal Champ').waitFor();
+    await h.shot('deal-people');
+    await go(`contacts/${cal.id}`, 'Cal Champ');
+    await see('Champion (on our side)');
+  });
+
+  it('duplicate companies: found and merged', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const keep = createCompany(ctx, { name: 'Petal Shop', domain: 'petal.example' });
+    const twin = createCompany(ctx, { name: 'Petal Shop Ltd' });
+    const pat = createContact(ctx, { email: 'pat@petal.example', companyId: twin.id });
+    await go('duplicates', 'Duplicates');
+    await see('Companies that look the same');
+    await page.getByRole('button', { name: 'Merge into Petal Shop' }).click();
+    await page.getByRole('button', { name: 'Merge into Petal Shop' }).waitFor({ state: 'hidden' });
+    expect(getContact(ctx, pat.id).companyId).toBe(keep.id);
   });
 });
 
