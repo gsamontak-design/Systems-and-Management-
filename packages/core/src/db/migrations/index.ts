@@ -1203,4 +1203,33 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE companies DROP COLUMN parent_id;
     `,
   },
+  {
+    version: 34,
+    name: 'events_erasure',
+    up: `
+      -- Events stay a permanent record. The one other change allowed is erasing a person
+      -- (privacy law): the details become exactly {"erased":true}, the link to the person is
+      -- cleared, and an erased event can never be linked to anyone again. Type, time and links
+      -- to deals and companies stay, so counts and reports still add up.
+      DROP TRIGGER events_append_only;
+      CREATE TRIGGER events_append_only BEFORE UPDATE ON events
+      WHEN NEW.id IS NOT OLD.id OR NEW.type IS NOT OLD.type
+        OR NEW.occurred_at IS NOT OLD.occurred_at OR NEW.recorded_at IS NOT OLD.recorded_at
+        OR NEW.source IS NOT OLD.source OR NEW.idempotency_key IS NOT OLD.idempotency_key
+        OR (OLD.properties = '{"erased":true}' AND NEW.contact_id IS NOT NULL)
+        OR (NEW.properties IS NOT OLD.properties AND NOT (
+          NEW.properties = '{"erased":true}' AND NEW.contact_id IS NULL
+          AND (NEW.anonymous_id IS NULL OR NEW.anonymous_id = 'erased')))
+      BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+    `,
+    down: `
+      DROP TRIGGER events_append_only;
+      CREATE TRIGGER events_append_only BEFORE UPDATE ON events
+      WHEN NEW.id IS NOT OLD.id OR NEW.type IS NOT OLD.type
+        OR NEW.occurred_at IS NOT OLD.occurred_at OR NEW.recorded_at IS NOT OLD.recorded_at
+        OR NEW.source IS NOT OLD.source OR NEW.properties IS NOT OLD.properties
+        OR NEW.idempotency_key IS NOT OLD.idempotency_key
+      BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
+    `,
+  },
 ];

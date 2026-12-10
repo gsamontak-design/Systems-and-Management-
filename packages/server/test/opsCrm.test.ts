@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { owner } from './kit.js';
+import { listAudit } from '@sam/core';
+import { owner, teammate } from './kit.js';
 
 describe('app API: contacts area', () => {
   it('companies: create, list, open with people and timeline, edit, archive', async () => {
@@ -180,5 +181,30 @@ describe('app API: contacts area', () => {
       },
     });
     expect(p.name).toBe('Weddings');
+  });
+
+  it('privacy: export one person, then erase them with a typed confirmation', async () => {
+    const { ok, call, ctx, base, ids } = await owner();
+    const data = await ok<{ contact: { email: string }; tasks: unknown[] }>('exportContactData', {
+      id: ids.ann,
+    });
+    expect(data.contact.email).toBe('ann@lee.example');
+    expect(data.tasks).toHaveLength(1);
+    const staff = await teammate(ctx, base, 'staff');
+    expect(await staff('exportContactData', { id: ids.ann })).toBe(403);
+    expect(await staff('eraseContact', { id: ids.ann, confirmation: 'ann@lee.example' })).toBe(403);
+    expect((await call('eraseContact', { id: ids.ann, confirmation: 'Ann' })).status).toBe(400);
+    expect((await call('eraseContact', { id: ids.ann })).status).toBe(400);
+    expect(await ok('eraseContact', { id: ids.ann, confirmation: 'ann@lee.example' })).toEqual({
+      erased: true,
+    });
+    expect((await call('contact', { id: ids.ann })).status).toBe(404);
+    // The activity log records it without the person's email.
+    const log = JSON.stringify(listAudit(ctx, { objectId: ids.ann }).items);
+    expect(log).toContain('erased');
+    expect(JSON.stringify(listAudit(ctx, { action: 'app.eraseContact' }).items)).not.toContain(
+      'ann@lee.example',
+    );
+    expect(log).not.toContain('ann@lee.example');
   });
 });

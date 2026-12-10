@@ -742,7 +742,7 @@ function checkBrowserSafety(req: IncomingMessage): void {
   }
 }
 
-const SECRET_KEYS = /password|token|secret|key/i;
+const SECRET_KEYS = /password|token|secret|key|confirmation/i;
 
 function redact(value: unknown, depth = 0): unknown {
   if (depth > 4 || value === null || typeof value !== 'object') return value;
