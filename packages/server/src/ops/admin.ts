@@ -24,17 +24,8 @@ import {
   saveRelayConnection,
   setInboundWebhookDisabled,
   type Ctx,
-  type Workspace,
 } from '@sam/core';
-import { as, bool, checked, obj, str, type Args, type Operation } from '../opkit.js';
-import type { AppOptions } from '../api.js';
-
-function workspaceOf(options: AppOptions): Workspace {
-  if (options.workspace === undefined) {
-    throw new SamError('CONFLICT', 'Backups can only be made in the SAM app');
-  }
-  return options.workspace;
-}
+import { as, bool, checked, obj, str, workspaceOf, type Args, type Operation } from '../opkit.js';
 
 const relayInput = z.union([
   z

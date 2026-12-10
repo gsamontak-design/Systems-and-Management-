@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { listAudit } from '@sam/core';
+import { initWorkspace, listAudit } from '@sam/core';
+import { attachmentHeader } from '../src/api.js';
+import { tempDir } from '../../core/test/helpers.js';
 import { owner, teammate } from './kit.js';
 
 describe('app API: contacts area', () => {
@@ -336,5 +338,106 @@ describe('app API: contacts area', () => {
       'ann@lee.example',
     );
     expect(log).not.toContain('ann@lee.example');
+  });
+
+  it('companies come with live totals', async () => {
+    const { ok, ids } = await owner();
+    const co = await ok<{ id: string }>('createCompany', { company: { name: 'Lee Studio' } });
+    await ok('updateContact', { id: ids.ann, patch: { companyId: co.id } });
+    await ok('createDeal', { deal: { name: 'Fit-out', amount: 120, companyId: co.id } });
+    const totals = { contacts: 1, openDealCents: { GBP: 12000 }, wonCents: {}, openTickets: 0 };
+    const list = await ok<{ items: { totals: unknown }[] }>('companies', { search: 'Lee' });
+    expect(list.items[0]?.totals).toMatchObject(totals);
+    expect(await ok('company', { id: co.id })).toMatchObject({ totals });
+  });
+
+  it('a deal page: details, people, notes, tasks, quotes, invoices and timeline', async () => {
+    const { ok, call, ids } = await owner();
+    const deal = await ok<{ id: string }>('createDeal', {
+      deal: { name: 'Shop fit-out', contactId: ids.ann, amount: 500 },
+    });
+    await ok('addNote', { note: { dealId: deal.id, body: 'Wants oak' } });
+    await ok('createTask', { task: { dealId: deal.id, title: 'Send plans' } });
+    const page = await ok<{
+      deal: { name: string };
+      pipeline: { stages: unknown[] };
+      company: null;
+      people: { main: boolean }[];
+      notes: { body: string }[];
+      tasks: { title: string }[];
+      quotes: unknown[];
+      invoices: unknown[];
+      timeline: { items: { type: string }[] };
+    }>('dealPage', { id: deal.id });
+    expect(page.deal.name).toBe('Shop fit-out');
+    expect(page.pipeline.stages.length).toBeGreaterThan(0);
+    expect(page.company).toBeNull();
+    expect(page.people.map((p) => p.main)).toEqual([true]);
+    expect(page.notes.map((n) => n.body)).toEqual(['Wants oak']);
+    expect(page.tasks.map((t) => t.title)).toEqual(['Send plans']);
+    expect(page.quotes).toEqual([]);
+    expect(page.invoices).toEqual([]);
+    expect(page.timeline.items.map((e) => e.type)).toContain('deal.created');
+    expect((await call('dealPage', { id: 'nope' })).status).toBe(404);
+  });
+
+  it('files: attach, list, download as an attachment, delete (uploader or admin)', async () => {
+    const workspace = initWorkspace(tempDir('ops'), { name: 'Shop' });
+    const { ok, call, raw, ctx, base, ids } = await owner({ workspace });
+    const data = Buffer.from('<script>alert(1)</script>').toString('base64');
+    const f = await ok<{ id: string; name: string }>('attachFile', {
+      recordType: 'contact',
+      recordId: ids.ann,
+      name: 'notes "été".html',
+      data,
+    });
+    expect(f.name).toBe('notes été.html');
+    const list = await ok<{ id: string; canDelete: boolean }[]>('files', {
+      recordType: 'contact',
+      recordId: ids.ann,
+    });
+    expect(list).toEqual([expect.objectContaining({ id: f.id, canDelete: true })]);
+    const res = await raw('downloadFile', { id: f.id });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('application/octet-stream');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('content-disposition')).toBe(attachmentHeader('notes été.html'));
+    expect(await res.text()).toBe('<script>alert(1)</script>');
+    // The file's contents are not written to the activity log.
+    expect(JSON.stringify(listAudit(ctx, { action: 'app.attachFile' }).items)).not.toContain(data);
+    expect(
+      (await call('attachFile', { recordType: 'deal', recordId: 'x', name: 'a', data })).status,
+    ).toBe(404);
+    expect((await call('files', { recordType: 'invoice', recordId: ids.ann })).status).toBe(400);
+
+    const staff = await teammate(ctx, base, 'staff');
+    expect(await staff('downloadFile', { id: f.id })).toBe(200);
+    expect(await staff('deleteFile', { id: f.id })).toBe(403);
+    const viewer = await teammate(ctx, base, 'viewer');
+    expect(
+      await viewer('attachFile', { recordType: 'contact', recordId: ids.ann, name: 'a', data }),
+    ).toBe(403);
+    expect(await ok('deleteFile', { id: f.id })).toBeNull();
+    expect((await call('downloadFile', { id: f.id })).status).toBe(404);
+
+    // Outside the SAM app there is no workspace folder for files.
+    const plain = await owner();
+    expect(
+      (
+        await plain.call('attachFile', {
+          recordType: 'contact',
+          recordId: plain.ids.ann,
+          name: 'a',
+          data,
+        })
+      ).status,
+    ).toBe(409);
+  });
+
+  it('download names are made safe for the header', () => {
+    expect(attachmentHeader('a"b\\c.txt')).toBe(
+      `attachment; filename="a_b_c.txt"; filename*=UTF-8''a%22b%5Cc.txt`,
+    );
+    expect(attachmentHeader('été.pdf')).toContain('filename="_t_.pdf"');
   });
 });

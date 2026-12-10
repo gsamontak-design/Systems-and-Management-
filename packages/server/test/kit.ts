@@ -55,12 +55,19 @@ export async function owner(app: AppOptions = {}) {
       throw new Error(`${op} failed: ${String(r.status)} ${JSON.stringify(r.body)}`);
     return r.body.result as T;
   };
+  /** The raw answer, for operations that send a file instead of JSON. */
+  const raw = (op: string, args: Record<string, unknown> = {}) =>
+    fetch(`${base}/api/${op}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1', Cookie: cookie },
+      body: JSON.stringify(args),
+    });
   await call('setup', {
     email: 'sam@bloom.example',
     name: 'Sam',
     password: 'correct horse battery',
   });
-  return { ctx, ids, call, ok, base };
+  return { ctx, ids, call, ok, base, raw };
 }
 
 /** Signs in a new team member with `role`; returns how they call the app API (status only). */

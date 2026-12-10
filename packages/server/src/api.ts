@@ -123,13 +123,13 @@ import {
   type Workspace,
 } from '@sam/core';
 import type { Connections } from './connections.js';
-import { as, bool, checked, obj, optStr, str, type Operation } from './opkit.js';
+import { as, bool, checked, Download, obj, optStr, str, type Operation } from './opkit.js';
 import { crmOps } from './ops/crm.js';
 import { marketingOps } from './ops/marketing.js';
 import { adminOps } from './ops/admin.js';
 import { moneyOps } from './ops/money.js';
 import { serviceOps } from './ops/service.js';
-import { HttpError, parseJsonObject, sendJson } from './http.js';
+import { HttpError, parseJsonObject, sendJson, sendRaw } from './http.js';
 
 /**
  * The app's own API, used by SAM's screens. Each operation is a named, checked door into
@@ -766,7 +766,11 @@ function redact(value: unknown, depth = 0): unknown {
   return Object.fromEntries(
     Object.entries(value).map(([k, v]) => [
       k,
-      SECRET_KEYS.test(k) ? '[hidden]' : redact(v, depth + 1),
+      SECRET_KEYS.test(k)
+        ? '[hidden]'
+        : k === 'data' && typeof v === 'string'
+          ? '[file contents]'
+          : redact(v, depth + 1),
     ]),
   );
 }
@@ -833,9 +837,28 @@ export async function handleApi(
       details: { args: redact(args) },
     });
   }
+  if (result instanceof Download) {
+    sendRaw(
+      res,
+      200,
+      {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': attachmentHeader(result.name),
+        'Content-Length': result.bytes.length,
+      },
+      result.bytes,
+    );
+    return;
+  }
   sendJson(res, 200, {
     result: name === 'me' ? { user, operations: operationsFor(user) } : (result ?? null),
   });
+}
+
+/** Content-Disposition for a download: always saved, never shown; any name made safe. */
+export function attachmentHeader(name: string): string {
+  const plain = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  return `attachment; filename="${plain}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
 
 function listUsersCount(ctx: Ctx): number {

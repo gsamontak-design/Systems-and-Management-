@@ -503,7 +503,9 @@ export function createSamServer(options: SamServerOptions): Server {
         const path = new URL(req.url ?? '/', 'http://localhost').pathname;
         const api = /^\/api\/([A-Za-z]{1,40})$/.exec(path);
         if (api !== null) {
-          const body = req.method === 'POST' ? await readBody(req, 1024 * 1024) : Buffer.alloc(0);
+          // A file up to 10 MB arrives base64 encoded (a third larger) in attachFile.
+          const limit = api[1] === 'attachFile' ? 14 * 1024 * 1024 + 4096 : 1024 * 1024;
+          const body = req.method === 'POST' ? await readBody(req, limit) : Buffer.alloc(0);
           await handleApi(options.ctx, req, res, api[1] ?? '', body, options.app ?? {});
           return;
         }
