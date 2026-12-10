@@ -65,6 +65,7 @@ import { Playbooks } from './screens/Playbooks.js';
 import { Snippets } from './screens/Snippets.js';
 import { Tasks } from './screens/Tasks.js';
 import { Tickets, TicketPage } from './screens/Tickets.js';
+import { Time } from './screens/Time.js';
 import {
   InvoicePage,
   Money,
@@ -190,6 +191,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'bookings', label: 'Bookings', needs: 'bookingPages', hidden: true, group: 'tickets' },
   { path: 'targets', label: 'Targets', needs: 'servicePolicy', hidden: true, group: 'tickets' },
   { path: 'snippets', label: 'Snippets', needs: 'snippets', hidden: true, group: 'tickets' },
+  { path: 'time', label: 'Time', needs: 'timesheet', hidden: true, group: 'tickets' },
   { path: 'money', label: 'Money', needs: 'invoices' },
   { path: 'quotes', label: 'Quotes', needs: 'quotes', hidden: true, group: 'money' },
   { path: 'repeat', label: 'Repeat', needs: 'recurringInvoices', hidden: true, group: 'money' },
@@ -344,6 +346,9 @@ export function App() {
       break;
     case 'bookings':
       page = id === undefined ? <Bookings can={can} /> : <BookingPageView id={id} can={can} />;
+      break;
+    case 'time':
+      page = <Time can={can} />;
       break;
     case 'targets':
       page = <Targets can={can} />;

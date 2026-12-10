@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { SupportTabs } from './Service.js';
 import { SnippetPicker } from './Snippets.js';
 import { FilesCard } from './RecordCards.js';
+import { TimeCard } from './Time.js';
 import { call, when, type Page, type Ticket, type TicketMessage } from '../api.js';
 import {
   Badge,
@@ -268,6 +269,7 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
           </form>
         </Card>
       ) : null}
+      <TimeCard ticketId={id} can={can} />
       <FilesCard recordType="ticket" recordId={id} can={can} />
     </>
   );

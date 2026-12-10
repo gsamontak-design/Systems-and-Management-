@@ -1733,6 +1733,35 @@ describe('two-step sign-in', () => {
   });
 });
 
+describe('time and prepaid hours', () => {
+  it('log time on a ticket, see the week, add prepaid hours and bill the rest', async () => {
+    const { page, go, see } = h;
+    const ctx = h.app.ctx;
+    const co = createCompany(ctx, { name: 'Hourly Ltd' });
+    const t = createTicket(ctx, { subject: 'Server is slow', companyId: co.id });
+    await go(`tickets/${t.id}`, /Server is slow/);
+    await page.getByLabel('Hours', { exact: true }).fill('1');
+    await page.getByLabel('Minutes', { exact: true }).fill('30');
+    await page.getByLabel('What you did').fill('Cleared the disk');
+    await page.getByRole('button', { name: 'Log time' }).click();
+    await see(/1h 30m · Sam · .* · Not billed yet/);
+    await go('time', 'Time');
+    await page.getByRole('table', { name: 'My week' }).getByText('1h 30m').first().waitFor();
+    await page.getByLabel(/^Hourly rate/).fill('80');
+    await page.getByRole('button', { name: 'Save rate' }).click();
+    await page.getByRole('button', { name: 'Add prepaid hours' }).click();
+    await page.getByLabel('Company').selectOption({ label: 'Hourly Ltd' });
+    await page.getByLabel('Hours bought').fill('1');
+    await page.getByRole('button', { name: 'Add hours' }).click();
+    const row = page.locator('tr').filter({ hasText: 'Hourly Ltd' });
+    await row.getByText('0m of 1h').waitFor();
+    await row.getByText('30m', { exact: true }).waitFor();
+    await row.getByRole('button', { name: 'Bill unbilled time' }).click();
+    await page.locator('h1').filter({ hasText: /INV-/ }).waitFor();
+    await see('$40.00');
+  });
+});
+
 describe('no problems', () => {
   it('had no errors in the page', () => {
     expect(h.errors).toEqual([]);

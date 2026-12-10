@@ -1,5 +1,16 @@
 import { z } from 'zod';
 import {
+  addHourBlock,
+  billTime,
+  canChangeTimeEntry,
+  deleteTimeEntry,
+  getHourlyRate,
+  hourBalances,
+  listTimeEntries,
+  logTime,
+  saveHourlyRate,
+  timesheet,
+  updateTimeEntry,
   availableSlots,
   bookSlot,
   cancelBooking,
@@ -52,7 +63,18 @@ import {
   updateArticle,
   updateBookingPage,
 } from '@sam/core';
-import { as, bool, checked, goLive, obj, optNum, str, type Operation } from '../opkit.js';
+import {
+  as,
+  bool,
+  checked,
+  goLive,
+  num,
+  obj,
+  optNum,
+  optStr,
+  str,
+  type Operation,
+} from '../opkit.js';
 
 const chatStatus = z.enum(['open', 'closed']);
 const bookingStatus = z.enum(['confirmed', 'cancelled']);
@@ -253,6 +275,44 @@ export const serviceOps: Record<string, Operation> = {
       );
     },
   },
+
+  // ---- Time and prepaid hours ----
+  timeEntries: { permission: 'read', reads: true, run: (c, a) => listTimeEntries(c, as(a)) },
+  /** Each entry says whether this person may change it (the screen shows Edit only then). */
+  timesheet: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { user }) => {
+      const sheet = timesheet(c, optStr(a, 'userId') ?? user.id, optStr(a, 'day'));
+      return {
+        ...sheet,
+        entries: sheet.entries.map((e) => ({ ...e, canChange: canChangeTimeEntry(e, user) })),
+      };
+    },
+  },
+  logTime: {
+    permission: 'write',
+    run: (c, a, { user }) => logTime(c, user.id, as(obj(a, 'entry'))),
+  },
+  updateTimeEntry: {
+    permission: 'write',
+    run: (c, a, { user }) => updateTimeEntry(c, str(a, 'id'), as(obj(a, 'patch')), user),
+  },
+  deleteTimeEntry: {
+    permission: 'write',
+    run: (c, a, { user }) => {
+      deleteTimeEntry(c, str(a, 'id'), user);
+    },
+  },
+  hourBalances: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => hourBalances(c, optStr(a, 'companyId')),
+  },
+  addPrepaidHours: { permission: 'write', run: (c, a) => addHourBlock(c, as(obj(a, 'block'))) },
+  billTime: { permission: 'write', run: (c, a) => billTime(c, str(a, 'companyId')) },
+  hourlyRate: { permission: 'read', reads: true, run: (c) => getHourlyRate(c) },
+  saveHourlyRate: { permission: 'configure', run: (c, a) => saveHourlyRate(c, num(a, 'rate')) },
 
   // ---- Customer portal ----
   portalLinks: {

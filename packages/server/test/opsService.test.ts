@@ -199,4 +199,42 @@ describe('app API: service area', () => {
     const noMail = await owner();
     expect((await noMail.call('sendPortalLink', { contactId: noMail.ids.ann })).status).toBe(409);
   });
+
+  it('time: log, timesheet, prepaid hours, bill once, who may change it', async () => {
+    const { ok, call, ctx, base } = await owner();
+    const co = await ok<{ id: string }>('createCompany', { company: { name: 'Acme' } });
+    const ticket = await ok<{ id: string }>('createTicket', {
+      ticket: { subject: 'Printer', channel: 'manual', companyId: co.id },
+    });
+    const entry = await ok<{ id: string; companyId: string }>('logTime', {
+      entry: { ticketId: ticket.id, minutes: 90, note: 'Fixed' },
+    });
+    expect(entry.companyId).toBe(co.id);
+    const week = await ok<{ billableMinutes: number; entries: { canChange: boolean }[] }>(
+      'timesheet',
+    );
+    expect(week.billableMinutes).toBe(90);
+    expect(week.entries[0]?.canChange).toBe(true);
+    expect(await ok<unknown[]>('timeEntries', { ticketId: ticket.id })).toHaveLength(1);
+    await ok('addPrepaidHours', { block: { companyId: co.id, hours: 1 } });
+    expect(await ok('hourBalances')).toMatchObject([{ leftMinutes: 0, unbilledMinutes: 30 }]);
+    expect((await call('billTime', { companyId: co.id })).status).toBe(400); // no rate yet
+    expect(await ok('saveHourlyRate', { rate: 60 })).toMatchObject({ rateCents: 6000 });
+    expect(await ok('hourlyRate')).toMatchObject({ rateCents: 6000 });
+    const inv = await ok<{ totalCents: number; status: string }>('billTime', { companyId: co.id });
+    expect(inv).toMatchObject({ totalCents: 3000, status: 'draft' });
+    expect((await call('billTime', { companyId: co.id })).status).toBe(409);
+    expect((await call('deleteTimeEntry', { id: entry.id })).status).toBe(409);
+    const other = await ok<{ id: string }>('logTime', { entry: { companyId: co.id, minutes: 5 } });
+    const staff = await teammate(ctx, base, 'staff');
+    expect(await staff('logTime', { entry: { companyId: co.id, minutes: 5 } })).toBe(200);
+    expect(await staff('updateTimeEntry', { id: other.id, patch: { minutes: 6 } })).toBe(403);
+    expect(await staff('saveHourlyRate', { rate: 1 })).toBe(403);
+    const viewer = await teammate(ctx, base, 'viewer');
+    expect(await viewer('timesheet')).toBe(200);
+    expect(await viewer('logTime', { entry: { companyId: co.id, minutes: 5 } })).toBe(403);
+    expect(await viewer('billTime', { companyId: co.id })).toBe(403);
+    await ok('updateTimeEntry', { id: other.id, patch: { minutes: 10 } });
+    await ok('deleteTimeEntry', { id: other.id });
+  });
 });

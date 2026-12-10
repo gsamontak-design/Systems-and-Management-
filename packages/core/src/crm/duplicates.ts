@@ -247,11 +247,13 @@ const COMPANY_LINKS = [
   'invoices',
   'custom_records',
   'files',
+  'time_entries',
+  'hour_blocks',
 ] as const;
 
 /**
  * Merges `duplicateId` into `primaryId`: its people, deals, tickets, tasks, notes, quotes,
- * invoices, records, branches and timeline move to the primary, which fills its empty fields
+ * invoices, records, time, prepaid hours, branches and timeline move to the primary, which fills its empty fields
  * from the duplicate. The duplicate is archived (not deleted) and the merge is recorded.
  */
 export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string): Company {
