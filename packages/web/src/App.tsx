@@ -525,7 +525,7 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           });
         }}
       >
-        <Mascot size={84} />
+        <Mascot size={112} />
         <div className="brand big">
           <Logo size={40} /> SAM
         </div>

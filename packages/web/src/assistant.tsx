@@ -140,7 +140,7 @@ export function ChatPanel({
   return (
     <div className={`ai-chat${compact ? ' compact' : ''}${chat.busy ? ' thinking' : ''}`}>
       <div className="ai-hello">
-        <Mascot mood={mood} size={compact ? 52 : 88} />
+        <Mascot mood={mood} size={compact ? 60 : 104} />
         <div>
           <strong>{greeting ?? 'Hi, I’m SAM’s assistant'}</strong>
           <p className="muted small">

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { call, day, downloadExport, money, type Deal, type Page, type Pipeline } from '../api.js';
 import { ActionButton } from '../kit.js';
+import { cheer } from '../mascot.js';
 import { Badge, Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 
@@ -93,7 +94,12 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
                 const id = e.dataTransfer.getData('text/deal');
                 const deal = deals.data?.items.find((d) => d.id === id);
                 if (deal === undefined || deal.stageId === s.id) return;
-                void action.run(() => call('moveDeal', { id, stageId: s.id })).then(deals.reload);
+                void action
+                  .run(() => call('moveDeal', { id, stageId: s.id }))
+                  .then((ok) => {
+                    if (ok && s.outcome === 'won') cheer();
+                    deals.reload();
+                  });
               }}
             >
               <header>
@@ -139,9 +145,13 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
                       className="small"
                       value={d.stageId}
                       onChange={(e) => {
+                        const to = pipeline.stages.find((st) => st.id === e.target.value);
                         void action
                           .run(() => call('moveDeal', { id: d.id, stageId: e.target.value }))
-                          .then(deals.reload);
+                          .then((ok) => {
+                            if (ok && to?.outcome === 'won') cheer();
+                            deals.reload();
+                          });
                       }}
                     >
                       {pipeline.stages.map((st) => (

@@ -9,6 +9,7 @@ import { tempDir } from '../../core/test/helpers.js';
 
 /** Just the parts of Playwright this test uses (it is installed outside the repo). */
 interface Locator {
+  getAttribute: (name: string) => Promise<string | null>;
   click: (o?: { force?: boolean }) => Promise<void>;
   fill: (text: string) => Promise<void>;
   check: () => Promise<void>;
@@ -179,6 +180,10 @@ describe('SAM in a real browser', () => {
     await page.getByRole('button', { name: 'Create account' }).click();
     await see('Hottest leads');
     await shot('home');
+    // Lotl, the mascot, cheers when poked.
+    const lotl = page.locator('.ai-hello .mascot');
+    await lotl.click();
+    expect(await lotl.getAttribute('class')).toContain('mascot-happy');
 
     // Settings first, so emails and money have a business behind them.
     await nav('Settings');

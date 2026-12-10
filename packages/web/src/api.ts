@@ -8,7 +8,27 @@ export class ApiError extends Error {
   }
 }
 
+let pending = 0;
+/** How many API calls are still waiting for an answer (the mascot runs while slow ones are out). */
+export function pendingCalls(): number {
+  return pending;
+}
+function setPending(n: number): void {
+  pending = n;
+  // No window in the Node unit tests.
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('sam:busy'));
+}
+
 export async function call<T>(op: string, args: Record<string, unknown> = {}): Promise<T> {
+  setPending(pending + 1);
+  try {
+    return await send<T>(op, args);
+  } finally {
+    setPending(pending - 1);
+  }
+}
+
+async function send<T>(op: string, args: Record<string, unknown>): Promise<T> {
   const res = await fetch(`/api/${op}`, {
     method: 'POST',
     credentials: 'same-origin',

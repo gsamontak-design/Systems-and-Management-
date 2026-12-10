@@ -72,6 +72,7 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { cheer } from '../mascot.js';
 import { SettingsForm } from './SettingsForm.js';
 
 type Can = (op: string) => boolean;
@@ -1356,6 +1357,7 @@ function TryIt({
                   void action.run(async () => {
                     await call('enroll', { workflowId, contactId: contact.id });
                     setNote(`${personName(contact)} has started.`);
+                    cheer();
                   });
                 }}
               >
