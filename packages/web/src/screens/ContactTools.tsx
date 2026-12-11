@@ -1,5 +1,14 @@
 import { useState, type ReactNode } from 'react';
-import { call, day, downloadExport, personName, when, type Contact, type Page } from '../api.js';
+import {
+  call,
+  day,
+  downloadExport,
+  moneyByCurrency,
+  personName,
+  when,
+  type Contact,
+  type Page,
+} from '../api.js';
 import { ActionButton, SpecForm, Tabs, opt, show, type FieldSpec } from '../kit.js';
 import {
   Badge,
@@ -13,6 +22,8 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { FilesCard, HistoryCard } from './RecordCards.js';
+import { EquipmentCard } from './Equipment.js';
 import { STAGES, stageText } from '../stages.js';
 import { OwnerSelect, useTeam } from '../owners.js';
 
@@ -43,7 +54,19 @@ interface Company {
   ownerId: string | null;
   parentId: string | null;
   createdAt: string;
+  updatedAt: string;
   archivedAt: string | null;
+  /** Live totals (the companies list and page include them). */
+  totals?: CompanyTotals;
+}
+
+/** core's CompanyTotals. */
+interface CompanyTotals {
+  contacts: number;
+  openDealCents: Record<string, number>;
+  wonCents: Record<string, number>;
+  openTickets: number;
+  lastActivityAt: string | null;
 }
 
 interface TimelineEvent {
@@ -123,6 +146,11 @@ export function Companies({ can }: { can: Can }) {
               <th>Name</th>
               <th>Domain</th>
               <th>Industry</th>
+              <th>People</th>
+              <th>Open deals</th>
+              <th>Won</th>
+              <th>Open tickets</th>
+              <th>Last activity</th>
               <th>Added</th>
             </tr>
           </thead>
@@ -134,6 +162,11 @@ export function Companies({ can }: { can: Can }) {
                 </td>
                 <td>{c.domain ?? '—'}</td>
                 <td>{c.industry ?? '—'}</td>
+                <td>{c.totals?.contacts ?? '—'}</td>
+                <td>{moneyByCurrency(c.totals?.openDealCents ?? {})}</td>
+                <td>{moneyByCurrency(c.totals?.wonCents ?? {})}</td>
+                <td>{c.totals?.openTickets ?? '—'}</td>
+                <td>{day(c.totals?.lastActivityAt ?? null)}</td>
                 <td>{day(c.createdAt)}</td>
               </tr>
             ))}
@@ -151,13 +184,14 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
     branches: Company[];
     contacts: Contact[];
     timeline: { items: TimelineEvent[] };
+    totals: CompanyTotals;
   }>('company', { id });
   const [editing, setEditing] = useState(false);
   const team = useTeam();
   const owning = useAction();
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="company" />;
-  const { company: c, parent, branches, contacts, timeline } = data.data;
+  const { company: c, parent, branches, contacts, timeline, totals } = data.data;
   return (
     <>
       <Header title={c.name}>
@@ -230,6 +264,20 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
           {can('updateCompany') ? <ParentPicker company={c} done={data.reload} /> : null}
         </Card>
       )}
+      <Card title="Totals">
+        <dl className="details">
+          <dt>People</dt>
+          <dd>{totals.contacts}</dd>
+          <dt>Open deals</dt>
+          <dd>{moneyByCurrency(totals.openDealCents)}</dd>
+          <dt>Won</dt>
+          <dd>{moneyByCurrency(totals.wonCents)}</dd>
+          <dt>Open tickets</dt>
+          <dd>{totals.openTickets}</dd>
+          <dt>Last activity</dt>
+          <dd>{day(totals.lastActivityAt)}</dd>
+        </dl>
+      </Card>
       {branches.length === 0 ? null : (
         <Card title={`Branches (${String(branches.length)})`}>
           <ul className="plain">
@@ -256,6 +304,11 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
           </ul>
         )}
       </Card>
+      <EquipmentCard companyId={id} can={can} />
+      <FilesCard recordType="company" recordId={id} can={can} />
+      {can('history') ? (
+        <HistoryCard recordType="company" recordId={id} version={c.updatedAt} />
+      ) : null}
       <Card title="Timeline">
         {timeline.items.length === 0 ? (
           <Empty>Nothing has happened yet.</Empty>
@@ -842,17 +895,52 @@ export function ListPage({ id, can }: { id: string; can: Can }) {
 
 // ---------------------------------------------------------------- Import
 
-const TARGETS = [
-  { value: 'skip', label: "Don't import" },
-  { value: 'email', label: 'Email' },
-  { value: 'firstName', label: 'First name' },
-  { value: 'lastName', label: 'Last name' },
-  { value: 'phone', label: 'Phone' },
-  { value: 'lifecycleStage', label: 'Stage' },
-  { value: 'source', label: 'Source' },
-  { value: 'company', label: 'Company name' },
-  { value: 'companyDomain', label: 'Company domain' },
-];
+type ImportKind = 'contacts' | 'companies' | 'deals';
+const SKIP = { value: 'ignore', label: "Don't import" };
+const OWNER = { value: 'owner', label: 'Owner (team member)' };
+const TARGETS: Record<ImportKind, { value: string; label: string }[]> = {
+  contacts: [
+    SKIP,
+    { value: 'email', label: 'Email' },
+    { value: 'firstName', label: 'First name' },
+    { value: 'lastName', label: 'Last name' },
+    { value: 'phone', label: 'Phone' },
+    { value: 'lifecycleStage', label: 'Stage' },
+    { value: 'source', label: 'Source' },
+    { value: 'company', label: 'Company name' },
+    { value: 'companyDomain', label: 'Company domain' },
+  ],
+  companies: [
+    SKIP,
+    { value: 'name', label: 'Company name' },
+    { value: 'domain', label: 'Website' },
+    { value: 'industry', label: 'Industry' },
+    { value: 'parent', label: 'Belongs to (company)' },
+    OWNER,
+  ],
+  deals: [
+    SKIP,
+    { value: 'name', label: 'Deal name' },
+    { value: 'amount', label: 'Amount' },
+    { value: 'currency', label: 'Currency' },
+    { value: 'pipeline', label: 'Pipeline' },
+    { value: 'stage', label: 'Stage' },
+    { value: 'closeDate', label: 'Close date' },
+    { value: 'contactEmail', label: 'Contact email' },
+    { value: 'company', label: 'Company (name or website)' },
+    OWNER,
+  ],
+};
+const IMPORT_OPS: Record<ImportKind, string> = {
+  contacts: 'importContacts',
+  companies: 'importCompanies',
+  deals: 'importDeals',
+};
+const ALREADY: Record<ImportKind, string | null> = {
+  contacts: 'If someone is already in SAM (same email)',
+  companies: 'If a company is already in SAM (same website or name)',
+  deals: null,
+};
 
 interface ImportReport {
   rows: number;
@@ -866,6 +954,7 @@ interface ImportReport {
 }
 
 export function Import({ can }: { can: Can }) {
+  const [kind, setKind] = useState<ImportKind>('contacts');
   const [csv, setCsv] = useState('');
   const [fileName, setFileName] = useState('');
   const [preview, setPreview] = useState<{
@@ -880,26 +969,51 @@ export function Import({ can }: { can: Can }) {
   const [report, setReport] = useState<ImportReport | null>(null);
   const { busy, error, run } = useAction();
   const targets = [
-    ...TARGETS,
+    ...TARGETS[kind],
     ...(preview?.customFields ?? []).map((k) => ({ value: `custom.${k}`, label: `Field: ${k}` })),
   ];
   const doImport = (dryRun: boolean) =>
     run(async () => {
       setReport(
-        await call<ImportReport>('importContacts', {
+        await call<ImportReport>(IMPORT_OPS[kind], {
           csv,
           options: { mapping, mode, dryRun, source: fileName || 'import' },
         }),
       );
     });
+  const check = (text: string, what: ImportKind) =>
+    run(async () => {
+      const p = await call<NonNullable<typeof preview>>('importPreview', { csv: text, kind: what });
+      setPreview(p);
+      setMapping(p.mapping);
+    });
+  const already = ALREADY[kind];
   return (
     <>
-      <Header title="Import contacts" />
+      <Header title={`Import ${kind}`} />
       <ContactTabs current="import" can={can} />
       <Card title="1. Choose a spreadsheet (CSV)">
+        <Field label="What are you importing?">
+          <select
+            value={kind}
+            onChange={(e) => {
+              const next = e.target.value as ImportKind;
+              setKind(next);
+              setReport(null);
+              if (csv !== '') void check(csv, next);
+            }}
+          >
+            <option value="contacts">Contacts</option>
+            <option value="companies">Companies</option>
+            <option value="deals">Deals</option>
+          </select>
+        </Field>
         <p className="muted">
           Save your spreadsheet as CSV (File &gt; Save As &gt; CSV). SAM matches columns like Email,
           First name and Company for you.
+          {kind === 'deals'
+            ? ' Pipelines, stages, contacts and companies must already be in SAM: rows that name ones SAM does not have are listed as problems.'
+            : ''}
         </p>
         <input
           type="file"
@@ -912,11 +1026,7 @@ export function Import({ can }: { can: Can }) {
             setReport(null);
             void file.text().then((text) => {
               setCsv(text);
-              void run(async () => {
-                const p = await call<NonNullable<typeof preview>>('importPreview', { csv: text });
-                setPreview(p);
-                setMapping(p.mapping);
-              });
+              void check(text, kind);
             });
           }}
         />
@@ -940,7 +1050,7 @@ export function Import({ can }: { can: Can }) {
                   <td>
                     <select
                       aria-label={`Column ${h}`}
-                      value={mapping[h] ?? 'skip'}
+                      value={mapping[h] ?? 'ignore'}
                       onChange={(e) => {
                         setReport(null);
                         setMapping({ ...mapping, [h]: e.target.value });
@@ -957,18 +1067,20 @@ export function Import({ can }: { can: Can }) {
               ))}
             </tbody>
           </table>
-          <Field label="If someone is already in SAM (same email)">
-            <select
-              value={mode}
-              onChange={(e) => {
-                setReport(null);
-                setMode(e.target.value as 'upsert' | 'create');
-              }}
-            >
-              <option value="upsert">Update them</option>
-              <option value="create">Skip them</option>
-            </select>
-          </Field>
+          {already === null ? null : (
+            <Field label={already}>
+              <select
+                value={mode}
+                onChange={(e) => {
+                  setReport(null);
+                  setMode(e.target.value as 'upsert' | 'create');
+                }}
+              >
+                <option value="upsert">Update them</option>
+                <option value="create">Skip them</option>
+              </select>
+            </Field>
+          )}
           <div className="row">
             <button type="button" disabled={busy} onClick={() => void doImport(true)}>
               Check first
@@ -1003,7 +1115,7 @@ export function Import({ can }: { can: Can }) {
               ))}
             </ul>
           ) : null}
-          {report.dryRun ? null : <a href="#/contacts">See your contacts →</a>}
+          {report.dryRun ? null : <a href={`#/${kind}`}>See your {kind} →</a>}
         </Card>
       )}
     </>
@@ -1056,6 +1168,73 @@ export function Duplicates({ can }: { can: Can }) {
                     run={async () => {
                       for (const o of others) {
                         await call('mergeContacts', { primaryId: keep.id, duplicateId: o.id });
+                      }
+                    }}
+                    done={groups.reload}
+                  />
+                </div>
+              ) : null}
+            </Card>
+          );
+        })
+      )}
+      {can('companyDuplicates') ? <CompanyDuplicates can={can} /> : null}
+    </>
+  );
+}
+
+const COMPANY_MATCH: Record<string, string> = {
+  same_domain: 'same website',
+  same_name: 'same name',
+};
+
+/** Companies that look like the same business, merged into the first (oldest) one. */
+function CompanyDuplicates({ can }: { can: Can }) {
+  const groups =
+    useLoad<{ companyIds: string[]; reasons: string[]; companies: Company[] }[]>(
+      'companyDuplicates',
+    );
+  return (
+    <>
+      <h2>Companies that look the same</h2>
+      <p className="muted">
+        Merging keeps the first company and moves its people, deals, tickets, tasks, notes and
+        history from the others onto it. The others are archived.
+      </p>
+      <ErrorNote error={groups.error} />
+      {groups.data === null ? (
+        <Loading what="company duplicates" />
+      ) : groups.data.length === 0 ? (
+        <Empty>No duplicate companies found.</Empty>
+      ) : (
+        groups.data.map((g) => {
+          const [keep, ...others] = g.companies;
+          if (keep === undefined) return null;
+          return (
+            <Card
+              key={g.companyIds.join()}
+              title={`${keep.name} (${g.reasons.map((r) => COMPANY_MATCH[r] ?? r).join(', ')})`}
+            >
+              <ul className="plain">
+                {g.companies.map((c, i) => (
+                  <li key={c.id}>
+                    <a href={`#/companies/${c.id}`}>{c.name}</a>{' '}
+                    <span className="muted">
+                      {c.domain ?? ''} · added {day(c.createdAt)}
+                    </span>{' '}
+                    {i === 0 ? <Badge tone="good">Keep</Badge> : null}
+                  </li>
+                ))}
+              </ul>
+              {can('mergeCompanies') ? (
+                <div className="row">
+                  <ActionButton
+                    primary
+                    label={`Merge into ${keep.name}`}
+                    confirm={`Move everything onto ${keep.name} and archive the others?`}
+                    run={async () => {
+                      for (const o of others) {
+                        await call('mergeCompanies', { primaryId: keep.id, duplicateId: o.id });
                       }
                     }}
                     done={groups.reload}

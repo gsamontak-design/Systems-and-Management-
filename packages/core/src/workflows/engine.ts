@@ -18,6 +18,7 @@ import { fillFields } from '../channels/templates.js';
 import { dateCheckSchedule, dueDateKeys, nextRun } from './schedule.js';
 import { segmentMembers } from '../crm/segments.js';
 import { getSettings } from '../settings/settings.js';
+import { getErrorAutomation } from './errorCatcher.js';
 
 /**
  * The workflow engine. Everything it knows lives in the database, so it can stop at any
@@ -451,12 +452,46 @@ function finish(
     )
     .run(status, at, at, e.id);
   logStep(ctx, e.id, e.node_id, status, { reason, ...detail });
-  recordEvent(ctx, {
+  const failure =
+    status === 'failed'
+      ? {
+          workflowName: getWorkflow(ctx, e.workflow_id).name,
+          step: e.node_id ?? '',
+          error: typeof detail.error === 'string' ? detail.error.slice(0, 1000) : reason,
+        }
+      : {};
+  const event = recordEvent(ctx, {
     type: `workflow.${status}`,
     contactId: e.contact_id,
     source: 'workflow',
-    properties: { workflowId: e.workflow_id, enrollmentId: e.id, reason },
+    properties: { workflowId: e.workflow_id, enrollmentId: e.id, reason, ...failure },
   });
+  if (status === 'failed') startErrorAutomation(ctx, e, event.id);
+}
+
+/**
+ * Starts the workspace's "when an automation fails" automation for the contact, with the
+ * failure event as what started it. Never for its own failures (so it can't loop), and
+ * not while it is already running for them.
+ */
+function startErrorAutomation(ctx: Ctx, failed: Row, eventId: string): void {
+  const catcherId = getErrorAutomation(ctx);
+  if (catcherId === null || catcherId === failed.workflow_id) return;
+  const wf = ctx.db
+    .prepare("SELECT current_version FROM workflows WHERE id = ? AND status = 'active'")
+    .get(catcherId) as { current_version: number } | undefined;
+  if (wf === undefined) return;
+  const contact = ctx.db
+    .prepare('SELECT 1 FROM contacts WHERE id = ? AND archived_at IS NULL')
+    .get(failed.contact_id);
+  const busy = ctx.db
+    .prepare(
+      "SELECT 1 FROM enrollments WHERE workflow_id = ? AND contact_id = ? AND status = 'active'",
+    )
+    .get(catcherId, failed.contact_id);
+  if (contact === undefined || busy !== undefined) return;
+  const def = getWorkflowVersion(ctx, catcherId, wf.current_version);
+  insertEnrollment(ctx, catcherId, wf.current_version, def, failed.contact_id, eventId);
 }
 
 function moveTo(

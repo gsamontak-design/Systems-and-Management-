@@ -1,4 +1,11 @@
 import { z } from 'zod';
+import {
+  businessFacts,
+  checkWriting,
+  describeProblems,
+  foundIn,
+  writeChecked,
+} from '../ai/guard.js';
 import { stripThinking, type ChatModel } from '../ai/model.js';
 import { fillFields } from '../channels/templates.js';
 import { updateContact } from '../crm/contacts.js';
@@ -19,6 +26,12 @@ import { stepValues } from './values.js';
  * steps have no tools: their answer is only ever text, checked against what was asked
  * for (a category must be one of the choices), so a crafted message can't make an
  * automation send, delete or change anything it wasn't built to.
+ *
+ * Text the AI writes is checked before later steps can send it (see ai/guard.ts): a link,
+ * email address or discount code that is not in the step's own instructions or the
+ * business's details, or a price or phone number found nowhere, stops the step (after one
+ * chance for the AI to fix it), so nothing made up or slipped in by a customer goes out.
+ * Details pulled out of a message that appear nowhere in it are left empty.
  */
 export type ModelSource = () => ChatModel | null;
 
@@ -59,6 +72,35 @@ async function ask(
     jsonSchema === undefined ? {} : { jsonSchema },
   );
   return stripThinking(reply.content).trim();
+}
+
+/**
+ * Writes text with the guard on: `trusted` is what the business wrote (the step's settings
+ * before customer data is filled in); `filled` is the text with customer data in it.
+ */
+async function writeGuarded(
+  ctx: Ctx,
+  model: ChatModel,
+  system: string,
+  trusted: string,
+  filled: string,
+): Promise<string> {
+  const { text: out, problems } = await writeChecked(
+    model,
+    [
+      { role: 'system', content: system },
+      { role: 'user', content: wrap(filled) },
+    ],
+    (t) => checkWriting(t, { trusted: [trusted, businessFacts(ctx)], context: [filled] }),
+    { plain: true },
+  );
+  if (out === '') throw new Error('The AI wrote nothing');
+  if (problems.length > 0) {
+    throw new Error(
+      `The AI's text was held back because it added ${describeProblems(problems)}, which is not in the step's instructions or your records. Put it in the instructions if it should be there.`,
+    );
+  }
+  return out;
 }
 
 function parseJson(raw: string): Record<string, unknown> {
@@ -106,12 +148,13 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
       run: async (ac, p) => {
         const model = modelOrThrow(getModel);
         const words = p.maxWords ?? 120;
-        const out = await ask(
+        const out = await writeGuarded(
+          ac.ctx,
           model,
-          `You write for ${business(ac.ctx)}. Reply with only the text asked for, at most ${String(words)} words, no notes or headings. ${DATA_RULE}`,
-          wrap(fillFields(p.instructions, stepValues(ac))),
+          `You write for ${business(ac.ctx)}. Reply with only the text asked for, at most ${String(words)} words, no notes, headings or placeholders such as [Name]. Never make up links, prices, codes or phone numbers. ${DATA_RULE}`,
+          p.instructions,
+          fillFields(p.instructions, stepValues(ac)),
         );
-        if (out === '') throw new Error('The AI wrote nothing');
         return { text: out.split(/\s+/).slice(0, words).join(' ') };
       },
     })
@@ -176,10 +219,11 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
         const wanted = p.fields
           .map((f) => `- ${f.name}${f.description === undefined ? '' : `: ${f.description}`}`)
           .join('\n');
+        const source = fillFields(p.text, stepValues(ac));
         const raw = await ask(
           model,
           `You pull details out of messages for ${business(ac.ctx)}. Answer with JSON whose keys are exactly the names below, each a short text, or "" when the message doesn't say. Never guess.\n${wanted}\n${DATA_RULE}`,
-          wrap(fillFields(p.text, stepValues(ac))),
+          wrap(source),
           {
             type: 'object',
             properties: Object.fromEntries(p.fields.map((f) => [f.name, { type: 'string' }])),
@@ -190,8 +234,10 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
         const out: Record<string, string> = {};
         for (const f of p.fields) {
           const v = got[f.name];
-          out[f.name] =
+          const value =
             typeof v === 'string' || typeof v === 'number' ? String(v).trim().slice(0, 500) : '';
+          // A detail with no trace in the message was guessed: leave it empty.
+          out[f.name] = value !== '' && foundIn(value, source) ? value : '';
           if (out[f.name] !== '') saveToField(ac.ctx, ac.contactId, f.saveTo, out[f.name] ?? '');
         }
         return out;
@@ -211,12 +257,13 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
       run: async (ac, p) => {
         const model = modelOrThrow(getModel);
         const words = p.maxWords ?? 60;
-        const out = await ask(
+        const out = await writeGuarded(
+          ac.ctx,
           model,
-          `You summarise for the team at ${business(ac.ctx)}. Reply with only the summary, at most ${String(words)} words. ${DATA_RULE}`,
-          wrap(fillFields(p.text, stepValues(ac))),
+          `You summarise for the team at ${business(ac.ctx)}. Reply with only the summary, at most ${String(words)} words. Use only what the text says. ${DATA_RULE}`,
+          p.text,
+          fillFields(p.text, stepValues(ac)),
         );
-        if (out === '') throw new Error('The AI wrote nothing');
         return { summary: out.split(/\s+/).slice(0, words).join(' ') };
       },
     })

@@ -4,6 +4,7 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { defaultCurrency, formatMoney } from '../revenue/money.js';
 import { recurringRevenue } from '../revenue/recurring.js';
+import { DEAL_DAY, convertedSql, missingRates, toHomeCents } from '../revenue/currency.js';
 import { PERIODS, resolvePeriod, type Period } from './period.js';
 
 /**
@@ -32,7 +33,8 @@ interface ObjectSpec {
   dims: Record<string, string>;
   /** Number fields for sum and average: name → [SQL, unit]. */
   values: Record<string, [string, 'money' | 'hours']>;
-  currency?: string;
+  /** For money: the record's currency, and the day whose exchange rate converts it. */
+  money?: { currency: string; day: string };
 }
 
 const month = (col: string) => `substr(${col}, 1, 7)`;
@@ -66,7 +68,7 @@ const SPECS: Record<ReportObject, ObjectSpec> = {
       currency: 'x.currency',
     },
     values: { amount: ['x.amount_cents', 'money'] },
-    currency: 'x.currency',
+    money: { currency: 'x.currency', day: DEAL_DAY('x') },
   },
   tickets: {
     from: 'tickets x',
@@ -106,7 +108,7 @@ const SPECS: Record<ReportObject, ObjectSpec> = {
         'money',
       ],
     },
-    currency: 'x.currency',
+    money: { currency: 'x.currency', day: 'coalesce(x.issue_date, substr(x.created_at, 1, 10))' },
   },
   payments: {
     from: 'payments x JOIN invoices i ON i.id = x.invoice_id',
@@ -118,7 +120,7 @@ const SPECS: Record<ReportObject, ObjectSpec> = {
       currency: 'i.currency',
     },
     values: { amount: ['x.amount_cents', 'money'] },
-    currency: 'i.currency',
+    money: { currency: 'i.currency', day: 'substr(x.paid_at, 1, 10)' },
   },
   events: {
     from: 'events x',
@@ -194,6 +196,8 @@ export interface ReportResult {
   measure: 'count' | 'sum' | 'average';
   unit: 'count' | 'money' | 'hours';
   currency: string | null;
+  /** Currencies with no exchange rate, whose records a money report leaves out. */
+  missingRates: string[];
   period: Period;
   groupBy: string | null;
   chart: (typeof CHARTS)[number];
@@ -222,13 +226,20 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
   const names = (o: Record<string, unknown>) => Object.keys(o).join(', ') || 'none';
   let valueSql = 'COUNT(*)';
   let unit: ReportResult['unit'] = 'count';
+  let currency: string | null = null;
   if (measure !== 'count') {
     const v = d.field === undefined ? undefined : spec.values[d.field];
     if (v === undefined) {
       throw bad(`${measure} needs a field; ${d.object} can add up: ${names(spec.values)}`);
     }
     unit = v[1];
-    valueSql = measure === 'sum' ? `coalesce(SUM(${v[0]}), 0)` : `AVG(${v[0]})`;
+    let expr = v[0];
+    if (unit === 'money' && spec.money !== undefined) {
+      // Every record is converted into one currency; one with no exchange rate is left out.
+      currency = d.currency ?? d.where?.currency ?? defaultCurrency(ctx);
+      expr = convertedSql(ctx, expr, spec.money.currency, spec.money.day, currency);
+    }
+    valueSql = measure === 'sum' ? `coalesce(SUM(${expr}), 0)` : `AVG(${expr})`;
   } else if (d.field !== undefined) {
     throw bad('a count does not take a field');
   }
@@ -244,13 +255,7 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
     where.push(`${sql} = ?`);
     params.push(value);
   }
-  let currency: string | null = null;
-  if (unit === 'money') {
-    currency = d.currency ?? d.where?.currency ?? defaultCurrency(ctx);
-    // Money in different currencies never gets added together.
-    where.push(`${spec.currency ?? "''"} = ?`);
-    params.push(currency);
-  } else if (unit === 'hours') {
+  if (unit === 'hours') {
     where.push(`${(spec.values[d.field ?? ''] ?? [''])[0]} IS NOT NULL`);
   }
   let group = '';
@@ -295,6 +300,7 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
     measure,
     unit,
     currency,
+    missingRates: unit === 'money' ? missingRates(ctx) : [],
     period,
     groupBy: d.groupBy ?? null,
     chart:
@@ -560,6 +566,8 @@ export function overview(
   period: Period;
   currency: string;
   kpis: Kpi[];
+  /** Currencies with no exchange rate, left out of the money numbers. */
+  missingRates: string[];
 } {
   const period = resolvePeriod(ctx, { period: options.period }, 'last_30_days');
   const currency = defaultCurrency(ctx);
@@ -598,8 +606,9 @@ export function overview(
     [
       'revenue',
       'Money in',
-      `SELECT SUM(p.amount_cents) AS v FROM payments p JOIN invoices i ON i.id = p.invoice_id
-       WHERE p.paid_at >= ? AND p.paid_at < ? AND i.currency = ?`,
+      `SELECT SUM(${convertedSql(ctx, 'p.amount_cents', 'i.currency', 'substr(p.paid_at, 1, 10)')}) AS v
+       FROM payments p JOIN invoices i ON i.id = p.invoice_id
+       WHERE p.paid_at >= ? AND p.paid_at < ?`,
       'money',
     ],
     [
@@ -657,10 +666,9 @@ export function overview(
   const round = (n: number, unit: string) =>
     unit === 'count' || unit === 'money' ? Math.round(n) : Math.round(n * 10) / 10;
   const kpis: Kpi[] = counted.map(([key, label, sql, unit]) => {
-    const extra = unit === 'money' ? [currency] : [];
-    const got = windowed(sql, period, ...extra);
+    const got = windowed(sql, period);
     const now = round(got ?? 0, unit);
-    const before = round(windowed(sql, prev, ...extra) ?? 0, unit);
+    const before = round(windowed(sql, prev) ?? 0, unit);
     return {
       key,
       label,
@@ -684,9 +692,9 @@ export function overview(
       'openPipeline',
       'Open deals (value)',
       one(
-        `SELECT SUM(d.amount_cents) AS v FROM deals d JOIN pipeline_stages s ON s.id = d.stage_id
-         WHERE s.outcome = 'open' AND d.archived_at IS NULL AND d.currency = ?`,
-        currency,
+        `SELECT SUM(${convertedSql(ctx, 'd.amount_cents', 'd.currency', DEAL_DAY('d'))}) AS v
+         FROM deals d JOIN pipeline_stages s ON s.id = d.stage_id
+         WHERE s.outcome = 'open' AND d.archived_at IS NULL`,
       ),
       'money',
     ),
@@ -694,8 +702,8 @@ export function overview(
       'owed',
       'Owed to you',
       one(
-        "SELECT SUM(total_cents - paid_cents) AS v FROM invoices WHERE status = 'open' AND currency = ?",
-        currency,
+        `SELECT SUM(${convertedSql(ctx, '(total_cents - paid_cents)', 'currency', 'coalesce(issue_date, substr(created_at, 1, 10))')}) AS v
+         FROM invoices WHERE status = 'open'`,
       ),
       'money',
     ),
@@ -708,7 +716,10 @@ export function overview(
     snapshot(
       'monthlyRecurring',
       'Monthly recurring revenue',
-      recurringRevenue(ctx).find((r) => r.currency === currency)?.monthlyCents ?? 0,
+      recurringRevenue(ctx).reduce(
+        (sum, r) => sum + (toHomeCents(ctx, r.monthlyCents, r.currency) ?? 0),
+        0,
+      ),
       'money',
     ),
     snapshot(
@@ -718,5 +729,5 @@ export function overview(
       'count',
     ),
   );
-  return { period, currency, kpis };
+  return { period, currency, kpis, missingRates: missingRates(ctx) };
 }

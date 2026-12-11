@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { call, when } from '../api.js';
+import { call, when, type OutgoingWebhook, type WebhookDelivery } from '../api.js';
+import { ActionButton, CopyBox } from '../kit.js';
 import { Badge, Card, ErrorNote, Field, useAction, useLoad } from '../ui.js';
 
 interface Job {
@@ -27,6 +28,10 @@ interface Status {
 }
 
 interface AiState {
+  name: string;
+  engine: 'builtin' | 'ollama';
+  downloadBytes: number | null;
+  unavailable: string | null;
   running: boolean;
   version: string | null;
   models: string[];
@@ -414,6 +419,7 @@ export function Connections() {
         <ErrorNote error={remove.error} />
       </Card>
       <AppsCard />
+      <OutgoingWebhooksCard />
       <Card title="Background work">
         <table className="table">
           <thead>
@@ -453,7 +459,8 @@ export function Connections() {
   );
 }
 
-export function LocalAi() {
+/** Loads the AI state, starts the one-time download and keeps checking while it runs. */
+function useAiState() {
   const ai = useLoad<AiState>('aiStatus');
   const download = useAction();
   const reload = ai.reload;
@@ -466,56 +473,144 @@ export function LocalAi() {
       clearInterval(timer);
     };
   }, [downloading, reload]);
+  const start = () => {
+    void download.run(() => call('aiDownload')).then(reload);
+  };
+  return { ai, download, reload, downloading, start };
+}
+
+function DownloadProgress({ download }: { download: NonNullable<AiState['download']> }) {
+  const text =
+    download.error ??
+    (download.status === 'done'
+      ? `${download.model} is downloaded.`
+      : `Downloading ${download.model}: ${download.status}${download.percent === null ? '' : ` ${String(download.percent)}%`}`);
+  return (
+    <>
+      <p role="status">{text}</p>
+      {download.error === null && download.status !== 'done' && download.percent !== null ? (
+        <progress max={100} value={download.percent} aria-label="Download progress" />
+      ) : null}
+    </>
+  );
+}
+
+function AiSetupBody({
+  a,
+  download,
+  downloading,
+  start,
+}: {
+  a: AiState;
+  download: { busy: boolean; error: string | null };
+  downloading: boolean;
+  start: () => void;
+}) {
+  return (
+    <div className="ai-setup">
+      <p>
+        {downloading
+          ? `${a.name} is getting ready on this computer (a one-time download of IBM Granite from Hugging Face). You can keep using SAM meanwhile.`
+          : a.downloadBytes === null
+            ? 'Runs privately on this computer. One-time download from Hugging Face (IBM Granite).'
+            : `Runs privately on this computer. One-time download of about ${(a.downloadBytes / 1e9).toFixed(1)} GB from Hugging Face (IBM Granite).`}
+      </p>
+      {a.download !== null ? <DownloadProgress download={a.download} /> : null}
+      <ErrorNote error={download.error} />
+      {downloading ? null : (
+        <button type="button" className="primary" disabled={download.busy} onClick={start}>
+          Set up Systems and Management AI
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** One-click setup for the built-in AI. Shows nothing once it is ready or when Ollama is used. */
+export function AiSetup() {
+  const { ai, download, downloading, start } = useAiState();
+  const a = ai.data;
+  if (a?.engine !== 'builtin' || a.ready) return null;
+  if (a.unavailable !== null) return <p className="muted">{a.unavailable}</p>;
+  return <AiSetupBody a={a} download={download} downloading={downloading} start={start} />;
+}
+
+export function LocalAi() {
+  const { ai, download, reload, downloading, start } = useAiState();
   if (ai.error !== null) return <ErrorNote error={ai.error} />;
   const a = ai.data;
   if (a === null) return null;
   return (
-    <Card title="Local AI">
-      <div className="row spread">
-        <span>
-          {a.model === null
-            ? 'The local AI is turned off.'
-            : `Model: ${a.model} (runs on this computer)`}
-        </span>
-        <Badge tone={a.ready ? 'good' : 'warn'}>{a.ready ? 'Ready' : 'Not ready'}</Badge>
-      </div>
-      {!a.running ? (
-        <p>
-          Ollama is not running. Install it free from{' '}
-          <a href={a.ollamaDownloadUrl} target="_blank" rel="noreferrer">
-            ollama.com/download
-          </a>
-          , open it, then check again.
-        </p>
+    <Card title={a.name}>
+      {a.engine === 'builtin' ? (
+        <>
+          <div className="row spread">
+            <span>
+              {a.ready
+                ? 'Ready. Runs on this computer; nothing is sent online.'
+                : downloading
+                  ? 'Getting ready…'
+                  : 'Not set up yet.'}
+            </span>
+            <Badge tone={a.ready ? 'good' : 'warn'}>{a.ready ? 'Ready' : 'Not ready'}</Badge>
+          </div>
+          {a.unavailable !== null ? (
+            <p>{a.unavailable}</p>
+          ) : a.ready ? (
+            a.download !== null && a.download.error !== null ? (
+              <DownloadProgress download={a.download} />
+            ) : null
+          ) : (
+            <AiSetupBody a={a} download={download} downloading={downloading} start={start} />
+          )}
+          <div className="row">
+            <button type="button" onClick={reload}>
+              Check again
+            </button>
+          </div>
+        </>
       ) : (
-        <p className="muted">Ollama {a.version ?? ''} is running.</p>
+        <>
+          <div className="row spread">
+            <span>
+              {a.model === null
+                ? 'The local AI is turned off.'
+                : `Model: ${a.model} (runs on this computer)`}
+            </span>
+            <Badge tone={a.ready ? 'good' : 'warn'}>{a.ready ? 'Ready' : 'Not ready'}</Badge>
+          </div>
+          {!a.running ? (
+            <p>
+              Ollama is not running. Install it free from{' '}
+              <a href={a.ollamaDownloadUrl} target="_blank" rel="noreferrer">
+                ollama.com/download
+              </a>
+              , open it, then check again.
+            </p>
+          ) : (
+            <p className="muted">Ollama {a.version ?? ''} is running.</p>
+          )}
+          {a.download !== null ? <DownloadProgress download={a.download} /> : null}
+          <ErrorNote error={download.error} />
+          <div className="row">
+            {a.running && !a.ready && a.model !== null && !downloading ? (
+              <button
+                type="button"
+                className="primary"
+                disabled={download.busy}
+                onClick={() => {
+                  void download.run(() => call('aiDownload')).then(reload);
+                }}
+              >
+                Download the AI model
+              </button>
+            ) : null}
+            <button type="button" onClick={reload}>
+              Check again
+            </button>
+          </div>
+        </>
       )}
-      {a.download !== null ? (
-        <p role="status">
-          {a.download.error ??
-            (a.download.status === 'done'
-              ? `${a.download.model} is downloaded.`
-              : `Downloading ${a.download.model}: ${a.download.status}${a.download.percent === null ? '' : ` ${String(a.download.percent)}%`}`)}
-        </p>
-      ) : null}
-      <ErrorNote error={download.error} />
-      <div className="row">
-        {a.running && !a.ready && a.model !== null && !downloading ? (
-          <button
-            type="button"
-            className="primary"
-            disabled={download.busy}
-            onClick={() => {
-              void download.run(() => call('aiDownload')).then(reload);
-            }}
-          >
-            Download the AI model
-          </button>
-        ) : null}
-        <button type="button" onClick={reload}>
-          Check again
-        </button>
-      </div>
     </Card>
   );
 }
@@ -640,5 +735,216 @@ function AppsCard() {
       {note === null ? null : <p role="status">{note}</p>}
       <ErrorNote error={action.error} />
     </Card>
+  );
+}
+
+const DELIVERY: Record<WebhookDelivery['status'], [string, 'good' | 'bad' | 'plain']> = {
+  sent: ['Delivered', 'good'],
+  pending: ['Will try again', 'plain'],
+  failed: ['Failed', 'bad'],
+  cancelled: ['Dropped', 'plain'],
+};
+
+/** Outgoing webhooks: SAM posts events (a won deal, a new contact) to another app. */
+function OutgoingWebhooksCard() {
+  const hooks = useLoad<OutgoingWebhook[]>('outgoingWebhooks');
+  const [editing, setEditing] = useState<OutgoingWebhook | 'new' | null>(null);
+  const [log, setLog] = useState<string | null>(null);
+  const [tests, setTests] = useState(0);
+  const [form, setForm] = useState({ name: '', url: '', events: '' });
+  const action = useAction();
+  if (hooks.data === null) return <ErrorNote error={hooks.error} />;
+  const open = (h: OutgoingWebhook | 'new') => {
+    setEditing(h);
+    setForm(
+      h === 'new'
+        ? { name: '', url: '', events: '' }
+        : { name: h.name, url: h.url, events: h.events.join(', ') },
+    );
+  };
+  return (
+    <Card title="Outgoing webhooks">
+      <p className="muted">
+        Tell another app (Zapier, Make, your own website) when something happens in SAM, such as a
+        won deal or a new contact. SAM posts the details to the app&apos;s https address, signed
+        with a secret so the app knows it came from you.
+      </p>
+      {hooks.data.map((h) => (
+        <div className="connection" key={h.id}>
+          <div className="row spread">
+            <strong>{h.name}</strong>
+            <Badge tone={h.disabledAt === null ? 'good' : 'bad'}>
+              {h.disabledAt === null ? 'On' : 'Off'}
+            </Badge>
+          </div>
+          <p className="muted">
+            {h.url} · {h.events.join(', ')}
+            {h.disabledReason === null ? '' : ` · ${h.disabledReason}`}
+          </p>
+          <CopyBox label={`Secret for ${h.name}`} value={h.secret} />
+          <div className="row">
+            <ActionButton
+              label={`Send a test to ${h.name}`}
+              run={async () => {
+                const d = await call<WebhookDelivery>('testOutgoingWebhook', { id: h.id });
+                setLog(h.id);
+                setTests((n) => n + 1);
+                if (d.status !== 'sent')
+                  throw new Error(`The test didn't arrive: ${d.error ?? ''}`);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setLog(log === h.id ? null : h.id);
+              }}
+            >
+              {log === h.id ? 'Hide deliveries' : 'Deliveries'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                open(h);
+              }}
+            >
+              Change {h.name}
+            </button>
+            <ActionButton
+              label={`${h.disabledAt === null ? 'Turn off' : 'Turn on'} ${h.name}`}
+              run={() =>
+                call('setOutgoingWebhookDisabled', { id: h.id, disabled: h.disabledAt === null })
+              }
+              done={hooks.reload}
+            />
+            <ActionButton
+              label={`Delete ${h.name}`}
+              confirm={`Delete the webhook "${h.name}" and its delivery log?`}
+              run={() => call('deleteOutgoingWebhook', { id: h.id })}
+              done={hooks.reload}
+            />
+          </div>
+          {log === h.id ? <Deliveries key={tests} id={h.id} /> : null}
+        </div>
+      ))}
+      {editing === null ? (
+        <div className="row">
+          <button
+            type="button"
+            onClick={() => {
+              open('new');
+            }}
+          >
+            Add an outgoing webhook
+          </button>
+        </div>
+      ) : (
+        <form
+          className="form-grid"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const hook = {
+              name: form.name,
+              url: form.url,
+              events: form.events
+                .split(',')
+                .map((p) => p.trim())
+                .filter((p) => p !== ''),
+            };
+            void action
+              .run(() =>
+                editing === 'new'
+                  ? call('createOutgoingWebhook', { hook })
+                  : call('updateOutgoingWebhook', { id: editing.id, hook }),
+              )
+              .then((ok) => {
+                if (ok) {
+                  setEditing(null);
+                  hooks.reload();
+                }
+              });
+          }}
+        >
+          <Field label="Webhook name">
+            <input
+              required
+              value={form.name}
+              onChange={(e) => {
+                setForm({ ...form, name: e.target.value });
+              }}
+            />
+          </Field>
+          <Field label="Address (https://)">
+            <input
+              required
+              type="url"
+              placeholder="https://hooks.zapier.com/…"
+              value={form.url}
+              onChange={(e) => {
+                setForm({ ...form, url: e.target.value });
+              }}
+            />
+          </Field>
+          <Field label="Events (comma-separated, * for any)">
+            <input
+              required
+              placeholder="deal.won, contact.*, form.submitted"
+              value={form.events}
+              onChange={(e) => {
+                setForm({ ...form, events: e.target.value });
+              }}
+            />
+          </Field>
+          <div className="row">
+            <button type="submit" className="primary" disabled={action.busy}>
+              Save webhook
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(null);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+      <ErrorNote error={action.error} />
+    </Card>
+  );
+}
+
+function Deliveries({ id }: { id: string }) {
+  const log = useLoad<WebhookDelivery[]>('webhookDeliveries', { id });
+  if (log.data === null) return <ErrorNote error={log.error} />;
+  if (log.data.length === 0) return <p className="muted">Nothing sent yet.</p>;
+  return (
+    <table className="table" aria-label="Deliveries">
+      <thead>
+        <tr>
+          <th>When</th>
+          <th>Event</th>
+          <th>Result</th>
+          <th>Tries</th>
+        </tr>
+      </thead>
+      <tbody>
+        {log.data.map((d) => {
+          const [label, tone] = DELIVERY[d.status];
+          return (
+            <tr key={d.id}>
+              <td>{when(d.createdAt)}</td>
+              <td>{d.eventType}</td>
+              <td>
+                <Badge tone={tone}>{label}</Badge>{' '}
+                {d.error ??
+                  (d.responseStatus === null ? '' : `answered ${String(d.responseStatus)}`)}
+              </td>
+              <td>{d.attempts}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }

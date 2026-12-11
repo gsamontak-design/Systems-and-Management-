@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { call, money, type Kpi, type Page, type Task } from '../api.js';
 import { ChatPanel, suggestionsFor } from '../assistant.js';
 import { MarketingBento } from '../bento.js';
+import { MissingRates } from '../currency.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, useLoad } from '../ui.js';
 
 export const PERIOD_LABELS: Record<string, string> = {
@@ -63,7 +64,7 @@ const LONG_DATE = new Intl.DateTimeFormat(undefined, {
 
 export function Home({ can, name }: { can: (op: string) => boolean; name?: string }) {
   const [period, setPeriod] = useState('this_month');
-  const overview = useLoad<{ kpis: Kpi[] }>('overview', { period });
+  const overview = useLoad<{ kpis: Kpi[]; missingRates?: string[] }>('overview', { period });
   const hot = useLoad<HotLead[]>(can('hotLeads') ? 'hotLeads' : null, { limit: 5 });
   const tasks = useLoad<Page<Task>>('tasks', { status: 'open', limit: 8 });
   const owed = useLoad<{ currency: string; openCents: number; overdueCents: number }[]>(
@@ -176,6 +177,7 @@ export function Home({ can, name }: { can: (op: string) => boolean; name?: strin
           ))}
         </div>
       )}
+      <MissingRates codes={overview.data?.missingRates} />
     </>
   );
 }

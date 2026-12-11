@@ -1,12 +1,20 @@
 import { z } from 'zod';
 import {
   cancelRecurringInvoice,
+  currencySetup,
+  fetchExchangeRates,
+  rateHistory,
+  removeExchangeRate,
+  setExchangeRate,
+  setRatesAutoUpdate,
   createInvoice,
   createPaymentLink,
   createProduct,
   createQuote,
   createRecurringInvoice,
   decideQuote,
+  decideQuoteApproval,
+  getApprovalRule,
   deleteInvoice,
   deleteQuote,
   getInvoice,
@@ -24,6 +32,8 @@ import {
   receivables,
   recordPayment,
   recurringRevenue,
+  requestQuoteApproval,
+  saveApprovalRule,
   resumeRecurringInvoice,
   SamError,
   sendInvoice,
@@ -37,7 +47,7 @@ import {
   type EmailTransport,
 } from '@sam/core';
 import type { AppOptions } from '../api.js';
-import { as, checked, obj, optStr, str, type Operation } from '../opkit.js';
+import { as, bool, checked, obj, optStr, str, type Operation } from '../opkit.js';
 
 const id = z.string().min(1).max(100);
 const invoiceFilter = z
@@ -124,6 +134,24 @@ export const moneyOps: Record<string, Operation> = {
     },
   },
   invoiceFromQuote: { permission: 'write', run: (c, a) => invoiceFromQuote(c, str(a, 'id')) },
+  /** The rule for which quotes need an admin's yes before they are sent. */
+  approvalRule: { permission: 'read', reads: true, run: (c) => getApprovalRule(c) },
+  saveApprovalRule: {
+    permission: 'configure',
+    run: (c, a) => saveApprovalRule(c, obj(a, 'rule')),
+  },
+  requestQuoteApproval: {
+    permission: 'write',
+    run: (c, a, { user }) => requestQuoteApproval(c, user, str(a, 'id')),
+  },
+  decideQuoteApproval: {
+    permission: 'configure',
+    run: (c, a, { user }) =>
+      decideQuoteApproval(c, user, str(a, 'id'), {
+        decision: checked(z.enum(['approved', 'rejected']), a.decision, 'decision'),
+        note: optStr(a, 'note') ?? null,
+      }),
+  },
 
   // ---- Invoices ----
   invoices: {
@@ -169,6 +197,40 @@ export const moneyOps: Record<string, Operation> = {
     permission: 'write',
     run: (c, a, { options }) =>
       createPaymentLink(c, str(a, 'id'), options.fetch ?? globalThis.fetch),
+  },
+
+  // ---- Currencies and exchange rates ----
+  currencies: { permission: 'read', reads: true, run: (c) => currencySetup(c) },
+  rateHistory: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => rateHistory(c, str(a, 'currency')),
+  },
+  setExchangeRate: {
+    permission: 'configure',
+    run: (c, a) => setExchangeRate(c, as(obj(a, 'rate'))),
+  },
+  removeExchangeRate: {
+    permission: 'configure',
+    run: (c, a) => {
+      removeExchangeRate(c, str(a, 'currency'));
+      return currencySetup(c);
+    },
+  },
+  fetchExchangeRates: {
+    permission: 'configure',
+    run: (c, a, { options }) =>
+      fetchExchangeRates(c, {
+        extra: checked(z.array(z.string()).max(50).optional(), a.extra, 'currencies') ?? [],
+        fetchImpl: options.fetch ?? globalThis.fetch,
+      }),
+  },
+  setRatesAutoUpdate: {
+    permission: 'configure',
+    run: (c, a) => {
+      setRatesAutoUpdate(c, bool(a, 'on'));
+      return currencySetup(c);
+    },
   },
 
   // ---- Repeat invoices ----

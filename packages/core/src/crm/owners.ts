@@ -62,17 +62,29 @@ export function saveLeadRotation(ctx: Ctx, input: { userIds: string[] }): LeadRo
  */
 export function nextLeadOwner(ctx: Ctx): string | null {
   const rotation = getLeadRotation(ctx);
-  const n = rotation.userIds.length;
+  const turn = nextInTurn(ctx, rotation.userIds, rotation.next);
+  if (turn === null) return null;
+  store(ctx, { userIds: rotation.userIds, next: turn.next });
+  return turn.id;
+}
+
+/**
+ * Whose turn it is among `userIds`, starting at place `start` and skipping anyone turned
+ * off, with the place to start from next time; null when nobody is active.
+ */
+export function nextInTurn(
+  ctx: Ctx,
+  userIds: string[],
+  start: number,
+): { id: string; next: number } | null {
+  const n = userIds.length;
   for (let i = 0; i < n; i += 1) {
-    const at = (rotation.next + i) % n;
-    const id = rotation.userIds[at];
+    const at = (start + i) % n;
+    const id = userIds[at];
     const active = ctx.db
       .prepare('SELECT 1 FROM users WHERE id = ? AND disabled_at IS NULL')
       .get(id);
-    if (id !== undefined && active !== undefined) {
-      store(ctx, { userIds: rotation.userIds, next: (at + 1) % n });
-      return id;
-    }
+    if (id !== undefined && active !== undefined) return { id, next: (at + 1) % n };
   }
   return null;
 }

@@ -149,6 +149,7 @@ describe('the marketing calendar and social planner', () => {
       }),
     ).toEqual({
       text: 'Fresh tulips! #flowers',
+      warnings: [],
     });
     expect(
       (await draftSocialPost(ctx, model('x'.repeat(400)), { about: 'tulips', channel: 'x' })).text,

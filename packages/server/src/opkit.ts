@@ -6,6 +6,7 @@ import {
   type Ctx,
   type Permission,
   type User,
+  type Workspace,
 } from '@sam/core';
 import type { AppOptions } from './api.js';
 
@@ -93,4 +94,20 @@ export async function goLive(c: Ctx, push: (c: Ctx) => Promise<unknown>): Promis
   } catch {
     return false;
   }
+}
+
+/** The open workspace folder; only the running SAM app has one. */
+export function workspaceOf(options: AppOptions, what = 'Backups can only be made'): Workspace {
+  if (options.workspace === undefined) {
+    throw new SamError('CONFLICT', `${what} in the SAM app`);
+  }
+  return options.workspace;
+}
+
+/** An operation's answer that is sent as a file download instead of JSON. */
+export class Download {
+  constructor(
+    readonly name: string,
+    readonly bytes: Buffer,
+  ) {}
 }

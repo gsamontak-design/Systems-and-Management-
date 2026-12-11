@@ -1,0 +1,196 @@
+import { useState } from 'react';
+import { call, day, type CurrencySetup } from './api.js';
+import { ActionButton } from './kit.js';
+import { Card, Empty, ErrorNote, Field, useAction, useLoad } from './ui.js';
+
+/** Every currency code the browser knows, for the pickers' suggestions. */
+const CODES: string[] = (() => {
+  try {
+    return Intl.supportedValuesOf('currency');
+  } catch {
+    return ['AUD', 'CAD', 'CHF', 'EUR', 'GBP', 'INR', 'JPY', 'NZD', 'USD'];
+  }
+})();
+
+/** A 3-letter currency code box with suggestions. Empty means the default. */
+export function CurrencyInput({
+  value,
+  onChange,
+  placeholder,
+}: {
+  value: string;
+  onChange: (code: string) => void;
+  placeholder?: string;
+}) {
+  return (
+    <>
+      <input
+        list="sam-currencies"
+        value={value}
+        maxLength={3}
+        pattern="[A-Za-z]{3}"
+        placeholder={placeholder}
+        title="A 3-letter currency code, e.g. EUR"
+        onChange={(e) => {
+          onChange(e.target.value.toUpperCase());
+        }}
+      />
+      <datalist id="sam-currencies">
+        {CODES.map((c) => (
+          <option key={c} value={c} />
+        ))}
+      </datalist>
+    </>
+  );
+}
+
+/** Tells people when some money is left out of totals because a currency has no rate. */
+export function MissingRates({ codes }: { codes: string[] | undefined }) {
+  if (codes === undefined || codes.length === 0) return null;
+  return (
+    <p className="muted small" role="note">
+      Left out of totals: {codes.join(', ')} (no exchange rate yet).{' '}
+      <a href="#/settings">Add rates in Settings</a>
+    </p>
+  );
+}
+
+/** Settings > Currencies: exchange rates by hand or from the central bank, daily or not. */
+export function CurrenciesCard({ canChange }: { canChange: boolean }) {
+  const loaded = useLoad<CurrencySetup>('currencies');
+  const [code, setCode] = useState('');
+  const [rate, setRate] = useState('');
+  const [note, setNote] = useState<string | null>(null);
+  const { busy, error, run } = useAction();
+  if (loaded.data === null) return <ErrorNote error={loaded.error} />;
+  const { home, rates, missing, autoUpdate } = loaded.data;
+  const fetchRates = (extra: string[] = []) =>
+    call<{ day: string; updated: string[]; unavailable: string[] }>('fetchExchangeRates', {
+      extra,
+    }).then((r) => {
+      setNote(
+        `Rates for ${day(r.day)}: ${r.updated.length === 0 ? 'nothing new' : `updated ${r.updated.join(', ')}`}` +
+          (r.unavailable.length === 0
+            ? '.'
+            : `. Not available from the free service, type these by hand: ${r.unavailable.join(', ')}.`),
+      );
+      loaded.reload();
+    });
+  return (
+    <Card
+      title="Currencies"
+      actions={
+        canChange ? (
+          <ActionButton
+            label="Update rates now"
+            run={() => {
+              setNote(null);
+              return fetchRates();
+            }}
+          />
+        ) : null
+      }
+    >
+      <p className="muted">
+        Deals, products, quotes and invoices can each be in their own currency. Reports, the
+        forecast and the deal board add everything up in your home currency, <strong>{home}</strong>
+        , using the rate on each record&apos;s date. Change the home currency under Your business.
+        Updating rates asks the free European Central Bank service for exchange rates only; none of
+        your data is sent.
+      </p>
+      {missing.length === 0 ? null : (
+        <p role="alert" className="error">
+          No rate yet for {missing.join(', ')}, so those are left out of totals.
+        </p>
+      )}
+      {note === null ? null : <p role="status">{note}</p>}
+      {rates.length === 0 ? (
+        <Empty>No exchange rates yet.</Empty>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Currency</th>
+              <th>Rate</th>
+              <th>Since</th>
+              <th>From</th>
+              {canChange ? <th /> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {rates.map((r) => (
+              <tr key={r.currency}>
+                <td>{r.currency}</td>
+                <td>
+                  1 {home} = {r.rate.toPrecision(6).replace(/\.?0+$/, '')} {r.currency}
+                </td>
+                <td>{day(r.day)}</td>
+                <td>{r.source === 'manual' ? 'Typed in' : 'Central bank'}</td>
+                {canChange ? (
+                  <td>
+                    <ActionButton
+                      label="Remove"
+                      confirm={`Remove every ${r.currency} exchange rate? ${r.currency} records stay, but totals will leave them out.`}
+                      run={() => call('removeExchangeRate', { currency: r.currency })}
+                      done={loaded.reload}
+                    />
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {canChange ? (
+        <form
+          className="form-grid"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setNote(null);
+            void run(() =>
+              rate === ''
+                ? fetchRates([code])
+                : call('setExchangeRate', { rate: { currency: code, rate: Number(rate) } }),
+            ).then((ok) => {
+              if (!ok) return;
+              setCode('');
+              setRate('');
+              loaded.reload();
+            });
+          }}
+        >
+          <Field label="Currency">
+            <CurrencyInput value={code} onChange={setCode} placeholder="e.g. EUR" />
+          </Field>
+          <Field label={`How many make 1 ${home} (blank = fetch it)`}>
+            <input
+              type="number"
+              min="0"
+              step="any"
+              value={rate}
+              onChange={(e) => {
+                setRate(e.target.value);
+              }}
+            />
+          </Field>
+          <ErrorNote error={error} />
+          <div className="row">
+            <button type="submit" className="primary" disabled={busy || code.length !== 3}>
+              Save rate
+            </button>
+            <label className="row">
+              <input
+                type="checkbox"
+                defaultChecked={autoUpdate}
+                onChange={(e) => {
+                  void run(() => call('setRatesAutoUpdate', { on: e.target.checked }));
+                }}
+              />
+              Update rates automatically
+            </label>
+          </div>
+        </form>
+      ) : null}
+    </Card>
+  );
+}

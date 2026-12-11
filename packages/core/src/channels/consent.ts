@@ -4,6 +4,7 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { normalizeEmail, normalizePhone } from '../crm/normalize.js';
 import { parseInput } from '../crm/validation.js';
 import { recordEvent } from '../events/events.js';
+import { hmacSha256, workspaceSecret } from '../security/secrets.js';
 
 /**
  * Who may be messaged. Two layers:
@@ -159,14 +160,56 @@ export function unsuppress(ctx: Ctx, channel: Channel, address: string): boolean
   );
 }
 
+/**
+ * An erased person's address is kept only as a one-way hash (keyed with a secret of this
+ * workspace), so SAM can still recognise it without knowing it.
+ */
+function erasedKey(ctx: Ctx, channel: Channel, address: string): string {
+  const secret = workspaceSecret(ctx, 'erasure_hash_key');
+  return `erased:${hmacSha256(secret, `${channel}:${normalizeAddress(channel, address)}`)}`;
+}
+
+/** Replaces an address on the do-not-send list by its hash, so it is blocked for good. */
+export function suppressErased(ctx: Ctx, channel: Channel, address: string): void {
+  unsuppress(ctx, channel, address);
+  ctx.db
+    .prepare(
+      "INSERT INTO suppressions (channel, address, reason, created_at) VALUES (?, ?, 'manual', ?) ON CONFLICT DO NOTHING",
+    )
+    .run(channel, erasedKey(ctx, channel, address), timestamp(ctx));
+}
+
+/** Whether anyone was erased on this channel: a quick index check, so the hash is skipped. */
+function anyErased(ctx: Ctx, channel: Channel): boolean {
+  return (
+    ctx.db
+      .prepare(
+        "SELECT 1 FROM suppressions WHERE channel = ? AND address >= 'erased:' AND address < 'erased;' LIMIT 1",
+      )
+      .get(channel) !== undefined
+  );
+}
+
+/** True when the address belongs to someone whose data was erased at their request. */
+export function isErasedAddress(ctx: Ctx, channel: Channel, address: string): boolean {
+  return (
+    anyErased(ctx, channel) &&
+    ctx.db
+      .prepare('SELECT 1 FROM suppressions WHERE channel = ? AND address = ?')
+      .get(channel, erasedKey(ctx, channel, address)) !== undefined
+  );
+}
+
 export function suppressionReason(
   ctx: Ctx,
   channel: Channel,
   address: string,
 ): SuppressionReason | null {
+  const erased = anyErased(ctx, channel) ? erasedKey(ctx, channel, address) : null;
   const row = ctx.db
-    .prepare('SELECT reason FROM suppressions WHERE channel = ? AND address = ?')
-    .get(channel, normalizeAddress(channel, address)) as { reason: SuppressionReason } | undefined;
+    .prepare('SELECT reason FROM suppressions WHERE channel = ? AND address IN (?, ?)')
+    .get(channel, normalizeAddress(channel, address), erased) as
+    { reason: SuppressionReason } | undefined;
   return row?.reason ?? null;
 }
 

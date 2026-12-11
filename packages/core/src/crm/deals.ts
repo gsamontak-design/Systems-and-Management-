@@ -1,10 +1,12 @@
 import { defaultCurrency } from '../revenue/money.js';
+import { DEAL_DAY, convertedSql } from '../revenue/currency.js';
 import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { getCompany } from './companies.js';
 import { getContact } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
 import { recordEvent } from '../events/events.js';
+import { logChanges } from './history.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
 import {
@@ -36,6 +38,8 @@ export interface Deal {
   updatedAt: string;
   closedAt: string | null;
   archivedAt: string | null;
+  /** Why it was won or lost; null while the deal is open. */
+  reason: string | null;
 }
 
 interface DealRow {
@@ -54,6 +58,7 @@ interface DealRow {
   updated_at: string;
   closed_at: string | null;
   archived_at: string | null;
+  reason: string | null;
 }
 
 export interface StageChange {
@@ -113,11 +118,15 @@ function fromRow(r: DealRow): Deal {
     updatedAt: r.updated_at,
     closedAt: r.closed_at,
     archivedAt: r.archived_at,
+    reason: r.reason,
   };
 }
 
 const toCents = (n: number | null | undefined): number | null =>
   n === undefined || n === null ? null : Math.round(n * 100);
+
+/** What a lost deal says when nobody gave a reason (automations and older callers). */
+export const NO_REASON = 'No reason given';
 
 function closedAtFor(stage: PipelineStage, at: string): string | null {
   return stage.outcome === 'open' ? null : at;
@@ -181,16 +190,18 @@ export function createDeal(ctx: Ctx, input: DealInput): Deal {
     updated_at: at,
     closed_at: closedAtFor(stage, at),
     archived_at: null,
+    reason: stage.outcome === 'lost' ? NO_REASON : null,
   };
   checkStageRules(ctx, fromRow(row), stage.id);
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
         `INSERT INTO deals (id, name, pipeline_id, stage_id, amount_cents, currency, contact_id,
-           company_id, close_date, owner_id, custom, created_at, updated_at, closed_at, archived_at)
+           company_id, close_date, owner_id, custom, created_at, updated_at, closed_at, archived_at,
+           reason)
          VALUES (@id, @name, @pipeline_id, @stage_id, @amount_cents, @currency, @contact_id,
            @company_id, @close_date, @owner_id, @custom, @created_at, @updated_at, @closed_at,
-           @archived_at)`,
+           @archived_at, @reason)`,
       )
       .run(row);
     recordStage(ctx, row.id, null, stage.id, at);
@@ -218,14 +229,14 @@ export function updateDeal(ctx: Ctx, id: string, patch: DealPatch): Deal {
   if (v.contactId !== undefined && v.contactId !== null) getContact(ctx, v.contactId);
   if (v.companyId !== undefined && v.companyId !== null) getCompany(ctx, v.companyId);
   if (v.ownerId !== d.ownerId) checkOwner(ctx, v.ownerId);
-  ctx.db
-    .prepare(
-      `UPDATE deals SET name = @name, amount_cents = @amount_cents, currency = @currency,
+  const save = ctx.db.prepare(
+    `UPDATE deals SET name = @name, amount_cents = @amount_cents, currency = @currency,
          contact_id = @contact_id, company_id = @company_id, close_date = @close_date,
          owner_id = @owner_id, custom = @custom, updated_at = @updated_at
        WHERE id = @id`,
-    )
-    .run({
+  );
+  ctx.db.transaction(() => {
+    save.run({
       id,
       name: v.name ?? d.name,
       amount_cents: v.amount === undefined ? d.amountCents : toCents(v.amount),
@@ -237,26 +248,55 @@ export function updateDeal(ctx: Ctx, id: string, patch: DealPatch): Deal {
       custom: JSON.stringify(applyCustomValues(ctx, 'deal', d.custom, v.custom)),
       updated_at: timestamp(ctx),
     });
+    logDealChanges(ctx, d);
+  })();
   return getDeal(ctx, id);
 }
+
+const HISTORY_FIELDS = [
+  'name',
+  'amountCents',
+  'currency',
+  'contactId',
+  'companyId',
+  'closeDate',
+  'ownerId',
+  'pipelineId',
+  'stageId',
+  'reason',
+  'archivedAt',
+] as const;
+
+/** Writes what changed since `before` to the deal's field history. */
+function logDealChanges(ctx: Ctx, before: Deal): void {
+  logChanges(ctx, 'deal', before, getDeal(ctx, before.id), HISTORY_FIELDS);
+}
+
+const reasonSchema = z.string().trim().min(1).max(200).optional();
 
 /**
  * Moves a deal to a stage (which may be in another pipeline). Moving into a won or lost
  * stage closes it; moving back to an open stage reopens it. Every move is recorded.
+ * `reason` says why it was won or lost; a lost deal without one gets "No reason given".
  */
-export function moveDeal(ctx: Ctx, id: string, stageId: string): Deal {
+export function moveDeal(ctx: Ctx, id: string, stageId: string, reason?: string): Deal {
+  const why = parseInput(reasonSchema, reason, 'reason');
   const d = getDeal(ctx, id);
   const stage = getStage(ctx, stageId);
   if (stage.id === d.stageId) return d;
   checkStageRules(ctx, d, stage.id);
   const at = timestamp(ctx);
+  const kept =
+    stage.outcome === 'open' ? null : (why ?? (stage.outcome === 'lost' ? NO_REASON : null));
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
-        `UPDATE deals SET pipeline_id = ?, stage_id = ?, closed_at = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE deals SET pipeline_id = ?, stage_id = ?, closed_at = ?, reason = ?, updated_at = ?
+         WHERE id = ?`,
       )
-      .run(stage.pipelineId, stage.id, closedAtFor(stage, at), at, id);
+      .run(stage.pipelineId, stage.id, closedAtFor(stage, at), kept, at, id);
     recordStage(ctx, id, d.stageId, stage.id, at);
+    logDealChanges(ctx, d);
     const base = {
       dealId: id,
       ...(d.contactId === null ? {} : { contactId: d.contactId }),
@@ -272,7 +312,11 @@ export function moveDeal(ctx: Ctx, id: string, stageId: string): Deal {
       recordEvent(ctx, {
         ...base,
         type: stage.outcome === 'won' ? 'deal.won' : 'deal.lost',
-        properties: { amountCents: d.amountCents, currency: d.currency },
+        properties: {
+          amountCents: d.amountCents,
+          currency: d.currency,
+          ...(kept === null ? {} : { reason: kept }),
+        },
       });
     }
   })();
@@ -280,11 +324,14 @@ export function moveDeal(ctx: Ctx, id: string, stageId: string): Deal {
 }
 
 export function setDealArchived(ctx: Ctx, id: string, archived: boolean): Deal {
-  getDeal(ctx, id);
+  const d = getDeal(ctx, id);
   const at = timestamp(ctx);
-  ctx.db
-    .prepare('UPDATE deals SET archived_at = ?, updated_at = ? WHERE id = ?')
-    .run(archived ? at : null, at, id);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare('UPDATE deals SET archived_at = ?, updated_at = ? WHERE id = ?')
+      .run(archived ? at : null, at, id);
+    if ((d.archivedAt !== null) !== archived) logDealChanges(ctx, d);
+  })();
   return getDeal(ctx, id);
 }
 
@@ -363,26 +410,57 @@ export interface StageSummary {
   probability: number;
   /** Totals per currency code, in cents. */
   totals: Record<string, { count: number; amountCents: number; weightedCents: number }>;
+  /** Everything converted into the home currency; `unconverted` deals have no rate. */
+  home: { currency: string; amountCents: number; weightedCents: number; unconverted: number };
 }
 
 /** Per-stage deal counts, value and probability-weighted value (a simple forecast). */
-export function pipelineSummary(ctx: Ctx, pipelineId: string): StageSummary[] {
+export function pipelineSummary(
+  ctx: Ctx,
+  pipelineId: string,
+  /** Only one owner's deals, or 'none' for deals nobody owns. */
+  options: { ownerId?: string } = {},
+): StageSummary[] {
   const pipeline = getPipeline(ctx, pipelineId);
   const rows = ctx.db
     .prepare(
-      `SELECT stage_id, currency, COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount
-       FROM deals WHERE pipeline_id = ? AND archived_at IS NULL GROUP BY stage_id, currency`,
+      `SELECT stage_id, currency, COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount,
+         SUM(${convertedSql(ctx, 'd.amount_cents', 'd.currency', DEAL_DAY('d'))}) AS home,
+         SUM(amount_cents IS NOT NULL AND
+           ${convertedSql(ctx, 'd.amount_cents', 'd.currency', DEAL_DAY('d'))} IS NULL) AS unconverted
+       FROM deals d WHERE pipeline_id = @pipeline AND archived_at IS NULL AND (@owner IS NULL OR owner_id = @owner OR (@owner = 'none' AND owner_id IS NULL))
+       GROUP BY stage_id, currency`,
     )
-    .all(pipelineId) as { stage_id: string; currency: string; count: number; amount: number }[];
+    .all({ pipeline: pipelineId, owner: options.ownerId ?? null }) as {
+    stage_id: string;
+    currency: string;
+    count: number;
+    amount: number;
+    home: number | null;
+    unconverted: number;
+  }[];
+  const homeCurrency = defaultCurrency(ctx);
   return pipeline.stages.map((s) => {
     const totals: StageSummary['totals'] = {};
+    const home = { currency: homeCurrency, amountCents: 0, weightedCents: 0, unconverted: 0 };
     for (const r of rows.filter((x) => x.stage_id === s.id)) {
       totals[r.currency] = {
         count: r.count,
         amountCents: r.amount,
         weightedCents: Math.round(r.amount * s.probability),
       };
+      home.amountCents += r.home ?? 0;
+      home.unconverted += r.unconverted;
     }
-    return { stageId: s.id, name: s.name, outcome: s.outcome, probability: s.probability, totals };
+    home.amountCents = Math.round(home.amountCents);
+    home.weightedCents = Math.round(home.amountCents * s.probability);
+    return {
+      stageId: s.id,
+      name: s.name,
+      outcome: s.outcome,
+      probability: s.probability,
+      totals,
+      home,
+    };
   });
 }

@@ -7,6 +7,8 @@ import { getDeal, updateDeal } from '../crm/deals.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import type { EmailTransport, Message } from '../channels/email.js';
 import { recordEvent } from '../events/events.js';
+import { requirePermission, type User } from '../team/users.js';
+import { approvalReason } from './approvals.js';
 import { signTrackingToken, verifyTrackingToken } from '../security/tracking.js';
 import { getSettings } from '../settings/settings.js';
 import {
@@ -33,6 +35,8 @@ import { currencyInput, defaultCurrency, formatMoney } from './money.js';
  * accepted quote sets its deal's amount and can become an invoice in one step.
  */
 export type QuoteStatus = 'draft' | 'sent' | 'accepted' | 'declined' | 'expired';
+/** 'needed' is worked out from the workspace rule; the others are stored. */
+export type ApprovalStatus = 'needed' | 'pending' | 'approved' | 'rejected';
 
 export interface Quote {
   id: string;
@@ -57,6 +61,17 @@ export interface Quote {
   /** The name the customer typed when accepting, or the team member who marked it. */
   decidedBy: string | null;
   decisionNote: string | null;
+  /** Null when the quote doesn't need an admin's yes before it is sent. */
+  approvalStatus: ApprovalStatus | null;
+  /** Why it needs approval (from the workspace rule), or null. */
+  approvalReason: string | null;
+  approvalRequestedBy: string | null;
+  approvalRequestedByName: string | null;
+  approvalRequestedAt: string | null;
+  approvalDecidedBy: string | null;
+  approvalDecidedByName: string | null;
+  approvalDecidedAt: string | null;
+  approvalNote: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -80,8 +95,49 @@ interface QuoteRow {
   decided_at: string | null;
   decided_by: string | null;
   decision_note: string | null;
+  approval_status: 'pending' | 'approved' | 'rejected' | null;
+  approval_requested_by: string | null;
+  approval_requested_at: string | null;
+  approval_decided_by: string | null;
+  approval_decided_at: string | null;
+  approval_note: string | null;
   created_at: string;
   updated_at: string;
+}
+
+const userName = (ctx: Ctx, id: string | null): string | null =>
+  id === null
+    ? null
+    : ((
+        ctx.db.prepare('SELECT name FROM users WHERE id = ?').get(id) as
+          { name: string } | undefined
+      )?.name ?? null);
+
+/**
+ * A draft needs approval only while its totals match the workspace rule: then it is 'needed'
+ * until asked for, or the stored answer. Sent quotes keep what was stored.
+ */
+function approvalOf(
+  ctx: Ctx,
+  r: QuoteRow,
+): { approvalStatus: ApprovalStatus | null; approvalReason: string | null } {
+  const reason =
+    r.status === 'draft'
+      ? approvalReason(ctx, {
+          subtotalCents: r.subtotal_cents,
+          discountCents: r.discount_cents,
+          totalCents: r.total_cents,
+        })
+      : null;
+  return {
+    approvalStatus:
+      r.status !== 'draft'
+        ? r.approval_status
+        : reason === null
+          ? null
+          : (r.approval_status ?? 'needed'),
+    approvalReason: reason,
+  };
 }
 
 const fromRow = (ctx: Ctx, r: QuoteRow): Quote => ({
@@ -104,6 +160,14 @@ const fromRow = (ctx: Ctx, r: QuoteRow): Quote => ({
   decidedAt: r.decided_at,
   decidedBy: r.decided_by,
   decisionNote: r.decision_note,
+  ...approvalOf(ctx, r),
+  approvalRequestedBy: r.approval_requested_by,
+  approvalRequestedByName: userName(ctx, r.approval_requested_by),
+  approvalRequestedAt: r.approval_requested_at,
+  approvalDecidedBy: r.approval_decided_by,
+  approvalDecidedByName: userName(ctx, r.approval_decided_by),
+  approvalDecidedAt: r.approval_decided_at,
+  approvalNote: r.approval_note,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -249,8 +313,27 @@ export function updateQuote(
         q.id,
       );
     if (v.lines !== undefined) saveLines(ctx, { quoteId: q.id }, lines);
+    // New prices or discounts need a new yes.
+    if (q.approvalStatus !== null && q.approvalStatus !== 'needed' && pricesChanged(q, lines)) {
+      ctx.db
+        .prepare(
+          `UPDATE quotes SET approval_status = NULL, approval_requested_by = NULL,
+             approval_requested_at = NULL, approval_decided_by = NULL, approval_decided_at = NULL,
+             approval_note = NULL WHERE id = ?`,
+        )
+        .run(q.id);
+    }
   })();
   return getQuote(ctx, q.id);
+}
+
+const priceKey = (lines: Omit<LineItem, 'id'>[]) =>
+  JSON.stringify(
+    lines.map((l) => [l.name, l.quantity, l.unitPriceCents, l.discountBp, l.taxRateBp]),
+  );
+
+function pricesChanged(q: Quote, lines: Omit<LineItem, 'id'>[]): boolean {
+  return priceKey(q.lines) !== priceKey(lines);
 }
 
 export function deleteQuote(ctx: Ctx, id: string): void {
@@ -302,6 +385,12 @@ export async function sendQuote(ctx: Ctx, transport: EmailTransport, id: string)
   }
   if (q.contactId === null)
     throw new SamError('VALIDATION', 'The quote has no contact to send it to');
+  if (q.status === 'draft' && q.approvalStatus !== null && q.approvalStatus !== 'approved') {
+    throw new SamError(
+      'CONFLICT',
+      `${quoteLabel(q)} needs approval before it is sent, because ${q.approvalReason ?? 'of the workspace rule'}`,
+    );
+  }
   if (q.validUntil !== null && q.validUntil < businessToday(ctx)) {
     throw new SamError('CONFLICT', `${quoteLabel(q)} has expired; make a new quote instead`);
   }
@@ -429,4 +518,86 @@ export function answerQuote(
 /** A plain summary for the customer's quote page. */
 export function quoteSummary(q: Quote): string {
   return `${quoteLabel(q)}: ${q.title}, ${formatMoney(q.totalCents, q.currency)}`;
+}
+
+/** Where an approval event goes on the timeline (contact, deal or company), if anywhere. */
+function approvalEvent(
+  ctx: Ctx,
+  q: Quote,
+  type: 'quote.approval_requested' | 'quote.approval_decided',
+  properties: Record<string, unknown>,
+): void {
+  const link =
+    q.contactId !== null
+      ? { contactId: q.contactId }
+      : q.dealId !== null
+        ? { dealId: q.dealId }
+        : q.companyId !== null
+          ? { companyId: q.companyId }
+          : null;
+  if (link === null) return;
+  recordEvent(ctx, {
+    type,
+    ...link,
+    source: 'user',
+    properties: { quoteId: q.id, number: quoteLabel(q), ...properties },
+  });
+}
+
+/** Asks an admin to approve a draft quote that the workspace rule says needs it. */
+export function requestQuoteApproval(ctx: Ctx, user: User, id: string): Quote {
+  const q = getQuote(ctx, id);
+  if (q.status !== 'draft') throw new SamError('CONFLICT', `${quoteLabel(q)} was already sent`);
+  if (q.approvalStatus === null) {
+    throw new SamError('VALIDATION', `${quoteLabel(q)} doesn't need approval`);
+  }
+  if (q.approvalStatus === 'pending' || q.approvalStatus === 'approved') return q;
+  const at = timestamp(ctx);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        `UPDATE quotes SET approval_status = 'pending', approval_requested_by = ?,
+           approval_requested_at = ?, approval_decided_by = NULL, approval_decided_at = NULL,
+           approval_note = NULL, updated_at = ? WHERE id = ?`,
+      )
+      .run(user.id, at, at, q.id);
+    approvalEvent(ctx, q, 'quote.approval_requested', {
+      requestedBy: user.id,
+      by: user.name,
+      reason: q.approvalReason,
+    });
+  })();
+  return getQuote(ctx, q.id);
+}
+
+/** An admin or owner approves or rejects a draft quote's discount, with an optional note. */
+export function decideQuoteApproval(
+  ctx: Ctx,
+  user: User,
+  id: string,
+  input: { decision: 'approved' | 'rejected'; note?: string | null },
+): Quote {
+  requirePermission(user, 'configure');
+  const q = getQuote(ctx, id);
+  if (q.status !== 'draft') throw new SamError('CONFLICT', `${quoteLabel(q)} was already sent`);
+  if (q.approvalStatus === null) {
+    throw new SamError('VALIDATION', `${quoteLabel(q)} doesn't need approval`);
+  }
+  const note = input.note?.trim().slice(0, 2000) ?? '';
+  const at = timestamp(ctx);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare(
+        `UPDATE quotes SET approval_status = ?, approval_decided_by = ?, approval_decided_at = ?,
+           approval_note = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(input.decision, user.id, at, note === '' ? null : note, at, q.id);
+    approvalEvent(ctx, q, 'quote.approval_decided', {
+      decision: input.decision,
+      requestedBy: q.approvalRequestedBy,
+      by: user.name,
+      ...(note === '' ? {} : { note }),
+    });
+  })();
+  return getQuote(ctx, q.id);
 }

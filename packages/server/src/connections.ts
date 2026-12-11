@@ -10,6 +10,9 @@ import {
   type SmtpPreset,
 } from '@sam/channels';
 import {
+  ratesAutoUpdate,
+  refreshRatesIfDue,
+  autoBackup,
   billRecurringInvoices,
   builtInActions,
   checkOverdueInvoices,
@@ -21,6 +24,7 @@ import {
   publishLandingPages,
   publishPortal,
   sendBookingEmails,
+  sendOptInEmails,
   syncBusyTimes,
   getRelayConnection,
   getSmsAccount,
@@ -30,6 +34,8 @@ import {
   pullRelay,
   pushChatReplies,
   recomputeScores,
+  runOutgoingWebhooks,
+  checkAssetRenewals,
   checkStuckDeals,
   sendDigest,
   registerEmailActions,
@@ -50,9 +56,12 @@ import {
   type Ctx,
   type EmailTransport,
   type OllamaStatus,
+  type LocalEngine,
+  SAM_AI_NAME,
   type SmsAccount,
   type SmsTransport,
   type StripeAccount,
+  type Workspace,
 } from '@sam/core';
 
 /**
@@ -153,6 +162,14 @@ export interface JobState {
 }
 
 export interface AiState extends OllamaStatus {
+  /** What the person sees the AI called. */
+  name: string;
+  /** "builtin": SAM's own engine (in SAM.app); "ollama": an Ollama the person installed. */
+  engine: 'builtin' | 'ollama';
+  /** Size of the one-time download with the built-in engine, else null. */
+  downloadBytes: number | null;
+  /** Why the built-in AI cannot run on this computer (too little memory), or null. */
+  unavailable: string | null;
   /** The model SAM uses, or null when the AI is turned off. */
   model: string | null;
   /** The model is downloaded and Ollama is running. */
@@ -220,8 +237,11 @@ const JOBS = {
   bookings: { label: 'Booking emails and your calendars', everyMs: 300_000 },
   service: { label: 'Ticket response targets', everyMs: 300_000 },
   publish: { label: 'Pages, help centre and bookings on your website', everyMs: 600_000 },
-  scores: { label: 'Lead scores and stuck deals', everyMs: 3_600_000 },
+  scores: { label: 'Lead scores, stuck deals and equipment renewals', everyMs: 3_600_000 },
   digest: { label: 'Weekly summary email', everyMs: 300_000 },
+  backup: { label: 'Daily backup', everyMs: 3_600_000 },
+  webhooks: { label: 'Outgoing webhooks', everyMs: 15_000 },
+  rates: { label: 'Daily exchange rates', everyMs: 3_600_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -240,8 +260,12 @@ export function createBackground(
     model: string | null;
     /** The local AI for AI steps in automations; made from `model` when left out. */
     chatModel?: ChatModel | null;
+    /** SAM's own engine, when SAM.app carries one (else Ollama is used). */
+    engine?: LocalEngine | null;
     onError?: (job: JobName, error: unknown) => void;
     deps?: ConnectionDeps;
+    /** The workspace folder; the daily backup runs only when it is given. */
+    workspace?: Workspace;
   },
 ): Background {
   const deps = options.deps ?? {};
@@ -324,6 +348,9 @@ export function createBackground(
     service: () => true,
     publish: () => getRelayConnection(ctx) !== null,
     digest: () => readMailbox(ctx) !== null,
+    backup: () => options.workspace !== undefined,
+    webhooks: () => true,
+    rates: () => ratesAutoUpdate(ctx),
   };
 
   const work: Record<JobName, () => Promise<unknown>> = {
@@ -336,6 +363,8 @@ export function createBackground(
     relay: async () => {
       await pullRelay(ctx, fetchImpl);
       await pushChatReplies(ctx, fetchImpl);
+      // Form entries just collected may be waiting for their confirm email (double opt-in).
+      if (readMailbox(ctx) !== null) await sendOptInEmails(ctx, email);
     },
     stripe: () => syncStripePayments(ctx, fetchImpl),
     invoices: async () => {
@@ -357,9 +386,16 @@ export function createBackground(
     scores: () => {
       recomputeScores(ctx);
       checkStuckDeals(ctx);
+      checkAssetRenewals(ctx);
       return Promise.resolve();
     },
     digest: () => sendDigest(ctx, email),
+    backup: () => {
+      if (options.workspace !== undefined) autoBackup(ctx, options.workspace);
+      return Promise.resolve();
+    },
+    webhooks: () => runOutgoingWebhooks(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    rates: () => refreshRatesIfDue(ctx, fetchImpl),
   };
 
   const report =
@@ -389,9 +425,30 @@ export function createBackground(
   // ---- The local AI ----
   const ollama = deps.ollama ?? {};
   let download: AiState['download'] = null;
+  const engine = options.engine ?? null;
   async function aiStatus(): Promise<AiState> {
+    if (engine !== null) {
+      const e = engine.status();
+      return {
+        name: SAM_AI_NAME,
+        engine: 'builtin',
+        downloadBytes: e.downloadBytes,
+        unavailable: e.unavailable,
+        running: e.running,
+        version: null,
+        models: e.downloaded && options.model !== null ? [options.model] : [],
+        model: options.model,
+        ready: e.downloaded,
+        download: e.download,
+        ollamaDownloadUrl: 'https://ollama.com/download',
+      };
+    }
     const status = await ollamaStatus(ollama);
     return {
+      name: SAM_AI_NAME,
+      engine: 'ollama',
+      downloadBytes: null,
+      unavailable: null,
       ...status,
       model: options.model,
       ready:
@@ -466,6 +523,10 @@ export function createBackground(
     aiDownload: async () => {
       const model = options.model;
       if (model === null) throw new SamError('CONFLICT', 'The local AI is turned off');
+      if (engine !== null) {
+        engine.download();
+        return aiStatus();
+      }
       const status = await ollamaStatus(ollama);
       if (!status.running) {
         throw new SamError('CONFLICT', 'Ollama is not running. Install or open Ollama first.');

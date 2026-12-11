@@ -22,8 +22,12 @@ import {
   getBooking,
   createQuote,
   getQuote,
+  createForm,
+  submitForm,
+  sendOptInEmails,
+  type OutgoingEmail,
 } from '@sam/core';
-import { createSamServer } from '../src/server.js';
+import { createSamServer, isLocalHost } from '../src/server.js';
 import { makeCtx, type TestCtx } from '../../core/test/helpers.js';
 
 let server: Server | undefined;
@@ -54,6 +58,32 @@ function setup() {
 
 const types = (ctx: TestCtx, contactId: string) =>
   contactTimeline(ctx, contactId).items.map((e) => e.type);
+
+describe('local names only', () => {
+  it('knows the names this computer goes by, and nothing else', () => {
+    for (const h of [
+      '127.0.0.1:4100',
+      '127.0.0.1',
+      'localhost:4100',
+      'LOCALHOST:5173',
+      '[::1]:4100',
+    ]) {
+      expect(isLocalHost(h)).toBe(true);
+    }
+    for (const h of [
+      undefined,
+      '',
+      'attacker.example:4100',
+      '127.0.0.1.attacker.example:4100',
+      'localhost.attacker.example',
+      '127.0.0.2:4100',
+      '0.0.0.0:4100',
+      'localhost:4100@evil',
+    ]) {
+      expect(isLocalHost(h)).toBe(false);
+    }
+  });
+});
 
 describe('server basics', () => {
   it('answers health, 404 and 405 with safe headers', async () => {
@@ -325,6 +355,53 @@ describe('unsubscribe', () => {
     expect(await (await fetch(`${base}/u/${token}`)).text()).toContain('this sender');
     ctx.db.prepare('DELETE FROM contacts WHERE id = ?').run(c.id);
     expect((await fetch(`${base}/u/${token}`, { method: 'POST' })).status).toBe(200);
+  });
+});
+
+describe('double opt-in confirm link', () => {
+  it('asks first on GET, then subscribes on POST; expired or wrong links do nothing', async () => {
+    const { ctx } = setup();
+    saveSettings(ctx, {
+      businessName: 'Bloom',
+      fromName: 'Bloom',
+      fromEmail: 'hi@bloom.example',
+      postalAddress: '1 Market St',
+      publicBaseUrl: 'https://sam.example',
+    });
+    createForm(ctx, {
+      id: 'news',
+      name: 'News',
+      fields: [{ key: 'email', label: 'Email', type: 'email', required: true, saveTo: 'email' }],
+      consentLabel: 'Yes',
+      doubleOptIn: true,
+    });
+    submitForm(ctx, 'news', { email: 'a@b.co', _consent: 'yes' }, { key: 'k1' });
+    const sent: OutgoingEmail[] = [];
+    await sendOptInEmails(ctx, {
+      send: (e) => {
+        sent.push(e);
+        return Promise.resolve({ providerMessageId: 'p' });
+      },
+    });
+    const token = /\/c\/(\S+)/.exec(sent[0]?.text ?? '')?.[1] ?? '';
+    const c = findContactByEmail(ctx, 'a@b.co');
+    const base = await start(ctx);
+
+    const page = await fetch(`${base}/c/${token}`);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('Yes, send me emails');
+    expect(getSubscription(ctx, c?.id ?? '', 'email')).toBeNull();
+    const done = await fetch(`${base}/c/${token}`, { method: 'POST' });
+    expect(await done.text()).toContain('you’re confirmed');
+    expect(getSubscription(ctx, c?.id ?? '', 'email')?.source).toBe('double_opt_in');
+
+    const unsub = signTrackingToken(ctx, { kind: 'unsubscribe', contactId: 'x', messageId: 'm' });
+    for (const t of ['abc.def', unsub]) {
+      expect((await fetch(`${base}/c/${t}`)).status).toBe(400);
+      expect((await fetch(`${base}/c/${t}`, { method: 'POST' })).status).toBe(400);
+    }
+    ctx.advance(8 * 86_400_000);
+    expect((await fetch(`${base}/c/${token}`)).status).toBe(400);
   });
 });
 

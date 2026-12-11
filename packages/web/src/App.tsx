@@ -24,7 +24,7 @@ import {
 import { HelperBubble } from './assistant.js';
 import { JumpTo } from './jump.js';
 import { Logo } from './logo.js';
-import { Mascot } from './mascot.js';
+import { Mobius } from './mobius.js';
 import { ApiError, call, type User } from './api.js';
 import { ErrorNote, Field, useAction, useLoad } from './ui.js';
 import { Home } from './screens/Home.js';
@@ -39,7 +39,7 @@ import {
   ListPage,
   Lists,
 } from './screens/ContactTools.js';
-import { Deals } from './screens/Deals.js';
+import { DealPage, Deals } from './screens/Deals.js';
 import {
   ArticlePage,
   BookingPageView,
@@ -63,8 +63,10 @@ import {
 } from './screens/Marketing.js';
 import { Playbooks } from './screens/Playbooks.js';
 import { Snippets } from './screens/Snippets.js';
+import { Equipment, EquipmentPage } from './screens/Equipment.js';
 import { Tasks } from './screens/Tasks.js';
 import { Tickets, TicketPage } from './screens/Tickets.js';
+import { Time } from './screens/Time.js';
 import {
   InvoicePage,
   Money,
@@ -77,7 +79,7 @@ import { Reports } from './screens/Reports.js';
 import { Automations, AutomationEditor } from './screens/Automations.js';
 import { Approvals } from './screens/Approvals.js';
 import { Records } from './screens/Records.js';
-import { Team } from './screens/Team.js';
+import { Team, YourSignIn } from './screens/Team.js';
 import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
 import { Settings } from './screens/Settings.js';
 import { Activity } from './screens/Activity.js';
@@ -87,6 +89,8 @@ import { Notifications, type NotificationList } from './screens/Notifications.js
 export interface Me {
   user: User;
   operations: string[];
+  /** The business requires two-step sign-in and this person hasn't set it up yet. */
+  twoStepSetupNeeded?: boolean;
 }
 
 /** The menu's sections, in order. Top-level screens name their section in ICONS. */
@@ -188,6 +192,8 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'bookings', label: 'Bookings', needs: 'bookingPages', hidden: true, group: 'tickets' },
   { path: 'targets', label: 'Targets', needs: 'servicePolicy', hidden: true, group: 'tickets' },
   { path: 'snippets', label: 'Snippets', needs: 'snippets', hidden: true, group: 'tickets' },
+  { path: 'equipment', label: 'Equipment', needs: 'assets', hidden: true, group: 'tickets' },
+  { path: 'time', label: 'Time', needs: 'timesheet', hidden: true, group: 'tickets' },
   { path: 'money', label: 'Money', needs: 'invoices' },
   { path: 'quotes', label: 'Quotes', needs: 'quotes', hidden: true, group: 'money' },
   { path: 'repeat', label: 'Repeat', needs: 'recurringInvoices', hidden: true, group: 'money' },
@@ -197,6 +203,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'approvals', label: 'Approvals', needs: 'pendingChanges' },
   { path: 'records', label: 'Records', needs: 'objects' },
   { path: 'team', label: 'Team', needs: 'users' },
+  { path: 'signin', label: 'Your sign-in', needs: 'twoStepStatus', hidden: true },
   { path: 'settings', label: 'Settings', needs: 'settings' },
   {
     path: 'pipelines',
@@ -237,6 +244,7 @@ export function App() {
   const [state, setState] = useState<'loading' | 'setup' | 'login' | 'in'>('loading');
   const parts = useHash();
   const [theme, toggleTheme] = useTheme();
+  const [helperOpen, setHelperOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -253,7 +261,11 @@ export function App() {
   }, [refresh]);
   // The count of new notifications in the menu, checked again on each move.
   const notes = useLoad<NotificationList>(
-    state === 'in' && me?.operations.includes('notifications') === true ? 'notifications' : null,
+    state === 'in' &&
+      me?.twoStepSetupNeeded !== true &&
+      me?.operations.includes('notifications') === true
+      ? 'notifications'
+      : null,
     { limit: 1 },
     [parts.join('/')],
   );
@@ -266,7 +278,8 @@ export function App() {
   const allowed = MENU.filter((m) => me.operations.includes(m.needs));
   // A screen this person may not use (e.g. after someone else signed out) shows Home.
   const [wanted = 'home', id] = parts;
-  const screen = allowed.some((m) => m.path === wanted) ? wanted : 'home';
+  const mustSetUp = me.twoStepSetupNeeded === true;
+  const screen = mustSetUp ? 'signin' : allowed.some((m) => m.path === wanted) ? wanted : 'home';
   const can = (op: string) => me.operations.includes(op);
   const group = MENU.find((m) => m.path === screen)?.group;
   let page: ReactNode;
@@ -298,6 +311,9 @@ export function App() {
     case 'snippets':
       page = <Snippets can={can} />;
       break;
+    case 'equipment':
+      page = id === undefined ? <Equipment can={can} /> : <EquipmentPage id={id} can={can} />;
+      break;
     case 'emails':
       page = id === undefined ? <Emails can={can} /> : <EmailPage id={id} can={can} />;
       break;
@@ -320,10 +336,10 @@ export function App() {
       page = id === undefined ? <Campaigns can={can} /> : <CampaignPage id={id} can={can} />;
       break;
     case 'deals':
-      page = <Deals can={can} />;
+      page = id === undefined ? <Deals can={can} /> : <DealPage id={id} can={can} />;
       break;
     case 'tasks':
-      page = <Tasks can={can} />;
+      page = <Tasks can={can} focus={id} />;
       break;
     case 'tickets':
       page = id === undefined ? <Tickets can={can} /> : <TicketPage id={id} can={can} />;
@@ -336,6 +352,9 @@ export function App() {
       break;
     case 'bookings':
       page = id === undefined ? <Bookings can={can} /> : <BookingPageView id={id} can={can} />;
+      break;
+    case 'time':
+      page = <Time can={can} />;
       break;
     case 'targets':
       page = <Targets can={can} />;
@@ -367,6 +386,9 @@ export function App() {
     case 'team':
       page = <Team me={me.user} />;
       break;
+    case 'signin':
+      page = <YourSignIn mustSetUp={mustSetUp} onChange={() => void refresh()} />;
+      break;
     case 'settings':
       page = <Settings can={can} />;
       break;
@@ -394,11 +416,12 @@ export function App() {
 
   const newCount = notes.data?.newCount ?? 0;
   const top = allowed.filter((m) => m.hidden !== true);
+  const helper = can('ask') && screen !== 'home' && screen !== 'ask' && !mustSetUp;
   const dark =
     theme === 'dark' ||
     (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   return (
-    <div className="shell">
+    <div className={`shell${helper && helperOpen ? ' helper-open' : ''}`}>
       <nav className="side" aria-label="Main">
         <div className="brand">
           <Logo />
@@ -444,7 +467,7 @@ export function App() {
             {initials(me.user.name)}
           </span>
           <span className="me-text">
-            <a href="#/team">{me.user.name}</a>
+            <a href={can('users') ? '#/team' : '#/signin'}>{me.user.name}</a>
             <span className="muted"> · {me.user.role}</span>
           </span>
           <button
@@ -498,8 +521,8 @@ export function App() {
           {page}
         </main>
       </div>
-      {can('ask') && screen !== 'home' && screen !== 'ask' ? (
-        <HelperBubble screen={screen} can={can} />
+      {helper ? (
+        <HelperBubble screen={screen} can={can} open={helperOpen} onOpenChange={setHelperOpen} />
       ) : null}
     </div>
   );
@@ -509,6 +532,9 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  // Two-step sign-in: after the right password, the code from the authenticator app.
+  const [askCode, setAskCode] = useState(false);
+  const [code, setCode] = useState('');
   const { busy, error, run } = useAction();
   return (
     <div className="signin">
@@ -516,14 +542,24 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
         className="card"
         onSubmit={(e) => {
           e.preventDefault();
-          void run(() =>
-            setup ? call('setup', { name, email, password }) : call('login', { email, password }),
-          ).then((ok) => {
-            if (ok) onDone();
+          let needsCode = false;
+          void run(async () => {
+            if (setup) {
+              await call('setup', { name, email, password });
+              return;
+            }
+            const r = await call<{ needsCode?: boolean }>(
+              'login',
+              askCode ? { email, password, code } : { email, password },
+            );
+            needsCode = r.needsCode === true;
+          }).then((ok) => {
+            if (needsCode) setAskCode(true);
+            else if (ok) onDone();
           });
         }}
       >
-        <Mascot size={84} />
+        <Mobius size={84} />
         <div className="brand big">
           <Logo size={40} /> SAM
         </div>
@@ -563,6 +599,20 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
             autoComplete={setup ? 'new-password' : 'current-password'}
           />
         </Field>
+        {askCode ? (
+          <Field label="6-digit code from your authenticator app (or a recovery code)">
+            <input
+              value={code}
+              onChange={(e) => {
+                setCode(e.target.value);
+              }}
+              required
+              autoFocus
+              inputMode="numeric"
+              autoComplete="one-time-code"
+            />
+          </Field>
+        ) : null}
         <ErrorNote error={error} />
         <button type="submit" className="primary" disabled={busy}>
           {setup ? 'Create account' : 'Sign in'}

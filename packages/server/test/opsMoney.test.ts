@@ -5,7 +5,7 @@ import {
   type EmailTransport,
   type OutgoingEmail,
 } from '@sam/core';
-import { owner } from './kit.js';
+import { owner, teammate } from './kit.js';
 
 function fakeMail() {
   const sent: OutgoingEmail[] = [];
@@ -96,6 +96,42 @@ describe('app API: money area', () => {
     expect((await call('quote', { id: spare.id })).status).toBe(404);
   });
 
+  it('quote approvals: staff ask, only admins and owners decide, then it can be sent', async () => {
+    const mail = fakeMail();
+    const { ok, call, ids, ctx, base } = await owner({ channels: { email: mail.email } });
+    expect(await ok('approvalRule')).toEqual({ maxDiscountPercent: null, maxTotal: null });
+    const rule = { maxDiscountPercent: 10, maxTotal: null };
+    expect(await ok('saveApprovalRule', { rule })).toEqual(rule);
+    const q = await ok<{ id: string; approvalStatus: string }>('createQuote', {
+      quote: {
+        title: 'Big discount',
+        contactId: ids.ann,
+        lines: [{ name: 'Bouquet', quantity: 2, unitPrice: 50, discountPercent: 25 }],
+      },
+    });
+    expect(q.approvalStatus).toBe('needed');
+    expect((await call('sendQuote', { id: q.id })).status).toBe(409);
+    const staff = await teammate(ctx, base, 'staff');
+    const admin = await teammate(ctx, base, 'admin');
+    const viewer = await teammate(ctx, base, 'viewer');
+    expect(await staff('saveApprovalRule', { rule })).toBe(403);
+    expect(await viewer('requestQuoteApproval', { id: q.id })).toBe(403);
+    expect(await staff('requestQuoteApproval', { id: q.id })).toBe(200);
+    expect(await staff('decideQuoteApproval', { id: q.id, decision: 'approved' })).toBe(403);
+    expect(await admin('decideQuoteApproval', { id: q.id, decision: 'maybe' })).toBe(400);
+    expect(await admin('decideQuoteApproval', { id: q.id, decision: 'approved' })).toBe(200);
+    const shown = await ok<{ quote: { approvalStatus: string; approvalRequestedByName: string } }>(
+      'quote',
+      { id: q.id },
+    );
+    expect(shown.quote).toMatchObject({
+      approvalStatus: 'approved',
+      approvalRequestedByName: 'staff',
+    });
+    await ok('sendQuote', { id: q.id });
+    expect(mail.sent).toHaveLength(1);
+  });
+
   it('invoices: draft, issue, send, remind, pay, void and delete', async () => {
     const mail = fakeMail();
     const { ok, call, ids } = await owner({ channels: { email: mail.email } });
@@ -184,5 +220,35 @@ describe('app API: money area', () => {
       }),
     ).toMatchObject({ recurring: { name: 'Office flowers' }, invoices: [] });
     expect((await call('recurringInvoices', { status: 'odd' })).status).toBe(400);
+  });
+
+  it('currencies: rates by hand or fetched, deal board and deal page in the home currency', async () => {
+    const rates = (() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ base: 'GBP', date: '2026-12-02', rates: { EUR: 0.8 } })),
+      )) as typeof fetch;
+    const { ok, call } = await owner({ fetch: rates });
+    expect(await ok('currencies')).toMatchObject({ home: 'GBP', rates: [], missing: [] });
+    const deal = await ok<{ id: string; pipelineId: string }>('createDeal', {
+      deal: { name: 'Paris', amount: 80, currency: 'EUR' },
+    });
+    expect(await ok('currencies')).toMatchObject({ missing: ['EUR'] });
+    expect(await ok('fetchExchangeRates', {})).toMatchObject({ updated: ['EUR'] });
+    expect(await ok('dealPage', { id: deal.id })).toMatchObject({
+      home: { currency: 'GBP', amountCents: 10_000 },
+    });
+    const board = await ok<{ home: { amountCents: number } }[]>('pipelineSummary', {
+      pipelineId: deal.pipelineId,
+    });
+    expect(board.reduce((n, s) => n + s.home.amountCents, 0)).toBe(10_000);
+    await ok('setExchangeRate', { rate: { currency: 'USD', rate: 0.75 } });
+    expect(await ok('rateHistory', { currency: 'USD' })).toMatchObject([{ rate: 0.75 }]);
+    expect(await ok('setRatesAutoUpdate', { on: true })).toMatchObject({ autoUpdate: true });
+    expect(await ok('removeExchangeRate', { currency: 'USD' })).toMatchObject({
+      rates: [{ currency: 'EUR' }],
+    });
+    expect((await call('setExchangeRate', { rate: { currency: 'GBP', rate: 1 } })).status).toBe(
+      400,
+    );
   });
 });

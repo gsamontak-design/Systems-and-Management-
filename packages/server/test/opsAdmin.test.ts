@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { builtInActions, drain, getRelayConnection, saveRelayConnection } from '@sam/core';
-import { owner } from './kit.js';
+import {
+  builtInActions,
+  drain,
+  getRelayConnection,
+  initWorkspace,
+  listAudit,
+  saveRelayConnection,
+} from '@sam/core';
+import { owner, teammate } from './kit.js';
+import { tempDir } from '../../core/test/helpers.js';
 
 describe('app API: admin area', () => {
   it('apps: connect Slack, send a test, disconnect', async () => {
@@ -97,6 +105,50 @@ describe('app API: admin area', () => {
     expect(
       (await call('createInboundWebhook', { hook: { name: 'x', eventType: 'Bad Name' } })).status,
     ).toBe(400);
+  });
+
+  it('outgoing webhooks: make, test, see the log, change, turn off, delete (owner and admin)', async () => {
+    const posts: { url: string; signature: string | null }[] = [];
+    const { ok, call, ctx, base } = await owner({
+      fetch: ((url: string | URL, init?: RequestInit) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        posts.push({ url: String(url), signature: headers['X-SAM-Signature'] ?? null });
+        return Promise.resolve(new Response('ok'));
+      }) as typeof fetch,
+    });
+    const hook = await ok<{ id: string; secret: string }>('createOutgoingWebhook', {
+      hook: { name: 'Zap', url: 'https://203.0.113.9/hook', events: ['deal.won', 'contact.*'] },
+    });
+    expect(hook.secret).toMatch(/^whsec_/);
+    expect(await ok('outgoingWebhooks')).toEqual([expect.objectContaining({ id: hook.id })]);
+    expect(await ok('testOutgoingWebhook', { id: hook.id })).toMatchObject({ status: 'sent' });
+    expect(posts).toEqual([
+      { url: 'https://203.0.113.9/hook', signature: expect.stringMatching(/^sha256=/) as unknown },
+    ]);
+    expect(await ok('webhookDeliveries', { id: hook.id })).toEqual([
+      expect.objectContaining({ eventType: 'webhook.test', status: 'sent', responseStatus: 200 }),
+    ]);
+    expect(
+      await ok('updateOutgoingWebhook', { id: hook.id, hook: { events: ['deal.*'] } }),
+    ).toMatchObject({ events: ['deal.*'] });
+    expect(
+      (
+        await call('createOutgoingWebhook', {
+          hook: { name: 'x', url: 'http://a.example', events: ['a.b'] },
+        })
+      ).status,
+    ).toBe(400);
+    expect(await ok('setOutgoingWebhookDisabled', { id: hook.id, disabled: true })).toMatchObject({
+      disabledAt: expect.any(String) as unknown,
+    });
+    expect(listAudit(ctx, { action: 'app.createOutgoingWebhook' }).items).toHaveLength(1);
+    const admin = await teammate(ctx, base, 'admin');
+    expect(await admin('outgoingWebhooks')).toBe(200);
+    const staff = await teammate(ctx, base, 'staff');
+    expect(await staff('outgoingWebhooks')).toBe(403);
+    expect(await staff('createOutgoingWebhook', { hook: {} })).toBe(403);
+    expect(await ok('deleteOutgoingWebhook', { id: hook.id })).toEqual({ deleted: true });
+    expect((await call('webhookDeliveries', { id: hook.id })).status).toBe(404);
   });
 
   it('pipelines and starter scoring rules', async () => {
@@ -222,6 +274,45 @@ describe('app API: admin area', () => {
     expect((await call('retryEnrollment', { id: run.id })).status).toBe(409);
   });
 
+  it('automation versions, restore, and the automation to start when one fails', async () => {
+    const { ok, call, ctx, base } = await owner();
+    const flow = (days: number) => ({
+      trigger: { type: 'manual' },
+      entry: 'w',
+      nodes: [{ id: 'w', type: 'wait', duration: { days }, next: null }],
+    });
+    const wf = await ok<{ id: string }>('createWorkflow', {
+      name: 'Versions',
+      definition: flow(1),
+    });
+    await ok('updateWorkflow', { id: wf.id, definition: flow(2) });
+    const versions = await ok<{ version: number; current: boolean }[]>('workflowVersions', {
+      id: wf.id,
+    });
+    expect(versions.map((v) => [v.version, v.current])).toEqual([
+      [2, true],
+      [1, false],
+    ]);
+    const back = await ok<{ version: number; definition: unknown }>('restoreWorkflowVersion', {
+      id: wf.id,
+      version: 1,
+    });
+    expect(back).toMatchObject({ version: 3, definition: flow(1) });
+    expect((await call('restoreWorkflowVersion', { id: wf.id, version: 3 })).status).toBe(409);
+    expect((await call('restoreWorkflowVersion', { id: wf.id })).status).toBe(400);
+
+    expect(await ok('errorAutomation')).toBeNull();
+    expect(await ok('setErrorAutomation', { workflowId: wf.id })).toBe(wf.id);
+    expect(await ok('errorAutomation')).toBe(wf.id);
+    expect((await call('setErrorAutomation', { workflowId: 'nope' })).status).toBe(404);
+    expect(await ok('setErrorAutomation', { workflowId: '' })).toBeNull();
+
+    const viewer = await teammate(ctx, base, 'viewer');
+    expect(await viewer('workflowVersions', { id: wf.id })).toBe(200);
+    expect(await viewer('restoreWorkflowVersion', { id: wf.id, version: 2 })).toBe(403);
+    expect(await viewer('setErrorAutomation', { workflowId: wf.id })).toBe(403);
+  });
+
   it('weekly summary: choose who gets it, and send it now', async () => {
     const sent: { to: string; subject: string }[] = [];
     const plain = await owner();
@@ -247,5 +338,30 @@ describe('app API: admin area', () => {
     expect((await call('saveDigestSettings', { settings: { on: true } })).status).toBe(400);
     expect(await ok('sendDigestNow')).toEqual({ sent: 1 });
     expect(sent[0]?.to).toBe('sam@bloom.example');
+  });
+
+  it('backups: list, back up now, restore (owner only), and only in the app', async () => {
+    const workspace = initWorkspace(tempDir('ops'), { name: 'Shop' });
+    const { ok, call, ctx, base } = await owner({ workspace });
+    expect(await ok('backups')).toEqual({ items: [], restorePending: null });
+    const made = await ok<{ name: string; kind: string }>('backupNow');
+    expect(made.kind).toBe('manual');
+    const list = await ok<{ items: { name: string }[] }>('backups');
+    expect(list.items.map((b) => b.name)).toEqual([made.name]);
+    expect((await call('restoreBackup', { name: '../data/sam.sqlite' })).status).toBe(404);
+    const staged = await ok<{ message: string }>('restoreBackup', { name: made.name });
+    expect(staged.message).toContain('Restart SAM');
+    expect(await ok('backups')).toMatchObject({ restorePending: made.name });
+    expect(listAudit(ctx, { action: 'app.restoreBackup' }).items).toHaveLength(1);
+
+    const admin = await teammate(ctx, base, 'admin');
+    expect(await admin('backups')).toBe(200);
+    expect(await admin('restoreBackup', { name: made.name })).toBe(403);
+    const staff = await teammate(ctx, base, 'staff');
+    expect(await staff('backups')).toBe(403);
+    expect(await staff('backupNow')).toBe(403);
+
+    const outside = await owner();
+    expect((await outside.call('backupNow')).body.error?.message).toContain('only');
   });
 });

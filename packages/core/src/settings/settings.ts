@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { audit } from '../team/audit.js';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
+import { rebaseRates } from '../revenue/currency.js';
 
 /**
  * Business settings for one workspace. Marketing law (CAN-SPAM, GDPR/PECR, CASL) needs a
@@ -52,8 +53,11 @@ export function getSettings(ctx: Ctx): Settings | null {
 
 /** Saves settings. Pass a partial object to change some fields of existing settings. */
 export function saveSettings(ctx: Ctx, input: Partial<Settings>): Settings {
-  const merged = { ...(getSettings(ctx) ?? {}), ...input };
+  const before = getSettings(ctx);
+  const merged = { ...(before ?? {}), ...input };
   const settings = parseInput(settingsSchema, merged, 'settings');
+  // Exchange rates are relative to the home currency, so they follow it.
+  rebaseRates(ctx, before?.defaultCurrency ?? 'USD', settings.defaultCurrency ?? 'USD');
   ctx.db
     .prepare(
       'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
