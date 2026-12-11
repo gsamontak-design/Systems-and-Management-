@@ -1,8 +1,18 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type DragEvent,
+  type ReactNode,
+} from 'react';
 import {
   Clock,
   GitBranch,
   Hourglass,
+  Maximize2,
+  Minimize2,
   Play,
   Save,
   Split,
@@ -419,7 +429,7 @@ function Canvas({
           </Panel>
         )}
         <Controls showInteractive={false} />
-        {editable ? <MiniMap pannable zoomable /> : null}
+        {editable ? <MiniMap pannable zoomable style={{ width: 140, height: 90 }} /> : null}
       </ReactFlow>
     </div>
   );
@@ -438,6 +448,75 @@ export function FlowPreview({ definition }: { definition: unknown }) {
 }
 
 // ---- The editor ------------------------------------------------------------------------
+
+interface Sizes {
+  pal: number;
+  insp: number;
+}
+const SIZES_KEY = 'sam-editor-sizes';
+const DEFAULT_SIZES: Sizes = { pal: 200, insp: 300 };
+/** Keeps a side panel between 140px and 45% of the editor. */
+export function clampWidth(px: number, editorWidth: number): number {
+  return Math.round(Math.min(Math.max(px, 140), Math.max(140, editorWidth * 0.45)));
+}
+function savedSizes(): Sizes {
+  try {
+    return {
+      ...DEFAULT_SIZES,
+      ...(JSON.parse(localStorage.getItem(SIZES_KEY) ?? '{}') as Partial<Sizes>),
+    };
+  } catch {
+    return DEFAULT_SIZES;
+  }
+}
+
+/** A drag handle between two editor columns; arrow keys work too. */
+function Splitter({
+  side,
+  value,
+  onResize,
+}: {
+  side: keyof Sizes;
+  value: number;
+  onResize: (side: keyof Sizes, px: number) => void;
+}) {
+  // The palette grows to the right, the settings panel to the left.
+  const dir = side === 'pal' ? 1 : -1;
+  return (
+    <div
+      className={`splitter splitter-${side}`}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={side === 'pal' ? 'Resize the steps panel' : 'Resize the settings panel'}
+      aria-valuenow={value}
+      tabIndex={0}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const el = e.currentTarget;
+        el.setPointerCapture(e.pointerId);
+        const move = (m: PointerEvent) => {
+          onResize(side, value + dir * (m.clientX - startX));
+        };
+        const up = () => {
+          el.removeEventListener('pointermove', move);
+          el.removeEventListener('pointerup', up);
+        };
+        el.addEventListener('pointermove', move);
+        el.addEventListener('pointerup', up);
+      }}
+      onDoubleClick={() => {
+        onResize(side, DEFAULT_SIZES[side]);
+      }}
+      onKeyDown={(e) => {
+        const step = e.key === 'ArrowRight' ? 20 : e.key === 'ArrowLeft' ? -20 : 0;
+        if (step === 0) return;
+        e.preventDefault();
+        onResize(side, value + dir * step);
+      }}
+    />
+  );
+}
 
 export function AutomationEditor({ id, can }: { id: string; can: Can }) {
   const isNew = id === 'new';
@@ -460,6 +539,15 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
   const [runAsked, setRunAsked] = useState(0);
   const action = useAction();
   const editable = can('updateWorkflow');
+  const [sizes, setSizes] = useState<Sizes>(savedSizes);
+  const [full, setFull] = useState(false);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const resize = (side: keyof Sizes, px: number) => {
+    setSizes((s) => ({ ...s, [side]: clampWidth(px, editorRef.current?.clientWidth ?? 1200) }));
+  };
+  useEffect(() => {
+    localStorage.setItem(SIZES_KEY, JSON.stringify(sizes));
+  }, [sizes]);
 
   useEffect(() => {
     if (loaded.data === null) return;
@@ -621,8 +709,11 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
         />
       ) : null}
       <div
-        className="editor"
+        ref={editorRef}
+        className={full ? 'editor full' : 'editor'}
+        style={{ '--pal': `${sizes.pal}px`, '--insp': `${sizes.insp}px` } as CSSProperties}
         onKeyDown={(e) => {
+          if (e.key === 'Escape' && full) setFull(false);
           if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
             e.preventDefault();
             if (canSave && (isNew || dirty)) void save();
@@ -675,6 +766,8 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
             </p>
           </aside>
         ) : null}
+        {editable ? <Splitter side="pal" value={sizes.pal} onResize={resize} /> : null}
+        <Splitter side="insp" value={sizes.insp} onResize={resize} />
         <ReactFlowProvider>
           <Canvas
             def={def}
@@ -687,32 +780,49 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
             onStartMoved={setStartAt}
             ran={ran}
             toolbar={
-              editable || can('runWorkflow') ? (
-                <>
-                  {editable ? (
-                    <button
-                      type="button"
-                      disabled={!canSave || (!isNew && !dirty)}
-                      title="Save (⌘S / Ctrl+S)"
-                      onClick={() => void save()}
-                    >
-                      <Save size={14} aria-hidden="true" />{' '}
-                      {isNew ? 'Create draft' : dirty ? 'Save changes' : 'Saved'}
-                    </button>
-                  ) : null}
-                  {can('runWorkflow') ? (
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={!canRun || action.busy}
-                      title="Run it for someone now"
-                      onClick={runIt}
-                    >
-                      <Play size={14} aria-hidden="true" /> Run
-                    </button>
-                  ) : null}
-                </>
-              ) : undefined
+              <>
+                <button
+                  type="button"
+                  aria-pressed={full}
+                  title={full ? 'Exit full view (Esc)' : 'Full view'}
+                  onClick={() => {
+                    setFull(!full);
+                  }}
+                >
+                  {full ? (
+                    <Minimize2 size={14} aria-hidden="true" />
+                  ) : (
+                    <Maximize2 size={14} aria-hidden="true" />
+                  )}{' '}
+                  {full ? 'Exit full view' : 'Full view'}
+                </button>
+                {editable || can('runWorkflow') ? (
+                  <>
+                    {editable ? (
+                      <button
+                        type="button"
+                        disabled={!canSave || (!isNew && !dirty)}
+                        title="Save (⌘S / Ctrl+S)"
+                        onClick={() => void save()}
+                      >
+                        <Save size={14} aria-hidden="true" />{' '}
+                        {isNew ? 'Create draft' : dirty ? 'Save changes' : 'Saved'}
+                      </button>
+                    ) : null}
+                    {can('runWorkflow') ? (
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={!canRun || action.busy}
+                        title="Run it for someone now"
+                        onClick={runIt}
+                      >
+                        <Play size={14} aria-hidden="true" /> Run
+                      </button>
+                    ) : null}
+                  </>
+                ) : null}
+              </>
             }
           />
         </ReactFlowProvider>

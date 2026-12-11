@@ -1031,26 +1031,90 @@ ol.list {
 }
 
 .editor {
+  --pal: 200px;
+  --insp: 300px;
+  position: relative;
   display: grid;
-  grid-template-columns: 180px 1fr 300px;
+  grid-template-columns: var(--pal) minmax(0, 1fr) var(--insp);
   gap: 0.75rem;
-  height: calc(100vh - 11rem);
+  /* Fits the window under the page heading and the describe/ready-made rows. */
+  height: calc(100vh - 16rem);
   min-height: 460px;
 }
 /* Viewers get no step palette, so the canvas takes its column. */
 .editor:not(:has(> .palette)) {
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: minmax(0, 1fr) var(--insp);
+}
+/* Drag handles sit in the gaps between the columns (absolute, so they take no grid cell). */
+.editor .splitter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0.75rem;
+  cursor: col-resize;
+  z-index: 5;
+  touch-action: none;
+}
+.editor .splitter::after {
+  content: '';
+  position: absolute;
+  inset: 40% 0.3rem;
+  border-radius: 2px;
+  background: var(--line);
+  transition: background 150ms;
+}
+.editor .splitter:hover::after,
+.editor .splitter:focus-visible::after {
+  background: var(--muted);
+}
+.splitter-pal {
+  left: var(--pal);
+}
+.splitter-insp {
+  right: var(--insp);
+}
+/* Full view: the editor covers the whole window until Esc or the button. */
+.editor.full {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  height: 100vh;
+  padding: 0.75rem;
+  background: var(--bg);
+}
+.editor.full .splitter-pal {
+  left: calc(var(--pal) + 0.75rem);
+}
+.editor.full .splitter-insp {
+  right: calc(var(--insp) + 0.75rem);
+}
+/* The palette fills wider widths with more columns of steps. */
+.editor .palette {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 0.35rem;
+  align-content: start;
+}
+.editor .palette > :not(.tool) {
+  grid-column: 1 / -1;
+}
+.editor .palette .tool {
+  margin: 0;
+  white-space: normal;
 }
 /* A narrower page (helper docked, small window): the step settings move under the canvas. */
 @container page (max-width: 980px) {
   .editor {
-    grid-template-columns: 160px minmax(0, 1fr);
+    grid-template-columns: var(--pal) minmax(0, 1fr);
     grid-template-rows: minmax(420px, 1fr) auto;
     height: auto;
   }
   .editor .inspector,
   .editor:not(:has(> .palette)) > * {
     grid-column: 1 / -1;
+  }
+  .editor:not(.full) .splitter-insp {
+    display: none;
   }
 }
 @container page (max-width: 640px) {
@@ -1061,6 +1125,13 @@ ol.list {
   .editor .canvas {
     height: 60vh;
   }
+  .editor:not(.full) .splitter {
+    display: none;
+  }
+}
+/* Room at the bottom so the AI button never covers the last setting. */
+.editor .inspector {
+  padding-bottom: 4.5rem;
 }
 .palette,
 .inspector {
@@ -2497,7 +2568,7 @@ button.send {
   display: grid;
   gap: 0.75rem;
 }
-.palette {
+.designer-tools .palette {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 6px;
