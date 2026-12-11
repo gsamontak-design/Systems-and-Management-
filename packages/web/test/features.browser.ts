@@ -1233,6 +1233,32 @@ describe('admin area', () => {
     await see('Ring Juno');
   });
 
+  it('automations: steps fit their panel, panels resize, and the canvas opens in full view', async () => {
+    const { page, nav } = h;
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    const palette = page.getByRole('complementary', { name: 'Steps you can add' });
+    const tool = palette.getByRole('button', { name: 'Create a task' });
+    // No step button is wider than its panel (the email designer's two-column grid once leaked in).
+    const inside = async () => {
+      const [p, t] = await Promise.all([palette.boundingBox(), tool.boundingBox()]);
+      return p !== null && t !== null && t.x + t.width <= p.x + p.width;
+    };
+    expect(await inside()).toBe(true);
+    const before = (await palette.boundingBox())?.width ?? 0;
+    const handle = page.getByRole('separator', { name: 'Resize the steps panel' });
+    await handle.press('ArrowRight');
+    await handle.press('ArrowRight');
+    expect((await palette.boundingBox())?.width ?? 0).toBeGreaterThan(before + 30);
+    expect(await inside()).toBe(true);
+    await page.getByRole('button', { name: 'Full view' }).click();
+    const canvas = await page.locator('.editor .canvas').boundingBox();
+    expect(canvas?.height ?? 0).toBeGreaterThan(900 - 40);
+    await h.shot('automation-full-view');
+    await page.getByRole('button', { name: 'Exit full view' }).press('Escape');
+    await page.getByRole('button', { name: 'Full view' }).waitFor();
+  });
+
   it('automations: if/otherwise uses simple boxes, code stays under Edit as code', async () => {
     const { page, nav, see } = h;
     await nav('Automations');
