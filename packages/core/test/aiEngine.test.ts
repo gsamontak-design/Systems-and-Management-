@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { spawn } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
@@ -121,6 +121,10 @@ describe('the Granite model download', () => {
     await expect(
       downloadModel({ ...file, file: 'huge.gguf', bytes: 1e18 }, dir, () => undefined),
     ).rejects.toThrow('Not enough free disk space');
+    symlinkSync(join(dir, 'unplugged-drive'), join(dir, 'ai'));
+    await expect(downloadModel(file, join(dir, 'ai', 'models'), () => undefined)).rejects.toThrow(
+      'plug the drive in',
+    );
   });
 });
 

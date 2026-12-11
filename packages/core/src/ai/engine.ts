@@ -88,7 +88,16 @@ export async function downloadModel(
 ): Promise<string> {
   const target = join(dir, f.file);
   if (existsSync(target)) return target; // only ever renamed into place after the check
-  mkdirSync(dir, { recursive: true });
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch (error) {
+    // e.g. the folder is a link to an external drive that is not plugged in
+    throw new SamError(
+      'CONFLICT',
+      `${SAM_AI_NAME} could not make its folder on this computer. If it lives on an external drive, plug the drive in and try again.`,
+      { cause: error },
+    );
+  }
   const part = `${target}.part`;
   let have = existsSync(part) ? statSync(part).size : 0;
   if (have > f.bytes) {
