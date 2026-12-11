@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { call, day, type CurrencySetup } from './api.js';
+import { useEffect, useState } from 'react';
+import { call, day, savedShowIn, setShowIn, shownCurrency, type CurrencySetup } from './api.js';
 import { ActionButton } from './kit.js';
 import { Card, Empty, ErrorNote, Field, useAction, useLoad } from './ui.js';
 
@@ -41,6 +41,94 @@ export function CurrencyInput({
         ))}
       </datalist>
     </>
+  );
+}
+
+const NAMES = (() => {
+  try {
+    return new Intl.DisplayNames(undefined, { type: 'currency' });
+  } catch {
+    return null;
+  }
+})();
+const label = (c: string) => `${c} · ${NAMES?.of(c) ?? c}`;
+
+/**
+ * Top bar "Show amounts in": every amount in the app is shown in one currency at today's rate
+ * (stored amounts never change). A currency with no rate yet is fetched first when allowed.
+ */
+export function ShowIn({ canFetch, onChange }: { canFetch: boolean; onChange: () => void }) {
+  const [setup, setSetup] = useState<CurrencySetup | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    void call<CurrencySetup>('currencies')
+      .then((s) => {
+        setSetup(s);
+        setShowIn(savedShowIn(), s);
+        if (shownCurrency() !== null) onChange();
+      })
+      .catch(() => {
+        // No rates to read (e.g. signed out): amounts stay in their own currency.
+      });
+  }, [onChange]);
+  if (setup === null) return null;
+  const rated = [setup.home, ...setup.rates.map((r) => r.currency)];
+  const pick = async (code: string) => {
+    setError(null);
+    let s = setup;
+    const has = (x: CurrencySetup) => x.home === code || x.rates.some((r) => r.currency === code);
+    if (code !== '' && !rated.includes(code)) {
+      // A rate may have been typed in Settings since this loaded; fetch one only if not.
+      s = await call<CurrencySetup>('currencies');
+      if (!has(s)) {
+        await call('fetchExchangeRates', { extra: [code] });
+        s = await call<CurrencySetup>('currencies');
+      }
+      setSetup(s);
+      if (!has(s)) {
+        setError(`No rate for ${code} from the free service. Type one in Settings > Currencies.`);
+        return;
+      }
+    }
+    setShowIn(code === '' ? null : code, s);
+    onChange();
+  };
+  return (
+    <label className="show-in" title="Show every amount in this currency, at today’s rate">
+      <select
+        aria-label="Show money in"
+        aria-invalid={error === null ? undefined : true}
+        value={shownCurrency() ?? ''}
+        onChange={(e) => {
+          void pick(e.target.value).catch((err: unknown) => {
+            setError(err instanceof Error ? err.message : String(err));
+          });
+        }}
+      >
+        <option value="">Each in its own currency</option>
+        <optgroup label="Have a rate">
+          {rated.map((c) => (
+            <option key={c} value={c}>
+              {label(c)}
+            </option>
+          ))}
+        </optgroup>
+        {canFetch ? (
+          <optgroup label="Fetch today’s rate">
+            {CODES.filter((c) => !rated.includes(c)).map((c) => (
+              <option key={c} value={c}>
+                {label(c)}
+              </option>
+            ))}
+          </optgroup>
+        ) : null}
+      </select>
+      {error === null ? null : (
+        <span role="alert" className="error small">
+          {error}
+        </span>
+      )}
+    </label>
   );
 }
 

@@ -22,7 +22,7 @@ function setPending(n: number): void {
 export async function call<T>(op: string, args: Record<string, unknown> = {}): Promise<T> {
   setPending(pending + 1);
   try {
-    return await send<T>(op, args);
+    return await send<T>(op, withShowIn(op, args));
   } finally {
     setPending(pending - 1);
   }
@@ -253,8 +253,61 @@ export interface PlannedChange {
   summary: string;
 }
 
-/** Money in cents, as people read it. */
+// ---- "Show amounts in": one currency for every amount on screen, at today's rate ----
+
+const SHOW_IN_KEY = 'sam.showIn';
+// Null until the rates load (setShowIn), so nothing is converted with rates we don't have yet.
+let showIn: string | null = null;
+/** How many of each currency make 1 home unit (latest rates); the home currency is 1. */
+let rates: Record<string, number> = {};
+
+/** The currency every amount is shown in, or null to show each in its own currency. */
+export const shownCurrency = () => showIn;
+
+/** The currency chosen last time on this computer. */
+export const savedShowIn = () => localStorage.getItem(SHOW_IN_KEY);
+
+export function setShowIn(code: string | null, latest: CurrencySetup): void {
+  rates = Object.fromEntries([
+    ...latest.rates.map((r) => [r.currency, r.rate] as const),
+    [latest.home, 1],
+  ]);
+  showIn = code !== null && code in rates ? code : null;
+  if (showIn === null) localStorage.removeItem(SHOW_IN_KEY);
+  else localStorage.setItem(SHOW_IN_KEY, showIn);
+}
+
+/** `cents` of `from` in the shown currency at today's rate, or null when it can't be converted. */
+export function toShown(cents: number, from: string): number | null {
+  if (showIn === null || from === showIn) return null;
+  const a = rates[from];
+  const b = rates[showIn];
+  return a === undefined || b === undefined ? null : Math.round((cents / a) * b);
+}
+
+/** Totals the server adds up (reports, overview, forecast, dashboards) come in the shown currency. */
+function withShowIn(op: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (showIn === null || args.currency !== undefined) return args;
+  if (op === 'report') {
+    const d = args.definition as Record<string, unknown> | undefined;
+    return d === undefined || d.currency !== undefined
+      ? args
+      : { ...args, definition: { ...d, currency: showIn } };
+  }
+  return op === 'overview' || op === 'forecast' || op === 'dashboard'
+    ? { ...args, currency: showIn }
+    : args;
+}
+
+/** Money in cents, as people read it, in the shown currency when one is chosen. */
 export function money(cents: number | null, currency: string): string {
+  if (cents === null) return '—';
+  const shown = toShown(cents, currency);
+  return shown === null ? ownMoney(cents, currency) : ownMoney(shown, showIn ?? currency);
+}
+
+/** Money in its own currency, never converted (what a quote or invoice itself says). */
+export function ownMoney(cents: number | null, currency: string): string {
   if (cents === null) return '—';
   try {
     return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(cents / 100);
@@ -265,6 +318,15 @@ export function money(cents: number | null, currency: string): string {
 
 /** Amounts in several currencies (cents by currency code), e.g. "$1,500.00 + €20.00". */
 export function moneyByCurrency(cents: Record<string, number>): string {
+  const all = Object.entries(cents).map(
+    ([cur, n]) => toShown(n, cur) ?? (cur === showIn ? n : null),
+  );
+  const shown = all.filter((n) => n !== null);
+  if (showIn !== null && all.length > 0 && shown.length === all.length)
+    return ownMoney(
+      shown.reduce((t, n) => t + n, 0),
+      showIn,
+    );
   const parts = Object.entries(cents).map(([cur, n]) => money(n, cur));
   return parts.length === 0 ? '—' : parts.join(' + ');
 }

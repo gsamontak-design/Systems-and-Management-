@@ -988,7 +988,7 @@ describe('admin area', () => {
     await page.getByRole('button', { name: 'Save pipeline' }).click();
     await see('Tasting');
     await go('deals', 'Deals');
-    await page.locator('select').first().selectOption({ label: 'Weddings' });
+    await page.locator('main select').first().selectOption({ label: 'Weddings' });
     await see('Quote sent');
   });
 
@@ -1019,7 +1019,7 @@ describe('admin area', () => {
       .prepare('UPDATE deal_stage_history SET changed_at = ? WHERE deal_id = ?')
       .run(old, deal.id);
     await go('deals', 'Deals');
-    await page.locator('select').first().selectOption({ label: 'Weddings' });
+    await page.locator('main select').first().selectOption({ label: 'Weddings' });
     await see('stuck 9 days');
   });
 
@@ -2034,6 +2034,16 @@ describe('currencies', () => {
     const deal = createDeal(h.app.ctx, { name: 'Paris wedding', amount: 2000, currency: 'EUR' });
     await go(`deals/${deal.id}`, 'Paris wedding');
     await see('≈ $2,500.00');
+    // "Show amounts in" (top bar): every amount in one currency at today's rate.
+    const showIn = page.getByLabel('Show money in');
+    await showIn.selectOption('USD');
+    await see('$2,500.00');
+    await showIn.selectOption('EUR');
+    const usd = createDeal(h.app.ctx, { name: 'Boston deli', amount: 100 });
+    await go(`deals/${usd.id}`, 'Boston deli');
+    await see('€80.00'); // $100 at 0.8
+    await h.shot('show-amounts-in');
+    await showIn.selectOption('');
     createDeal(h.app.ctx, { name: 'Tokyo shop', amount: 900, currency: 'JPY' });
     await go('reports', 'Reports');
     await see('their currency has no');

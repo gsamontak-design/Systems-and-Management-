@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { call, day, money, type Invoice, type Quote } from '../api.js';
+import { call, day, money, ownMoney, toShown, type Invoice, type Quote } from '../api.js';
 import { ActionButton, CopyBox, SpecForm, Tabs, type FieldSpec } from '../kit.js';
 import {
   Badge,
@@ -326,9 +326,9 @@ function LinesTable({ doc }: { doc: Totals }) {
           <tr key={l.id}>
             <td>{l.name}</td>
             <td>{l.quantity}</td>
-            <td>{money(l.unitPriceCents, doc.currency)}</td>
+            <td>{ownMoney(l.unitPriceCents, doc.currency)}</td>
             <td>{l.taxRateBp === 0 ? '—' : `${String(l.taxRateBp / 100)}%`}</td>
-            <td>{money(l.netCents, doc.currency)}</td>
+            <td>{ownMoney(l.netCents, doc.currency)}</td>
           </tr>
         ))}
       </tbody>
@@ -336,16 +336,21 @@ function LinesTable({ doc }: { doc: Totals }) {
         {doc.discountCents > 0 ? (
           <tr>
             <td colSpan={4}>Discount</td>
-            <td>−{money(doc.discountCents, doc.currency)}</td>
+            <td>−{ownMoney(doc.discountCents, doc.currency)}</td>
           </tr>
         ) : null}
         <tr>
           <td colSpan={4}>Tax</td>
-          <td>{money(doc.taxCents, doc.currency)}</td>
+          <td>{ownMoney(doc.taxCents, doc.currency)}</td>
         </tr>
         <tr>
           <th colSpan={4}>Total</th>
-          <th>{money(doc.totalCents, doc.currency)}</th>
+          <th>
+            {ownMoney(doc.totalCents, doc.currency)}
+            {toShown(doc.totalCents, doc.currency) === null
+              ? null
+              : ` (≈ ${money(doc.totalCents, doc.currency)})`}
+          </th>
         </tr>
       </tfoot>
     </table>

@@ -273,6 +273,14 @@ describe('money in other currencies', () => {
     expect(kpi('owed')).toBe(6000);
     expect(kpi('openPipeline')).toBe(20_000);
     expect(overview(ctx).missingRates).toEqual(['JPY']);
+    // "Show amounts in": the same figures in euros, the overview's own text says so.
+    const inEur = overview(ctx, { currency: 'EUR' });
+    const eur = (key: string) => inEur.kpis.find((k) => k.key === key);
+    expect(inEur.currency).toBe('EUR');
+    expect(eur('openPipeline')?.value).toBe(22_000); // 100 home at 1.1 + 110 EUR
+    expect(eur('openPipeline')?.text).toContain('220');
+    expect(eur('revenue')?.value).toBe(5000);
+    expect(() => overview(ctx, { currency: 'eur' })).toThrow('Not a currency code');
     const a = attributeRevenue(ctx);
     expect([a.totalRevenueCents, a.otherCurrencyPayments]).toEqual([4000, 0]);
   });
