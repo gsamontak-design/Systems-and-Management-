@@ -374,6 +374,55 @@ describe('marketing area', () => {
     await h.shot('email-designer');
   });
 
+  it('emails: drag blocks in, pick colours and a ready design, add a picture', async () => {
+    const { page, nav } = h;
+    await nav('Marketing');
+    await page.getByRole('button', { name: 'New email' }).click();
+    await page.getByLabel('Name (only you see this)').fill('Canva style');
+    await page.getByLabel('Subject', { exact: true }).fill('Fresh tulips');
+    await page.getByLabel('Block 1 text').fill('Hello');
+    // Drag a heading from the tiles onto the first block: it goes in above it.
+    await page
+      .getByRole('button', { name: '+ Heading' })
+      .dragTo(page.locator('ol.blocks .block').first());
+    await page.getByLabel('Block 1 heading').fill('Tulip week');
+    await page.getByRole('button', { name: 'Line up center' }).click();
+    await page.getByRole('button', { name: 'Text colour: #ff375f' }).click();
+    // A 1x1 picture, so the test needs no network.
+    await page.route('https://bloom.example/**', (r) =>
+      r.fulfill({
+        contentType: 'image/gif',
+        body: Buffer.from('R0lGODlhAQABAAAAACwAAAAAAQABAAA=', 'base64'),
+      }),
+    );
+    await page.getByRole('button', { name: '+ Picture' }).click();
+    await page.getByLabel('Block 3 picture link').fill('https://bloom.example/tulips.png');
+    await page.getByLabel('Block 3 picture description').fill('Red tulips');
+    await page.getByRole('button', { name: 'Page colour: #f5f5f7' }).click();
+    await page.getByLabel('Font').selectOption('serif');
+    await page.getByLabel('Edit as plain text').check();
+    expect(await page.getByLabel('Message text').inputValue()).toBe(
+      '%% bg=#f5f5f7 font=serif\n\n% align=center color=#ff375f\n## Tulip week\n\nHello\n\n![Red tulips](https://bloom.example/tulips.png)',
+    );
+    await page.getByLabel('Edit as plain text').uncheck();
+    const preview = page.locator('iframe[title="Email preview"]');
+    await expect
+      .poll(async () => preview.getAttribute('srcdoc'))
+      .toContain('<img src="https://bloom.example/tulips.png" alt="Red tulips"');
+    expect(await preview.getAttribute('srcdoc')).toContain('color:#ff375f');
+    await h.shot('email-designer-editing');
+    // A ready design asks before it replaces what is there.
+    await page.getByLabel('Start from a design').selectOption('Special offer');
+    await page.getByRole('button', { name: 'Keep mine' }).click();
+    expect(await page.getByLabel('Block 1 heading').inputValue()).toBe('Tulip week');
+    await page.getByLabel('Start from a design').selectOption('Special offer');
+    await page.getByRole('button', { name: 'Replace' }).click();
+    expect(await page.getByLabel('Block 1 heading').inputValue()).toBe('20% off this week');
+    await page.getByRole('button', { name: 'Save email' }).click();
+    await page.locator('h1').filter({ hasText: 'Canva style' }).waitFor();
+    await h.shot('email-designer-canva');
+  });
+
   it('emails: send to a list through an automation', async () => {
     const { page, go, see } = h;
     await go('lists', 'Lists');
@@ -1090,6 +1139,40 @@ describe('admin area', () => {
     await page.getByRole('button', { name: 'Saved' }).waitFor();
     await nav('Tasks');
     await see('Ring Juno');
+  });
+
+  it('automations: if/otherwise uses simple boxes, code stays under Edit as code', async () => {
+    const { page, nav, see } = h;
+    await nav('Automations');
+    await page.getByRole('button', { name: 'New automation' }).click();
+    await page.getByLabel('Name').fill('Leads only');
+    await page.getByRole('button', { name: 'If / otherwise' }).click();
+    expect(await page.getByLabel('Field 1').inputValue()).toBe('lifecycleStage');
+    expect(await page.getByLabel('Test 1').inputValue()).toBe('eq');
+    await page.getByLabel('Value 1').selectOption('customer');
+    await page.getByText('Edit as code').click();
+    const code = page.getByLabel('Who goes the “yes” way (JSON)');
+    expect(JSON.parse(await code.inputValue())).toEqual({
+      all: [{ field: 'lifecycleStage', op: 'eq', value: 'customer' }],
+    });
+    await page.getByRole('button', { name: 'Add a rule' }).click();
+    await page.getByLabel('Field 2').selectOption('score');
+    await page.getByLabel('Value 2').fill('50');
+    await page.getByLabel('Match').selectOption('any');
+    expect(JSON.parse(await code.inputValue())).toEqual({
+      any: [
+        { field: 'lifecycleStage', op: 'eq', value: 'customer' },
+        { field: 'score', op: 'gte', value: 50 },
+      ],
+    });
+    await h.shot('if-otherwise-simple');
+    // Typing code updates the boxes; code the boxes can't show is kept, not lost.
+    await code.fill('{"field":"email","op":"contains","value":"@bloom"}');
+    expect(await page.getByLabel('Field 1').inputValue()).toBe('email');
+    expect(await page.getByLabel('Value 1').inputValue()).toBe('@bloom');
+    await code.fill('{"hasDeal":{"outcome":"won"}}');
+    await see('too detailed for the simple boxes');
+    await h.shot('if-otherwise-boxes');
   });
 
   it('automations: choose a path by a value, with an otherwise path', async () => {

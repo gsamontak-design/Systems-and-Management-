@@ -79,7 +79,8 @@ import {
   useLoad,
 } from '../ui.js';
 import { cheer } from '../mobius.js';
-import { SettingsForm } from './SettingsForm.js';
+import { CodeEditor, SettingsForm } from './SettingsForm.js';
+import { FilterRules, isSimpleFilter } from './ContactTools.js';
 
 type Can = (op: string) => boolean;
 
@@ -1117,10 +1118,7 @@ function StepEditor({
   onRemove: () => void;
   onClose: () => void;
 }) {
-  const [filterText, setFilterText] = useState(
-    step.type === 'condition' ? JSON.stringify(step.filter, null, 2) : '',
-  );
-  const [filterError, setFilterError] = useState<string | null>(null);
+  const [codeEdits, setCodeEdits] = useState(0);
   return (
     <>
       <div className="row between">
@@ -1227,28 +1225,33 @@ function StepEditor({
         </>
       ) : null}
       {step.type === 'condition' ? (
-        <Field label="Who goes the “yes” way (filter)">
-          <textarea
-            rows={8}
-            className="mono"
+        <div className="field">
+          <span>Who goes the “yes” way</span>
+          {isSimpleFilter(step.filter) ? (
+            <FilterRules
+              key={codeEdits}
+              initial={step.filter}
+              disabled={disabled}
+              onChange={(filter) => {
+                onChange({ filter });
+              }}
+            />
+          ) : (
+            <p className="muted small">
+              This one is too detailed for the simple boxes. Change it as code below.
+            </p>
+          )}
+          <p className="muted small">Everyone else goes the “no” way.</p>
+          <CodeEditor
+            label="Who goes the “yes” way"
+            value={step.filter}
             disabled={disabled}
-            value={filterText}
-            onChange={(e) => {
-              setFilterText(e.target.value);
-              try {
-                onChange({ filter: JSON.parse(e.target.value) as unknown });
-                setFilterError(null);
-              } catch {
-                setFilterError('This is not valid JSON yet.');
-              }
+            onChange={(filter) => {
+              setCodeEdits((n) => n + 1);
+              if (filter !== undefined) onChange({ filter });
             }}
           />
-          <ErrorNote error={filterError} />
-          <span className="muted small">
-            e.g. {'{"field": "lifecycleStage", "op": "eq", "value": "lead"}'} or{' '}
-            {'{"field": "score", "op": "gte", "value": 50}'}
-          </span>
-        </Field>
+        </div>
       ) : null}
       {step.type === 'split' ? (
         <>

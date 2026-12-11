@@ -228,6 +228,27 @@ const LINK = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
 const BOLD = /\*\*([^*]+)\*\*/g;
 /** A block that is only `>> [label](url)` shows as a button. */
 const BUTTON = /^>> \[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
+/** A block that is only `![alt](https://…)` shows as a picture. */
+const IMAGE = /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/;
+/** First line of a block, e.g. `% align=center color=#ffffff bg=#0a84ff`: that block's look. */
+const STYLE = /^% (?:(?:align=(?:left|center|right)|(?:color|bg)=#[0-9a-fA-F]{6}) ?)+$/;
+/** A block on its own, e.g. `%% bg=#f5f5f7 card=#ffffff text=#1d1d1f accent=#0a84ff font=serif`. */
+const DESIGN =
+  /^%% (?:(?:(?:bg|card|text|accent)=#[0-9a-fA-F]{6}|font=(?:sans|serif|rounded)) ?)+$/;
+const FONTS: Record<string, string> = {
+  sans: 'system-ui,-apple-system,Helvetica,Arial,sans-serif',
+  serif: 'Georgia,"Times New Roman",serif',
+  rounded: '"SF Pro Rounded",ui-rounded,"Trebuchet MS",sans-serif',
+};
+/** Only keys the patterns above allowed, so every value is a safe word or #hex colour. */
+const looks = (line: string): Record<string, string> =>
+  Object.fromEntries(
+    line
+      .split(' ')
+      .slice(1)
+      .filter(Boolean)
+      .map((p) => p.split('=') as [string, string]),
+  );
 
 export interface RenderedBody {
   text: string;
@@ -257,41 +278,76 @@ export function renderBody(
     }
     return out + escapeHtml(line.slice(last)).replace(BOLD, '<strong>$1</strong>');
   };
-  const blocks = source
+  const all = source
     .replace(/\r\n?/g, '\n')
     .split(/\n\s*\n/)
     .map((b) => b.trim())
     .filter((b) => b !== '');
+  const designBlock = all.find((b) => DESIGN.test(b));
+  const design = designBlock === undefined ? {} : looks(designBlock);
+  const accent = design.accent ?? '#1f6f5c';
+  const blocks = all.filter((b) => b !== designBlock);
   const html = blocks
-    .map((block) => {
+    .map((whole) => {
+      const first = whole.split('\n')[0] ?? '';
+      const look = STYLE.test(first) ? looks(first) : {};
+      const block = STYLE.test(first) ? whole.slice(first.length).trim() : whole;
       const lines = block.split('\n');
-      if (lines.length === 1 && /^-{3,}$/.test(block)) return '<hr>';
       const button = BUTTON.exec(block);
-      if (lines.length === 1 && button !== null) {
+      const image = IMAGE.exec(block);
+      let out: string;
+      if (lines.length === 1 && /^-{3,}$/.test(block)) out = '<hr>';
+      else if (lines.length === 1 && image !== null) {
+        out = `<p><img src="${escapeHtml(image[2] ?? '')}" alt="${escapeHtml(image[1] ?? '')}" style="max-width:100%;height:auto;border:0"></p>`;
+      } else if (lines.length === 1 && button !== null) {
         const url = button[2] ?? '';
         links.push(url);
-        return `<p><a class="button" href="${escapeHtml(wrapLink(url))}" style="display:inline-block;padding:12px 22px;border-radius:6px;background:#1f6f5c;color:#ffffff;text-decoration:none;font-weight:600">${escapeHtml(button[1] ?? '')}</a></p>`;
+        // A button's colours are the button's own, not a box around it.
+        out = `<p><a class="button" href="${escapeHtml(wrapLink(url))}" style="display:inline-block;padding:12px 22px;border-radius:6px;background:${look.bg ?? accent};color:${look.color ?? '#ffffff'};text-decoration:none;font-weight:600">${escapeHtml(button[1] ?? '')}</a></p>`;
+        if (look.align === undefined) return out;
+        return `<div style="text-align:${look.align}">${out}</div>`;
+      } else {
+        const heading = /^(#{2,3}) (.+)$/.exec(block);
+        if (lines.length === 1 && heading !== null) {
+          const tag = heading[1] === '##' ? 'h2' : 'h3';
+          out = `<${tag}>${inline(heading[2] ?? '')}</${tag}>`;
+        } else if (lines.every((l) => l.startsWith('- '))) {
+          out = `<ul>${lines.map((l) => `<li>${inline(l.slice(2))}</li>`).join('')}</ul>`;
+        } else if (lines.every((l) => /^\d{1,3}\. /.test(l))) {
+          out = `<ol>${lines.map((l) => `<li>${inline(l.replace(/^\d{1,3}\. /, ''))}</li>`).join('')}</ol>`;
+        } else out = `<p>${lines.map(inline).join('<br>')}</p>`;
       }
-      const heading = /^(#{2,3}) (.+)$/.exec(block);
-      if (lines.length === 1 && heading !== null) {
-        const tag = heading[1] === '##' ? 'h2' : 'h3';
-        return `<${tag}>${inline(heading[2] ?? '')}</${tag}>`;
-      }
-      if (lines.every((l) => l.startsWith('- '))) {
-        return `<ul>${lines.map((l) => `<li>${inline(l.slice(2))}</li>`).join('')}</ul>`;
-      }
-      if (lines.every((l) => /^\d{1,3}\. /.test(l))) {
-        return `<ol>${lines.map((l) => `<li>${inline(l.replace(/^\d{1,3}\. /, ''))}</li>`).join('')}</ol>`;
-      }
-      return `<p>${lines.map(inline).join('<br>')}</p>`;
+      const css = [
+        look.align === undefined ? '' : `text-align:${look.align}`,
+        look.color === undefined ? '' : `color:${look.color}`,
+        look.bg === undefined ? '' : `background:${look.bg};padding:12px 16px;border-radius:8px`,
+      ].filter(Boolean);
+      return css.length === 0 ? out : `<div style="${css.join(';')}">${out}</div>`;
     })
     .join('\n');
   const text = blocks
+    .map((b) => (STYLE.test(b.split('\n')[0] ?? '') ? b.split('\n').slice(1).join('\n') : b))
     .filter((b) => !/^-{3,}$/.test(b))
+    .map((b) => b.replace(IMAGE, '$1'))
+    .filter((b) => b.trim() !== '')
     .join('\n\n')
     .replace(/^>> /gm, '')
     .replace(/^#{2,3} /gm, '')
     .replace(LINK, '$1 ($2)')
     .replace(BOLD, '$1');
+  if (designBlock !== undefined) {
+    const page = `background:${design.bg ?? '#ffffff'};padding:24px 12px`;
+    const card = [
+      'max-width:600px;margin:0 auto;padding:24px;border-radius:12px',
+      `background:${design.card ?? '#ffffff'}`,
+      `color:${design.text ?? '#1d1d1f'}`,
+      `font-family:${FONTS[design.font ?? 'sans'] ?? ''}`,
+    ].join(';');
+    return {
+      text,
+      html: `<div style="${page}"><div style="${card.replaceAll('"', "'")}">\n${html}\n</div></div>`,
+      links,
+    };
+  }
   return { text, html, links };
 }
