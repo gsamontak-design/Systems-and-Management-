@@ -56,9 +56,12 @@ const WEB_TYPES: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
 };
 
-/** The screens may only talk to this server, and no other site may frame them. */
+/**
+ * The screens may only talk to this server, and no other site may frame them. Pictures may
+ * come from any https site, so email designs show their images while you build them.
+ */
 const APP_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; " +
   "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /** Serves a file of the built app, or null when there is no such file. */

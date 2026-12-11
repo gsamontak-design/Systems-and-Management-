@@ -184,6 +184,13 @@ export function SettingsForm({
   );
 }
 
+const flat = (v: unknown): v is Record<string, string | number | boolean> =>
+  typeof v === 'object' &&
+  v !== null &&
+  !Array.isArray(v) &&
+  Object.values(v).every((x) => typeof x !== 'object');
+
+/** Name + value rows for free-form settings (like a web request body), code kept aside. */
 function JsonField({
   label,
   value,
@@ -195,31 +202,129 @@ function JsonField({
   disabled: boolean;
   onChange: (v: unknown) => void;
 }) {
-  const [text, setText] = useState(value === undefined ? '' : JSON.stringify(value, null, 2));
-  const [bad, setBad] = useState(false);
+  const [rows, setRows] = useState<[string, string][]>(
+    flat(value) ? Object.entries(value).map(([k, v]) => [k, String(v)]) : [],
+  );
+  const [codeEdits, setCodeEdits] = useState(0);
+  // shortcut: picker saves every value as text; numbers or true/false need Edit as code.
+  const update = (next: [string, string][]) => {
+    setRows(next);
+    const named = next.filter(([k]) => k.trim() !== '');
+    onChange(named.length === 0 ? undefined : Object.fromEntries(named));
+  };
   return (
-    <Field label={`${label} (JSON)`}>
+    <fieldset className="choices" disabled={disabled}>
+      <legend>{label}</legend>
+      {value === undefined || flat(value) ? (
+        <div key={codeEdits}>
+          {rows.map(([k, v], i) => (
+            <div className="row filter-row" key={i}>
+              <input
+                aria-label={`${label} name ${String(i + 1)}`}
+                placeholder="Name"
+                value={k}
+                onChange={(e) => {
+                  update(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)));
+                }}
+              />
+              <input
+                aria-label={`${label} value ${String(i + 1)}`}
+                placeholder="Value"
+                value={v}
+                onChange={(e) => {
+                  update(rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)));
+                }}
+              />
+              <button
+                type="button"
+                aria-label={`Remove ${label} ${String(i + 1)}`}
+                onClick={() => {
+                  update(rows.filter((_, j) => j !== i));
+                }}
+              >
+                ✕
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              setRows([...rows, ['', '']]);
+            }}
+          >
+            Add a line
+          </button>
+        </div>
+      ) : (
+        <p className="muted small">
+          This one is too detailed for the simple boxes. Change it as code below.
+        </p>
+      )}
+      <CodeEditor
+        label={label}
+        value={value}
+        disabled={disabled}
+        onChange={(v) => {
+          setRows(flat(v) ? Object.entries(v).map(([k, x]) => [k, String(x)]) : []);
+          setCodeEdits((n) => n + 1);
+          onChange(v);
+        }}
+      />
+    </fieldset>
+  );
+}
+
+/** The raw JSON, folded away under "Edit as code" for people who want it. */
+export function CodeEditor({
+  label,
+  value,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: unknown;
+  disabled: boolean;
+  onChange: (v: unknown) => void;
+}) {
+  const pretty = (v: unknown) => (v === undefined ? '' : JSON.stringify(v, null, 2));
+  const json = value === undefined ? '' : JSON.stringify(value);
+  const [seen, setSeen] = useState(json);
+  const [text, setText] = useState(pretty(value));
+  const [bad, setBad] = useState(false);
+  if (json !== seen) {
+    // the simple boxes changed it: show the new code
+    setSeen(json);
+    setText(pretty(value));
+    setBad(false);
+  }
+  return (
+    <details className="code-editor">
+      <summary>Edit as code</summary>
       <textarea
-        rows={4}
+        rows={6}
         className="mono"
+        aria-label={`${label} (JSON)`}
         disabled={disabled}
         value={text}
         onChange={(e) => {
           setText(e.target.value);
           if (e.target.value.trim() === '') {
             setBad(false);
+            setSeen('');
             onChange(undefined);
             return;
           }
           try {
-            onChange(JSON.parse(e.target.value) as unknown);
+            const v = JSON.parse(e.target.value) as unknown;
             setBad(false);
+            setSeen(JSON.stringify(v));
+            onChange(v);
           } catch {
             setBad(true);
           }
         }}
       />
       {bad ? <span className="error small">Not valid JSON yet.</span> : null}
-    </Field>
+    </details>
   );
 }

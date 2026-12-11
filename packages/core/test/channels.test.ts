@@ -315,6 +315,27 @@ describe('email templates', () => {
     expect(renderBody('[x](javascript:alert(1))').html).toBe('<p>[x](javascript:alert(1))</p>');
   });
 
+  it('renders pictures, colours and a page design, and keeps unsafe looks as text', () => {
+    const r = renderBody(
+      [
+        '%% bg=#f5f5f7 card=#ffffff text=#222222 accent=#0a84ff font=serif',
+        '% align=center color=#ff375f\n## Sale',
+        '![Tulips](https://img.example/t.png?a=1&b=2)',
+        '% bg=#ff9f0a\n>> [Shop](https://s.example)',
+        '% color=red;x\nnot a look',
+      ].join('\n\n'),
+    );
+    expect(r.html).toContain('<div style="background:#f5f5f7;padding:24px 12px">');
+    expect(r.html).toContain("font-family:Georgia,'Times New Roman',serif");
+    expect(r.html).toContain('<div style="text-align:center;color:#ff375f"><h2>Sale</h2></div>');
+    expect(r.html).toContain('<img src="https://img.example/t.png?a=1&amp;b=2" alt="Tulips"');
+    expect(r.html).toContain('background:#ff9f0a;color:#ffffff');
+    expect(r.html).toContain('<p>% color=red;x<br>not a look</p>');
+    expect(r.text).toBe('Sale\n\nTulips\n\nShop (https://s.example)\n\n% color=red;x\nnot a look');
+    // Without a design line the email looks as before, with the usual button colour.
+    expect(renderBody('>> [Go](https://g.example)').html).toContain('background:#1f6f5c');
+  });
+
   it('renders buttons and dividers from the email designer', () => {
     const r = renderBody(
       '## Spring\n\n---\n\n>> [Book now](https://b.example/x?a=1&b=2)\n\n>> [not a button](javascript:x)',

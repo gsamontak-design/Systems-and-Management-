@@ -49,6 +49,10 @@ export interface Page extends Locator {
     event: 'download',
   ) => Promise<{ suggestedFilename: () => string; path: () => Promise<string | null> }>;
   evaluate: <T>(fn: () => T) => Promise<T>;
+  route: (
+    url: string,
+    fn: (r: { fulfill: (o: { contentType: string; body: Buffer }) => Promise<void> }) => unknown,
+  ) => Promise<void>;
   setViewportSize: (s: { width: number; height: number }) => Promise<void>;
   mouse: {
     move: (x: number, y: number, o?: { steps?: number }) => Promise<void>;

@@ -462,62 +462,55 @@ function filterToRows(filter: unknown): { rows: Row[]; match: 'all' | 'any' } {
   };
 }
 
-/** "Stage is lead" rows, joined by all/any: enough for everyday lists, no code needed. */
-export function FilterBuilder({
+/** True when the picker rows can show this filter without losing anything. */
+export function isSimpleFilter(filter: unknown): boolean {
+  const f = filter as { all?: unknown; any?: unknown };
+  const list = Array.isArray(f.all) ? f.all : Array.isArray(f.any) ? f.any : [filter];
+  return (
+    list.length > 0 &&
+    list.every((c) => {
+      const x = c as Record<string, unknown>;
+      return (
+        typeof x.field === 'string' &&
+        typeof x.op === 'string' &&
+        Object.keys(x).every((k) => k === 'field' || k === 'op' || k === 'value') &&
+        (x.value === undefined || typeof x.value !== 'object')
+      );
+    })
+  );
+}
+
+/** "Stage is lead" rows joined by all/any, so nobody has to write filter code. */
+export function FilterRules({
   initial,
-  submit,
-  onSubmit,
-  onCancel,
-  nameLabel = 'List name',
-  children,
+  disabled = false,
+  onChange,
 }: {
-  initial?: { name: string; filter: unknown };
-  submit: string;
-  onSubmit: (name: string, filter: unknown) => Promise<unknown>;
-  onCancel: () => void;
-  nameLabel?: string;
-  children?: ReactNode;
+  initial: unknown;
+  disabled?: boolean;
+  onChange: (filter: unknown) => void;
 }) {
   const fields = useFilterFields();
-  const start = initial === undefined ? null : filterToRows(initial.filter);
-  const [name, setName] = useState(initial?.name ?? '');
-  const [match, setMatch] = useState<'all' | 'any'>(start?.match ?? 'all');
-  const [rows, setRows] = useState<Row[]>(
-    start?.rows ?? [{ field: 'lifecycleStage', op: 'eq', value: 'lead' }],
-  );
-  const [preview, setPreview] = useState<{ count: number; sample: Contact[] } | null>(null);
-  const { busy, error, run } = useAction();
-  const filter = rowsToFilter(rows, fields, match);
+  const start = filterToRows(initial);
+  const [match, setMatch] = useState<'all' | 'any'>(start.match);
+  const [rows, setRows] = useState<Row[]>(start.rows);
+  const update = (nextRows: Row[], nextMatch = match) => {
+    setRows(nextRows);
+    setMatch(nextMatch);
+    onChange(rowsToFilter(nextRows, fields, nextMatch));
+  };
   const change = (i: number, patch: Partial<Row>) => {
-    setPreview(null);
-    setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+    update(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   };
   return (
-    <form
-      className="filter"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void run(() => onSubmit(name.trim(), filter));
-      }}
-    >
-      <Field label={nameLabel}>
-        <input
-          required
-          value={name}
-          onChange={(e) => {
-            setName(e.target.value);
-          }}
-        />
-      </Field>
-      {children}
+    <fieldset className="filter-rules" disabled={disabled}>
       <p>
         People who match{' '}
         <select
           aria-label="Match"
           value={match}
           onChange={(e) => {
-            setPreview(null);
-            setMatch(e.target.value as 'all' | 'any');
+            update(rows, e.target.value as 'all' | 'any');
           }}
         >
           <option value="all">all</option>
@@ -580,6 +573,7 @@ export function FilterBuilder({
               <input
                 aria-label={`Value ${String(i + 1)}`}
                 required
+                placeholder="Type a value"
                 type={
                   info?.kind === 'number' || op?.op === 'within_last_days'
                     ? 'number'
@@ -598,7 +592,7 @@ export function FilterBuilder({
                 type="button"
                 aria-label={`Remove rule ${String(i + 1)}`}
                 onClick={() => {
-                  setRows(rows.filter((_, j) => j !== i));
+                  update(rows.filter((_, j) => j !== i));
                 }}
               >
                 ✕
@@ -607,15 +601,66 @@ export function FilterBuilder({
           </div>
         );
       })}
-      <div className="row">
-        <button
-          type="button"
-          onClick={() => {
-            setRows([...rows, { field: 'email', op: 'contains', value: '' }]);
+      <button
+        type="button"
+        onClick={() => {
+          update([...rows, { field: 'email', op: 'contains', value: '' }]);
+        }}
+      >
+        Add a rule
+      </button>
+    </fieldset>
+  );
+}
+
+/** A named list of people: picker rows plus a live count. */
+export function FilterBuilder({
+  initial,
+  submit,
+  onSubmit,
+  onCancel,
+  nameLabel = 'List name',
+  children,
+}: {
+  initial?: { name: string; filter: unknown };
+  submit: string;
+  onSubmit: (name: string, filter: unknown) => Promise<unknown>;
+  onCancel: () => void;
+  nameLabel?: string;
+  children?: ReactNode;
+}) {
+  const [name, setName] = useState(initial?.name ?? '');
+  const [filter, setFilter] = useState<unknown>(
+    initial?.filter ?? { all: [{ field: 'lifecycleStage', op: 'eq', value: 'lead' }] },
+  );
+  const [preview, setPreview] = useState<{ count: number; sample: Contact[] } | null>(null);
+  const { busy, error, run } = useAction();
+  return (
+    <form
+      className="filter"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(() => onSubmit(name.trim(), filter));
+      }}
+    >
+      <Field label={nameLabel}>
+        <input
+          required
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
           }}
-        >
-          Add a rule
-        </button>
+        />
+      </Field>
+      {children}
+      <FilterRules
+        initial={filter}
+        onChange={(f) => {
+          setPreview(null);
+          setFilter(f);
+        }}
+      />
+      <div className="row">
         <button
           type="button"
           onClick={() => {
