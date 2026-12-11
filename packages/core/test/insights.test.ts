@@ -478,6 +478,8 @@ describe('reports and dashboards', () => {
       ['Leads by source', 2],
       ['Deals', 0],
     ]);
+    // Shown in another currency: each saved report runs in it.
+    expect(runDashboard(ctx, home.id, 'EUR').reports[0]?.title).toBe('Leads by source');
     expect(err(() => createDashboard(ctx, { name: 'Home' })).code).toBe('CONFLICT');
     expect(
       err(() => createDashboard(ctx, { name: 'Twice', reportIds: [leads.id, leads.id] })).code,

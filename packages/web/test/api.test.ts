@@ -1,5 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, call, day, money, pendingCalls, personName, when } from '../src/api.js';
+import {
+  ApiError,
+  call,
+  day,
+  money,
+  moneyByCurrency,
+  ownMoney,
+  pendingCalls,
+  personName,
+  savedShowIn,
+  setShowIn,
+  shownCurrency,
+  toShown,
+  when,
+} from '../src/api.js';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -57,5 +71,60 @@ describe('the screens’ API client', () => {
     expect(personName({ firstName: 'Ann', lastName: 'Lee', email: 'a@b.example' })).toBe('Ann Lee');
     expect(personName({ firstName: null, lastName: '', email: 'a@b.example' })).toBe('a@b.example');
     expect(personName({ firstName: null, lastName: null, email: null })).toBe('No name');
+  });
+});
+
+describe('show amounts in one currency', () => {
+  it('converts every amount at today’s rate and asks the server for totals in it', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    });
+    const setup = {
+      home: 'USD',
+      rates: [
+        { currency: 'EUR', rate: 0.5, day: '2026-12-01', source: 'manual' as const, updatedAt: '' },
+      ],
+      missing: [],
+      autoUpdate: false,
+    };
+    setShowIn('JPY', setup); // no rate: stays off
+    expect([shownCurrency(), savedShowIn()]).toEqual([null, null]);
+    setShowIn('EUR', setup);
+    expect(savedShowIn()).toBe('EUR');
+    expect(toShown(1000, 'USD')).toBe(500);
+    expect(toShown(1000, 'EUR')).toBeNull();
+    expect(toShown(1000, 'GBP')).toBeNull();
+    expect(money(1000, 'USD')).toBe(ownMoney(500, 'EUR'));
+    expect(money(1000, 'GBP')).toBe(ownMoney(1000, 'GBP'));
+    expect(moneyByCurrency({ USD: 1000, EUR: 100 })).toBe(ownMoney(600, 'EUR'));
+    expect(moneyByCurrency({ USD: 1000, GBP: 100 })).toContain(' + ');
+
+    const fetch = answer(200, '{}');
+    await call('overview', { period: 'today' });
+    await call('report', { definition: { object: 'deals' } });
+    await call('report', { definition: { object: 'deals', currency: 'USD' } });
+    await call('report', {});
+    await call('contacts', {});
+    await call('forecast', { currency: 'USD' });
+    expect(
+      fetch.mock.calls.map((c) => (c as unknown as [string, { body: string }])[1].body),
+    ).toEqual([
+      '{"period":"today","currency":"EUR"}',
+      '{"definition":{"object":"deals","currency":"EUR"}}',
+      '{"definition":{"object":"deals","currency":"USD"}}',
+      '{}',
+      '{}',
+      '{"currency":"USD"}',
+    ]);
+
+    setShowIn(null, setup);
+    expect([shownCurrency(), savedShowIn(), money(1000, 'USD')]).toEqual([
+      null,
+      null,
+      ownMoney(1000, 'USD'),
+    ]);
   });
 });

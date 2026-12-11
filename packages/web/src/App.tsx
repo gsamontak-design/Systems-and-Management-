@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { HelperBubble } from './assistant.js';
 import { JumpTo } from './jump.js';
+import { ShowIn } from './currency.js';
 import { Logo } from './logo.js';
 import { Mobius } from './mobius.js';
 import { ApiError, call, type User } from './api.js';
@@ -245,6 +246,11 @@ export function App() {
   const parts = useHash();
   const [theme, toggleTheme] = useTheme();
   const [helperOpen, setHelperOpen] = useState(false);
+  // Bumped when "Show amounts in" changes, so the page reloads its amounts in the new currency.
+  const [shown, setShown] = useState(0);
+  const reshow = useCallback(() => {
+    setShown((n) => n + 1);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -490,6 +496,9 @@ export function App() {
         <div className="topbar">
           <JumpTo pages={allowed.map((m) => ({ path: m.path, label: m.label }))} />
           <div className="topbar-actions">
+            {can('currencies') ? (
+              <ShowIn canFetch={can('fetchExchangeRates')} onChange={reshow} />
+            ) : null}
             <button
               type="button"
               className="icon-button"
@@ -517,7 +526,7 @@ export function App() {
             </span>
           </div>
         </div>
-        <main className="main" key={screen}>
+        <main className="main" key={`${screen} ${String(shown)}`}>
           {page}
         </main>
       </div>

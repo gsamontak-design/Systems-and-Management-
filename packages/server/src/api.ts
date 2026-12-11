@@ -261,7 +261,13 @@ const OPERATIONS: Record<string, Operation> = {
     permission: 'read',
     reads: true,
     run: (c, a) =>
-      overview(c, as({ ...(optStr(a, 'period') === undefined ? {} : { period: a.period }) })),
+      overview(
+        c,
+        as({
+          ...(optStr(a, 'period') === undefined ? {} : { period: a.period }),
+          ...(optStr(a, 'currency') === undefined ? {} : { currency: a.currency }),
+        }),
+      ),
   },
   settings: { permission: 'configure', reads: true, run: (c) => getSettings(c) },
   saveSettings: { permission: 'configure', run: (c, a) => saveSettings(c, as(obj(a, 'settings'))) },
@@ -408,7 +414,11 @@ const OPERATIONS: Record<string, Operation> = {
     },
   },
   dashboards: { permission: 'read', reads: true, run: (c) => listDashboards(c) },
-  dashboard: { permission: 'read', reads: true, run: (c, a) => runDashboard(c, str(a, 'id')) },
+  dashboard: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => runDashboard(c, str(a, 'id'), optStr(a, 'currency')),
+  },
   createDashboard: {
     permission: 'write',
     run: (c, a) => createDashboard(c, as(obj(a, 'dashboard'))),

@@ -4,7 +4,7 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { defaultCurrency, formatMoney } from '../revenue/money.js';
 import { recurringRevenue } from '../revenue/recurring.js';
-import { DEAL_DAY, convertedSql, missingRates, toHomeCents } from '../revenue/currency.js';
+import { DEAL_DAY, convertCents, convertedSql, missingRates } from '../revenue/currency.js';
 import { PERIODS, resolvePeriod, type Period } from './period.js';
 
 /**
@@ -531,13 +531,18 @@ export function deleteDashboard(ctx: Ctx, id: string): void {
 export function runDashboard(
   ctx: Ctx,
   id: string,
+  currency?: string,
 ): { dashboard: Dashboard; reports: ReportResult[] } {
   const dashboard = getDashboard(ctx, id);
   return {
     dashboard,
     reports: dashboard.reportIds.map((r) => {
       const saved = getReport(ctx, r);
-      return runReport(ctx, saved.definition, saved.name);
+      return runReport(
+        ctx,
+        currency === undefined ? saved.definition : { ...saved.definition, currency },
+        saved.name,
+      );
     }),
   };
 }
@@ -561,7 +566,8 @@ export interface Kpi {
  */
 export function overview(
   ctx: Ctx,
-  options: { period?: (typeof PERIODS)[number] } = {},
+  /** `currency`: show the money figures in this currency instead of the home currency. */
+  options: { period?: (typeof PERIODS)[number]; currency?: string } = {},
 ): {
   period: Period;
   currency: string;
@@ -570,7 +576,7 @@ export function overview(
   missingRates: string[];
 } {
   const period = resolvePeriod(ctx, { period: options.period }, 'last_30_days');
-  const currency = defaultCurrency(ctx);
+  const currency = options.currency ?? defaultCurrency(ctx);
   const startMs = Date.parse(period.start);
   const endMs = Date.parse(period.end);
   const prev = {
@@ -606,7 +612,7 @@ export function overview(
     [
       'revenue',
       'Money in',
-      `SELECT SUM(${convertedSql(ctx, 'p.amount_cents', 'i.currency', 'substr(p.paid_at, 1, 10)')}) AS v
+      `SELECT SUM(${convertedSql(ctx, 'p.amount_cents', 'i.currency', 'substr(p.paid_at, 1, 10)', currency)}) AS v
        FROM payments p JOIN invoices i ON i.id = p.invoice_id
        WHERE p.paid_at >= ? AND p.paid_at < ?`,
       'money',
@@ -692,7 +698,7 @@ export function overview(
       'openPipeline',
       'Open deals (value)',
       one(
-        `SELECT SUM(${convertedSql(ctx, 'd.amount_cents', 'd.currency', DEAL_DAY('d'))}) AS v
+        `SELECT SUM(${convertedSql(ctx, 'd.amount_cents', 'd.currency', DEAL_DAY('d'), currency)}) AS v
          FROM deals d JOIN pipeline_stages s ON s.id = d.stage_id
          WHERE s.outcome = 'open' AND d.archived_at IS NULL`,
       ),
@@ -702,7 +708,7 @@ export function overview(
       'owed',
       'Owed to you',
       one(
-        `SELECT SUM(${convertedSql(ctx, '(total_cents - paid_cents)', 'currency', 'coalesce(issue_date, substr(created_at, 1, 10))')}) AS v
+        `SELECT SUM(${convertedSql(ctx, '(total_cents - paid_cents)', 'currency', 'coalesce(issue_date, substr(created_at, 1, 10))', currency)}) AS v
          FROM invoices WHERE status = 'open'`,
       ),
       'money',
@@ -717,7 +723,7 @@ export function overview(
       'monthlyRecurring',
       'Monthly recurring revenue',
       recurringRevenue(ctx).reduce(
-        (sum, r) => sum + (toHomeCents(ctx, r.monthlyCents, r.currency) ?? 0),
+        (sum, r) => sum + (convertCents(ctx, r.monthlyCents, r.currency, currency) ?? 0),
         0,
       ),
       'money',
