@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseDesign, parseEmail, writeEmail } from '../src/emailBlocks.js';
+import { emptyCard, parseDesign, parseEmail, writeEmail } from '../src/emailBlocks.js';
 
 describe('email designer blocks', () => {
   it('reads every kind of block and writes it back the same', () => {
@@ -67,5 +67,56 @@ describe('email designer blocks', () => {
         { type: 'image', src: 'javascript:x', alt: '' },
       ]),
     ).toBe('Hi');
+  });
+  it('reads and writes the designer blocks: space, social, video, countdown, product, columns', () => {
+    const body = [
+      ':: space 40',
+      ':: social\n[Instagram](https://ig.example/b)\n[Facebook](https://fb.example/b)',
+      ':: video [Watch](https://youtu.be/abcdefghijk)',
+      ':: countdown 2026-12-31 until the sale ends',
+      '% bg=#f5f5f7\n:: product\n![Tulip](sam:pic_abcdefgh)\n### Tulips\n**£20**\nFresh\ntoday\n>> [Buy](https://s.example)',
+      ':: columns\n### One\nfirst\n||\n![Two](https://img.example/2.png)',
+    ].join('\n\n');
+    const blocks = parseEmail(body);
+    expect(blocks.map((b) => b.type)).toEqual([
+      'spacer',
+      'social',
+      'video',
+      'countdown',
+      'product',
+      'columns',
+    ]);
+    expect(blocks[4]).toEqual({
+      type: 'product',
+      look: { bg: '#f5f5f7' },
+      card: {
+        src: 'sam:pic_abcdefgh',
+        alt: 'Tulip',
+        title: 'Tulips',
+        price: '£20',
+        text: 'Fresh\ntoday',
+        label: 'Buy',
+        url: 'https://s.example',
+      },
+    });
+    expect(writeEmail(blocks)).toBe(body);
+    const empty = writeEmail([
+      { type: 'columns', cards: [emptyCard(), emptyCard(), { ...emptyCard(), title: 'Roses' }] },
+    ]);
+    expect(empty).toBe(':: columns\n||\n||\n### Roses');
+    expect(parseEmail(empty)).toHaveLength(1);
+    // Half-filled blocks write nothing, and words can't turn into other lines.
+    expect(
+      writeEmail([
+        { type: 'social', links: [{ label: 'X', url: 'https://' }] },
+        { type: 'video', label: 'Watch', url: 'nope' },
+        { type: 'countdown', date: '', words: '' },
+        { type: 'product', card: { ...emptyCard(), text: '### not a title' } },
+        { type: 'spacer', size: 500 },
+      ]),
+    ).toBe(':: product\n\u200b### not a title\n\n:: space 120');
+    expect(parseEmail(':: product\n\u200b### not a title')[0]).toMatchObject({
+      card: { title: '', text: '\u200b### not a title' },
+    });
   });
 });

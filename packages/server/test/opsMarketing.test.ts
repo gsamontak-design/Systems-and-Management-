@@ -25,6 +25,33 @@ function fakeMail() {
 }
 
 describe('app API: marketing area', () => {
+  it('email designer: pictures, brand kit and a test send', async () => {
+    const mail = fakeMail();
+    const { ok, call } = await owner({ channels: { email: mail.email } });
+    const pic = await ok<{ id: string }>('addEmailPicture', {
+      name: 'dot.gif',
+      data: 'R0lGODlhAQABAAAAACwAAAAAAQABAAA=',
+    });
+    expect((await ok<{ url: string }>('emailPicture', { id: pic.id })).url).toMatch(
+      /^data:image\/gif;base64,/,
+    );
+    const shown = await ok<{ html: string }>('renderEmail', { body: `![Dot](sam:${pic.id})` });
+    expect(shown.html).toContain('src="data:image/gif;base64,');
+    expect(await ok('brandKit')).toEqual({});
+    await ok('saveBrandKit', { brand: { accent: '#0a84ff' } });
+    expect(await ok('brandKit')).toEqual({ accent: '#0a84ff' });
+    expect(
+      await ok('sendTestEmail', { subject: 'Hi', body: 'Hello', to: 'sam@bloom.example' }),
+    ).toEqual({ sentTo: 'sam@bloom.example' });
+    expect(mail.sent[0]?.subject).toBe('[Test] Hi');
+    const noMailbox = await owner();
+    expect(
+      (await noMailbox.call('sendTestEmail', { subject: 'Hi', body: 'x', to: 'a@b.example' }))
+        .status,
+    ).toBe(409);
+    expect((await call('addEmailPicture', { name: 'x', data: 'aGk=' })).status).toBe(400);
+  });
+
   it('emails: write, preview, send to one person and to a list', async () => {
     const mail = fakeMail();
     const { ok, call, ids, ctx } = await owner({

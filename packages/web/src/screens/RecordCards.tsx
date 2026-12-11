@@ -199,8 +199,8 @@ function size(bytes: number): string {
     : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** A chosen file's bytes as base64 (what attachFile takes). */
-function base64(file: File): Promise<string> {
+/** A chosen file's bytes as base64 (what attachFile and addEmailPicture take). */
+export function base64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {

@@ -28,6 +28,7 @@ export interface Locator {
   isVisible: () => Promise<boolean>;
   getByText: (text: string | RegExp, o?: { exact?: boolean }) => Locator;
   press: (key: string) => Promise<void>;
+  selectText: () => Promise<void>;
   dragTo: (target: Locator, o?: { targetPosition?: { x: number; y: number } }) => Promise<void>;
   setInputFiles: (files: { name: string; mimeType: string; buffer: Buffer }) => Promise<void>;
   boundingBox: () => Promise<{ x: number; y: number; width: number; height: number } | null>;

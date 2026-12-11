@@ -41,6 +41,11 @@ import {
   publishLandingPages,
   relayPublicBaseUrl,
   renderBody,
+  addEmailPicture,
+  getBrandKit,
+  pictureDataUrl,
+  saveBrandKit,
+  sendTestEmail,
   renderLandingPage,
   RetryLater,
   SamError,
@@ -294,9 +299,23 @@ export const marketingOps: Record<string, Operation> = {
   renderEmail: {
     permission: 'read',
     reads: true,
-    run: (_c, a) => ({
-      html: renderBody(typeof a.body === 'string' ? a.body.slice(0, 100_000) : '').html,
+    run: (c, a) => ({
+      html: renderBody(typeof a.body === 'string' ? a.body.slice(0, 100_000) : '', undefined, {
+        picture: (id) => pictureDataUrl(c, id),
+      }).html,
     }),
+  },
+  addEmailPicture: { permission: 'write', run: (c, a) => addEmailPicture(c, a) },
+  emailPicture: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => ({ url: pictureDataUrl(c, str(a, 'id')) }),
+  },
+  brandKit: { permission: 'read', reads: true, run: (c) => getBrandKit(c) },
+  saveBrandKit: { permission: 'write', run: (c, a) => saveBrandKit(c, obj(a, 'brand')) },
+  sendTestEmail: {
+    permission: 'write',
+    run: (c, a, { options }) => sendTestEmail(c, emailTransport(options), a),
   },
   previewEmail: {
     permission: 'read',

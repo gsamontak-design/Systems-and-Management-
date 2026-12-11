@@ -146,7 +146,7 @@ export function Emails({ can }: { can: Can }) {
               go(`/emails/${t.id}`);
             }}
           >
-            <EmailDesigner body={draft} onChange={setDraft} />
+            <EmailDesigner body={draft} onChange={setDraft} isNew />
             <FieldHelp />
           </SpecForm>
         </Card>

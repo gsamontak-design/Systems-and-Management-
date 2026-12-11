@@ -11,7 +11,33 @@ export type EmailBlock = (
   | { type: 'button'; label: string; url: string }
   | { type: 'image'; src: string; alt: string }
   | { type: 'divider' }
+  | { type: 'spacer'; size: number }
+  | { type: 'social'; links: { label: string; url: string }[] }
+  | { type: 'video'; label: string; url: string }
+  | { type: 'countdown'; date: string; words: string }
+  | { type: 'product'; card: Card }
+  | { type: 'columns'; cards: Card[] }
 ) & { look?: Look };
+
+/** What a product box or one column holds; every part is optional. */
+export interface Card {
+  src: string;
+  alt: string;
+  title: string;
+  price: string;
+  text: string;
+  label: string;
+  url: string;
+}
+export const emptyCard = (): Card => ({
+  src: '',
+  alt: '',
+  title: '',
+  price: '',
+  text: '',
+  label: '',
+  url: '',
+});
 
 /** The whole email's look: page and card colours, text, buttons, font. */
 export interface Design {
@@ -19,16 +45,53 @@ export interface Design {
   card?: string;
   text?: string;
   accent?: string;
-  font?: 'sans' | 'serif' | 'rounded';
+  font?: 'sans' | 'serif' | 'rounded' | 'modern' | 'elegant';
 }
 
 // Same patterns as core's renderBody, so the designer only writes what the sender understands.
 const BUTTON = /^>> \[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
-const IMAGE = /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/;
+const IMAGE = /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+|sam:[A-Za-z0-9_-]{6,64})\)$/;
 const STYLE = /^% (?:(?:align=(?:left|center|right)|(?:color|bg)=#[0-9a-fA-F]{6}) ?)+$/;
 const DESIGN =
-  /^%% (?:(?:(?:bg|card|text|accent)=#[0-9a-fA-F]{6}|font=(?:sans|serif|rounded)) ?)+$/;
+  /^%% (?:(?:(?:bg|card|text|accent)=#[0-9a-fA-F]{6}|font=(?:sans|serif|rounded|modern|elegant)) ?)+$/;
 const HEX = /^#[0-9a-fA-F]{6}$/;
+const SPACE = /^:: space (\d{1,3})$/;
+const VIDEO = /^:: video \[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
+const COUNTDOWN = /^:: countdown (\d{4}-\d{2}-\d{2})(?: (.+))?$/;
+const LINK = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
+const PIC = /^(?:https?:\/\/\S+|sam:[A-Za-z0-9_-]{6,64})$/;
+const flat = (s: string) => s.replace(/[[\]\n]/g, ' ').trim();
+
+function readCard(lines: string[]): Card {
+  const card = emptyCard();
+  const text: string[] = [];
+  for (const l of lines) {
+    const image = IMAGE.exec(l);
+    const button = BUTTON.exec(l);
+    const price = /^\*\*([^*]+)\*\*$/.exec(l);
+    if (image !== null) Object.assign(card, { alt: image[1] ?? '', src: image[2] ?? '' });
+    else if (button !== null) Object.assign(card, { label: button[1] ?? '', url: button[2] ?? '' });
+    else if (l.startsWith('### ')) card.title = l.slice(4);
+    else if (price !== null) card.price = price[1] ?? '';
+    else text.push(l);
+  }
+  card.text = text.join('\n');
+  return card;
+}
+
+function writeCard(c: Card): string[] {
+  return [
+    PIC.test(c.src.trim()) ? `![${flat(c.alt)}](${c.src.trim()})` : '',
+    c.title.trim() === '' ? '' : `### ${flat(c.title)}`,
+    c.price.trim() === '' ? '' : `**${c.price.replace(/[*\n]/g, ' ').trim()}**`,
+    // A text line that looks like one of the lines above would be read back as that line,
+    // so it starts with an invisible zero-width space.
+    ...c.text.split('\n').map((l) => l.trim().replace(/^(?=###|>>|!\[|\*\*|\|\||::)/, '\u200b')),
+    c.label.trim() !== '' && /^https?:\/\/\S+$/.test(c.url.trim())
+      ? `>> [${flat(c.label)}](${c.url.trim()})`
+      : '',
+  ].filter((l) => l !== '');
+}
 
 const pairs = (line: string): Record<string, string> =>
   Object.fromEntries(
@@ -68,6 +131,33 @@ export function parseEmail(body: string): EmailBlock[] {
       const look = styled ? { look: pairs(first) as Look } : {};
       const lines = b.split('\n');
       if (lines.length === 1 && /^-{3,}$/.test(b)) return { type: 'divider', ...look };
+      const space = SPACE.exec(b);
+      if (lines.length === 1 && space !== null)
+        return { type: 'spacer', size: Number(space[1]), ...look };
+      const video = VIDEO.exec(b);
+      if (lines.length === 1 && video !== null)
+        return { type: 'video', label: video[1] ?? '', url: video[2] ?? '', ...look };
+      const count = COUNTDOWN.exec(b);
+      if (lines.length === 1 && count !== null)
+        return { type: 'countdown', date: count[1] ?? '', words: count[2] ?? '', ...look };
+      if (lines[0] === ':: social') {
+        const links = lines.slice(1).flatMap((l) => {
+          const m = LINK.exec(l);
+          return m === null ? [] : [{ label: m[1] ?? '', url: m[2] ?? '' }];
+        });
+        return { type: 'social', links, ...look };
+      }
+      if (lines[0] === ':: product')
+        return { type: 'product', card: readCard(lines.slice(1)), ...look };
+      if (lines[0] === ':: columns') {
+        const cards = lines
+          .slice(1)
+          .join('\n')
+          .split(/^\|\|$/m)
+          .slice(0, 3)
+          .map((c) => readCard(c.split('\n').filter((l) => l.trim() !== '')));
+        return { type: 'columns', cards, ...look };
+      }
       const button = BUTTON.exec(b);
       if (lines.length === 1 && button !== null) {
         return { type: 'button', label: button[1] ?? '', url: button[2] ?? '', ...look };
@@ -104,11 +194,35 @@ function blockText(b: EmailBlock): string {
         ? ''
         : `>> [${b.label.trim()}](${b.url.trim()})`;
     case 'image':
-      return /^https?:\/\/\S+$/.test(b.src.trim())
-        ? `![${b.alt.replace(/[[\]\n]/g, ' ').trim()}](${b.src.trim()})`
-        : '';
+      return PIC.test(b.src.trim()) ? `![${flat(b.alt)}](${b.src.trim()})` : '';
     case 'divider':
       return '---';
+    case 'spacer':
+      return `:: space ${String(Math.max(8, Math.min(120, Math.round(b.size))))}`;
+    case 'social': {
+      const links = b.links
+        .filter((l) => l.label.trim() !== '' && /^https?:\/\/\S+$/.test(l.url.trim()))
+        .map((l) => `[${flat(l.label)}](${l.url.trim()})`);
+      return links.length === 0 ? '' : [':: social', ...links].join('\n');
+    }
+    case 'video':
+      return b.label.trim() === '' || !/^https?:\/\/\S+$/.test(b.url.trim())
+        ? ''
+        : `:: video [${flat(b.label)}](${b.url.trim()})`;
+    case 'countdown':
+      return /^\d{4}-\d{2}-\d{2}$/.test(b.date)
+        ? `:: countdown ${b.date}${b.words.trim() === '' ? '' : ` ${b.words.replace(/\n/g, ' ').trim()}`}`
+        : '';
+    case 'product': {
+      const lines = writeCard(b.card);
+      return lines.length === 0 ? '' : [':: product', ...lines].join('\n');
+    }
+    case 'columns':
+      // No blank lines inside: an empty column is just its `||`.
+      return [
+        ':: columns',
+        ...b.cards.flatMap((c, k) => (k === 0 ? writeCard(c) : ['||', ...writeCard(c)])),
+      ].join('\n');
   }
 }
 
