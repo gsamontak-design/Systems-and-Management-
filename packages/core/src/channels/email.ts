@@ -5,7 +5,10 @@ import { recordEvent } from '../events/events.js';
 import { getSettings, type Settings } from '../settings/settings.js';
 import { signTrackingToken } from '../security/tracking.js';
 import { RetryLater } from '../workflows/actions.js';
+import { z } from 'zod';
+import { parseInput } from '../crm/validation.js';
 import { sendBlocker } from './consent.js';
+import { getEmailPicture, pictureIds } from './emailPictures.js';
 import { listTopics, topicBlocker } from './topics.js';
 import { escapeHtml, fieldValues, fillFields, getTemplate, renderBody } from './templates.js';
 
@@ -22,6 +25,20 @@ export interface OutgoingEmail {
   messageId: string;
   /** A calendar invitation (iCalendar text) that mail apps show with Add to calendar. */
   calendar?: { method: 'REQUEST' | 'CANCEL'; content: string };
+  /** Pictures added in the designer, shown in the email from `cid:<cid>`. */
+  inline?: { cid: string; filename: string; contentType: string; content: Buffer }[];
+}
+
+/** The added pictures an email body uses, as inline attachments (see renderBody's cid:). */
+function inlinePictures(ctx: Ctx, body: string): Pick<OutgoingEmail, 'inline'> {
+  const ids = pictureIds(body);
+  if (ids.length === 0) return {};
+  return {
+    inline: ids.map((id) => {
+      const p = getEmailPicture(ctx, id);
+      return { cid: `${id}@sam`, filename: p.name, contentType: p.mime, content: p.data };
+    }),
+  };
 }
 
 /** Anything that can deliver email: SMTP, an email API, or a fake one in tests. */
@@ -162,7 +179,42 @@ export function composeEmail(
     html: `<!doctype html><html><body>\n${html}\n</body></html>`,
     headers,
     messageId,
+    ...inlinePictures(ctx, template.body),
   };
+}
+
+const testSchema = z
+  .object({
+    subject: z.string().trim().min(1).max(200),
+    body: z.string().trim().min(1).max(100_000),
+    to: z.email().max(200),
+  })
+  .strict();
+
+/**
+ * Sends an email that isn't saved yet to one address, to see it in a real inbox. Personal
+ * fields show their fallbacks; nothing is tracked or recorded.
+ */
+export async function sendTestEmail(
+  ctx: Ctx,
+  transport: EmailTransport,
+  input: unknown,
+): Promise<{ sentTo: string }> {
+  const v = parseInput(testSchema, input, 'test email');
+  const settings = requireSettings(ctx);
+  const filled = fillFields(v.body, { 'business.name': settings.businessName });
+  const body = renderBody(filled);
+  await transport.send({
+    from: { name: oneLine(settings.fromName), address: settings.fromEmail },
+    to: v.to,
+    subject: oneLine(`[Test] ${fillFields(v.subject, { 'business.name': settings.businessName })}`),
+    text: body.text,
+    html: `<!doctype html><html><body>\n${body.html}\n</body></html>`,
+    headers: {},
+    messageId: `test-${ctx.newId()}`,
+    ...inlinePictures(ctx, filled),
+  });
+  return { sentTo: v.to };
 }
 
 const HOUR_MS = 3_600_000;

@@ -1,14 +1,19 @@
-import { useEffect, useState, type CSSProperties, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import { call } from '../api.js';
-import { Field, useLoad } from '../ui.js';
+import { useLoad } from '../ui.js';
+import { base64 } from './RecordCards.js';
 import {
+  emptyCard,
   parseDesign,
   parseEmail,
   writeEmail,
   type Design,
+  type Card,
   type EmailBlock,
   type Look,
 } from '../emailBlocks.js';
+
+type BrandKit = Design & { logo?: string };
 
 /**
  * Builds an email like a design tool: drag blocks (heading, text, list, button, picture,
@@ -23,6 +28,22 @@ const NEW: Record<EmailBlock['type'], () => EmailBlock> = {
   button: () => ({ type: 'button', label: '', url: 'https://' }),
   image: () => ({ type: 'image', src: 'https://', alt: '' }),
   divider: () => ({ type: 'divider' }),
+  spacer: () => ({ type: 'spacer', size: 32 }),
+  columns: () => ({ type: 'columns', cards: [emptyCard(), emptyCard()] }),
+  product: () => ({ type: 'product', card: { ...emptyCard(), label: 'Buy now' } }),
+  social: () => ({
+    type: 'social',
+    links: [
+      { label: 'Instagram', url: 'https://' },
+      { label: 'Facebook', url: 'https://' },
+    ],
+  }),
+  video: () => ({ type: 'video', label: 'Watch the video', url: 'https://' }),
+  countdown: () => ({
+    type: 'countdown',
+    date: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
+    words: 'until the offer ends',
+  }),
 };
 
 const KIND: Record<EmailBlock['type'], string> = {
@@ -32,7 +53,25 @@ const KIND: Record<EmailBlock['type'], string> = {
   button: 'Button',
   image: 'Picture',
   divider: 'Divider',
+  spacer: 'Space',
+  columns: 'Columns',
+  product: 'Product',
+  social: 'Social links',
+  video: 'Video',
+  countdown: 'Countdown',
 };
+
+const SOCIAL = [
+  'Instagram',
+  'Facebook',
+  'LinkedIn',
+  'TikTok',
+  'YouTube',
+  'X',
+  'Pinterest',
+  'WhatsApp',
+  'Website',
+];
 
 const SWATCHES = [
   '#1d1d1f',
@@ -49,7 +88,172 @@ const FONT_CSS: Record<NonNullable<Design['font']>, string> = {
   sans: 'system-ui, sans-serif',
   serif: 'Georgia, serif',
   rounded: 'ui-rounded, "Trebuchet MS", sans-serif',
+  modern: '"Helvetica Neue", Helvetica, Arial, sans-serif',
+  elegant: 'Palatino, "Palatino Linotype", Georgia, serif',
 };
+
+/** A picture the email shows: an added one (`sam:<id>`) is fetched from SAM. */
+function Pic({ src, alt }: { src: string; alt: string }) {
+  const added = src.startsWith('sam:');
+  const r = useLoad<{ url: string }>(added ? 'emailPicture' : null, { id: src.slice(4) });
+  const url = added ? r.data?.url : /^https?:\/\/\S+\.\S+/.test(src) ? src : undefined;
+  return url === undefined || url === '' ? null : (
+    <img className="block-image" src={url} alt={alt} />
+  );
+}
+
+/** Makes a big photo small enough for email (1200 px wide at most); GIFs stay as they are. */
+async function shrink(file: File): Promise<{ name: string; data: string }> {
+  if (file.type === 'image/gif' || file.size < 300 * 1024) {
+    return { name: file.name, data: await base64(file) };
+  }
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, 1200 / img.width);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(img.width * scale);
+  canvas.height = Math.round(img.height * scale);
+  canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob | null>((done) => {
+    canvas.toBlob(done, 'image/jpeg', 0.85);
+  });
+  if (blob === null) throw new Error('That picture could not be read');
+  return { name: file.name.replace(/\.\w+$/, '') + '.jpg', data: await base64(blob) };
+}
+
+/** A picture link, or a picture from this computer, with what it shows. */
+function PictureInput({
+  label,
+  src,
+  alt,
+  onChange,
+}: {
+  label: string;
+  src: string;
+  alt: string;
+  onChange: (patch: { src?: string; alt?: string }) => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="pic-input">
+      <Pic src={src} alt={alt} />
+      <div className="row">
+        <label className="button small">
+          Upload a picture
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/gif,image/webp"
+            aria-label={`${label} upload`}
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file === undefined) return;
+              setError(null);
+              void shrink(file)
+                .then((f) => call<{ id: string }>('addEmailPicture', f))
+                .then((p) => {
+                  onChange({ src: `sam:${p.id}`, alt: alt === '' ? file.name : alt });
+                })
+                .catch((err: unknown) => {
+                  setError(err instanceof Error ? err.message : 'The picture was not added');
+                });
+            }}
+          />
+        </label>
+        <input
+          aria-label={`${label} link`}
+          type="url"
+          placeholder="or https://…/picture.jpg"
+          value={src.startsWith('sam:') ? '' : src}
+          onChange={(e) => {
+            onChange({ src: e.target.value });
+          }}
+        />
+        <input
+          aria-label={`${label} description`}
+          placeholder="What it shows"
+          value={alt}
+          onChange={(e) => {
+            onChange({ alt: e.target.value });
+          }}
+        />
+      </div>
+      {error === null ? null : (
+        <p className="small error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** A product box or one column: picture, title, price, words and a button. */
+function CardEditor({
+  label,
+  card,
+  price,
+  onChange,
+}: {
+  label: string;
+  card: Card;
+  price: boolean;
+  onChange: (c: Card) => void;
+}) {
+  const set = (patch: Partial<Card>) => {
+    onChange({ ...card, ...patch });
+  };
+  return (
+    <div className="card-editor">
+      <PictureInput label={`${label} picture`} src={card.src} alt={card.alt} onChange={set} />
+      <input
+        aria-label={`${label} title`}
+        className="as-heading small-heading"
+        placeholder="Title"
+        value={card.title}
+        onChange={(e) => {
+          set({ title: e.target.value });
+        }}
+      />
+      {price ? (
+        <input
+          aria-label={`${label} price`}
+          placeholder="£20.00"
+          value={card.price}
+          onChange={(e) => {
+            set({ price: e.target.value });
+          }}
+        />
+      ) : null}
+      <textarea
+        aria-label={`${label} words`}
+        rows={2}
+        placeholder="A few words"
+        value={card.text}
+        onChange={(e) => {
+          set({ text: e.target.value });
+        }}
+      />
+      <div className="row">
+        <input
+          aria-label={`${label} button label`}
+          placeholder="Button (optional)"
+          value={card.label}
+          onChange={(e) => {
+            set({ label: e.target.value });
+          }}
+        />
+        <input
+          aria-label={`${label} button link`}
+          type="url"
+          placeholder="https://…"
+          value={card.url}
+          onChange={(e) => {
+            set({ url: e.target.value });
+          }}
+        />
+      </div>
+    </div>
+  );
+}
 
 /** Ready designs to start from; people change every word and colour. */
 const DESIGNS: { name: string; body: string }[] = [
@@ -161,9 +365,12 @@ function Swatches({
 export function EmailDesigner({
   body,
   onChange,
+  isNew = false,
 }: {
   body: string;
   onChange: (body: string) => void;
+  /** A new email starts in the business's brand. */
+  isNew?: boolean;
 }) {
   const [blocks, setBlocks] = useState<EmailBlock[]>(() => startBlocks(body));
   const [design, setDesign] = useState<Design>(() => parseDesign(body));
@@ -172,15 +379,61 @@ export function EmailDesigner({
   const [dragging, setDragging] = useState<number | null>(null);
   const [offer, setOffer] = useState<string | null>(null);
   const fields = useLoad<string[]>('templateFields');
+  const saved = useLoad<{ id: string; name: string; body: string }[]>('templates');
+  const brand = useLoad<BrandKit>('brandKit');
   const [html, setHtml] = useState('');
+  const source = writeEmail(blocks, design);
+  const [fallback, setFallback] = useState('');
+  const [sel, setSel] = useState<{ i: number; start: number; end: number } | null>(null);
+  const [linkUrl, setLinkUrl] = useState<string | null>(null);
+  const [phone, setPhone] = useState(false);
+  const [dark, setDark] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [testTo, setTestTo] = useState('');
+  /** The logo picked here before it is saved with the brand ('' takes it away). */
+  const [logo, setLogo] = useState<string | null>(null);
+  const brandLogo = logo ?? brand.data?.logo ?? '';
+  const me = useLoad<{ user: { email: string } }>('me');
+  // Undo and redo keep whole versions; typing in one go counts as one change.
+  const past = useRef<string[]>([]);
+  const future = useRef<string[]>([]);
+  const lastPush = useRef(0);
 
-  const update = (next: EmailBlock[], nextDesign = design) => {
+  const show = (src: string) => {
+    setBlocks(startBlocks(src));
+    setDesign(parseDesign(src));
+    onChange(src);
+  };
+  const update = (next: EmailBlock[], nextDesign = design, typing = false) => {
+    const now = Date.now();
+    if (!typing || now - lastPush.current > 800)
+      past.current = [...past.current.slice(-49), source];
+    lastPush.current = now;
+    future.current = [];
     setBlocks(next);
     setDesign(nextDesign);
     onChange(writeEmail(next, nextDesign));
   };
+  const undo = () => {
+    const prev = past.current.pop();
+    if (prev === undefined) return;
+    future.current.push(source);
+    lastPush.current = 0;
+    show(prev);
+  };
+  const redo = () => {
+    const next = future.current.pop();
+    if (next === undefined) return;
+    past.current.push(source);
+    lastPush.current = 0;
+    show(next);
+  };
   const set = (i: number, patch: Partial<EmailBlock>) => {
-    update(blocks.map((b, k) => (k === i ? ({ ...b, ...patch } as EmailBlock) : b)));
+    update(
+      blocks.map((b, k) => (k === i ? ({ ...b, ...patch } as EmailBlock) : b)),
+      design,
+      true,
+    );
   };
   const setLook = (i: number, patch: Loose<Look>) => {
     const b = blocks[i];
@@ -224,22 +477,58 @@ export function EmailDesigner({
     else if (dragging !== null) move(dragging, Math.min(at, blocks.length - 1));
     setDragging(null);
   };
+  const designs = [
+    ...DESIGNS,
+    ...(saved.data ?? []).map((t) => ({ name: `Saved: ${t.name}`, body: t.body })),
+  ];
   const applyDesign = (name: string) => {
-    const d = DESIGNS.find((x) => x.name === name);
+    const d = designs.find((x) => x.name === name);
     if (d === undefined) return;
     setOffer(null);
     setFocus(0);
     update(startBlocks(d.body), parseDesign(d.body));
   };
+  const useBrand = () => {
+    const { logo, ...colours } = brand.data ?? {};
+    const hasLogo = logo === undefined || blocks.some((b) => b.type === 'image' && b.src === logo);
+    update(
+      hasLogo
+        ? blocks
+        : [{ type: 'image', src: logo, alt: 'Logo', look: { align: 'center' } }, ...blocks],
+      { ...design, ...colours },
+    );
+  };
+  // A new email starts in the business's brand.
+  const branded = useRef(false);
+  useEffect(() => {
+    if (branded.current || brand.data === null) return;
+    branded.current = true;
+    if (isNew && Object.keys(brand.data).length > 0) useBrand();
+  });
+  /** Wraps the words picked in the focused block, or adds `fallbackText` at its end. */
+  const wrap = (before: string, after: string, fallbackText: string) => {
+    const b = blocks[focus];
+    if (b === undefined || (b.type !== 'text' && b.type !== 'heading' && b.type !== 'list')) return;
+    const value = b.type === 'list' ? b.items : b.text;
+    const range = sel?.i === focus && sel.end > sel.start ? sel : null;
+    const next =
+      range === null
+        ? `${value}${value === '' || value.endsWith(' ') ? '' : ' '}${before}${fallbackText}${after}`
+        : value.slice(0, range.start) +
+          before +
+          value.slice(range.start, range.end) +
+          after +
+          value.slice(range.end);
+    set(focus, b.type === 'list' ? { items: next } : { text: next });
+  };
   const insertField = (field: string) => {
     const b = blocks[focus];
-    const tag = `{{${field}}}`;
+    const tag = `{{${field}${fallback.trim() === '' ? '' : ` | ${fallback.replace(/[{}]/g, '').trim()}`}}}`;
     if (b?.type === 'text' || b?.type === 'heading') set(focus, { text: `${b.text}${tag}` });
     else if (b?.type === 'list') set(focus, { items: `${b.items}${tag}` });
     else update([...blocks, { type: 'text', text: tag }]);
   };
 
-  const source = writeEmail(blocks, design);
   useEffect(() => {
     let live = true;
     const t = setTimeout(() => {
@@ -257,10 +546,36 @@ export function EmailDesigner({
 
   const focused = blocks[focus];
   return (
-    <div className="wide email-designer">
+    <div
+      className="wide email-designer"
+      onKeyDown={(e) => {
+        // Text boxes keep their own undo; elsewhere Cmd/Ctrl+Z undoes design changes.
+        if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'z') return;
+        if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      }}
+    >
       <div className="row spread">
         <strong>Message</strong>
         <span className="row">
+          <button
+            type="button"
+            className="small"
+            disabled={past.current.length === 0}
+            onClick={undo}
+          >
+            ↶ Undo
+          </button>
+          <button
+            type="button"
+            className="small"
+            disabled={future.current.length === 0}
+            onClick={redo}
+          >
+            ↷ Redo
+          </button>
           <select
             aria-label="Start from a design"
             value=""
@@ -272,7 +587,7 @@ export function EmailDesigner({
             }}
           >
             <option value="">Start from a design…</option>
-            {DESIGNS.map((d) => (
+            {designs.map((d) => (
               <option key={d.name} value={d.name}>
                 {d.name}
               </option>
@@ -341,6 +656,16 @@ export function EmailDesigner({
               ))}
             </div>
             {fields.data === null ? null : (
+              <input
+                aria-label="If the field is empty, show"
+                placeholder="If empty, show… (e.g. there)"
+                value={fallback}
+                onChange={(e) => {
+                  setFallback(e.target.value);
+                }}
+              />
+            )}
+            {fields.data === null ? null : (
               <select
                 aria-label="Insert a personal field"
                 value=""
@@ -356,9 +681,65 @@ export function EmailDesigner({
                 ))}
               </select>
             )}
-            {focused === undefined || focused.type === 'divider' ? null : (
+            {focused === undefined ||
+            focused.type === 'divider' ||
+            focused.type === 'spacer' ? null : (
               <div className="look-bar">
                 <strong className="small">Block {focus + 1}</strong>
+                {focused.type === 'text' ||
+                focused.type === 'heading' ||
+                focused.type === 'list' ? (
+                  <div className="row" role="group" aria-label="Words">
+                    <button
+                      type="button"
+                      className="small"
+                      aria-label="Bold"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                      }}
+                      onClick={() => {
+                        wrap('**', '**', 'bold words');
+                      }}
+                    >
+                      <b>B</b>
+                    </button>
+                    <button
+                      type="button"
+                      className="small"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                      }}
+                      onClick={() => {
+                        setLinkUrl(linkUrl === null ? 'https://' : null);
+                      }}
+                    >
+                      Link
+                    </button>
+                    {linkUrl === null ? null : (
+                      <>
+                        <input
+                          aria-label="Link goes to"
+                          type="url"
+                          value={linkUrl}
+                          onChange={(e) => {
+                            setLinkUrl(e.target.value);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="small primary"
+                          disabled={!/^https?:\/\/\S+\.\S+$/.test(linkUrl)}
+                          onClick={() => {
+                            wrap('[', `](${linkUrl})`, 'link words');
+                            setLinkUrl(null);
+                          }}
+                        >
+                          Add link
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ) : null}
                 <div className="row" role="group" aria-label="Line up">
                   {(['left', 'center', 'right'] as const).map((a) => (
                     <button
@@ -431,7 +812,50 @@ export function EmailDesigner({
                 <option value="sans">Font: clean</option>
                 <option value="serif">Font: classic</option>
                 <option value="rounded">Font: friendly</option>
+                <option value="modern">Font: modern</option>
+                <option value="elegant">Font: elegant</option>
               </select>
+            </div>
+            <div className="look-bar">
+              <strong className="small">My brand</strong>
+              <PictureInput
+                label="Logo"
+                src={brandLogo}
+                alt="Logo"
+                onChange={(p) => {
+                  if (p.src !== undefined) setLogo(p.src);
+                }}
+              />
+              <div className="row">
+                <button
+                  type="button"
+                  className="small"
+                  onClick={() => {
+                    const brandKit = {
+                      ...design,
+                      ...(/^(sam:|https:\/\/)\S+/.test(brandLogo) ? { logo: brandLogo } : {}),
+                    };
+                    void call<BrandKit>('saveBrandKit', { brand: brandKit })
+                      .then(() => {
+                        brand.reload();
+                        setNote('Saved as your brand. New emails start with it.');
+                      })
+                      .catch((err: unknown) => {
+                        setNote(err instanceof Error ? err.message : 'Not saved');
+                      });
+                  }}
+                >
+                  Save as my brand
+                </button>
+                <button
+                  type="button"
+                  className="small"
+                  disabled={brand.data === null || Object.keys(brand.data).length === 0}
+                  onClick={useBrand}
+                >
+                  Use my brand
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -526,6 +950,21 @@ export function EmailDesigner({
                         <button
                           type="button"
                           className="small"
+                          aria-label={`Copy block ${n}`}
+                          onClick={() => {
+                            update([
+                              ...blocks.slice(0, i + 1),
+                              structuredClone(b),
+                              ...blocks.slice(i + 1),
+                            ]);
+                            setFocus(i + 1);
+                          }}
+                        >
+                          ⧉
+                        </button>
+                        <button
+                          type="button"
+                          className="small"
                           aria-label={`Remove block ${n}`}
                           onClick={() => {
                             update(blocks.filter((_, k) => k !== i));
@@ -538,6 +977,10 @@ export function EmailDesigner({
                     {b.type === 'heading' ? (
                       <input
                         aria-label={`Block ${n} heading`}
+                        onSelect={(e) => {
+                          const t = e.currentTarget;
+                          setSel({ i, start: t.selectionStart ?? 0, end: t.selectionEnd ?? 0 });
+                        }}
                         className="as-heading"
                         placeholder="Type a heading"
                         style={style}
@@ -549,6 +992,10 @@ export function EmailDesigner({
                     ) : b.type === 'text' ? (
                       <textarea
                         aria-label={`Block ${n} text`}
+                        onSelect={(e) => {
+                          const t = e.currentTarget;
+                          setSel({ i, start: t.selectionStart, end: t.selectionEnd });
+                        }}
                         rows={4}
                         placeholder="Type your message"
                         style={style}
@@ -560,6 +1007,10 @@ export function EmailDesigner({
                     ) : b.type === 'list' ? (
                       <textarea
                         aria-label={`Block ${n} list, one item per line`}
+                        onSelect={(e) => {
+                          const t = e.currentTarget;
+                          setSel({ i, start: t.selectionStart, end: t.selectionEnd });
+                        }}
                         rows={3}
                         placeholder="One item per line"
                         style={style}
@@ -594,27 +1045,166 @@ export function EmailDesigner({
                       </div>
                     ) : b.type === 'image' ? (
                       <div style={style}>
-                        {/^https?:\/\/\S+\.\S+/.test(b.src) ? (
-                          <img className="block-image" src={b.src} alt={b.alt} />
-                        ) : null}
-                        <div className="row">
-                          <input
-                            aria-label={`Block ${n} picture link`}
-                            type="url"
-                            placeholder="https://…/picture.jpg"
-                            value={b.src}
-                            onChange={(e) => {
-                              set(i, { src: e.target.value });
-                            }}
-                          />
-                          <input
-                            aria-label={`Block ${n} picture description`}
-                            placeholder="What it shows"
-                            value={b.alt}
-                            onChange={(e) => {
-                              set(i, { alt: e.target.value });
-                            }}
-                          />
+                        <PictureInput
+                          label={`Block ${n} picture`}
+                          src={b.src}
+                          alt={b.alt}
+                          onChange={(p) => {
+                            set(i, p);
+                          }}
+                        />
+                      </div>
+                    ) : b.type === 'spacer' ? (
+                      <label className="row small">
+                        Height
+                        <input
+                          type="range"
+                          min={8}
+                          max={120}
+                          step={4}
+                          aria-label={`Block ${n} space height`}
+                          value={b.size}
+                          onChange={(e) => {
+                            set(i, { size: Number(e.target.value) });
+                          }}
+                        />
+                        {b.size} px
+                      </label>
+                    ) : b.type === 'video' ? (
+                      <div className="row">
+                        <input
+                          aria-label={`Block ${n} video link`}
+                          type="url"
+                          placeholder="https://youtube.com/watch?v=…"
+                          value={b.url}
+                          onChange={(e) => {
+                            set(i, { url: e.target.value });
+                          }}
+                        />
+                        <input
+                          aria-label={`Block ${n} video words`}
+                          value={b.label}
+                          onChange={(e) => {
+                            set(i, { label: e.target.value });
+                          }}
+                        />
+                      </div>
+                    ) : b.type === 'countdown' ? (
+                      <div className="row" style={{ justifyContent: 'center' }}>
+                        <input
+                          aria-label={`Block ${n} countdown date`}
+                          type="date"
+                          value={b.date}
+                          onChange={(e) => {
+                            set(i, { date: e.target.value });
+                          }}
+                        />
+                        <input
+                          aria-label={`Block ${n} countdown words`}
+                          placeholder="until the sale ends"
+                          value={b.words}
+                          onChange={(e) => {
+                            set(i, { words: e.target.value });
+                          }}
+                        />
+                      </div>
+                    ) : b.type === 'social' ? (
+                      <div className="social-editor">
+                        {b.links.map((l, k) => (
+                          <div className="row" key={k}>
+                            <select
+                              aria-label={`Block ${n} social ${String(k + 1)} name`}
+                              value={l.label}
+                              onChange={(e) => {
+                                set(i, {
+                                  links: b.links.map((x, j) =>
+                                    j === k ? { ...x, label: e.target.value } : x,
+                                  ),
+                                });
+                              }}
+                            >
+                              {SOCIAL.map((name) => (
+                                <option key={name}>{name}</option>
+                              ))}
+                            </select>
+                            <input
+                              aria-label={`Block ${n} social ${String(k + 1)} link`}
+                              type="url"
+                              value={l.url}
+                              onChange={(e) => {
+                                set(i, {
+                                  links: b.links.map((x, j) =>
+                                    j === k ? { ...x, url: e.target.value } : x,
+                                  ),
+                                });
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="small"
+                              aria-label={`Remove social ${String(k + 1)}`}
+                              onClick={() => {
+                                set(i, { links: b.links.filter((_, j) => j !== k) });
+                              }}
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          className="small"
+                          onClick={() => {
+                            set(i, { links: [...b.links, { label: 'Website', url: 'https://' }] });
+                          }}
+                        >
+                          + Add a link
+                        </button>
+                      </div>
+                    ) : b.type === 'product' ? (
+                      <div style={style}>
+                        <CardEditor
+                          label={`Block ${n} product`}
+                          card={b.card}
+                          price
+                          onChange={(card) => {
+                            set(i, { card });
+                          }}
+                        />
+                      </div>
+                    ) : b.type === 'columns' ? (
+                      <div style={style}>
+                        <div className="row" role="group" aria-label={`Block ${n} columns`}>
+                          {[2, 3].map((k) => (
+                            <button
+                              key={k}
+                              type="button"
+                              className={b.cards.length === k ? 'small primary' : 'small'}
+                              onClick={() => {
+                                set(i, {
+                                  cards: Array.from(
+                                    { length: k },
+                                    (_, j) => b.cards[j] ?? emptyCard(),
+                                  ),
+                                });
+                              }}
+                            >
+                              {k} columns
+                            </button>
+                          ))}
+                        </div>
+                        <div className={`columns-edit n${String(b.cards.length)}`}>
+                          {b.cards.map((c, k) => (
+                            <CardEditor
+                              key={k}
+                              label={`Block ${n} column ${String(k + 1)}`}
+                              card={c}
+                              price={false}
+                              onChange={(card) => {
+                                set(i, { cards: b.cards.map((x, j) => (j === k ? card : x)) });
+                              }}
+                            />
+                          ))}
                         </div>
                       </div>
                     ) : (
@@ -632,21 +1222,108 @@ export function EmailDesigner({
             </p>
           ) : null}
         </div>
-        <Field label="Preview">
-          <EmailFrame html={html} />
-        </Field>
+        <div className="designer-preview">
+          <div className="row spread">
+            <strong className="small">Preview</strong>
+            <span className="row" role="group" aria-label="Preview as">
+              <button
+                type="button"
+                className={phone ? 'small' : 'small primary'}
+                aria-pressed={!phone}
+                onClick={() => {
+                  setPhone(false);
+                }}
+              >
+                Desktop
+              </button>
+              <button
+                type="button"
+                className={phone ? 'small primary' : 'small'}
+                aria-pressed={phone}
+                onClick={() => {
+                  setPhone(true);
+                }}
+              >
+                Phone
+              </button>
+              <label className="check small">
+                <input
+                  type="checkbox"
+                  checked={dark}
+                  onChange={(e) => {
+                    setDark(e.target.checked);
+                  }}
+                />
+                Dark mode
+              </label>
+            </span>
+          </div>
+          <EmailFrame html={html} phone={phone} dark={dark} />
+          <div className="row">
+            <input
+              aria-label="Send a test to"
+              type="email"
+              placeholder="you@example.com"
+              value={testTo === '' ? (me.data?.user.email ?? '') : testTo}
+              onChange={(e) => {
+                setTestTo(e.target.value);
+              }}
+            />
+            <button
+              type="button"
+              className="small"
+              onClick={() => {
+                const heading = blocks.find((b) => b.type === 'heading');
+                setNote('Sending…');
+                void call<{ sentTo: string }>('sendTestEmail', {
+                  subject:
+                    heading?.type === 'heading' && heading.text.trim() !== ''
+                      ? heading.text
+                      : 'Your email',
+                  body: source,
+                  to: testTo === '' ? (me.data?.user.email ?? '') : testTo,
+                })
+                  .then((r) => {
+                    setNote(`Test sent to ${r.sentTo}.`);
+                  })
+                  .catch((err: unknown) => {
+                    setNote(err instanceof Error ? err.message : 'The test was not sent');
+                  });
+              }}
+            >
+              Send a test
+            </button>
+          </div>
+          {note === null ? null : (
+            <p className="small muted" role="status">
+              {note}
+            </p>
+          )}
+        </div>
       </div>
     </div>
   );
 }
 
-function EmailFrame({ html }: { html: string }) {
+/** Roughly how mail apps in dark mode recolour an email: colours flip, pictures don't. */
+const DARK_CSS =
+  '<style>html{background:#fff;filter:invert(1) hue-rotate(180deg)}img{filter:invert(1) hue-rotate(180deg)}</style>';
+
+function EmailFrame({
+  html,
+  phone = false,
+  dark = false,
+}: {
+  html: string;
+  phone?: boolean;
+  dark?: boolean;
+}) {
   return (
     <iframe
       title="Email preview"
-      className="email-preview"
+      className={phone ? 'email-preview phone' : 'email-preview'}
       sandbox=""
-      srcDoc={`<!doctype html><meta charset="utf-8"><body style="font-family:system-ui,sans-serif;max-width:560px;margin:16px auto;padding:0 12px;color:#222;line-height:1.5">${html}</body>`}
+      srcDoc={`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">${dark ? DARK_CSS : ''}<body style="font-family:system-ui,sans-serif;max-width:560px;margin:16px auto;padding:0 12px;color:#222;line-height:1.5">${html}</body>`}
     />
   );
 }

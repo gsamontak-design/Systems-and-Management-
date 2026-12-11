@@ -1554,4 +1554,22 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE quotes DROP COLUMN approval_status;
     `,
   },
+  {
+    version: 48,
+    name: 'email_pictures',
+    up: `
+      -- Pictures added in the email designer. Sent emails carry them as inline attachments,
+      -- so they show without SAM having a public address.
+      CREATE TABLE email_pictures (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        mime TEXT NOT NULL CHECK (mime IN ('image/png', 'image/jpeg', 'image/gif', 'image/webp')),
+        data BLOB NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `,
+    down: `
+      DROP TABLE email_pictures;
+    `,
+  },
 ];

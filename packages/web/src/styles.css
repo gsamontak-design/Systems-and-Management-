@@ -2640,3 +2640,98 @@ ol.blocks .as-button {
   max-height: 200px;
   border-radius: 6px;
 }
+
+/* Email designer, round 2: pictures from the computer, product boxes, columns, previews. */
+.pic-input {
+  display: grid;
+  gap: 6px;
+}
+.pic-input label.button {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface, #fff);
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+.pic-input .row,
+.social-editor .row,
+.card-editor .row {
+  flex-wrap: wrap;
+}
+.pic-input input,
+.card-editor input {
+  min-width: 0;
+  flex: 1 1 8rem;
+}
+.card-editor {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+ol.blocks .as-heading.small-heading {
+  font-size: 1.05em;
+}
+.columns-edit {
+  display: grid;
+  gap: 8px;
+  margin-top: 6px;
+}
+.columns-edit.n2 {
+  grid-template-columns: 1fr 1fr;
+}
+.columns-edit.n3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+@container page (max-width: 1100px) {
+  .columns-edit.n2,
+  .columns-edit.n3 {
+    grid-template-columns: 1fr;
+  }
+}
+.social-editor {
+  display: grid;
+  gap: 6px;
+}
+.designer-preview {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.designer-preview .row {
+  flex-wrap: wrap;
+}
+.email-preview.phone {
+  width: 375px;
+  max-width: 100%;
+  min-height: 600px;
+  justify-self: center;
+  border-radius: 24px;
+  border-width: 6px;
+  border-color: var(--text, #1d1d1f);
+}
+/* The tools column is narrow: its boxes fill it instead of running under the email. */
+.designer-tools {
+  min-width: 0;
+}
+.designer-tools input:not([type='color']):not([type='checkbox']),
+.designer-tools select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.designer-tools .pic-input input {
+  flex-basis: 100%;
+}
+/* The preview stays in view while a long email is edited. */
+@media (min-width: 901px) {
+  .designer-preview {
+    position: sticky;
+    top: 1rem;
+  }
+}

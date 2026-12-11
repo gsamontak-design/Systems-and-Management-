@@ -423,6 +423,98 @@ describe('marketing area', () => {
     await h.shot('email-designer-canva');
   });
 
+  it('emails: upload a picture, product, columns, social, countdown, undo, brand, previews', async () => {
+    const { page, nav } = h;
+    await nav('Marketing');
+    await page.getByRole('button', { name: 'New email' }).click();
+    await page.getByLabel('Name (only you see this)').fill('Best designer');
+    await page.getByLabel('Subject', { exact: true }).fill('Tulip box');
+    // Bold and a link from buttons, a field with a fallback: no typing of code.
+    await page.getByLabel('Block 1 text').fill('Hi tulips');
+    await page.getByLabel('Block 1 text').selectText();
+    await page.getByRole('button', { name: 'Bold' }).click();
+    expect(await page.getByLabel('Block 1 text').inputValue()).toBe('**Hi tulips**');
+    await page.getByRole('button', { name: 'Link', exact: true }).click();
+    await page.getByLabel('Link goes to').fill('https://bloom.example/shop');
+    await page.getByRole('button', { name: 'Add link' }).click();
+    expect(await page.getByLabel('Block 1 text').inputValue()).toBe(
+      '**Hi tulips** [link words](https://bloom.example/shop)',
+    );
+    await page.getByLabel('If the field is empty, show').fill('friend');
+    await page.getByLabel('Insert a personal field').selectOption('firstName');
+    expect(await page.getByLabel('Block 1 text').inputValue()).toContain('{{firstName | friend}}');
+    // A picture from this computer goes into SAM and shows straight away.
+    await page.getByRole('button', { name: '+ Product' }).click();
+    await page.getByLabel('Block 2 product picture upload').setInputFiles({
+      name: 'tulip.gif',
+      mimeType: 'image/gif',
+      buffer: Buffer.from('R0lGODlhAQABAAAAACwAAAAAAQABAAA=', 'base64'),
+    });
+    await page.locator('ol.blocks img.block-image').first().waitFor();
+    await page.getByLabel('Block 2 product title').fill('Tulip box');
+    await page.getByLabel('Block 2 product price').fill('£20');
+    await page.getByLabel('Block 2 product button link').fill('https://bloom.example/box');
+    await page.getByRole('button', { name: '+ Columns' }).click();
+    await page.getByRole('button', { name: '3 columns' }).click();
+    await page.getByLabel('Block 3 column 3 title').fill('Roses');
+    await page.getByRole('button', { name: '+ Social links' }).click();
+    await page.getByLabel('Block 4 social 1 link').fill('https://ig.example/bloom');
+    await page.getByRole('button', { name: 'Remove social 2' }).click();
+    await page.getByRole('button', { name: '+ Countdown' }).click();
+    await page.getByLabel('Block 5 countdown date').fill('2099-01-01');
+    // The video still comes from YouTube; answered here so the test needs no network.
+    await page.route('https://img.youtube.com/**', (r) =>
+      r.fulfill({
+        contentType: 'image/gif',
+        body: Buffer.from('R0lGODlhAQABAAAAACwAAAAAAQABAAA=', 'base64'),
+      }),
+    );
+    await page.getByRole('button', { name: '+ Video' }).click();
+    await page.getByLabel('Block 6 video link').fill('https://youtu.be/abcdefghijk');
+    await page.getByRole('button', { name: '+ Space' }).click();
+    await page.getByRole('button', { name: 'Copy block 4' }).click();
+    expect(await page.getByLabel('Block 5 social 1 link').inputValue()).toBe(
+      'https://ig.example/bloom',
+    );
+    // Undo takes the copy away again; redo brings it back.
+    await page.getByRole('button', { name: 'Undo' }).click();
+    await expect.poll(async () => page.getByLabel('Block 5 social 1 link').count()).toBe(0);
+    await page.getByRole('button', { name: 'Redo' }).click();
+    await expect.poll(async () => page.getByLabel('Block 5 social 1 link').count()).toBe(1);
+    await page.getByRole('button', { name: 'Remove block 5' }).click();
+    const preview = page.locator('iframe[title="Email preview"]');
+    await expect.poll(async () => preview.getAttribute('srcdoc')).toContain('days to go');
+    const doc = (await preview.getAttribute('srcdoc')) ?? '';
+    expect(doc).toContain('src="data:image/gif;base64,');
+    expect(doc).toContain('<strong>£20</strong>');
+    expect(doc).toContain('<h3>Roses</h3>');
+    expect(doc).toContain('img.youtube.com/vi/abcdefghijk');
+    await page.getByRole('button', { name: 'Phone' }).click();
+    expect(await preview.getAttribute('class')).toContain('phone');
+    await page.getByRole('checkbox', { name: 'Dark mode' }).check();
+    await expect.poll(async () => preview.getAttribute('srcdoc')).toContain('invert(1)');
+    await h.shot('email-designer-blocks');
+    // The brand: save these colours, then a new email starts with them.
+    await page.getByRole('button', { name: 'Page colour: #f5f5f7' }).click();
+    await page.getByLabel('Font').selectOption('elegant');
+    await page.getByRole('button', { name: 'Save as my brand' }).click();
+    await page.getByText('Saved as your brand').waitFor();
+    await page.getByRole('button', { name: 'Send a test' }).click();
+    await page
+      .getByRole('status')
+      .filter({ hasText: /Test sent|mailbox|business details/ })
+      .waitFor();
+    await page.getByRole('button', { name: 'Save email' }).click();
+    await page.locator('h1').filter({ hasText: 'Best designer' }).waitFor();
+    await nav('Marketing');
+    await page.getByRole('button', { name: 'New email' }).click();
+    await expect.poll(async () => page.getByLabel('Font').inputValue()).toBe('elegant');
+    // Saved emails are designs to start from too.
+    await page.getByLabel('Start from a design').selectOption('Saved: Best designer');
+    await page.getByRole('button', { name: 'Replace' }).click();
+    expect(await page.getByLabel('Block 2 product title').inputValue()).toBe('Tulip box');
+  });
+
   it('emails: send to a list through an automation', async () => {
     const { page, go, see } = h;
     await go('lists', 'Lists');

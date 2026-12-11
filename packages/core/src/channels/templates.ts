@@ -228,18 +228,38 @@ const LINK = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
 const BOLD = /\*\*([^*]+)\*\*/g;
 /** A block that is only `>> [label](url)` shows as a button. */
 const BUTTON = /^>> \[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
-/** A block that is only `![alt](https://…)` shows as a picture. */
-const IMAGE = /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/;
+/** A block that is only `![alt](https://…)` (or an added picture, `sam:<id>`) shows as a picture. */
+const IMAGE = /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+|sam:[A-Za-z0-9_-]{6,64})\)$/;
 /** First line of a block, e.g. `% align=center color=#ffffff bg=#0a84ff`: that block's look. */
 const STYLE = /^% (?:(?:align=(?:left|center|right)|(?:color|bg)=#[0-9a-fA-F]{6}) ?)+$/;
 /** A block on its own, e.g. `%% bg=#f5f5f7 card=#ffffff text=#1d1d1f accent=#0a84ff font=serif`. */
 const DESIGN =
-  /^%% (?:(?:(?:bg|card|text|accent)=#[0-9a-fA-F]{6}|font=(?:sans|serif|rounded)) ?)+$/;
+  /^%% (?:(?:(?:bg|card|text|accent)=#[0-9a-fA-F]{6}|font=(?:sans|serif|rounded|modern|elegant)) ?)+$/;
 const FONTS: Record<string, string> = {
   sans: 'system-ui,-apple-system,Helvetica,Arial,sans-serif',
   serif: 'Georgia,"Times New Roman",serif',
   rounded: '"SF Pro Rounded",ui-rounded,"Trebuchet MS",sans-serif',
+  modern: '"Helvetica Neue",Helvetica,Arial,sans-serif',
+  elegant: 'Palatino,"Palatino Linotype","Book Antiqua",Georgia,serif',
 };
+/**
+ * Designer blocks start with a `::` line: `:: space 32`, `:: social` (then one [Name](url)
+ * per line), `:: video [Watch](url)`, `:: countdown 2026-12-31 Sale ends`, `:: product`
+ * (then its lines, shown in a box) and `:: columns` (lines, with `||` between columns).
+ */
+const SPACE = /^:: space (\d{1,3})$/;
+const VIDEO = /^:: video \[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
+const COUNTDOWN = /^:: countdown (\d{4}-\d{2}-\d{2})(?: (.+))?$/;
+const YOUTUBE = /(?:youtube\.com\/watch\?v=|youtu\.be\/)([A-Za-z0-9_-]{11})/;
+const ONE_LINK = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
+const DAY_MS = 86_400_000;
+
+/** "3 days to go" until the end of `date`, as the email is sent. */
+function countdownText(date: string, now: Date): string {
+  const days = Math.ceil((Date.parse(`${date}T23:59:59Z`) - now.getTime()) / DAY_MS);
+  if (Number.isNaN(days) || days < 1) return 'It has ended';
+  return days === 1 ? 'Last day' : `${String(days)} days to go`;
+}
 /** Only keys the patterns above allowed, so every value is a safe word or #hex colour. */
 const looks = (line: string): Record<string, string> =>
   Object.fromEntries(
@@ -259,13 +279,18 @@ export interface RenderedBody {
 /**
  * Turns filled-in template text into a plain-text and an HTML version. Every character
  * from the template and the contact is escaped; only our own tags make it into the HTML.
- * `wrapLink` lets the caller swap each link for a tracked one.
+ * `wrapLink` lets the caller swap each link for a tracked one. `picture` says where an added
+ * picture comes from (an inline attachment when sent, the picture itself in a preview).
  */
 export function renderBody(
   source: string,
   wrapLink: (url: string) => string = (u) => u,
+  options: { now?: Date; picture?: (id: string) => string } = {},
 ): RenderedBody {
+  const now = options.now ?? new Date();
+  const picture = options.picture ?? ((id: string) => `cid:${id}@sam`);
   const links: string[] = [];
+  const src = (url: string) => (url.startsWith('sam:') ? picture(url.slice(4)) : url);
   const inline = (line: string): string => {
     let out = '';
     let last = 0;
@@ -287,46 +312,119 @@ export function renderBody(
   const design = designBlock === undefined ? {} : looks(designBlock);
   const accent = design.accent ?? '#1f6f5c';
   const blocks = all.filter((b) => b !== designBlock);
-  const html = blocks
-    .map((whole) => {
-      const first = whole.split('\n')[0] ?? '';
-      const look = STYLE.test(first) ? looks(first) : {};
-      const block = STYLE.test(first) ? whole.slice(first.length).trim() : whole;
-      const lines = block.split('\n');
-      const button = BUTTON.exec(block);
-      const image = IMAGE.exec(block);
-      let out: string;
-      if (lines.length === 1 && /^-{3,}$/.test(block)) out = '<hr>';
-      else if (lines.length === 1 && image !== null) {
-        out = `<p><img src="${escapeHtml(image[2] ?? '')}" alt="${escapeHtml(image[1] ?? '')}" style="max-width:100%;height:auto;border:0"></p>`;
-      } else if (lines.length === 1 && button !== null) {
-        const url = button[2] ?? '';
-        links.push(url);
-        // A button's colours are the button's own, not a box around it.
-        out = `<p><a class="button" href="${escapeHtml(wrapLink(url))}" style="display:inline-block;padding:12px 22px;border-radius:6px;background:${look.bg ?? accent};color:${look.color ?? '#ffffff'};text-decoration:none;font-weight:600">${escapeHtml(button[1] ?? '')}</a></p>`;
-        if (look.align === undefined) return out;
-        return `<div style="text-align:${look.align}">${out}</div>`;
-      } else {
-        const heading = /^(#{2,3}) (.+)$/.exec(block);
-        if (lines.length === 1 && heading !== null) {
-          const tag = heading[1] === '##' ? 'h2' : 'h3';
-          out = `<${tag}>${inline(heading[2] ?? '')}</${tag}>`;
-        } else if (lines.every((l) => l.startsWith('- '))) {
-          out = `<ul>${lines.map((l) => `<li>${inline(l.slice(2))}</li>`).join('')}</ul>`;
-        } else if (lines.every((l) => /^\d{1,3}\. /.test(l))) {
-          out = `<ol>${lines.map((l) => `<li>${inline(l.replace(/^\d{1,3}\. /, ''))}</li>`).join('')}</ol>`;
-        } else out = `<p>${lines.map(inline).join('<br>')}</p>`;
-      }
-      const css = [
-        look.align === undefined ? '' : `text-align:${look.align}`,
-        look.color === undefined ? '' : `color:${look.color}`,
-        look.bg === undefined ? '' : `background:${look.bg};padding:12px 16px;border-radius:8px`,
-      ].filter(Boolean);
-      return css.length === 0 ? out : `<div style="${css.join(';')}">${out}</div>`;
-    })
-    .join('\n');
+  /** One block's HTML; inside columns and product boxes each line is a block of its own. */
+  const renderBlock = (whole: string, nested = false): string => {
+    const first = whole.split('\n')[0] ?? '';
+    const look = STYLE.test(first) ? looks(first) : {};
+    const block = STYLE.test(first) ? whole.slice(first.length).trim() : whole;
+    const lines = block.split('\n');
+    const button = BUTTON.exec(block);
+    const image = IMAGE.exec(block);
+    const kind = nested ? null : /^:: (\w+)/.exec(lines[0] ?? '')?.[1];
+    let out: string;
+    if (lines.length === 1 && /^-{3,}$/.test(block)) out = '<hr>';
+    else if (lines.length === 1 && image !== null) {
+      out = `<p><img src="${escapeHtml(src(image[2] ?? ''))}" alt="${escapeHtml(image[1] ?? '')}" style="max-width:100%;height:auto;border:0"></p>`;
+    } else if (lines.length === 1 && button !== null) {
+      const url = button[2] ?? '';
+      links.push(url);
+      // A button's colours are the button's own, not a box around it.
+      out = `<p><a class="button" href="${escapeHtml(wrapLink(url))}" style="display:inline-block;padding:12px 22px;border-radius:6px;background:${look.bg ?? accent};color:${look.color ?? '#ffffff'};text-decoration:none;font-weight:600">${escapeHtml(button[1] ?? '')}</a></p>`;
+      if (look.align === undefined) return out;
+      return `<div style="text-align:${look.align}">${out}</div>`;
+    } else if (lines.length === 1 && SPACE.test(block)) {
+      const px = Math.min(120, Number(SPACE.exec(block)?.[1]));
+      return `<div style="height:${String(px)}px;line-height:${String(px)}px">&nbsp;</div>`;
+    } else if (lines.length === 1 && VIDEO.test(block)) {
+      const [, label = '', url = ''] = VIDEO.exec(block) ?? [];
+      links.push(url);
+      const href = escapeHtml(wrapLink(url));
+      const id = YOUTUBE.exec(url)?.[1];
+      // Mail apps can't play video, so the email shows a still that opens it.
+      out =
+        id === undefined
+          ? `<p><a href="${href}" style="display:block;padding:48px 16px;border-radius:8px;background:#1d1d1f;color:#ffffff;text-align:center;text-decoration:none;font-weight:600">&#9654; ${escapeHtml(label)}</a></p>`
+          : `<p><a href="${href}"><img src="https://img.youtube.com/vi/${id}/hqdefault.jpg" alt="${escapeHtml(label)}" style="max-width:100%;height:auto;border:0;border-radius:8px"></a><br><a href="${href}">&#9654; ${escapeHtml(label)}</a></p>`;
+    } else if (lines.length === 1 && COUNTDOWN.test(block)) {
+      const [, date = '', words] = COUNTDOWN.exec(block) ?? [];
+      out =
+        `<p style="font-size:28px;font-weight:700;margin:0">${countdownText(date, now)}</p>` +
+        (words === undefined ? '' : `<p style="margin-top:4px">${inline(words)}</p>`);
+      out = `<div style="text-align:${look.align ?? 'center'}">${out}</div>`;
+    } else if (kind === 'social') {
+      const items = lines.slice(1).flatMap((l) => {
+        const m = ONE_LINK.exec(l);
+        if (m === null) return [];
+        links.push(m[2] ?? '');
+        return [
+          `<a href="${escapeHtml(wrapLink(m[2] ?? ''))}" style="display:inline-block;margin:4px;padding:6px 14px;border-radius:999px;border:1px solid #d2d2d7;color:inherit;text-decoration:none">${escapeHtml(m[1] ?? '')}</a>`,
+        ];
+      });
+      out = `<p style="text-align:${look.align ?? 'center'}">${items.join(' ')}</p>`;
+    } else if (kind === 'product' || kind === 'columns') {
+      const cols = lines
+        .slice(1)
+        .join('\n')
+        .split(/^\|\|$/m)
+        .slice(0, 3)
+        .map((c) =>
+          c
+            .split('\n')
+            .filter((l) => l.trim() !== '')
+            .map((l) => renderBlock(l, true))
+            .join(''),
+        );
+      // shortcut: columns stay side by side on phones too; add a media query if Sam wants them to stack.
+      out =
+        kind === 'product'
+          ? `<div style="border:1px solid #d2d2d7;border-radius:12px;padding:16px">${cols[0] ?? ''}</div>`
+          : `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>${cols
+              .map(
+                (c) =>
+                  `<td valign="top" width="${String(Math.floor(100 / cols.length))}%" style="padding:8px">${c}</td>`,
+              )
+              .join('')}</tr></table>`;
+    } else {
+      const heading = /^(#{2,3}) (.+)$/.exec(block);
+      if (lines.length === 1 && heading !== null) {
+        const tag = heading[1] === '##' ? 'h2' : 'h3';
+        out = `<${tag}>${inline(heading[2] ?? '')}</${tag}>`;
+      } else if (lines.every((l) => l.startsWith('- '))) {
+        out = `<ul>${lines.map((l) => `<li>${inline(l.slice(2))}</li>`).join('')}</ul>`;
+      } else if (lines.every((l) => /^\d{1,3}\. /.test(l))) {
+        out = `<ol>${lines.map((l) => `<li>${inline(l.replace(/^\d{1,3}\. /, ''))}</li>`).join('')}</ol>`;
+      } else out = `<p>${lines.map(inline).join('<br>')}</p>`;
+    }
+    const css = [
+      look.align === undefined ? '' : `text-align:${look.align}`,
+      look.color === undefined ? '' : `color:${look.color}`,
+      look.bg === undefined ? '' : `background:${look.bg};padding:12px 16px;border-radius:8px`,
+    ].filter(Boolean);
+    return css.length === 0 ? out : `<div style="${css.join(';')}">${out}</div>`;
+  };
+  const html = blocks.map((b) => renderBlock(b)).join('\n');
+  /** The plain-text copy of a designer block (`::` line), or the block as it is. */
+  const plain = (b: string): string => {
+    const lines = b.split('\n');
+    const head = lines[0] ?? '';
+    if (SPACE.test(head)) return '';
+    const video = VIDEO.exec(head);
+    if (video !== null) return `${video[1] ?? ''} (${video[2] ?? ''})`;
+    const count = COUNTDOWN.exec(head);
+    if (count !== null)
+      return [countdownText(count[1] ?? '', now), count[2]].filter(Boolean).join('\n');
+    if (/^:: (social|product|columns)$/.test(head)) {
+      return lines
+        .slice(1)
+        .filter((l) => l !== '||' && l.trim() !== '')
+        .map((l) => l.replace(IMAGE, '$1'))
+        .join('\n');
+    }
+    return b;
+  };
   const text = blocks
     .map((b) => (STYLE.test(b.split('\n')[0] ?? '') ? b.split('\n').slice(1).join('\n') : b))
+    .map(plain)
     .filter((b) => !/^-{3,}$/.test(b))
     .map((b) => b.replace(IMAGE, '$1'))
     .filter((b) => b.trim() !== '')

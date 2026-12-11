@@ -87,6 +87,8 @@ export * from './channels/topics.js';
 export * from './channels/snippets.js';
 export * from './channels/chatBot.js';
 export * from './channels/email.js';
+export * from './channels/emailPictures.js';
+export * from './channels/brandKit.js';
 export * from './channels/sms.js';
 export * from './channels/smsAccount.js';
 export * from './channels/chat.js';
