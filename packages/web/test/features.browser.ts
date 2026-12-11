@@ -462,6 +462,13 @@ describe('marketing area', () => {
     await page.getByRole('button', { name: 'Remove social 2' }).click();
     await page.getByRole('button', { name: '+ Countdown' }).click();
     await page.getByLabel('Block 5 countdown date').fill('2099-01-01');
+    // The video still comes from YouTube; answered here so the test needs no network.
+    await page.route('https://img.youtube.com/**', (r) =>
+      r.fulfill({
+        contentType: 'image/gif',
+        body: Buffer.from('R0lGODlhAQABAAAAACwAAAAAAQABAAA=', 'base64'),
+      }),
+    );
     await page.getByRole('button', { name: '+ Video' }).click();
     await page.getByLabel('Block 6 video link').fill('https://youtu.be/abcdefghijk');
     await page.getByRole('button', { name: '+ Space' }).click();
