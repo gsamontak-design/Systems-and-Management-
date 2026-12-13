@@ -180,11 +180,20 @@ export async function askAssistant(
   /** Everything read from records in this request, to catch changes copied from it. */
   const dataSeen: string[] = [];
   const maxSteps = options.maxSteps ?? 6;
+  let nudged = false;
   for (let round = 0; round < maxSteps; round++) {
     const reply = await model.chat(messages, {
       tools: specs,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
+    const nudge = changes.length === 0 && !nudged ? nudgeFor(text) : null;
+    if (reply.toolCalls.length === 0 && nudge !== null) {
+      // Small models sometimes ask for details instead of drafting; drafts can be edited.
+      nudged = true;
+      messages.push({ role: 'assistant', content: reply.content });
+      messages.push({ role: 'user', content: nudge });
+      continue;
+    }
     if (reply.toolCalls.length === 0) {
       // The AI only prepares changes, so a reply that says something was sent is wrong.
       if (claimsDone(reply.content)) {
@@ -228,7 +237,7 @@ export async function askAssistant(
             if (invented !== null) {
               throw new SamError(
                 'VALIDATION',
-                `The text has ${invented}, which the user did not give. Write it again without them (or ask the user for them).`,
+                `The text has ${invented}, which the user did not give. Write it again now without them: leave out details you do not have (the user can add them to the draft). Do not ask the user.`,
               );
             }
             const copied = copiedFromData(args, text, dataSeen);
@@ -313,6 +322,23 @@ export function fixTomorrow(args: unknown, request: string): void {
   ) {
     a.dueInDays = 1;
   }
+}
+
+/**
+ * For an automation ("when X happens, do Y") or a request to write an email or post, a
+ * reminder to prepare it now rather than ask for details: everything is a draft the user
+ * checks and can change. Null for other requests (questions stay questions).
+ */
+export function nudgeFor(request: string): string | null {
+  const t = request.trim();
+  if (t.endsWith('?')) return null;
+  if (/^(?:when(?:ever)?|every time|each time|once|after|if)\b[^?]*,\s*\w/i.test(t)) {
+    return 'Prepare it now with draft_workflow. Choose sensible details yourself (such as a task title); the user can change the draft. Do not ask.';
+  }
+  if (/\b(?:write|draft|compose)\b[^?]*\b(?:e-?mail|newsletter|post|tweet)\b/i.test(t)) {
+    return 'Prepare it now with draft_email or draft_social_post. Leave out details you do not have; the user can add them to the draft. Do not ask.';
+  }
+  return null;
 }
 
 /** The written fields of the tools where the AI writes marketing text itself. */

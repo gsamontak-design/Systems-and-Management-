@@ -4,6 +4,7 @@ import {
   askAssistant,
   fixTomorrow,
   inventedInWriting,
+  nudgeFor,
   unsureWho,
 } from '../src/ai/assistant.js';
 import { seedEvalWorkspace } from '../src/ai/evals.js';
@@ -237,6 +238,31 @@ describe('writing in the chat', () => {
     expect(unsureWho(ctx, { contact: 'Sam Ortiz' }, 'a deal for Samantha')).toBeNull();
     expect(unsureWho(ctx, { title: 'x' }, 'Sam')).toBeNull();
     expect(unsureWho(ctx, null, 'Sam')).toBeNull();
+  });
+
+  it('nudges once to draft an automation or email instead of asking for details', async () => {
+    expect(nudgeFor('When a chat comes in, create a task')).toContain('draft_workflow');
+    expect(nudgeFor('Write an email about our Christmas opening hours')).toContain('draft_email');
+    expect(nudgeFor('When was the brochure task due?')).toBeNull();
+    expect(nudgeFor('Write down that Bo likes lilies')).toBeNull();
+    const ctx = makeCtx();
+    seedEvalWorkspace(ctx);
+    const { model, seen } = scripted(
+      'What should the email say about the hours?',
+      call('draft_email', {
+        subject: 'Christmas',
+        body: 'We are open over Christmas. Bloom Florist',
+      }),
+      'Saved a draft.',
+    );
+    const answer = await askAssistant(ctx, model, 'Write an email about our Christmas hours');
+    expect(answer.changes).toHaveLength(1);
+    expect(seen[1]?.at(-1)?.content).toContain('Do not ask');
+    // Only once: a second question is the answer.
+    const twice = scripted('Which hours?', 'Which hours, really?');
+    expect((await askAssistant(ctx, twice.model, 'Draft a post about our hours')).reply).toBe(
+      'Which hours, really?',
+    );
   });
 
   it('reads "tomorrow" as a due day of 1', () => {
