@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { applyChanges, askAssistant, inventedInWriting } from '../src/ai/assistant.js';
+import {
+  applyChanges,
+  askAssistant,
+  fixTomorrow,
+  inventedInWriting,
+  unsureWho,
+} from '../src/ai/assistant.js';
 import { seedEvalWorkspace } from '../src/ai/evals.js';
 import {
   checkWriting,
@@ -213,6 +219,35 @@ describe('writing in the chat', () => {
       expect.stringContaining('at most 280 characters'),
       expect.stringContaining('one line'),
     ]);
+  });
+
+  it('asks which person when the AI picked one of two people with the same first name', async () => {
+    const ctx = makeCtx();
+    seedEvalWorkspace(ctx);
+    const { model } = scripted(
+      call('create_deal', { name: 'Deal for Sam', contact: 'Sam Ortiz', amount: 200 }),
+      'Which Sam?',
+    );
+    const answer = await askAssistant(ctx, model, 'Open a deal for Sam worth 200');
+    expect(answer.changes).toEqual([]);
+    expect(String(answer.steps[0]?.result)).toContain('Sam Ortiz (sam.one@example.com); Sam Patel');
+    expect(unsureWho(ctx, { contact: 'Sam Ortiz' }, 'deal for Sam Ortiz')).toBeNull();
+    expect(unsureWho(ctx, { contact: 'sam.one@example.com' }, 'deal for Sam')).toBeNull();
+    expect(unsureWho(ctx, { contact: 'Ann Lee' }, 'note for Ann')).toBeNull();
+    expect(unsureWho(ctx, { contact: 'Sam Ortiz' }, 'a deal for Samantha')).toBeNull();
+    expect(unsureWho(ctx, { title: 'x' }, 'Sam')).toBeNull();
+    expect(unsureWho(ctx, null, 'Sam')).toBeNull();
+  });
+
+  it('reads "tomorrow" as a due day of 1', () => {
+    const fix = (args: unknown, request: string) => {
+      fixTomorrow(args, request);
+      return args;
+    };
+    expect(fix({ dueInDays: 0 }, 'remind me to thank him tomorrow')).toEqual({ dueInDays: 1 });
+    expect(fix({ dueInDays: 0 }, 'call Jo today and Bo tomorrow')).toEqual({ dueInDays: 0 });
+    expect(fix({ dueInDays: 2 }, 'tomorrow')).toEqual({ dueInDays: 2 });
+    expect(fix(null, 'tomorrow')).toBeNull();
   });
 
   it('never tells the user something was sent', async () => {

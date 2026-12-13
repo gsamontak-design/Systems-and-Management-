@@ -91,7 +91,7 @@ export function systemPrompt(ctx: Ctx, registry: ActionRegistry): string {
     'You never send anything yourself: emails go out from Marketing > Emails > Send to list, and posts are posted by the user. You cannot text people, give refunds or move money: when asked to, prepare nothing at all (no task, note, list, invoice or quote in its place) and say where it is done (refunds in the payment provider, such as Stripe). A question about what customers can do (such as "can customers get their money back?") is a question about the business\'s rules: answer it from search_help.',
     'A note about someone ("Note for Bo: wants mornings", "Note: Jo rang about roses") is add_note, not a to-do and not a call, even when the note mentions a call. A customer\'s problem or support request is create_ticket, not a call or a note. Tickets have priority low, normal, high or urgent, so an urgent complaint is priority "urgent". Write amounts as plain numbers: "1,000" is 1000 and "£250" is 250. A sale or deal to track is create_deal straight away; it does not need a contact.',
     'Answer in short, plain sentences.',
-    'For automations ("when X happens, do Y", "if X, do Y", "every time X, Y"), use draft_workflow straight away, whatever the event (bookings, tickets, chats, payments...): do not search help or ask first. Its steps act on whoever started it (the person who filled in the form, chatted, paid...), so never ask who it is for, never put a contact in their settings, and use only the setting names listed here:',
+    'For automations ("when X happens, do Y", "if X, do Y", "every time X, Y"), use draft_workflow straight away (when the details of a step, such as a task title, are not given, write a sensible one yourself), whatever the event (bookings, tickets, chats, payments...): do not search help or ask first. Its steps act on whoever started it (the person who filled in the form, chatted, paid...), so never ask who it is for, never put a contact in their settings, and use only the setting names listed here:',
     actionGuide(registry),
   ].join('\n');
 }
@@ -221,6 +221,9 @@ export async function askAssistant(
                 'The user asked to send something, which you cannot do. Prepare nothing; say that emails to a list are sent from Marketing > Emails > Send to list.',
               );
             }
+            const unsure = unsureWho(ctx, args, text);
+            if (unsure !== null) throw new SamError('CONFLICT', unsure);
+            fixTomorrow(args, text);
             const invented = inventedInWriting(ctx, tool.name, args, text, dataSeen);
             if (invented !== null) {
               throw new SamError(
@@ -271,6 +274,45 @@ export async function askAssistant(
     changes,
     steps,
   };
+}
+
+/**
+ * When the user named someone by a first name that several contacts share ("a deal for
+ * Sam") and the AI picked one of them itself, the change must wait: it asks which one.
+ */
+export function unsureWho(ctx: Ctx, args: unknown, request: string): string | null {
+  if (typeof args !== 'object' || args === null) return null;
+  const ref = (args as Record<string, unknown>).contact;
+  if (typeof ref !== 'string' || ref.includes('@')) return null;
+  const said = request.toLowerCase();
+  if (said.includes(ref.trim().toLowerCase())) return null;
+  const first = ref.trim().split(/\s+/)[0] ?? '';
+  const words = said.split(/[^\p{L}'-]+/u);
+  if (first === '' || !words.includes(first.toLowerCase())) return null;
+  const rows = ctx.db
+    .prepare(
+      'SELECT first_name AS f, last_name AS l, email FROM contacts WHERE lower(first_name) = lower(?) LIMIT 6',
+    )
+    .all(first) as { f: string; l: string | null; email: string | null }[];
+  if (rows.length < 2) return null;
+  const people = rows.map(
+    (r) => [r.f, r.l].filter(Boolean).join(' ') + (r.email === null ? '' : ` (${r.email})`),
+  );
+  return `The user only said "${first}", and more than one contact is called that: ${people.join('; ')}. Prepare nothing; ask which one.`;
+}
+
+/** "Tomorrow" in the request means a due day of 1, even when the AI wrote 0 (today). */
+export function fixTomorrow(args: unknown, request: string): void {
+  if (typeof args !== 'object' || args === null) return;
+  const a = args as Record<string, unknown>;
+  const t = request.toLowerCase();
+  if (
+    a.dueInDays === 0 &&
+    /\b(?:tomorrow|2morrow|tmrw)\b/.test(t) &&
+    !/\b(?:today|tonight)\b/.test(t)
+  ) {
+    a.dueInDays = 1;
+  }
 }
 
 /** The written fields of the tools where the AI writes marketing text itself. */
