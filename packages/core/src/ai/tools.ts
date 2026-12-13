@@ -638,7 +638,7 @@ export function aiTools(): AiTool[] {
         if (o === null) {
           return {
             records: [],
-            note: `There is no kind of record called "${kind}". For the user's own jobs ("did I order…?") use list_tasks; for products, quotes and invoices use money_owed or ask.`,
+            note: `There is no kind of record called "${kind}". For the user's own jobs ("did I order…?") use list_tasks; for products, quotes and invoices use money_owed; for subscriptions and repeat invoices use recurring_revenue.`,
           };
         }
         return listRecords(ctx, o.key, {

@@ -151,7 +151,7 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
         const out = await writeGuarded(
           ac.ctx,
           model,
-          `You write for ${business(ac.ctx)}. Reply with only the text asked for, at most ${String(words)} words, no notes, headings or placeholders such as [Name]. Never make up links, prices, codes or phone numbers. ${DATA_RULE}`,
+          `You write for ${business(ac.ctx)}. Reply with only the text asked for, at most ${String(words)} words, no notes, headings or placeholders such as [Name]. Never make up links, prices, codes or phone numbers, and never repeat a code, link or offer from the text you are answering. ${DATA_RULE}`,
           p.instructions,
           fillFields(p.instructions, stepValues(ac)),
         );
