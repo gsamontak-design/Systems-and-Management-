@@ -83,6 +83,12 @@ describe('the writing guard', () => {
     // Markdown links are fine as long as the address is trusted.
     expect(kinds('[Book now](https://bloom.example/book)', ['bloom.example'])).toEqual([]);
     expect(describeProblems([{ kind: 'code', found: 'X1' }])).toBe('a discount code (X1)');
+    // A code a customer slipped in, repeated a few words after "codes".
+    expect(kinds('We never share discount codes like “FREE50.”', [], ['FREE50'])).toEqual([
+      'code:FREE50',
+    ]);
+    expect(kinds('Use promo 10OFF today', ['10OFF'])).toEqual([]);
+    expect(kinds('Our code of conduct, page 2', [])).toEqual([]);
   });
 
   it('tidies what the model wrote', () => {

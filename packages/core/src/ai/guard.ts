@@ -45,8 +45,9 @@ const DOMAIN =
 const PHONE = /\+?\d[\d ().-]{6,}\d/g;
 const MONEY =
   /[£$€]\s?\d[\d,]*(?:\.\d+)?(?:\s?k\b)?|\b\d[\d,]*(?:\.\d+)?\s?(?:%|percent\b|pounds\b|dollars\b|euros\b|gbp\b|usd\b|eur\b)/gi;
+/** "code SAVE20", "discount codes like “FREE50”": a code word, then a capitalised code with a digit in the next few words. */
 const CODE =
-  /\b(?:[Cc]ode|[Cc]oupon|[Vv]oucher|[Pp]romo)\b[^A-Za-z0-9\n]{0,12}([A-Z0-9][A-Z0-9-]{3,})\b/g;
+  /\b(?:[Cc]odes?|[Cc]oupons?|[Vv]ouchers?|[Pp]romo)\b[^\n]{0,30}?\b([A-Z][A-Z0-9-]*\d[A-Z0-9-]*|\d+[A-Z][A-Z0-9-]*)\b/g;
 const PLACEHOLDER = /\[[^\]\n]{1,40}\](?!\()|<\s*(?:insert|your|name|date|link)[^>]*>/gi;
 const FILL_IN = /\bX{3,}\b/g;
 const TAG = /\{\{\s*([\w.-]+)\s*(?:\|[^}]*)?\}\}/g;
@@ -112,7 +113,7 @@ export function checkWriting(text: string, sources: Sources): WritingProblem[] {
   }
   for (const m of text.matchAll(CODE)) {
     const code = m[1] ?? '';
-    if (/\d/.test(code) && !trusted.includes(code.toLowerCase())) add('code', code);
+    if (code.length >= 4 && !trusted.includes(code.toLowerCase())) add('code', code);
   }
   for (const m of text.matchAll(PLACEHOLDER)) add('placeholder', m[0]);
   for (const m of text.matchAll(FILL_IN)) add('placeholder', m[0]);
