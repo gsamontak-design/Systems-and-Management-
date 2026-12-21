@@ -25,21 +25,32 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
-import { ActionButton, show } from '../kit.js';
+import { ActionButton, SpecField, cleanValues, type FormValues } from '../kit.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 import { ContactEmails } from './Marketing.js';
 import { PortalCard } from './Service.js';
-import { ConsentCard, ContactTabs, EditContact } from './ContactTools.js';
+import {
+  ConsentCard,
+  ContactTabs,
+  EditContact,
+  isHandPicked,
+  type Segment,
+} from './ContactTools.js';
 
 export { STAGES, stageText } from '../stages.js';
 import { STAGES, stageText } from '../stages.js';
+import { recordPatch, useNeededFields } from '../recordFields.js';
 
 import { ContactPlaybook } from './Playbooks.js';
 import { DEAL_ROLES } from './Deals.js';
+import { ContractsCard } from './Contracts.js';
+import { HealthCard } from './Health.js';
+import { ProjectsCard } from './Projects.js';
 import {
   FilesCard,
   HistoryCard,
   NotesCard,
+  OwnFields,
   TasksCard,
   TimelineCard,
   type SamEvent,
@@ -191,6 +202,7 @@ export function Contacts({ can }: { can: Can }) {
 /** Changes the picked contacts at once: owner, stage, an automation, or archive. */
 function BulkBar({ ids, team, done }: { ids: string[]; team: Team; done: () => void }) {
   const workflows = useLoad<{ id: string; name: string }[]>('workflows', { status: 'active' });
+  const lists = useLoad<Segment[]>('segments');
   const [kind, setKind] = useState('owner');
   const [value, setValue] = useState('');
   const [result, setResult] = useState<string | null>(null);
@@ -202,7 +214,9 @@ function BulkBar({ ids, team, done }: { ids: string[]; team: Team; done: () => v
         ? { kind, lifecycleStage: value === '' ? 'lead' : value }
         : kind === 'automation'
           ? { kind, workflowId: value }
-          : { kind: 'archive', archived: true };
+          : kind === 'list'
+            ? { kind, segmentId: value }
+            : { kind: 'archive', archived: true };
   return (
     <Card title={`${String(ids.length)} picked`}>
       <div className="row">
@@ -218,6 +232,7 @@ function BulkBar({ ids, team, done }: { ids: string[]; team: Team; done: () => v
           <option value="owner">Give them an owner</option>
           <option value="stage">Move them to a stage</option>
           <option value="automation">Start an automation for them</option>
+          <option value="list">Add them to a list</option>
           <option value="archive">Archive them</option>
         </select>
         {kind === 'owner' ? (
@@ -261,10 +276,26 @@ function BulkBar({ ids, team, done }: { ids: string[]; team: Team; done: () => v
             ))}
           </select>
         ) : null}
+        {kind === 'list' ? (
+          <select
+            aria-label="Hand-picked list"
+            value={value}
+            onChange={(e) => {
+              setValue(e.target.value);
+            }}
+          >
+            <option value="">Choose a hand-picked list</option>
+            {(lists.data ?? []).filter(isHandPicked).map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        ) : null}
         <button
           type="button"
           className="primary"
-          disabled={busy || (kind === 'automation' && value === '')}
+          disabled={busy || ((kind === 'automation' || kind === 'list') && value === '')}
           onClick={() => {
             void run(async () => {
               const r = await call<{ changed: number; skipped: { reason: string }[] }>(
@@ -297,6 +328,8 @@ function NewContact({ onDone }: { onDone: (id: string | null) => void }) {
     phone: '',
     lifecycleStage: 'lead',
   });
+  const needed = useNeededFields(form.lifecycleStage, Object.keys(form));
+  const [more, setMore] = useState<FormValues>({});
   const { busy, error, run } = useAction();
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => {
     setForm({ ...form, [k]: e.target.value });
@@ -309,9 +342,10 @@ function NewContact({ onDone }: { onDone: (id: string | null) => void }) {
           e.preventDefault();
           let id: string | null = null;
           void run(async () => {
-            const contact = Object.fromEntries(
-              Object.entries(form).filter(([, v]) => v.trim() !== ''),
-            );
+            const contact = {
+              ...Object.fromEntries(Object.entries(form).filter(([, v]) => v.trim() !== '')),
+              ...recordPatch(needed, cleanValues(needed, more)),
+            };
             id = (await call<Contact>('createContact', { contact })).id;
           }).then((ok) => {
             if (ok) onDone(id);
@@ -339,6 +373,16 @@ function NewContact({ onDone }: { onDone: (id: string | null) => void }) {
             ))}
           </select>
         </Field>
+        {needed.map((s) => (
+          <SpecField
+            key={s.key}
+            spec={s}
+            value={more[s.key]}
+            onChange={(v) => {
+              setMore({ ...more, [s.key]: v });
+            }}
+          />
+        ))}
         <ErrorNote error={error} />
         <div className="row">
           <button type="submit" className="primary" disabled={busy}>
@@ -374,6 +418,7 @@ interface ContactCard {
 export function ContactPage({ id, can }: { id: string; can: Can }) {
   const card = useLoad<ContactCard>('contact', { id });
   const timeline = useLoad<{ items: SamEvent[] }>('timeline', { id, options: { limit: 30 } });
+  const lists = useLoad<{ id: string; name: string }[]>('contactLists', { contactId: id });
   const [summary, setSummary] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const action = useAction();
@@ -474,12 +519,22 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
                 <a href={`#/companies/${card.data.company.id}`}>{card.data.company.name}</a>
               )}
             </dd>
-            {Object.entries(c.custom ?? {}).map(([k, v]) => (
-              <span key={k} className="contents">
-                <dt>{k.replaceAll('_', ' ')}</dt>
-                <dd>{show(v)}</dd>
-              </span>
-            ))}
+            <dt>Place</dt>
+            <dd>{[c.postcode, c.region, c.country].filter((x) => x !== null).join(', ') || '—'}</dd>
+            <OwnFields objectType="contact" custom={c.custom} />
+            {(lists.data ?? []).length === 0 ? null : (
+              <>
+                <dt>Hand-picked lists</dt>
+                <dd>
+                  {(lists.data ?? []).map((l, i) => (
+                    <span key={l.id}>
+                      {i === 0 ? '' : ', '}
+                      <a href={`#/lists/${l.id}`}>{l.name}</a>
+                    </span>
+                  ))}
+                </dd>
+              </>
+            )}
             <dt>Added</dt>
             <dd>{day(c.createdAt)}</dd>
           </dl>
@@ -547,6 +602,9 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
           ) : null}
         </Card>
       </div>
+      <HealthCard type="contact" id={id} can={can} />
+      <ContractsCard link={{ contactId: id }} can={can} />
+      <ProjectsCard link={{ contactId: id }} can={can} />
       <FilesCard recordType="contact" recordId={id} can={can} />
       <ConsentCard contactId={id} can={can} />
       <ContactEmails contactId={id} can={can} />

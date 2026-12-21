@@ -23,6 +23,7 @@ import {
   invoiceFromQuote,
   issueInvoice,
   listInvoices,
+  listOrders,
   listPayments,
   listProducts,
   listQuotes,
@@ -104,7 +105,8 @@ export const moneyOps: Record<string, Operation> = {
     reads: true,
     run: (c, a) => {
       const quote = getQuote(c, str(a, 'id'));
-      return { quote, link: quoteLink(c, quote) };
+      const [order] = listOrders(c, { quoteId: quote.id });
+      return { quote, link: quoteLink(c, quote), orderId: order?.id ?? null };
     },
   },
   createQuote: { permission: 'write', run: (c, a) => createQuote(c, as(obj(a, 'quote'))) },

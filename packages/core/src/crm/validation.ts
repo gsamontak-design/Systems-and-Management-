@@ -22,6 +22,12 @@ export function parseInput<S extends z.ZodType>(
   return result.data;
 }
 
+type Given<T> = { [K in keyof T]: Exclude<T[K], undefined> };
+
+/** Drops fields that are undefined, so spreading a change over a record keeps the rest. */
+export const given = <T extends object>(patch: T): Given<T> =>
+  Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as Given<T>;
+
 export function notFound(what: string, id: string): SamError {
   return new SamError('NOT_FOUND', `${what} ${id} was not found`, { details: { id } });
 }

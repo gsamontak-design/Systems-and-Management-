@@ -35,6 +35,13 @@ import {
   deleteReport,
   deleteScoreRule,
   deleteWorkflow,
+  duplicateWorkflow,
+  exportWorkflow,
+  feedStatus,
+  importWorkflow,
+  successRates,
+  usedActions,
+  workflowResults,
   draftChatReply,
   draftEmail,
   draftTicketReply,
@@ -112,6 +119,10 @@ import {
   setWorkflowStatus,
   summarizeContact,
   ticketMessages,
+  ticketSteps,
+  linkedTickets,
+  listChangeRequests,
+  ticketCoverage,
   updateContact,
   updateDashboard,
   updateDeal,
@@ -144,7 +155,10 @@ import { crmOps } from './ops/crm.js';
 import { marketingOps } from './ops/marketing.js';
 import { adminOps } from './ops/admin.js';
 import { moneyOps } from './ops/money.js';
+import { salesOps } from './ops/sales.js';
 import { serviceOps } from './ops/service.js';
+import { officeOps } from './ops/office.js';
+import { automationDataOps } from './ops/automationData.js';
 import { HttpError, parseJsonObject, sendJson, sendRaw } from './http.js';
 
 /**
@@ -253,7 +267,10 @@ const OPERATIONS: Record<string, Operation> = {
   ...crmOps,
   ...marketingOps,
   ...serviceOps,
+  ...officeOps,
+  ...automationDataOps,
   ...moneyOps,
+  ...salesOps,
   ...adminOps,
   // ---- You and the business ----
   me: { permission: 'read', reads: true, run: (_c, _a, { user }) => user },
@@ -334,8 +351,8 @@ const OPERATIONS: Record<string, Operation> = {
     permission: 'read',
     reads: true,
     run: (c, a) => {
-      const ownerId = optStr(a, 'ownerId');
-      return pipelineSummary(c, str(a, 'pipelineId'), ownerId === undefined ? {} : { ownerId });
+      const { pipelineId: _, ...filters } = a;
+      return pipelineSummary(c, str(a, 'pipelineId'), as(filters));
     },
   },
   deal: { permission: 'read', reads: true, run: (c, a) => getDeal(c, str(a, 'id')) },
@@ -367,7 +384,17 @@ const OPERATIONS: Record<string, Operation> = {
     reads: true,
     run: (c, a) => {
       const t = getTicket(c, str(a, 'id'));
-      return { ticket: t, messages: ticketMessages(c, t.id) };
+      return {
+        ticket: t,
+        messages: ticketMessages(c, t.id),
+        steps: ticketSteps(c, t.id),
+        /** Tickets reporting the same problem as this one, and the main ticket it reports to. */
+        linked: linkedTickets(c, t.id),
+        problem: t.problemId === null ? null : getTicket(c, t.problemId),
+        /** Whether a service contract covers this customer. */
+        coverage: ticketCoverage(c, t),
+        changes: listChangeRequests(c, { ticketId: t.id }),
+      };
     },
   },
   createTicket: { permission: 'write', run: (c, a) => createTicket(c, as(obj(a, 'ticket'))) },
@@ -495,6 +522,7 @@ const OPERATIONS: Record<string, Operation> = {
       return {
         workflow: wf,
         nextRun: wf.status === 'active' ? nextScheduledRun(c, wf.id) : null,
+        feed: feedStatus(c, wf.id),
         enrollments: listEnrollments(c, { workflowId: wf.id })
           .slice(0, 100)
           .map((e) => {
@@ -541,6 +569,24 @@ const OPERATIONS: Record<string, Operation> = {
       return null;
     },
   },
+  duplicateWorkflow: {
+    permission: 'automate',
+    run: (c, a, { registry }) => duplicateWorkflow(c, registry, str(a, 'id')),
+  },
+  exportWorkflow: {
+    permission: 'automate',
+    run: (c, a, { registry }) => exportWorkflow(c, registry, str(a, 'id')),
+  },
+  importWorkflow: {
+    permission: 'automate',
+    run: (c, a, { registry }) => importWorkflow(c, registry, str(a, 'text')),
+  },
+  workflowResults: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => workflowResults(c, str(a, 'id')),
+  },
+  automationRates: { permission: 'read', reads: true, run: (c) => successRates(c) },
   previewWorkflow: {
     permission: 'read',
     reads: true,
@@ -569,8 +615,8 @@ const OPERATIONS: Record<string, Operation> = {
     run: (c, a, { registry }) => {
       const nodes = obj(a, 'definition').nodes;
       const names = (Array.isArray(nodes) ? (nodes as unknown[]) : []).flatMap((n) => {
-        const action = (n as { action?: unknown } | null)?.action;
-        return typeof action === 'string' ? [action] : [];
+        const node = n as { action?: unknown; params?: unknown } | null;
+        return typeof node?.action === 'string' ? usedActions(node.action, node.params) : [];
       });
       return registry.needsFor(c, names);
     },

@@ -7,11 +7,14 @@ import { escapeHtml } from '../channels/templates.js';
 import { wallTime } from '../service/calendar.js';
 import { getSettings, type Settings } from '../settings/settings.js';
 
-/** Today's date (YYYY-MM-DD) where the business is. */
-export function businessToday(ctx: Ctx): string {
-  const w = wallTime(ctx.now(), getSettings(ctx)?.timezone ?? 'UTC');
+/** The date (YYYY-MM-DD) of a moment, where the business is. */
+export function businessDate(ctx: Ctx, at: Date): string {
+  const w = wallTime(at, getSettings(ctx)?.timezone ?? 'UTC');
   return `${String(w.y)}-${String(w.m).padStart(2, '0')}-${String(w.d).padStart(2, '0')}`;
 }
+
+/** Today's date (YYYY-MM-DD) where the business is. */
+export const businessToday = (ctx: Ctx): string => businessDate(ctx, ctx.now());
 
 /** A YYYY-MM-DD date plus some days. */
 export function addDays(date: string, days: number): string {

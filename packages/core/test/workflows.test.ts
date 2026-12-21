@@ -202,11 +202,16 @@ describe('action registry', () => {
       'create_ticket',
       'assign_owner',
       'notify_team',
+      'stop_with_error',
       'start_automation',
       'stop_automations',
       'add_note',
       'move_deal',
       'tidy_data',
+      'find_row',
+      'save_row',
+      'reply_to_webhook',
+      'for_each',
     ]);
     expect(() =>
       reg.register({

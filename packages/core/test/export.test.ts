@@ -46,6 +46,9 @@ describe('exporting to a spreadsheet', () => {
       'Source',
       'Owner',
       'Added',
+      'Country',
+      'Region',
+      'Postcode',
       'Favourite flower',
     ]);
     expect(rows[1]?.slice(0, 6)).toEqual([
@@ -56,7 +59,7 @@ describe('exporting to a spreadsheet', () => {
       'Bloom, Ltd',
       'customer',
     ]);
-    expect(rows[1]?.[9]).toBe('\'=HYPERLINK("x")');
+    expect(rows[1]?.[12]).toBe('\'=HYPERLINK("x")');
 
     const seg = createSegment(ctx, {
       name: 'Customers!',

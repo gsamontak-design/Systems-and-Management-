@@ -12,6 +12,23 @@ import {
   saveHourlyRate,
   timesheet,
   updateTimeEntry,
+  addTicketStep,
+  createRecurringTicket,
+  createTicketTemplate,
+  deleteRecurringTicket,
+  deleteTicketTemplate,
+  getSettings,
+  linkTicket,
+  listRecurringTickets,
+  listTicketTemplates,
+  needSettings,
+  removeTicketStep,
+  saveSettings,
+  setRecurringTicketPaused,
+  setTicketStepDone,
+  solveLinkedTickets,
+  ticketFromTemplate,
+  updateTicketTemplate,
   availableSlots,
   bookSlot,
   cancelBooking,
@@ -272,6 +289,39 @@ export const serviceOps: Record<string, Operation> = {
         author: user.name,
       }),
   },
+  /** Days the business is closed; the website stops offering them at once. */
+  closedDays: {
+    permission: 'read',
+    reads: true,
+    run: (c) => {
+      const s = getSettings(c);
+      return {
+        days: s?.closedDays ?? [],
+        hasHours: s?.businessHours !== undefined,
+        hours: s?.businessHours,
+      };
+    },
+  },
+  saveClosedDays: {
+    permission: 'configure',
+    run: async (c, a) => {
+      needSettings(c);
+      const { closedDays } = saveSettings(c, { closedDays: as(a.days ?? []) });
+      return { days: closedDays, live: await goLive(c, (x) => publishBookingPages(x)) };
+    },
+  },
+  /** When the business is open (null: always); response targets count only those hours. */
+  saveBusinessHours: {
+    permission: 'configure',
+    run: async (c, a) => {
+      needSettings(c);
+      const { businessHours } = saveSettings(c, { businessHours: as(a.hours ?? null) });
+      return {
+        hours: businessHours ?? null,
+        live: await goLive(c, (x) => publishBookingPages(x)),
+      };
+    },
+  },
   lateTickets: {
     permission: 'read',
     reads: true,
@@ -281,6 +331,70 @@ export const serviceOps: Record<string, Operation> = {
         (t) => t.firstResponseBreachedAt !== null || t.resolutionBreachedAt !== null,
       );
     },
+  },
+
+  // ---- Ticket templates, checklists, repeating and linked tickets ----
+  ticketTemplates: { permission: 'read', reads: true, run: (c) => listTicketTemplates(c) },
+  createTicketTemplate: {
+    permission: 'write',
+    run: (c, a) => createTicketTemplate(c, as(obj(a, 'template'))),
+  },
+  updateTicketTemplate: {
+    permission: 'write',
+    run: (c, a) => updateTicketTemplate(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  deleteTicketTemplate: {
+    permission: 'delete',
+    run: (c, a) => {
+      deleteTicketTemplate(c, str(a, 'id'));
+    },
+  },
+  ticketFromTemplate: {
+    permission: 'write',
+    run: (c, a) => ticketFromTemplate(c, str(a, 'templateId'), as(obj(a, 'ticket'))),
+  },
+  addTicketStep: {
+    permission: 'write',
+    run: (c, a) => addTicketStep(c, str(a, 'ticketId'), str(a, 'text')),
+  },
+  setTicketStepDone: {
+    permission: 'write',
+    run: (c, a, { user }) => setTicketStepDone(c, str(a, 'id'), bool(a, 'done'), user.name),
+  },
+  removeTicketStep: {
+    permission: 'write',
+    run: (c, a) => {
+      removeTicketStep(c, str(a, 'id'));
+    },
+  },
+  recurringTickets: { permission: 'read', reads: true, run: (c) => listRecurringTickets(c) },
+  createRecurringTicket: {
+    permission: 'write',
+    run: (c, a) => createRecurringTicket(c, as(obj(a, 'repeat'))),
+  },
+  setRecurringTicketPaused: {
+    permission: 'write',
+    run: (c, a) => setRecurringTicketPaused(c, str(a, 'id'), bool(a, 'paused')),
+  },
+  deleteRecurringTicket: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteRecurringTicket(c, str(a, 'id'));
+    },
+  },
+  linkTicket: {
+    permission: 'write',
+    run: (c, a) => linkTicket(c, str(a, 'ticketId'), optStr(a, 'problemId') ?? null),
+  },
+  solveLinkedTickets: {
+    permission: 'write',
+    run: (c, a, { user, options }) =>
+      solveLinkedTickets(
+        c,
+        str(a, 'id'),
+        { body: str(a, 'body'), author: user.name },
+        options.channels ?? {},
+      ),
   },
 
   // ---- Equipment ----

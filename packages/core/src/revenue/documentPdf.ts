@@ -1,0 +1,248 @@
+import { getCompany } from '../crm/companies.js';
+import { getContact } from '../crm/contacts.js';
+import type { Ctx } from '../crm/context.js';
+import { creditNoteLabel, getCreditNote } from './creditNotes.js';
+import { businessDate, formatDate, needSettings } from './documents.js';
+import { getInvoice, invoiceLabel } from './invoices.js';
+import type { NewLine, Totals } from './lines.js';
+import { formatMoney } from './money.js';
+import { PAGE, PdfWriter, printable, textWidth, wrapText } from './pdf.js';
+import { getQuote, quoteLabel } from './quotes.js';
+
+/** Quotes, invoices and credit notes as PDF files, with the same numbers as on the screen. */
+export interface DocumentFile {
+  name: string;
+  bytes: Buffer;
+}
+
+interface Doc extends Totals {
+  /** "Invoice", "Quote" or "Credit note". */
+  kind: string;
+  label: string;
+  title?: string;
+  currency: string;
+  contactId: string | null;
+  companyId: string | null;
+  facts: [string, string][];
+  lines: NewLine[];
+  /** Rows under the total, e.g. what was paid; the last one is bold. */
+  after: [string, number][];
+  notes: string[];
+}
+
+const LEFT = 48;
+const RIGHT = PAGE.width - 48;
+const BOTTOM = PAGE.height - 64;
+const percent = (bp: number) => (bp === 0 ? '' : `${String(bp / 100)}%`);
+
+function build(ctx: Ctx, doc: Doc): DocumentFile {
+  const settings = needSettings(ctx);
+  const money = (cents: number) => printable(formatMoney(cents, doc.currency), 'an amount');
+  const pdf = new PdfWriter();
+  pdf.addPage();
+  let y = 64;
+
+  // Who it is from, and what it is.
+  const business = printable(settings.businessName, 'your business name');
+  for (const l of wrapText(business, 300, 16, true)) {
+    pdf.text(l, LEFT, y, { size: 16, bold: true });
+    y += 20;
+  }
+  const address = printable(settings.postalAddress, 'your postal address');
+  for (const l of wrapText(address, 280, 9)) {
+    pdf.text(l, LEFT, y, { size: 9, gray: 0.35 });
+    y += 12;
+  }
+  let ry = 64;
+  pdf.text(doc.kind, RIGHT, ry, { size: 16, bold: true, right: true });
+  ry += 18;
+  pdf.text(doc.label, RIGHT, ry, { size: 11, right: true });
+  for (const [k, v] of doc.facts) {
+    ry += 14;
+    pdf.text(`${k}: ${v}`, RIGHT, ry, { size: 9, gray: 0.35, right: true });
+  }
+  y = Math.max(y, ry) + 26;
+
+  // Who it is for.
+  const person = doc.contactId === null ? null : getContact(ctx, doc.contactId);
+  const companyId = doc.companyId ?? person?.companyId ?? null;
+  const company = companyId === null ? null : getCompany(ctx, companyId);
+  const own = (person?.country ?? person?.region ?? person?.postcode ?? null) !== null;
+  const place = own ? person : company;
+  const customer = [
+    company?.name,
+    [person?.firstName, person?.lastName].filter((p) => (p ?? '') !== '').join(' '),
+    person?.email,
+    [place?.region, place?.postcode, place?.country].filter((p) => (p ?? '') !== '').join(', '),
+  ].filter((x): x is string => typeof x === 'string' && x !== '');
+  if (customer.length > 0) {
+    pdf.text('For', LEFT, y, { size: 9, gray: 0.35 });
+    y += 14;
+    for (const row of customer) {
+      for (const l of wrapText(printable(row, "the customer's details"), 300, 10)) {
+        pdf.text(l, LEFT, y, { size: 10 });
+        y += 13;
+      }
+    }
+    y += 12;
+  }
+  if (doc.title !== undefined) {
+    for (const l of wrapText(printable(doc.title, 'the title'), RIGHT - LEFT, 12, true)) {
+      pdf.text(l, LEFT, y, { size: 12, bold: true });
+      y += 16;
+    }
+    y += 6;
+  }
+
+  const rows = doc.lines.map((l, i) => {
+    const where = `line ${String(i + 1)}`;
+    return {
+      name: printable(l.name, where),
+      about: l.description === null ? '' : printable(l.description, where),
+      cells: [
+        String(l.quantity),
+        money(l.unitPriceCents),
+        percent(l.discountBp),
+        percent(l.taxRateBp),
+        money(l.netCents),
+      ],
+    };
+  });
+  const heads = ['Qty', 'Price each', 'Discount', 'Tax', 'Amount'];
+  // Each number column is as wide as its widest number; the item gets the rest.
+  const used = heads.map((_, k) => k !== 2 || doc.lines.some((l) => l.discountBp > 0));
+  const widths = heads.map((h, k) =>
+    used[k] === true
+      ? Math.max(textWidth(h, 9, true), ...rows.map((r) => textWidth(r.cells[k] ?? '', 9))) + 14
+      : 0,
+  );
+  const edges = heads.map((_, k) => RIGHT - widths.slice(k + 1).reduce((a, b) => a + b, 0));
+  const itemWidth = Math.max(90, RIGHT - LEFT - widths.reduce((a, b) => a + b, 0));
+  const header = () => {
+    pdf.text('Item', LEFT, y, { size: 9, bold: true });
+    heads.forEach((h, k) => {
+      if (used[k] === true) pdf.text(h, edges[k] ?? RIGHT, y, { size: 9, bold: true, right: true });
+    });
+    pdf.line(LEFT, RIGHT, y + 5, 0.4);
+    y += 18;
+  };
+  /** Starts a new page when `height` doesn't fit; the table's head is repeated inside it. */
+  const room = (height: number, inTable = false) => {
+    if (y + height <= BOTTOM) return;
+    pdf.addPage();
+    y = 64;
+    if (inTable) header();
+  };
+
+  room(50);
+  header();
+  for (const r of rows) {
+    const text = [
+      ...wrapText(r.name, itemWidth, 9).map((t) => ({ t, gray: 0 })),
+      ...(r.about === '' ? [] : wrapText(r.about, itemWidth, 8).map((t) => ({ t, gray: 0.35 }))),
+    ];
+    // A row stays together unless it is very long.
+    room(Math.min(text.length, 12) * 12, true);
+    r.cells.forEach((c, k) => {
+      if (used[k] === true) pdf.text(c, edges[k] ?? RIGHT, y, { size: 9, right: true });
+    });
+    for (const { t, gray } of text) {
+      room(12, true);
+      pdf.text(t, LEFT, y, { size: gray === 0 ? 9 : 8, gray });
+      y += 12;
+    }
+    pdf.line(LEFT, RIGHT, y - 5, 0.88);
+    y += 7;
+  }
+
+  const sums: [string, number, boolean][] = [
+    ['Subtotal', doc.subtotalCents, false],
+    ...(doc.discountCents > 0
+      ? [['Discount', -doc.discountCents, false] satisfies [string, number, boolean]]
+      : []),
+    ['Tax', doc.taxCents, false],
+    ['Total', doc.totalCents, true],
+    ...doc.after.map(([k, c], i): [string, number, boolean] => [k, c, i === doc.after.length - 1]),
+  ];
+  room(sums.length * 16 + 10);
+  y += 6;
+  for (const [k, cents, bold] of sums) {
+    pdf.text(k, RIGHT - 130, y, { size: 10, bold, right: true });
+    pdf.text(money(cents), RIGHT, y, { size: 10, bold, right: true });
+    y += 16;
+  }
+
+  y += 14;
+  for (const note of doc.notes) {
+    for (const l of wrapText(printable(note, 'the notes'), RIGHT - LEFT, 9)) {
+      room(12);
+      pdf.text(l, LEFT, y, { size: 9 });
+      y += 12;
+    }
+    y += 8;
+  }
+
+  const pages = pdf.pageCount;
+  for (let p = 0; p < pages; p += 1) {
+    const foot = `${doc.label}${pages === 1 ? '' : ` · page ${String(p + 1)} of ${String(pages)}`}`;
+    pdf.text(foot, RIGHT, PAGE.height - 32, { size: 8, gray: 0.45, right: true, page: p });
+  }
+  return { name: `${doc.label}.pdf`, bytes: pdf.finish(`${doc.kind} ${doc.label}`) };
+}
+
+export function quotePdf(ctx: Ctx, id: string): DocumentFile {
+  const q = getQuote(ctx, id);
+  return build(ctx, {
+    ...q,
+    kind: 'Quote',
+    label: quoteLabel(q),
+    facts: [
+      ['Date', formatDate(businessDate(ctx, new Date(q.sentAt ?? q.createdAt)))],
+      ...(q.validUntil === null
+        ? []
+        : [['Valid until', formatDate(q.validUntil)] satisfies [string, string]]),
+      ...(q.status === 'draft' ? [['Status', 'draft'] satisfies [string, string]] : []),
+    ],
+    after: [],
+    notes: q.notes === null ? [] : [q.notes],
+  });
+}
+
+export function invoicePdf(ctx: Ctx, id: string): DocumentFile {
+  const inv = getInvoice(ctx, id);
+  const facts: [string, string][] = [];
+  if (inv.issueDate !== null) facts.push(['Date', formatDate(inv.issueDate)]);
+  if (inv.dueDate !== null) facts.push(['Due', formatDate(inv.dueDate)]);
+  // A draft or cancelled invoice must not pass for one to pay.
+  if (inv.status === 'draft' || inv.status === 'void') facts.push(['Status', inv.status]);
+  const after: [string, number][] = [];
+  if (inv.paidCents > 0) after.push(['Paid', -inv.paidCents]);
+  if (inv.creditedCents > 0) after.push(['Credit notes', -inv.creditedCents]);
+  if (inv.status !== 'draft') after.push(['Still to pay', inv.balanceCents]);
+  return build(ctx, {
+    ...inv,
+    kind: 'Invoice',
+    label: invoiceLabel(inv),
+    facts,
+    after,
+    notes: inv.notes === null ? [] : [inv.notes],
+  });
+}
+
+export function creditNotePdf(ctx: Ctx, id: string): DocumentFile {
+  const c = getCreditNote(ctx, id);
+  const inv = getInvoice(ctx, c.invoiceId);
+  return build(ctx, {
+    ...c,
+    contactId: inv.contactId,
+    companyId: inv.companyId,
+    kind: 'Credit note',
+    label: creditNoteLabel(c),
+    facts: [
+      ['Date', formatDate(c.issueDate)],
+      ['For invoice', c.invoice],
+    ],
+    after: [],
+    notes: c.reason === null ? [] : [`Reason: ${c.reason}`],
+  });
+}

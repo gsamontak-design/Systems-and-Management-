@@ -28,6 +28,17 @@ describe('email designer blocks', () => {
     expect(writeEmail(blocks)).toBe(body.replace('### Small', '## Small'));
   });
 
+  it('keeps who sees a block', () => {
+    const body = '%? on=L1\n% align=center\nFor VIPs\n\n%? not=L1\n---\n\nFor all';
+    const blocks = parseEmail(body);
+    expect(blocks).toEqual([
+      { type: 'text', text: 'For VIPs', look: { align: 'center' }, when: { list: 'L1', on: true } },
+      { type: 'divider', when: { list: 'L1', on: false } },
+      { type: 'text', text: 'For all' },
+    ]);
+    expect(writeEmail(blocks)).toBe(body);
+  });
+
   it('drops empty blocks and tidies lists', () => {
     expect(
       writeEmail([

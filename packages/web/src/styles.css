@@ -1239,6 +1239,7 @@ ol.list {
   --kind-soft: var(--good-soft);
 }
 .box-wait,
+.box-wait_until,
 .box-wait_for_event {
   --kind: var(--warn);
   --kind-soft: var(--warn-soft);

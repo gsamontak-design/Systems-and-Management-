@@ -102,7 +102,7 @@ function draftWorkflowTool(registry: ActionRegistry): AiTool {
     description:
       'Prepare an automation as a draft (it does not start until the user turns it on). ' +
       `startWhen is one of: ${KNOWN_EVENTS.join(', ')}, "manual", or "schedule" (then give schedule {"every": "hour"|"day"|"week"|"month", "at": "09:00", "weekday": 1, "list": list name}). ` +
-      'steps are {"do": action, "with": settings}, {"wait": {"days": n}}, {"waitFor": event, "upTo": {"days": n}}, ' +
+      'steps are {"do": action, "with": settings}, {"wait": {"days": n}}, {"waitUntil": "2027-01-31" or a date field like "custom.renewal", "offsetDays": -3 for 3 days before}, {"waitFor": event, "upTo": {"days": n}}, ' +
       'or {"choose": "{{steps.s1.category}}", "paths": [{"when": "equals", "is": "Wedding", "steps": [...]}], "otherwise": [...]} to go different ways. ' +
       'Steps are numbered s1, s2, s3... in the order written, counting steps inside paths, and a later step can use what an earlier one made: {{steps.s1.category}}, {{steps.s2.text}}, {{steps.s3.summary}}, {{steps.s4.answer}}. ' +
       'Settings can also use {{firstName}}, {{email}} and {{trigger.answers.<question>}} (a form answer) or {{trigger.text}} (a message). ' +
@@ -197,7 +197,11 @@ export async function askAssistant(
           steps,
         };
       }
-      return { reply: reply.content || fallbackReply(changes), changes, steps };
+      return {
+        reply: namingFiles(reply.content || fallbackReply(changes), steps),
+        changes,
+        steps,
+      };
     }
     messages.push({ role: 'assistant', content: reply.content, toolCalls: reply.toolCalls });
     for (const call of reply.toolCalls.slice(0, 8)) {
@@ -271,6 +275,18 @@ export async function askAssistant(
     changes,
     steps,
   };
+}
+
+/** Says which of the business's files were read, unless the answer names one itself. */
+function namingFiles(reply: string, steps: readonly AssistantStep[]): string {
+  const files = new Set(
+    steps
+      .filter((s) => s.tool === 'search_help' && s.ok)
+      .flatMap((s) => (s.result as { files: { file: string }[] }).files.map((f) => f.file)),
+  );
+  return files.size === 0 || [...files].some((f) => reply.includes(f))
+    ? reply
+    : `${reply}\n\n(Files read: ${[...files].join(', ')})`;
 }
 
 /** The written fields of the tools where the AI writes marketing text itself. */

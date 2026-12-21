@@ -16,7 +16,7 @@ import {
   type ContactPatch,
   type LifecycleStage,
 } from './contacts.js';
-import type { Ctx } from './context.js';
+import { hot, type Ctx } from './context.js';
 import { listCustomFields, type CustomFieldDef } from './customFields.js';
 import { createDeal, type DealInput } from './deals.js';
 import { normalizeEmail } from './normalize.js';
@@ -33,9 +33,22 @@ export const IMPORT_FIELDS = [
   'companyDomain',
   'lifecycleStage',
   'source',
+  'country',
+  'region',
+  'postcode',
 ] as const;
 export type ImportField = (typeof IMPORT_FIELDS)[number];
-export const COMPANY_IMPORT_FIELDS = ['name', 'domain', 'industry', 'parent', 'owner'] as const;
+export const COMPANY_IMPORT_FIELDS = [
+  'name',
+  'domain',
+  'industry',
+  'parent',
+  'owner',
+  'country',
+  'region',
+  'postcode',
+  'employees',
+] as const;
 export type CompanyImportField = (typeof COMPANY_IMPORT_FIELDS)[number];
 export const DEAL_IMPORT_FIELDS = [
   'name',
@@ -56,7 +69,14 @@ export type ImportKind = (typeof IMPORT_KINDS)[number];
 export type ImportTarget =
   ImportField | CompanyImportField | DealImportField | `custom.${string}` | 'ignore';
 
+const PLACE_SYNONYMS = {
+  country: ['country', 'countrycode', 'nation'],
+  region: ['region', 'state', 'county', 'province', 'stateprovince'],
+  postcode: ['postcode', 'postalcode', 'zip', 'zipcode'],
+};
+
 const SYNONYMS: Record<ImportField, string[]> = {
+  ...PLACE_SYNONYMS,
   email: ['email', 'emailaddress', 'mail', 'workemail', 'businessemail'],
   firstName: ['firstname', 'givenname', 'first', 'fname', 'forename'],
   lastName: ['lastname', 'surname', 'familyname', 'last', 'lname'],
@@ -69,6 +89,15 @@ const SYNONYMS: Record<ImportField, string[]> = {
 };
 
 const COMPANY_SYNONYMS: Record<CompanyImportField, string[]> = {
+  ...PLACE_SYNONYMS,
+  employees: [
+    'employees',
+    'numberofemployees',
+    'employeecount',
+    'headcount',
+    'size',
+    'companysize',
+  ],
   name: ['name', 'company', 'companyname', 'organization', 'organisation', 'account', 'business'],
   domain: ['domain', 'website', 'companywebsite', 'companydomain', 'url', 'web'],
   industry: ['industry', 'sector', 'type'],
@@ -183,11 +212,10 @@ function splitName(full: string): { firstName: string; lastName: string | null }
 
 /** A live company with this name, ignoring case; the oldest when there are several. */
 function findCompanyByName(ctx: Ctx, name: string): string | null {
-  const byName = ctx.db
-    .prepare(
-      'SELECT id FROM companies WHERE lower(name) = lower(?) AND archived_at IS NULL ORDER BY id',
-    )
-    .get(name) as { id: string } | undefined;
+  const byName = hot(
+    ctx,
+    'SELECT id FROM companies WHERE lower(name) = lower(?) AND archived_at IS NULL ORDER BY id',
+  ).get(name) as { id: string } | undefined;
   return byName?.id ?? null;
 }
 
@@ -227,6 +255,15 @@ function ownerOrThrow(ctx: Ctx, raw: string): string {
     .get(raw, raw) as { id: string } | undefined;
   if (row === undefined) throw new SamError('VALIDATION', `no one on the team called "${raw}"`);
   return row.id;
+}
+
+/** Where they are, from the columns that have it. */
+function placeOf(values: Values): Pick<CompanyPatch, 'country' | 'region' | 'postcode'> {
+  const out: Pick<CompanyPatch, 'country' | 'region' | 'postcode'> = {};
+  for (const k of ['country', 'region', 'postcode'] as const) {
+    if (values[k] !== undefined) out[k] = values[k];
+  }
+  return out;
 }
 
 type ParsedOptions = z.output<typeof optionsSchema>;
@@ -289,7 +326,7 @@ function importContactRow(
   opts: ParsedOptions,
   companies: { created: number },
 ): Outcome {
-  const patch: ContactPatch = {};
+  const patch: ContactPatch = placeOf(values);
   if (values.fullName !== undefined) {
     const { firstName, lastName } = splitName(values.fullName);
     patch.firstName = firstName;
@@ -335,7 +372,8 @@ function importCompanyRow(
 ): Outcome {
   const name = values.name ?? values.domain;
   if (name === undefined) throw new SamError('VALIDATION', 'a company needs a name or website');
-  const patch: CompanyPatch = {};
+  const patch: CompanyPatch = placeOf(values);
+  if (values.employees !== undefined) patch.employees = toCount(values.employees);
   if (values.name !== undefined) patch.name = values.name;
   if (values.domain !== undefined) patch.domain = values.domain;
   if (values.industry !== undefined) patch.industry = values.industry;
@@ -352,6 +390,12 @@ function importCompanyRow(
   }
   createCompany(ctx, { ...patch, name });
   return 'created';
+}
+
+function toCount(raw: string): number {
+  const clean = raw.replace(/[\s,]/g, '');
+  if (!/^\d+$/.test(clean)) throw new SamError('VALIDATION', `"${raw}" is not a number of people`);
+  return Number(clean);
 }
 
 /** Money as people type it: "1,250.50", "$900", "EUR 75". */
@@ -450,9 +494,13 @@ const SPECS: Record<ImportKind, ImportSpec> = {
   },
 };
 
+/** The custom fields a file can fill in: calculated ones work themselves out. */
+const typedFields = (ctx: Ctx, kind: ImportKind) =>
+  listCustomFields(ctx, SPECS[kind].objectType).filter((f) => f.formula === null);
+
 /** The custom fields a kind of record can have, for matching and mapping columns. */
 export function importCustomFields(ctx: Ctx, kind: ImportKind): string[] {
-  return listCustomFields(ctx, SPECS[kind].objectType).map((f) => f.key);
+  return typedFields(ctx, kind).map((f) => f.key);
 }
 
 function runImport(ctx: Ctx, csv: string, options: ImportOptions, kind: ImportKind): ImportReport {
@@ -460,7 +508,7 @@ function runImport(ctx: Ctx, csv: string, options: ImportOptions, kind: ImportKi
   const opts = parseInput(optionsSchema, options, 'import options');
   const [headerRow, ...dataRows] = parseCsv(csv);
   const headers = (headerRow ?? []).map((h) => h.trim());
-  const customDefs = new Map(listCustomFields(ctx, spec.objectType).map((d) => [d.key, d]));
+  const customDefs = new Map(typedFields(ctx, kind).map((d) => [d.key, d]));
   const mapping = validateMapping(
     opts.mapping ?? suggestMapping(headers, [...customDefs.keys()], kind),
     headers,

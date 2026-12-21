@@ -3,6 +3,7 @@ import { getCompany } from './companies.js';
 import { getContact } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
 import { getDeal } from './deals.js';
+import { getProject } from './projects.js';
 import { DEFAULT_PAGE_SIZE, toPage, type Page } from './pagination.js';
 import { notFound, parseInput } from './validation.js';
 import { SamError } from '../errors.js';
@@ -35,6 +36,8 @@ export interface Task extends Links {
   remindedAt: string | null;
   /** Comes back every day, week or month: done, the next one is made. */
   repeat: TaskRepeat | null;
+  /** The project it is part of, if any. */
+  projectId: string | null;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -54,6 +57,7 @@ interface TaskRow {
   contact_id: string | null;
   company_id: string | null;
   deal_id: string | null;
+  project_id: string | null;
   created_at: string;
   updated_at: string;
   completed_at: string | null;
@@ -72,6 +76,7 @@ const taskFromRow = (r: TaskRow): Task => ({
   contactId: r.contact_id,
   companyId: r.company_id,
   dealId: r.deal_id,
+  projectId: r.project_id,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
   completedAt: r.completed_at,
@@ -92,6 +97,7 @@ const taskCreate = z
     dueAt: when.nullish(),
     remindAt: when.nullish(),
     repeat: z.enum(TASK_REPEATS).nullish(),
+    projectId: z.string().min(1).nullish(),
     ...linkFields,
   })
   .strict();
@@ -112,7 +118,12 @@ function checkLinks(
 }
 
 /** Puts an event on the timelines of everything the task or note belongs to. */
-function recordOn(ctx: Ctx, links: Links, type: string, properties: Record<string, unknown>): void {
+export function recordOn(
+  ctx: Ctx,
+  links: Links,
+  type: string,
+  properties: Record<string, unknown>,
+): void {
   if (links.contactId === null && links.companyId === null && links.dealId === null) return;
   recordEvent(ctx, {
     type,
@@ -134,6 +145,7 @@ export function createTask(ctx: Ctx, input: TaskInput): Task {
   const v = parseInput(taskCreate, input, 'task');
   if (v.repeat != null && v.dueAt == null) throw needsDue();
   const links = checkLinks(ctx, v);
+  if (v.projectId != null) getProject(ctx, v.projectId);
   const at = timestamp(ctx);
   const row: TaskRow = {
     id: ctx.newId(),
@@ -149,6 +161,7 @@ export function createTask(ctx: Ctx, input: TaskInput): Task {
     contact_id: links.contactId,
     company_id: links.companyId,
     deal_id: links.dealId,
+    project_id: v.projectId ?? null,
     created_at: at,
     updated_at: at,
     completed_at: null,
@@ -157,9 +170,9 @@ export function createTask(ctx: Ctx, input: TaskInput): Task {
     ctx.db
       .prepare(
         `INSERT INTO tasks (id, title, details, status, priority, due_at, remind_at, reminded_at,
-           repeat, repeated_to, contact_id, company_id, deal_id, created_at, updated_at, completed_at)
+           repeat, repeated_to, contact_id, company_id, deal_id, project_id, created_at, updated_at, completed_at)
          VALUES (@id, @title, @details, @status, @priority, @due_at, @remind_at, @reminded_at,
-           @repeat, @repeated_to, @contact_id, @company_id, @deal_id, @created_at, @updated_at, @completed_at)`,
+           @repeat, @repeated_to, @contact_id, @company_id, @deal_id, @project_id, @created_at, @updated_at, @completed_at)`,
       )
       .run(row);
     recordOn(ctx, links, 'task.created', { taskId: row.id, title: row.title, dueAt: row.due_at });
@@ -176,10 +189,11 @@ export function updateTask(ctx: Ctx, id: string, patch: TaskPatch): Task {
   const dueAt = v.dueAt === undefined ? current.dueAt : v.dueAt;
   const repeat = v.repeat === undefined ? current.repeat : v.repeat;
   if (repeat !== null && dueAt === null) throw needsDue();
+  if (v.projectId != null) getProject(ctx, v.projectId);
   ctx.db
     .prepare(
       `UPDATE tasks SET title = ?, details = ?, priority = ?, due_at = ?, remind_at = ?,
-         reminded_at = ?, repeat = ?, updated_at = ? WHERE id = ?`,
+         reminded_at = ?, repeat = ?, project_id = ?, updated_at = ? WHERE id = ?`,
     )
     .run(
       v.title ?? current.title,
@@ -190,6 +204,7 @@ export function updateTask(ctx: Ctx, id: string, patch: TaskPatch): Task {
       // A new reminder time means a new reminder.
       remindAt === current.remindAt ? current.remindedAt : null,
       repeat,
+      v.projectId === undefined ? current.projectId : v.projectId,
       timestamp(ctx),
       id,
     );
@@ -233,6 +248,7 @@ function repeatTask(ctx: Ctx, row: TaskRow): void {
     contactId: row.contact_id,
     companyId: row.company_id,
     dealId: row.deal_id,
+    projectId: row.project_id,
   });
   ctx.db.prepare('UPDATE tasks SET repeated_to = ? WHERE id = ?').run(next.id, row.id);
 }
@@ -269,6 +285,7 @@ const listTaskOptions = z
     contactId: z.string().min(1).optional(),
     companyId: z.string().min(1).optional(),
     dealId: z.string().min(1).optional(),
+    projectId: z.string().min(1).optional(),
     limit: z.number().int().min(1).max(500).optional(),
     after: z.string().min(1).optional(),
   })
@@ -289,6 +306,7 @@ export function listTasks(ctx: Ctx, options: z.input<typeof listTaskOptions> = {
   add('contact_id = ?', o.contactId);
   add('company_id = ?', o.companyId);
   add('deal_id = ?', o.dealId);
+  add('project_id = ?', o.projectId);
   // Keyset paging on (due date with blanks last, id).
   const sortKey = "coalesce(due_at, '9999')";
   if (o.after !== undefined) {

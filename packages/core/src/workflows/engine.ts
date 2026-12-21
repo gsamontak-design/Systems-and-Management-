@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { compileFilter } from '../crm/filters.js';
-import { notFound } from '../crm/validation.js';
+import { notFound, parseInput } from '../crm/validation.js';
 import { eventsAfter, recordEvent, type SamEvent } from '../events/events.js';
-import { RetryLater, type ActionRegistry } from './actions.js';
+import { RetryLater, StopRun, type ActionRegistry } from './actions.js';
 import {
   durationMinutes,
   eventMatches,
@@ -15,10 +15,12 @@ import { getWorkflow, getWorkflowVersion } from './store.js';
 import { runValues } from './values.js';
 import { describeCase, pickCase } from './branch.js';
 import { fillFields } from '../channels/templates.js';
-import { dateCheckSchedule, dueDateKeys, nextRun } from './schedule.js';
+import { getContact } from '../crm/contacts.js';
+import { dateCheckSchedule, dueDateKeys, nextRun, waitUntilMoment } from './schedule.js';
 import { segmentMembers } from '../crm/segments.js';
 import { getSettings } from '../settings/settings.js';
 import { getErrorAutomation } from './errorCatcher.js';
+import { fillAsIs, filledFirst } from './forEach.js';
 
 /**
  * The workflow engine. Everything it knows lives in the database, so it can stop at any
@@ -154,7 +156,8 @@ export function enrollmentSteps(ctx: Ctx, enrollmentId: string): EnrollmentStep[
   }));
 }
 
-function logStep(
+/** Adds a line to a run's log. */
+export function logStep(
   ctx: Ctx,
   enrollmentId: string,
   nodeId: string | null,
@@ -208,8 +211,8 @@ function enrollBlocker(
     .get(workflowId, contactId) as { status: EnrollmentStatus; started_at: string } | undefined;
   if (last === undefined) return null;
   if (last.status === 'active') return 'already in this workflow';
-  // A scheduled or date automation takes people again on each run.
-  if (def.trigger.type === 'schedule' || def.trigger.type === 'date') return null;
+  // A scheduled, date or feed automation takes people again on each run.
+  if (['schedule', 'date', 'feed'].includes(def.trigger.type)) return null;
   if (def.reenroll === undefined) return 'has been through this workflow before';
   const allowedAt = addMinutes(new Date(last.started_at), durationMinutes(def.reenroll.after));
   return ctx.now() < allowedAt ? 'went through this workflow too recently' : null;
@@ -265,6 +268,7 @@ function startList(
   version: number,
   def: WorkflowDefinition,
   segmentId: string,
+  triggerEventId: string | null = null,
 ): { enrolled: number; skipped: number } {
   let enrolled = 0;
   let skipped = 0;
@@ -278,7 +282,7 @@ function startList(
     ctx.db.transaction(() => {
       for (const c of page.items) {
         if (enrollBlocker(ctx, workflowId, def, c.id) === null) {
-          insertEnrollment(ctx, workflowId, version, def, c.id, null);
+          insertEnrollment(ctx, workflowId, version, def, c.id, triggerEventId);
           enrolled += 1;
         } else {
           skipped += 1;
@@ -395,6 +399,61 @@ function runSchedules(ctx: Ctx): number {
     if (segmentExists) {
       enrolled += startList(ctx, w.id, w.current_version, def, t.segmentId).enrolled;
     }
+  }
+  return enrolled;
+}
+
+/** How long a feed's new item waits for people still going through an earlier one. */
+const FEED_PATIENCE_MS = 86_400_000;
+
+/**
+ * Starts feed automations with the new items found (see feeds.ts): one item at a time, for
+ * everyone in the list. The item is kept as one event that belongs to nobody, which every
+ * run points at, so {{trigger.title}} and the rest work without a line on each timeline.
+ */
+function startFeedItems(ctx: Ctx): number {
+  const due = ctx.db
+    .prepare(
+      `SELECT i.id, i.item, i.workflow_id, w.current_version FROM feed_items i
+       JOIN workflows w ON w.id = i.workflow_id
+       WHERE i.due = 1 AND w.status = 'active'
+         AND i.id = (SELECT MIN(id) FROM feed_items WHERE workflow_id = i.workflow_id AND due = 1)
+         AND (i.seen_at <= ? OR NOT EXISTS (SELECT 1 FROM enrollments e
+           WHERE e.workflow_id = i.workflow_id AND e.status = 'active'))`,
+    )
+    .all(iso(new Date(ctx.now().getTime() - FEED_PATIENCE_MS))) as {
+    id: number;
+    item: string;
+    workflow_id: string;
+    current_version: number;
+  }[];
+  let enrolled = 0;
+  for (const d of due) {
+    const def = getWorkflowVersion(ctx, d.workflow_id, d.current_version);
+    const t = def.trigger;
+    ctx.db.transaction(() => {
+      ctx.db.prepare('UPDATE feed_items SET due = 0 WHERE id = ?').run(d.id);
+      if (
+        t.type !== 'feed' ||
+        ctx.db.prepare('SELECT 1 FROM segments WHERE id = ?').get(t.segmentId) === undefined
+      ) {
+        return;
+      }
+      const event = recordEvent(ctx, {
+        type: 'feed.new_item',
+        anonymousId: `feed:${d.workflow_id}`,
+        source: 'system',
+        properties: JSON.parse(d.item) as Record<string, unknown>,
+      });
+      enrolled += startList(
+        ctx,
+        d.workflow_id,
+        d.current_version,
+        def,
+        t.segmentId,
+        event.id,
+      ).enrolled;
+    })();
   }
   return enrolled;
 }
@@ -590,6 +649,33 @@ async function advanceSteps(
         })();
         break;
       }
+      case 'wait_until': {
+        const until = waitUntilMoment(
+          node,
+          getContact(ctx, e.contact_id).custom,
+          getSettings(ctx)?.timezone,
+        );
+        // It waits on this step (wait_since is set) and looks at the date again when it
+        // wakes, so someone whose date was moved later goes on waiting.
+        const waited = e.wait_since !== null;
+        ctx.db.transaction(() => {
+          if (until !== null && until > now) {
+            moveTo(ctx, e, node.id, until, { waitSince: iso(now) });
+            logStep(ctx, e.id, node.id, 'waiting', { until: iso(until) });
+          } else if ((waited && until !== null) || node.ifPassed === 'continue') {
+            moveTo(ctx, e, node.next, now);
+            logStep(ctx, e.id, node.id, waited ? 'date_reached' : 'date_passed');
+          } else {
+            finish(
+              ctx,
+              e,
+              'exited',
+              until === null ? 'the date is empty' : 'the date had already passed',
+            );
+          }
+        })();
+        break;
+      }
       case 'condition': {
         const yes = contactMatches(ctx, e.contact_id, node.filter);
         ctx.db.transaction(() => {
@@ -652,10 +738,11 @@ async function advanceSteps(
             now,
             node.within === undefined ? DEFAULT_APPROVAL_MINUTES : durationMinutes(node.within),
           );
+          const question = fillFields(node.question, runValues(ctx, e.id, e.contact_id));
           ctx.db.transaction(() => {
             moveTo(ctx, e, node.id, deadline, { waitingFor: APPROVAL, waitSince: iso(now) });
             logStep(ctx, e.id, node.id, 'awaiting_approval', {
-              question: node.question,
+              question,
               until: iso(deadline),
             });
             recordEvent(ctx, {
@@ -665,7 +752,7 @@ async function advanceSteps(
               properties: {
                 workflowId: e.workflow_id,
                 enrollmentId: e.id,
-                question: node.question,
+                question,
               },
             });
           })();
@@ -698,6 +785,7 @@ async function advanceSteps(
           origin: { workflowId: e.workflow_id, enrollmentId: e.id },
         };
         try {
+          const values = runValues(ctx, e.id, e.contact_id);
           const result = await action.run(
             {
               ctx: actingCtx,
@@ -705,9 +793,11 @@ async function advanceSteps(
               workflowId: e.workflow_id,
               enrollmentId: e.id,
               stepKey,
-              values: runValues(ctx, e.id, e.contact_id),
+              values,
             },
-            parsed.data,
+            filledFirst(node.action)
+              ? parseInput(action.params, fillAsIs(node.params ?? {}, values), 'settings')
+              : parsed.data,
           );
           ctx.db.transaction(() => {
             moveTo(ctx, e, node.next, ctx.now());
@@ -726,6 +816,12 @@ async function advanceSteps(
                 reason: error.message,
                 retryAt: iso(retryAt),
               });
+            })();
+            return;
+          }
+          if (error instanceof StopRun) {
+            ctx.db.transaction(() => {
+              finish(ctx, e, 'failed', 'stopped with an error', { error: error.message });
             })();
             return;
           }
@@ -824,7 +920,8 @@ export async function tick(
   registry: ActionRegistry,
   options: { maxEvents?: number; maxEnrollments?: number } = {},
 ): Promise<TickResult> {
-  const result: TickResult = { eventsRead: 0, enrolled: runSchedules(ctx), advanced: 0 };
+  const result: TickResult = { eventsRead: 0, enrolled: 0, advanced: 0 };
+  result.enrolled = runSchedules(ctx) + startFeedItems(ctx);
   const cursorRow = ctx.db
     .prepare('SELECT value FROM workspace_meta WHERE key = ?')
     .get(CURSOR_KEY) as { value: string } | undefined;
@@ -883,6 +980,23 @@ export async function drain(
   return total;
 }
 
+/**
+ * Reads the events waiting (this one with them) and takes every run this event started
+ * through the steps that are due, side by side. For a caller waiting for an answer.
+ */
+export async function runForEvent(
+  ctx: Ctx,
+  registry: ActionRegistry,
+  eventId: string,
+): Promise<void> {
+  await tick(ctx, registry, { maxEnrollments: 0 });
+  const ids = ctx.db
+    .prepare("SELECT id FROM enrollments WHERE trigger_event_id = ? AND status = 'active'")
+    .pluck()
+    .all(eventId) as string[];
+  await Promise.all(ids.map((id) => advance(ctx, registry, id)));
+}
+
 export interface PendingApproval {
   enrollmentId: string;
   workflowId: string;
@@ -914,7 +1028,7 @@ export function listPendingApprovals(ctx: Ctx): PendingApproval[] {
         workflowName: r.workflow_name,
         contactId: r.contact_id,
         nodeId: node.id,
-        question: node.question,
+        question: fillFields(node.question, runValues(ctx, r.id, r.contact_id)),
         askedAt: r.wait_since ?? r.updated_at,
         deadline: r.wake_at ?? r.updated_at,
       },

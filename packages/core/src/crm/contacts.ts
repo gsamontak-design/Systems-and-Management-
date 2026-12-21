@@ -1,13 +1,15 @@
 import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { findCompanyByDomain, getCompany } from './companies.js';
-import { timestamp, type Ctx } from './context.js';
+import { hot, timestamp, type Ctx } from './context.js';
 import { recordEvent } from '../events/events.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
 import { logChanges } from './history.js';
 import { companyDomainFromEmail, normalizeEmail, normalizePhone } from './normalize.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
-import { checkOwner } from './owners.js';
+import { checkEntryRules, checkEntryRulesOnUpdate } from './entryRules.js';
+import { checkOwner, nextLeadOwner } from './owners.js';
+import { territoryOwner } from './territories.js';
 import { likePattern, notFound, parseInput } from './validation.js';
 
 export const LIFECYCLE_STAGES = [
@@ -33,6 +35,9 @@ export interface Contact {
   source: string | null;
   /** The team member who looks after this contact, or null. */
   ownerId: string | null;
+  country: string | null;
+  region: string | null;
+  postcode: string | null;
   custom: CustomValues;
   createdAt: string;
   updatedAt: string;
@@ -49,6 +54,9 @@ interface ContactRow {
   lifecycle_stage: LifecycleStage;
   source: string | null;
   owner_id: string | null;
+  country: string | null;
+  region: string | null;
+  postcode: string | null;
   custom: string;
   created_at: string;
   updated_at: string;
@@ -67,6 +75,9 @@ const createSchema = z
     lifecycleStage: z.enum(LIFECYCLE_STAGES).optional(),
     source: z.string().trim().max(100).nullish(),
     ownerId: z.string().min(1).nullish(),
+    country: name,
+    region: name,
+    postcode: z.string().trim().max(20).nullish(),
     custom: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
@@ -79,6 +90,11 @@ export type ContactPatch = z.input<typeof updateSchema>;
 export interface CreateContactOptions {
   /** Link the contact to an existing company whose domain matches a work email. Default true. */
   autoAssociateCompany?: boolean;
+  /**
+   * They came to the business by themselves (a form, a booking, an email): shared out to the
+   * team in turn, and never turned away because a required detail is still missing.
+   */
+  arrival?: boolean;
 }
 
 function fromRow(r: ContactRow): Contact {
@@ -92,6 +108,9 @@ function fromRow(r: ContactRow): Contact {
     lifecycleStage: r.lifecycle_stage,
     source: r.source,
     ownerId: r.owner_id,
+    country: r.country,
+    region: r.region,
+    postcode: r.postcode,
     custom: JSON.parse(r.custom) as CustomValues,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -178,6 +197,11 @@ export function createContact(
     const domain = companyDomainFromEmail(email);
     companyId = domain === null ? null : (findCompanyByDomain(ctx, domain)?.id ?? null);
   }
+  const place = {
+    country: blankToNull(v.country) ?? null,
+    region: blankToNull(v.region) ?? null,
+    postcode: blankToNull(v.postcode) ?? null,
+  };
   const at = timestamp(ctx);
   const row: ContactRow = {
     id: ctx.newId(),
@@ -189,6 +213,7 @@ export function createContact(
     lifecycle_stage: v.lifecycleStage ?? 'subscriber',
     source: blankToNull(v.source) ?? null,
     owner_id: v.ownerId ?? null,
+    ...place,
     custom: JSON.stringify(applyCustomValues(ctx, 'contact', {}, v.custom)),
     created_at: at,
     updated_at: at,
@@ -196,15 +221,20 @@ export function createContact(
   };
   assertIdentifiable(row);
   assertEmailFree(ctx, email);
+  if (v.ownerId === undefined) {
+    row.owner_id =
+      territoryOwner(ctx, place, companyId) ??
+      (options.arrival === true ? nextLeadOwner(ctx) : null);
+  }
+  if (options.arrival !== true) checkEntryRules(ctx, 'contact', fromRow(row));
   ctx.db.transaction(() => {
-    ctx.db
-      .prepare(
-        `INSERT INTO contacts (id, email, first_name, last_name, phone, company_id, lifecycle_stage,
-           source, owner_id, custom, created_at, updated_at, archived_at)
+    hot(
+      ctx,
+      `INSERT INTO contacts (id, email, first_name, last_name, phone, company_id, lifecycle_stage,
+           source, owner_id, country, region, postcode, custom, created_at, updated_at, archived_at)
          VALUES (@id, @email, @first_name, @last_name, @phone, @company_id, @lifecycle_stage,
-           @source, @owner_id, @custom, @created_at, @updated_at, @archived_at)`,
-      )
-      .run(row);
+           @source, @owner_id, @country, @region, @postcode, @custom, @created_at, @updated_at, @archived_at)`,
+    ).run(row);
     recordEvent(ctx, {
       type: 'contact.created',
       contactId: row.id,
@@ -237,6 +267,9 @@ export function updateContact(ctx: Ctx, id: string, patch: ContactPatch): Contac
     lifecycle_stage: v.lifecycleStage ?? c.lifecycleStage,
     source: pick(blankToNull(v.source), c.source),
     owner_id: pick(v.ownerId, c.ownerId),
+    country: pick(blankToNull(v.country), c.country),
+    region: pick(blankToNull(v.region), c.region),
+    postcode: pick(blankToNull(v.postcode), c.postcode),
     custom: JSON.stringify(applyCustomValues(ctx, 'contact', c.custom, v.custom)),
     updated_at: timestamp(ctx),
   };
@@ -247,10 +280,12 @@ export function updateContact(ctx: Ctx, id: string, patch: ContactPatch): Contac
       .prepare(
         `UPDATE contacts SET email = @email, first_name = @first_name, last_name = @last_name,
            phone = @phone, company_id = @company_id, lifecycle_stage = @lifecycle_stage,
-           source = @source, owner_id = @owner_id, custom = @custom, updated_at = @updated_at
+           source = @source, owner_id = @owner_id, country = @country, region = @region,
+           postcode = @postcode, custom = @custom, updated_at = @updated_at
          WHERE id = @id`,
       )
       .run(row);
+    checkEntryRulesOnUpdate(ctx, 'contact', c, getContact(ctx, id));
     recordChanges(ctx, c, getContact(ctx, id));
   })();
   return getContact(ctx, id);
@@ -283,6 +318,9 @@ export const TRACKED_FIELDS = [
   'lifecycleStage',
   'source',
   'ownerId',
+  'country',
+  'region',
+  'postcode',
 ] as const;
 
 /**

@@ -102,6 +102,9 @@ export interface Contact {
   phone: string | null;
   lifecycleStage: string;
   source: string | null;
+  country: string | null;
+  region: string | null;
+  postcode: string | null;
   ownerId: string | null;
   createdAt: string;
   updatedAt: string;
@@ -116,6 +119,27 @@ export interface Task {
   dueAt: string | null;
   repeat?: string | null;
   contactId: string | null;
+  projectId?: string | null;
+}
+
+/** A job for a customer, made of tasks (core's Project). */
+export interface Project {
+  id: string;
+  name: string;
+  details: string | null;
+  status: 'planned' | 'active' | 'on_hold' | 'done';
+  contactId: string | null;
+  contactName: string | null;
+  companyId: string | null;
+  companyName: string | null;
+  dealId: string | null;
+  dealName: string | null;
+  ownerId: string | null;
+  startsOn: string | null;
+  dueOn: string | null;
+  late: boolean;
+  doneTasks: number;
+  totalTasks: number;
 }
 
 export interface Stage {
@@ -139,6 +163,7 @@ export interface Deal {
   contactId: string | null;
   closeDate: string | null;
   ownerId: string | null;
+  custom?: Record<string, unknown>;
   updatedAt: string;
   /** Why it was won or lost. */
   reason?: string | null;
@@ -155,8 +180,26 @@ export interface Ticket {
   assignee: string | null;
   mergedInto: string | null;
   assetId: string | null;
+  problemId: string | null;
   createdAt: string;
   resolutionDueAt: string | null;
+}
+/** One step of a ticket's checklist. */
+export interface TicketStep {
+  id: string;
+  text: string;
+  doneAt: string | null;
+  doneBy: string | null;
+}
+export interface TicketTemplate {
+  id: string;
+  name: string;
+  subject: string;
+  body: string | null;
+  priority: string;
+  assignee: string | null;
+  tags: string[];
+  steps: string[];
 }
 /** An item of equipment a customer has (core's Asset). */
 export interface Asset {
@@ -190,8 +233,49 @@ export interface Invoice {
   dueDate: string | null;
   totalCents: number;
   paidCents: number;
+  /** Taken off by credit notes. */
+  creditedCents: number;
   balanceCents: number;
   overdue: boolean;
+}
+/** Own prices per product for some companies (core's PriceList). */
+export interface PriceList {
+  id: string;
+  name: string;
+  currency: string;
+  prices: { productId: string; minQuantity: number; unitPriceCents: number }[];
+  companies: number;
+}
+export interface CreditNote {
+  id: string;
+  number: number;
+  reason: string | null;
+  currency: string;
+  issueDate: string;
+  totalCents: number;
+  refundCents: number;
+  lines: { invoiceLineId: string | null; name: string; quantity: number }[];
+}
+/** What a customer ordered by accepting a quote (core's SalesOrder). */
+export interface SalesOrder {
+  id: string;
+  number: number;
+  status: 'open' | 'part_delivered' | 'delivered' | 'cancelled';
+  quoteId: string;
+  contactId: string | null;
+  currency: string;
+  totalCents: number;
+  notes: string | null;
+  lines: {
+    id: string;
+    name: string;
+    quantity: number;
+    unitPriceCents: number;
+    delivered: number;
+    invoiced: number;
+  }[];
+  invoices: { id: string; number: number; status: string }[];
+  createdAt: string;
 }
 export interface Quote {
   id: string;
@@ -228,6 +312,17 @@ export interface Workflow {
   updatedAt: string;
 }
 
+/** How an automation did over the last `days` days. */
+export interface WorkflowResults {
+  days: number;
+  started: number;
+  finished: number;
+  failed: number;
+  successRate: number | null;
+  typicalMinutes: number | null;
+  failures: { nodeId: string | null; message: string; count: number }[];
+}
+
 export interface ActionInfo {
   name: string;
   label: string;
@@ -244,6 +339,15 @@ export interface JsonSchema {
   maximum?: number;
   items?: JsonSchema;
   anyOf?: JsonSchema[];
+}
+
+/** A small table automations look things up in (core's LookupTable). */
+export interface LookupTable {
+  id: string;
+  name: string;
+  columns: { key: string; label: string }[];
+  rows: number;
+  updatedAt: string;
 }
 
 export interface PlannedChange {
@@ -333,7 +437,8 @@ export function moneyByCurrency(cents: Record<string, number>): string {
 
 export function day(iso: string | null): string {
   if (iso === null) return '—';
-  const d = new Date(iso);
+  // A plain date (2026-12-25) is that day everywhere, not midnight in London.
+  const d = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
   return Number.isNaN(d.getTime())
     ? iso
     : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -404,6 +509,25 @@ export function saveFile(filename: string, text: string | Blob, type: string): v
   }, 1000);
 }
 
+/** Saves the file an operation sends back to the browser's downloads. */
+export async function downloadFrom(
+  op: string,
+  args: Record<string, unknown>,
+  filename: string,
+): Promise<void> {
+  const res = await fetch(`/api/${op}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1' },
+    body: JSON.stringify(args),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+    throw new ApiError(res.status, body.error?.message ?? 'The file could not be downloaded');
+  }
+  saveFile(filename, await res.blob(), 'application/octet-stream');
+}
+
 /** Downloads contacts, companies or deals as a CSV file (opens in Excel or Google Sheets). */
 export async function downloadExport(
   kind: 'contacts' | 'companies' | 'deals',
@@ -445,4 +569,175 @@ export interface CurrencySetup {
 export interface SearchGroup {
   kind: 'contact' | 'company' | 'deal' | 'ticket' | 'task' | 'article';
   hits: { id: string; title: string; detail: string | null }[];
+}
+
+/** Hours or tickets a customer has bought (core's ServiceContract). Hours are in minutes. */
+export interface ServiceContract {
+  id: string;
+  name: string;
+  covers: 'person' | 'company';
+  contactId: string | null;
+  contactName: string | null;
+  companyId: string | null;
+  companyName: string | null;
+  startsOn: string;
+  endsOn: string | null;
+  unit: 'hours' | 'tickets';
+  included: number;
+  period: 'month' | 'quarter' | 'year' | 'whole';
+  recurringInvoiceId: string | null;
+  recurringInvoiceName: string | null;
+  productId: string | null;
+  productName: string | null;
+  notes: string | null;
+  status: 'upcoming' | 'running' | 'ended';
+  current: { start: string; end: string | null; used: number; left: number } | null;
+  nearlyUsed: boolean;
+  endingSoon: boolean;
+}
+
+/** Whether a ticket's customer has a contract for it (core's Coverage). */
+export interface Coverage {
+  state: 'none' | 'covered' | 'used_up' | 'ended';
+  contract: ServiceContract | null;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  website: string | null;
+  notes: string | null;
+  archivedAt: string | null;
+}
+
+export interface ProductStock {
+  productId: string;
+  name: string;
+  sku: string | null;
+  tracked: boolean;
+  onHand: number;
+  lowLevel: number | null;
+  low: boolean;
+}
+
+export interface StockMovement {
+  id: string;
+  quantity: number;
+  reason: 'sold' | 'used' | 'damaged' | 'returned' | 'counted' | 'received';
+  note: string | null;
+  orderId: string | null;
+  orderNumber: number | null;
+  byName: string | null;
+  createdAt: string;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  number: number;
+  supplierId: string;
+  supplierName: string;
+  status: 'draft' | 'ordered' | 'part_received' | 'received' | 'cancelled';
+  currency: string;
+  expectedOn: string | null;
+  notes: string | null;
+  totalCents: number;
+  lines: {
+    id: string;
+    productId: string | null;
+    name: string;
+    quantity: number;
+    received: number;
+    unitCostCents: number;
+  }[];
+}
+
+export interface ChangeRequest {
+  id: string;
+  number: number;
+  title: string;
+  reason: string;
+  risk: 'low' | 'medium' | 'high';
+  startsAt: string | null;
+  endsAt: string | null;
+  undoPlan: string | null;
+  status: 'draft' | 'pending' | 'approved' | 'rejected' | 'done' | 'failed';
+  requestedByName: string | null;
+  requestedAt: string | null;
+  decidedByName: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+  outcomeNote: string | null;
+  finishedAt: string | null;
+  tickets: { id: string; number: number; subject: string }[];
+}
+
+export type ServiceState = 'working' | 'slow' | 'down' | 'maintenance';
+
+/** The public status page, as the team edits it. */
+export interface StatusPageData {
+  url: string | null;
+  services: { id: string; name: string; description: string | null; state: ServiceState }[];
+  incidents: {
+    id: string;
+    title: string;
+    serviceId: string | null;
+    serviceName: string | null;
+    startedAt: string;
+    resolvedAt: string | null;
+    updates: { id: string; message: string; at: string }[];
+  }[];
+}
+
+export interface Expense {
+  id: string;
+  amountCents: number;
+  currency: string;
+  spentOn: string;
+  category: string;
+  supplierId: string | null;
+  supplierName: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  companyId: string | null;
+  companyName: string | null;
+  note: string | null;
+  billable: boolean;
+  invoiceId: string | null;
+  invoiceNumber: number | null;
+}
+
+interface ExpenseSum {
+  currency: string;
+  totalCents: number;
+  billableCents: number;
+}
+export interface ExpenseList {
+  expenses: Expense[];
+  totals: {
+    byMonth: (ExpenseSum & { month: string })[];
+    byProject: (ExpenseSum & { projectId: string; projectName: string })[];
+  };
+}
+
+export interface CustomerHealth {
+  type: 'contact' | 'company';
+  id: string;
+  name: string;
+  score: number;
+  level: 'good' | 'watch' | 'at_risk';
+  reasons: { text: string; points: number }[];
+  unknown: string[];
+}
+
+/** A private link to one file (core's FileLink). */
+export interface FileLink {
+  id: string;
+  url: string | null;
+  expiresAt: string;
+  turnedOffAt: string | null;
+  live: boolean;
+  opens: number;
+  lastOpenedAt: string | null;
 }

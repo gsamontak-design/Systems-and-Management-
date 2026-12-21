@@ -9,7 +9,7 @@ import { notFound, parseInput } from '../crm/validation.js';
 import { recordEvent } from '../events/events.js';
 import { contactForEmail } from '../inbound/inbound.js';
 import { getSettings } from '../settings/settings.js';
-import { addWorkingMinutes, workingMinutesBetween } from './hours.js';
+import { addWorkingMinutes, closedDates, workingMinutesBetween } from './hours.js';
 
 /**
  * Tickets: customer questions and problems, from any channel, worked until solved. Each has
@@ -47,6 +47,8 @@ export interface Ticket {
   mergedInto: string | null;
   /** The item of equipment it is about, if any. */
   assetId: string | null;
+  /** The main ticket for the same problem, when this one is a report of it. */
+  problemId: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -83,6 +85,7 @@ interface TicketRow {
   closed_at: string | null;
   merged_into: string | null;
   asset_id: string | null;
+  problem_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -118,6 +121,7 @@ const fromRow = (r: TicketRow): Ticket => ({
   closedAt: r.closed_at,
   mergedInto: r.merged_into,
   assetId: r.asset_id,
+  problemId: r.problem_id,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -176,9 +180,10 @@ function clock(ctx: Ctx) {
   const settings = getSettings(ctx);
   const hours = settings?.businessHours;
   const tz = settings?.timezone ?? 'UTC';
+  const closed = closedDates(settings);
   return {
-    add: (from: Date, h: number) => addWorkingMinutes(from, Math.round(h * 60), hours, tz),
-    between: (from: Date, to: Date) => workingMinutesBetween(from, to, hours, tz),
+    add: (from: Date, h: number) => addWorkingMinutes(from, Math.round(h * 60), hours, tz, closed),
+    between: (from: Date, to: Date) => workingMinutesBetween(from, to, hours, tz, closed),
   };
 }
 
@@ -269,6 +274,8 @@ const createSchema = z
   .object({
     subject: z.string().trim().min(1).max(300),
     body: z.string().trim().min(1).max(50_000).optional(),
+    /** Who wrote the body. "team": SAM or the team did (it still waits for a first reply). */
+    bodyFrom: z.enum(['customer', 'team']).optional(),
     priority: z.enum(TICKET_PRIORITIES).optional(),
     channel: z.enum(TICKET_CHANNELS).optional(),
     contactId: z.string().min(1).optional(),
@@ -371,7 +378,10 @@ export function createTicket(ctx: Ctx, input: CreateTicketInput): Ticket {
         at,
         at,
       );
-    if (v.body !== undefined) insertMessage(ctx, id, 'customer', null, v.body, null, at);
+    if (v.body !== undefined) {
+      const kind = v.bodyFrom === 'team' ? 'reply' : 'customer';
+      insertMessage(ctx, id, kind, null, v.body, null, at);
+    }
     const t = getTicket(ctx, id);
     ticketEvent(ctx, t, 'ticket.created', { channel: t.channel });
     if (routed !== null)
@@ -617,6 +627,20 @@ export function mergeTickets(
         .prepare(`UPDATE ${table} SET ticket_id = ? WHERE ticket_id = ?`)
         .run(primary.id, dup.id);
     }
+    // The duplicate's checklist follows the primary's own steps.
+    ctx.db
+      .prepare(
+        `UPDATE ticket_steps SET ticket_id = @to, position = position +
+           (SELECT coalesce(max(position), 0) FROM ticket_steps WHERE ticket_id = @to)
+         WHERE ticket_id = @from`,
+      )
+      .run({ to: primary.id, from: dup.id });
+    moveLinks(ctx, primary, dup);
+    // Change requests about the duplicate are about the primary now (once, if about both).
+    ctx.db
+      .prepare('UPDATE OR IGNORE change_request_tickets SET ticket_id = ? WHERE ticket_id = ?')
+      .run(primary.id, dup.id);
+    ctx.db.prepare('DELETE FROM change_request_tickets WHERE ticket_id = ?').run(dup.id);
     const tags = [...new Set([...primary.tags, ...dup.tags])].slice(0, 20);
     if (tags.length !== primary.tags.length) updateTicket(ctx, primary.id, { tags });
     if (dup.status !== 'closed') updateTicket(ctx, dup.id, { status: 'closed' });
@@ -643,6 +667,25 @@ export function mergeTickets(
   })();
 }
 
+/**
+ * Keeps linked tickets right when `dup` is merged into `primary`: its reports move to the
+ * primary (or to the main ticket the primary reports to), and nothing stays linked to `dup`.
+ */
+function moveLinks(ctx: Ctx, primary: Ticket, dup: Ticket): void {
+  const set = ctx.db.prepare('UPDATE tickets SET problem_id = ? WHERE id = ?');
+  const own = primary.problemId === dup.id ? null : primary.problemId;
+  set.run(own, primary.id);
+  set.run(null, dup.id);
+  ctx.db
+    .prepare('UPDATE tickets SET problem_id = ? WHERE problem_id = ?')
+    .run(own ?? primary.id, dup.id);
+  // The primary takes over the duplicate's link when it has none and is not a main ticket.
+  if (own === null && dup.problemId !== null && dup.problemId !== primary.id) {
+    const isMain = ctx.db.prepare('SELECT 1 FROM tickets WHERE problem_id = ?').get(primary.id);
+    if (isMain === undefined) set.run(dup.problemId, primary.id);
+  }
+}
+
 const listSchema = z
   .object({
     status: z.array(z.enum(TICKET_STATUSES)).min(1).optional(),
@@ -650,6 +693,8 @@ const listSchema = z
     assignee: z.string().min(1).nullable().optional(),
     contactId: z.string().min(1).optional(),
     assetId: z.string().min(1).optional(),
+    /** Reports linked to this main ticket. */
+    problemId: z.string().min(1).optional(),
     limit: z.number().int().min(1).max(500).optional(),
     after: z.string().min(1).optional(),
   })
@@ -680,6 +725,10 @@ export function listTickets(ctx: Ctx, query: z.input<typeof listSchema> = {}): P
   if (q.assetId !== undefined) {
     where.push('asset_id = ?');
     params.push(q.assetId);
+  }
+  if (q.problemId !== undefined) {
+    where.push('problem_id = ?');
+    params.push(q.problemId);
   }
   const sortKey = "coalesce(resolution_due_at, '9999') || '|' || id";
   if (q.after !== undefined) {

@@ -1,3 +1,4 @@
+import type { Statement } from 'better-sqlite3';
 import type { Db } from '../db/database.js';
 import { newId } from '../util/ids.js';
 
@@ -36,4 +37,18 @@ export function createCtx(db: Db, overrides: Partial<Omit<Ctx, 'db'>> = {}): Ctx
 
 export function timestamp(ctx: Ctx): string {
   return ctx.now().toISOString();
+}
+
+const kept = new WeakMap<Db, Map<string, Statement>>();
+
+/**
+ * A prepared statement kept for next time, for the few that run once per record in an import
+ * (preparing one takes longer than running it). Only call .get, .all or .run on it.
+ */
+export function hot(ctx: Ctx, sql: string): Statement {
+  const own = kept.get(ctx.db) ?? new Map<string, Statement>();
+  kept.set(ctx.db, own);
+  const statement = own.get(sql) ?? ctx.db.prepare(sql);
+  own.set(sql, statement);
+  return statement;
 }

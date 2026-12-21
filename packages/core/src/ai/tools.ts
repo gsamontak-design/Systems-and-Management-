@@ -25,10 +25,12 @@ import { findTeamMember } from '../crm/owners.js';
 import { parseInput } from '../crm/validation.js';
 import { contactTimeline } from '../events/events.js';
 import { searchArticles } from '../service/knowledge.js';
+import { searchFiles } from '../service/knowledgeFiles.js';
 import { createTicket, listTickets, TICKET_PRIORITIES } from '../service/tickets.js';
 import { createInvoice, listInvoices, receivables, invoiceLabel } from '../revenue/invoices.js';
 import { defaultCurrency, formatMoney } from '../revenue/money.js';
 import { convertCents, currencySetup } from '../revenue/currency.js';
+import { customerPrice } from '../revenue/priceLists.js';
 import { createProduct, listProducts, type Product } from '../revenue/products.js';
 import { createQuote } from '../revenue/quotes.js';
 import { createSegment } from '../crm/segments.js';
@@ -208,15 +210,22 @@ const lineParams = {
 function oneLine(
   ctx: Ctx,
   p: { item: string; quantity?: number | undefined; price?: number | undefined },
+  contactId: string,
 ) {
   const product = findProduct(ctx, p.item);
   if (product === null && p.price === undefined) {
     throw new SamError('VALIDATION', `"${p.item}" isn't a product; say its price`);
   }
   const quantity = p.quantity ?? 1;
-  const unitCents =
-    p.price === undefined ? (product?.unitPriceCents ?? 0) : Math.round(p.price * 100);
   const currency = product?.currency ?? defaultCurrency(ctx);
+  // Said without a price: the customer's own price list, else the product's usual price.
+  const unitCents =
+    p.price !== undefined || product === null
+      ? Math.round((p.price ?? 0) * 100)
+      : customerPrice(ctx, product, quantity, currency, { contactId }).unitPriceCents;
+  if (unitCents === null) {
+    throw new SamError('VALIDATION', `"${p.item}" has no price in ${currency}; say its price`);
+  }
   return {
     line: {
       ...(product === null ? { name: p.item } : { productId: product.id }),
@@ -382,7 +391,7 @@ export function aiTools(): AiTool[] {
     define({
       name: 'search_help',
       description:
-        "Search the help articles (knowledge base) for an answer, including the business's own rules such as refunds, returns, delivery and opening hours.",
+        "Search the help articles and the business's own files (price lists, policies) for an answer, including its rules such as refunds, returns, delivery and opening hours. When the answer comes from a file, name the file.",
       kind: 'read',
       params: z.object({ query: z.string().trim().min(1).max(300) }).strict(),
       run: (ctx, p) => ({
@@ -390,6 +399,8 @@ export function aiTools(): AiTool[] {
           title: m.article.title,
           snippet: m.snippet,
         })),
+        // What an automation finds may be sent to a customer; the team may see everything.
+        files: searchFiles(ctx, p.query, ctx.origin === undefined ? 'team' : 'customers', 3),
       }),
     }),
     define({
@@ -963,7 +974,7 @@ export function aiTools(): AiTool[] {
         .strict(),
       run: (ctx, p): PreparedWrite => {
         const c = resolveContact(ctx, p.contact);
-        const l = oneLine(ctx, p);
+        const l = oneLine(ctx, p, c.id);
         const title = p.title ?? p.item;
         return {
           summary: `Draft quote “${title}” for ${label(c)}: ${l.words}`,
@@ -986,7 +997,7 @@ export function aiTools(): AiTool[] {
         .strict(),
       run: (ctx, p): PreparedWrite => {
         const c = resolveContact(ctx, p.contact);
-        const l = oneLine(ctx, p);
+        const l = oneLine(ctx, p, c.id);
         return {
           summary:
             `Draft invoice for ${label(c)}: ${l.words}` +

@@ -14,6 +14,10 @@ What it keeps, and for how long:
 - The business's chat replies: kept so the visitor's browser can show them, and deleted with
   the chat after 30 days without messages.
 - Published help articles: kept until the app publishes again (drafts never leave the app).
+- The status page: the services and updates the app published, until it publishes again.
+- Files shared by private link: encrypted with a key made from the link, of which the relay
+  keeps only a hash, so it can't read them. Deleted when the link is turned off or expires (at
+  the app's next visit). Each open is kept, as a time only, until the app has collected it.
 - Booking pages: the free times the app published. A booked time is removed at once; the
   customer's name, email and note are sealed to the app.
 - Everything else is deleted as soon as the client's app has collected it.
@@ -23,6 +27,7 @@ Each client's two public addresses to paste:
 - Chat bubble on their website: `<script src="https://<relay>/s/<site>/chat.js" async></script>`
 - Twilio "A message comes in" webhook (HTTP POST): `https://<relay>/s/<site>/sms`
 - Help centre (published knowledge base articles): `https://<relay>/s/<site>/help`
+- Status page: `https://<relay>/s/<site>/status`
 - Booking page (book a call): `https://<relay>/s/<site>/book/<page>`
 - Quote answers: the accept link in quote emails opens `https://<relay>/s/<site>/q/<code>`; the
   customer's name and answer are sealed to the app.

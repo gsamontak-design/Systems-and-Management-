@@ -6,6 +6,7 @@ import { getSettings } from '../settings/settings.js';
 import { describeCase, pickCase } from './branch.js';
 import type { ActionRegistry } from './actions.js';
 import { durationMinutes, eventMatches, validateDefinition } from './definition.js';
+import { validZone, waitUntilMoment } from './schedule.js';
 
 export interface PreviewStep {
   nodeId: string;
@@ -46,11 +47,9 @@ export function previewWorkflow(
   options: { assumeEvents?: string[]; splitBranch?: number; assumeRejected?: boolean } = {},
 ): PreviewResult {
   const def = validateDefinition(ctx, definition, registry);
-  const contactValues = fieldValues(
-    ctx,
-    getContact(ctx, contactId),
-    getSettings(ctx)?.businessName ?? '',
-  );
+  const contact = getContact(ctx, contactId);
+  const settings = getSettings(ctx);
+  const contactValues = fieldValues(ctx, contact, settings?.businessName ?? '');
   const matches = (filter: unknown) => {
     const { sql, params } = compileFilter(ctx, filter);
     return (
@@ -74,7 +73,7 @@ export function previewWorkflow(
           type: node.type,
           says: registry.get(node.action)?.label ?? node.action,
         });
-        id = node.next;
+        id = node.action === 'stop_with_error' ? null : node.next;
         break;
       case 'wait':
         steps.push({
@@ -84,6 +83,25 @@ export function previewWorkflow(
         });
         id = node.next;
         break;
+      case 'wait_until': {
+        const until = waitUntilMoment(node, contact.custom, settings?.timezone);
+        const waits = until !== null && until > ctx.now();
+        const day = until?.toLocaleString('en-GB', {
+          dateStyle: 'long',
+          timeStyle: 'short',
+          timeZone: validZone(settings?.timezone),
+        });
+        const leaves = !waits && node.ifPassed === 'leave';
+        steps.push({
+          nodeId: node.id,
+          type: node.type,
+          says: waits
+            ? `Wait until ${String(day)}`
+            : `${until === null ? 'Their date is empty' : `${String(day)} has passed`}: ${leaves ? 'leave the automation' : 'carry on'}`,
+        });
+        id = leaves ? null : node.next;
+        break;
+      }
       case 'condition': {
         const yes = matches(node.filter);
         steps.push({

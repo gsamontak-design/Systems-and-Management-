@@ -1,10 +1,29 @@
 import { useState } from 'react';
-import { ago, ApiError, call, day, saveFile, when, type RecordChange, type Task } from '../api.js';
+import { ago, call, day, downloadFrom, when, type RecordChange, type Task } from '../api.js';
+import { show } from '../kit.js';
 import { Card, Empty, ErrorNote, useAction, useLoad } from '../ui.js';
+import { FileLinks } from './FileLinks.js';
 
 type Can = (op: string) => boolean;
 /** The record the notes or tasks belong to. */
 export type RecordLink = { contactId: string } | { dealId: string };
+
+/** A record's own (custom) fields, calculated ones included, as rows of its details list. */
+export function OwnFields({
+  objectType,
+  custom = {},
+}: {
+  objectType: 'contact' | 'company' | 'deal';
+  custom?: Record<string, unknown> | undefined;
+}) {
+  const fields = useLoad<{ key: string; label: string }[]>('customFields', { objectType });
+  return Object.entries(custom).map(([k, v]) => (
+    <span key={k} className="contents">
+      <dt>{fields.data?.find((f) => f.key === k)?.label ?? k.replaceAll('_', ' ')}</dt>
+      <dd>{show(v)}</dd>
+    </span>
+  ));
+}
 
 /** Notes on a contact or a deal: add one (with @mentions), read them, delete one. */
 export function NotesCard({
@@ -214,18 +233,8 @@ export function base64(file: Blob): Promise<string> {
 }
 
 /** Saves a file attached to a record to the browser's downloads. */
-async function download(file: RecordFile): Promise<void> {
-  const res = await fetch('/api/downloadFile', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1' },
-    body: JSON.stringify({ id: file.id }),
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
-    throw new ApiError(res.status, body.error?.message ?? 'The file could not be downloaded');
-  }
-  saveFile(file.name, await res.blob(), 'application/octet-stream');
+function download(file: RecordFile): Promise<void> {
+  return downloadFrom('downloadFile', { id: file.id }, file.name);
 }
 
 /** Files on a contact, company, deal or ticket: add one (up to 10 MB), download, delete. */
@@ -239,6 +248,7 @@ export function FilesCard({
   can: Can;
 }) {
   const files = useLoad<RecordFile[]>('files', { recordType, recordId });
+  const [sharing, setSharing] = useState<string | null>(null);
   const action = useAction();
   return (
     <Card title="Files">
@@ -291,6 +301,19 @@ export function FilesCard({
               {size(f.sizeBytes)} · {day(f.createdAt)}
               {f.uploadedByName === null ? '' : ` · ${f.uploadedByName}`}
             </span>{' '}
+            {can('fileLinks') ? (
+              <button
+                type="button"
+                className="link"
+                aria-label={`Share ${f.name}`}
+                aria-expanded={sharing === f.id}
+                onClick={() => {
+                  setSharing(sharing === f.id ? null : f.id);
+                }}
+              >
+                Share by link
+              </button>
+            ) : null}{' '}
             {f.canDelete && can('deleteFile') ? (
               <button
                 type="button"
@@ -303,6 +326,7 @@ export function FilesCard({
                 Delete
               </button>
             ) : null}
+            {sharing === f.id ? <FileLinks file={f} can={can} /> : null}
           </li>
         ))}
       </ul>

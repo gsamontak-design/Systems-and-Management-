@@ -1,12 +1,14 @@
 import { SamError } from '../errors.js';
 import { suppressErased, suppressionReason } from '../channels/consent.js';
 import type { Workspace } from '../config/workspace.js';
+import { forgetGuest } from '../marketing/gatherings.js';
 import { audit } from '../team/audit.js';
 import { getCompany } from './companies.js';
 import { getContact, type Contact } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
 import { eraseFiles, exportPersonFiles } from './files.js';
 import { eraseHistory } from './history.js';
+import { lookupRowsAbout } from '../workflows/lookupTables.js';
 
 /**
  * Privacy requests for one person (GDPR / CCPA): a copy of everything SAM holds about them,
@@ -15,6 +17,9 @@ import { eraseHistory } from './history.js';
  */
 
 type Row = Record<string, unknown>;
+
+/** What a row of a lookup table about this person holds. */
+const addresses = (c: Contact) => [c.email, c.phone].filter((x) => x !== null);
 
 function rows(ctx: Ctx, sql: string, ...params: unknown[]): Row[] {
   return ctx.db.prepare(sql).all(...params) as Row[];
@@ -35,6 +40,7 @@ export function exportContactData(
   const tickets = of('tickets');
   const quotes = of('quotes');
   const invoices = of('invoices');
+  const orders = of('sales_orders');
   const chats = rows(
     ctx,
     'SELECT * FROM chats WHERE contact_id = ? OR lower(visitor_email) = ?',
@@ -55,12 +61,28 @@ export function exportContactData(
     emailConfirmations: of('opt_in_requests'),
     tickets,
     ticketMessages: children('SELECT * FROM ticket_messages WHERE ticket_id = ?', tickets),
+    ticketSteps: children('SELECT * FROM ticket_steps WHERE ticket_id = ?', tickets),
+    repeatTickets: of('recurring_tickets'),
     messages: of('messages'),
     chats,
     chatMessages: children('SELECT * FROM chat_messages WHERE chat_id = ?', chats),
     notes: of('notes'),
+    handPickedLists: rows(
+      ctx,
+      `SELECT s.name, m.added_at FROM segment_members m JOIN segments s ON s.id = m.segment_id
+       WHERE m.contact_id = ? ORDER BY s.name`,
+      id,
+    ),
+    eventSignUps: rows(
+      ctx,
+      `SELECT g.name, g.starts_at, x.status, x.added_at, x.updated_at FROM gathering_guests x
+       JOIN gatherings g ON g.id = x.gathering_id WHERE x.contact_id = ? ORDER BY g.starts_at`,
+      id,
+    ),
     equipment: of('assets'),
     tasks: of('tasks'),
+    projects: of('projects'),
+    serviceContracts: of('service_contracts'),
     consent: {
       subscriptions: of('subscriptions'),
       topicOptOuts: of('topic_optouts'),
@@ -83,6 +105,9 @@ export function exportContactData(
       ...children('SELECT * FROM line_items WHERE invoice_id = ?', invoices),
     ],
     payments: children('SELECT * FROM payments WHERE invoice_id = ?', invoices),
+    creditNotes: children('SELECT * FROM credit_notes WHERE invoice_id = ?', invoices),
+    orders,
+    orderLines: children('SELECT * FROM sales_order_lines WHERE order_id = ?', orders),
     repeatInvoices: of('recurring_invoices'),
     surveyAnswers: of('survey_responses'),
     customRecords: of('custom_records'),
@@ -96,6 +121,17 @@ export function exportContactData(
       id,
     ),
     files: exportPersonFiles(ctx, workspace, id),
+    // Not the links' secrets: anyone with one could open the file.
+    documentLinks: rows(
+      ctx,
+      `SELECT l.id, l.file_id, l.created_at, l.expires_at, l.turned_off_at,
+         (SELECT json_group_array(o.opened_at) FROM file_link_opens o WHERE o.link_id = l.id) AS opened_at
+       FROM file_links l JOIN files f ON f.id = l.file_id
+       WHERE f.contact_id = ? OR f.ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)`,
+      id,
+      id,
+    ),
+    tableRows: lookupRowsAbout(ctx, addresses(contact)),
     timeline,
   };
 }
@@ -149,6 +185,12 @@ export function eraseContact(
       id,
     );
     run(
+      'DELETE FROM ticket_steps WHERE ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)',
+      id,
+    );
+    run('UPDATE projects SET details = NULL WHERE contact_id = ?', id);
+    run('UPDATE service_contracts SET notes = NULL WHERE contact_id = ?', id);
+    run(
       'UPDATE time_entries SET note = NULL WHERE ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)',
       id,
     );
@@ -157,12 +199,18 @@ export function eraseContact(
     run('DELETE FROM bookings WHERE contact_id = ? OR lower(email) = ?', id, contact.email);
     run('UPDATE survey_responses SET contact_id = NULL, comment = NULL WHERE contact_id = ?', id);
     run('UPDATE quotes SET decided_by = NULL WHERE contact_id = ?', id);
+    forgetGuest(ctx, id);
     if (contact.email !== null) suppressErased(ctx, 'email', contact.email);
     if (contact.phone !== null) suppressErased(ctx, 'sms', contact.phone);
     // Notes, tasks, consent, scores, automation runs and visitor ids go with the contact;
-    // deals, quotes, invoices, custom records and equipment stay, without the person.
+    // deals, quotes, invoices, custom records, equipment,
+    // projects and service contracts stay, without the person. Links to their files went with
+    // the files.
     run('DELETE FROM contacts WHERE id = ?', id);
     eraseHistory(ctx, 'contact', id);
+    for (const row of lookupRowsAbout(ctx, addresses(contact))) {
+      run('DELETE FROM lookup_rows WHERE id = ?', row.id);
+    }
     // The activity log keeps who did what and when, but entries about the person lose their
     // details; changes the AI asked for about them lose theirs too (and no longer wait).
     const needles = [id, contact.email, contact.phone].filter((n): n is string => n !== null);

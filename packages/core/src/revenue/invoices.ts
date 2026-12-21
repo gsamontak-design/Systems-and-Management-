@@ -55,6 +55,8 @@ export interface Invoice {
   taxCents: number;
   totalCents: number;
   paidCents: number;
+  /** Taken off by credit notes (see creditNotes.ts). */
+  creditedCents: number;
   /** What's still owed. */
   balanceCents: number;
   /** Open and past its due date. */
@@ -88,6 +90,7 @@ interface InvoiceRow {
   tax_cents: number;
   total_cents: number;
   paid_cents: number;
+  credited_cents: number;
   paid_at: string | null;
   overdue_at: string | null;
   voided_at: string | null;
@@ -127,7 +130,9 @@ const fromRow = (ctx: Ctx, r: InvoiceRow): Invoice => ({
   taxCents: r.tax_cents,
   totalCents: r.total_cents,
   paidCents: r.paid_cents,
-  balanceCents: r.status === 'void' ? 0 : r.total_cents - r.paid_cents,
+  creditedCents: r.credited_cents,
+  balanceCents:
+    r.status === 'void' ? 0 : Math.max(0, r.total_cents - r.paid_cents - r.credited_cents),
   overdue: r.status === 'open' && r.due_date !== null && r.due_date < businessToday(ctx),
   paidAt: r.paid_at,
   voidedAt: r.voided_at,
@@ -168,7 +173,8 @@ export function findInvoiceByNumber(ctx: Ctx, number: number): Invoice | null {
   return row === undefined ? null : getInvoice(ctx, row.id);
 }
 
-function insertInvoice(
+/** Saves a new draft with the next number. */
+export function insertInvoice(
   ctx: Ctx,
   fields: {
     quoteId: string | null;
@@ -232,7 +238,7 @@ export function createInvoice(ctx: Ctx, input: InvoiceInput): Invoice {
     currency,
     dueDays: v.dueDays ?? 14,
     notes: v.notes ?? null,
-    lines: buildLines(ctx, v.lines, currency),
+    lines: buildLines(ctx, v.lines, currency, { companyId, contactId }),
   });
 }
 
@@ -248,6 +254,21 @@ export function invoiceFromQuote(
   if (existing !== undefined) return getInvoice(ctx, existing.id);
   if (q.status !== 'accepted') {
     throw new SamError('CONFLICT', `${quoteLabel(q)} hasn't been accepted`);
+  }
+  // An order invoices the quote's lines itself. Once it is cancelled with nothing invoiced,
+  // the quote is free again.
+  const order = ctx.db
+    .prepare(
+      `SELECT o.number FROM sales_orders o WHERE o.quote_id = ? AND (o.cancelled_at IS NULL OR EXISTS (
+         SELECT 1 FROM sales_order_lines l JOIN order_line_invoices x ON x.order_line_id = l.id
+         JOIN invoices i ON i.id = x.invoice_id WHERE l.order_id = o.id AND i.status <> 'void'))`,
+    )
+    .get(q.id) as { number: number } | undefined;
+  if (order !== undefined) {
+    throw new SamError(
+      'CONFLICT',
+      `${quoteLabel(q)} became order SO-${String(order.number)}; invoice it from there`,
+    );
   }
   const o = parseInput(
     z
@@ -271,6 +292,31 @@ export function invoiceFromQuote(
   });
 }
 
+/**
+ * A draft made from an order keeps the order's lines and quantities, so the order still knows
+ * what was invoiced. Prices, wording around them and extra lines may change.
+ */
+function keepOrderLines(ctx: Ctx, inv: Invoice, lines: Omit<LineItem, 'id'>[]): void {
+  const tracked = ctx.db
+    .prepare(
+      `SELECT l.name, x.quantity, o.number FROM order_line_invoices x
+       JOIN sales_order_lines l ON l.id = x.order_line_id JOIN sales_orders o ON o.id = l.order_id
+       WHERE x.invoice_id = ?`,
+    )
+    .all(inv.id) as { name: string; quantity: number; number: number }[];
+  const left = [...lines];
+  for (const t of tracked) {
+    const at = left.findIndex((l) => l.name === t.name && l.quantity === t.quantity);
+    if (at === -1) {
+      throw new SamError(
+        'CONFLICT',
+        `This draft is from order SO-${String(t.number)}, so keep ${String(t.quantity)} × "${t.name}" on it. To invoice something else, delete the draft and make a new one from the order.`,
+      );
+    }
+    left.splice(at, 1);
+  }
+}
+
 /** Changes a draft invoice. Issued invoices can't change: void and make a new one. */
 export function updateInvoice(ctx: Ctx, id: string, patch: Partial<InvoiceInput>): Invoice {
   const v = parseInput(invoiceSchema.partial(), patch, 'invoice change');
@@ -291,7 +337,11 @@ export function updateInvoice(ctx: Ctx, id: string, patch: Partial<InvoiceInput>
   if (currency !== inv.currency && v.lines === undefined) {
     throw new SamError('VALIDATION', 'Give the lines again when changing the currency');
   }
-  const lines = v.lines === undefined ? inv.lines : buildLines(ctx, v.lines, currency);
+  const lines =
+    v.lines === undefined
+      ? inv.lines
+      : buildLines(ctx, v.lines, currency, { companyId, contactId });
+  if (v.lines !== undefined) keepOrderLines(ctx, inv, lines);
   const totals = totalsOf(lines);
   ctx.db.transaction(() => {
     ctx.db
@@ -348,7 +398,7 @@ export function issueInvoice(ctx: Ctx, id: string): Invoice {
   return getInvoice(ctx, inv.id);
 }
 
-const eventProps = (inv: Invoice) => ({
+export const eventProps = (inv: Invoice) => ({
   invoiceId: inv.id,
   number: invoiceLabel(inv),
   total: inv.totalCents / 100,
@@ -378,6 +428,7 @@ export async function sendInvoice(
   ];
   const outro: Paragraph[] = [
     ...(inv.paidCents > 0 ? [`Already paid: ${money(inv.paidCents)}`] : []),
+    ...(inv.creditedCents > 0 ? [`Taken off by credit notes: ${money(inv.creditedCents)}`] : []),
     `Amount due: ${money(inv.balanceCents)} by ${formatDate(inv.dueDate ?? '')}.`,
     ...(inv.notes === null ? [] : [inv.notes]),
     ...(inv.paymentLinkUrl === null ? [] : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }]),
@@ -546,6 +597,12 @@ export function voidInvoice(ctx: Ctx, id: string): Invoice {
   if (inv.status === 'void') return inv;
   if (inv.paidCents > 0) {
     throw new SamError('CONFLICT', `${invoiceLabel(inv)} has payments, so it can't be voided`);
+  }
+  if (inv.creditedCents > 0) {
+    throw new SamError(
+      'CONFLICT',
+      `${invoiceLabel(inv)} has credit notes, so it can't be voided; credit the rest instead`,
+    );
   }
   if (inv.status === 'draft')
     throw new SamError('CONFLICT', 'Delete a draft instead of voiding it');

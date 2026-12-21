@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import { call } from '../api.js';
-import { useLoad } from '../ui.js';
+import { Badge, useLoad } from '../ui.js';
 import { base64 } from './RecordCards.js';
 import {
   emptyCard,
@@ -11,6 +11,7 @@ import {
   type Card,
   type EmailBlock,
   type Look,
+  type When,
 } from '../emailBlocks.js';
 
 type BrandKit = Design & { logo?: string };
@@ -381,6 +382,7 @@ export function EmailDesigner({
   const fields = useLoad<string[]>('templateFields');
   const saved = useLoad<{ id: string; name: string; body: string }[]>('templates');
   const brand = useLoad<BrandKit>('brandKit');
+  const lists = useLoad<{ id: string; name: string }[]>('segments');
   const [html, setHtml] = useState('');
   const source = writeEmail(blocks, design);
   const [fallback, setFallback] = useState('');
@@ -448,6 +450,16 @@ export function EmailDesigner({
       ),
     );
   };
+  const setWhen = (i: number, when: When | undefined) => {
+    update(
+      blocks.map((x, k) => {
+        if (k !== i) return x;
+        const { when: _old, ...rest } = x;
+        return when === undefined ? rest : { ...rest, when };
+      }),
+    );
+  };
+  const listName = (id: string) => lists.data?.find((l) => l.id === id)?.name;
   const setDesignKey = (patch: Loose<Design>) => {
     update(
       blocks,
@@ -773,6 +785,46 @@ export function EmailDesigner({
                 />
               </div>
             )}
+            {focused === undefined ||
+            (focused.when === undefined && (lists.data ?? []).length === 0) ? null : (
+              <div className="look-bar">
+                <label className="small">
+                  Who sees block {focus + 1}
+                  <select
+                    value={
+                      focused.when === undefined
+                        ? ''
+                        : `${focused.when.on ? 'on' : 'not'}=${focused.when.list}`
+                    }
+                    onChange={(e) => {
+                      const [how, list] = e.target.value.split('=');
+                      setWhen(focus, list === undefined ? undefined : { list, on: how === 'on' });
+                    }}
+                  >
+                    <option value="">Everyone</option>
+                    {focused.when !== undefined &&
+                    lists.data !== null &&
+                    listName(focused.when.list) === undefined ? (
+                      <option value={`${focused.when.on ? 'on' : 'not'}=${focused.when.list}`}>
+                        Nobody: its list was deleted
+                      </option>
+                    ) : null}
+                    {(['on', 'not'] as const).map((how) => (
+                      <optgroup
+                        key={how}
+                        label={how === 'on' ? 'Only people on' : 'Only people not on'}
+                      >
+                        {(lists.data ?? []).map((l) => (
+                          <option key={l.id} value={`${how}=${l.id}`}>
+                            {how === 'on' ? 'On' : 'Not on'} “{l.name}”
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
             <div className="look-bar">
               <strong className="small">Whole email</strong>
               <Swatches
@@ -924,6 +976,13 @@ export function EmailDesigner({
                       <span className="block-kind" title="Drag to move">
                         ⠿ {KIND[b.type]}
                       </span>
+                      {b.when === undefined || lists.data === null ? null : (
+                        <Badge tone="warn">
+                          {listName(b.when.list) === undefined
+                            ? 'nobody: list deleted'
+                            : `${b.when.on ? 'only' : 'not'} ${listName(b.when.list) ?? ''}`}
+                        </Badge>
+                      )}
                       <span className="row">
                         <button
                           type="button"

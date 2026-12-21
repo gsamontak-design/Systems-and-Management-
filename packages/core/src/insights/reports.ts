@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SamError } from '../errors.js';
+import { CREDIT_JOIN } from '../crm/dealSplits.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { defaultCurrency, formatMoney } from '../revenue/money.js';
@@ -66,6 +67,8 @@ const SPECS: Record<ReportObject, ObjectSpec> = {
       month: month('x.created_at'),
       closeMonth: `coalesce(${month('x.close_date')}, 'no date')`,
       currency: 'x.currency',
+      // Needs CREDIT_JOIN: a shared deal counts for each person, with their part of the amount.
+      owner: "coalesce(cu.name, 'nobody')",
     },
     values: { amount: ['x.amount_cents', 'money'] },
     money: { currency: 'x.currency', day: DEAL_DAY('x') },
@@ -102,9 +105,10 @@ const SPECS: Record<ReportObject, ObjectSpec> = {
       currency: 'x.currency',
     },
     values: {
-      total: ['x.total_cents', 'money'],
+      // Net of credit notes.
+      total: ['(x.total_cents - x.credited_cents)', 'money'],
       balance: [
-        "CASE WHEN x.status = 'void' THEN 0 ELSE x.total_cents - x.paid_cents END",
+        "CASE WHEN x.status = 'void' THEN 0 ELSE max(0, x.total_cents - x.paid_cents - x.credited_cents) END",
         'money',
       ],
     },
@@ -225,6 +229,10 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
   const measure = d.measure ?? 'count';
   const names = (o: Record<string, unknown>) => Object.keys(o).join(', ') || 'none';
   let valueSql = 'COUNT(*)';
+  // The same per person, for deals whose credit is shared.
+  let creditSql = valueSql;
+  const valueOf = (expr: string) =>
+    measure === 'sum' ? `coalesce(SUM(${expr}), 0)` : `AVG(${expr})`;
   let unit: ReportResult['unit'] = 'count';
   let currency: string | null = null;
   if (measure !== 'count') {
@@ -239,7 +247,8 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
       currency = d.currency ?? d.where?.currency ?? defaultCurrency(ctx);
       expr = convertedSql(ctx, expr, spec.money.currency, spec.money.day, currency);
     }
-    valueSql = measure === 'sum' ? `coalesce(SUM(${expr}), 0)` : `AVG(${expr})`;
+    valueSql = valueOf(expr);
+    creditSql = valueOf(`${expr} * cr.percent / 100.0`);
   } else if (d.field !== undefined) {
     throw bad('a count does not take a field');
   }
@@ -266,6 +275,15 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
     group = sql;
   }
   const whereSql = where.join(' AND ');
+  const oneOwner = d.object === 'deals' && d.where?.owner !== undefined;
+  const byOwner = oneOwner || (d.object === 'deals' && d.groupBy === 'owner');
+  const source = (credit: boolean) =>
+    credit
+      ? { value: creditSql, from: spec.from + CREDIT_JOIN }
+      : { value: valueSql, from: spec.from };
+  // The total of everyone together counts each deal once.
+  const whole = source(oneOwner);
+  const grouped = source(byOwner);
   const text = (n: number) =>
     unit === 'money'
       ? formatMoney(Math.round(n), currency ?? '')
@@ -277,14 +295,14 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
     return unit === 'hours' ? Math.round(raw * 10) / 10 : Math.round(raw);
   };
   const totalRow = ctx.db
-    .prepare(`SELECT ${valueSql} AS v FROM ${spec.from} WHERE ${whereSql}`)
+    .prepare(`SELECT ${whole.value} AS v FROM ${whole.from} WHERE ${whereSql}`)
     .get(...params) as { v: number | null };
   let rows: ReportRow[] = [];
   if (group !== '') {
     const byTime = d.groupBy === 'month' || d.groupBy === 'day' || d.groupBy === 'closeMonth';
     const raw = ctx.db
       .prepare(
-        `SELECT ${group} AS k, ${valueSql} AS v FROM ${spec.from} WHERE ${whereSql}
+        `SELECT ${group} AS k, ${grouped.value} AS v FROM ${grouped.from} WHERE ${whereSql}
          GROUP BY k ORDER BY ${byTime ? 'k' : 'v DESC, k'} LIMIT ?`,
       )
       .all(...params, d.limit ?? (byTime ? 100 : 20)) as { k: string | null; v: number | null }[];
@@ -708,7 +726,7 @@ export function overview(
       'owed',
       'Owed to you',
       one(
-        `SELECT SUM(${convertedSql(ctx, '(total_cents - paid_cents)', 'currency', 'coalesce(issue_date, substr(created_at, 1, 10))', currency)}) AS v
+        `SELECT SUM(${convertedSql(ctx, '(total_cents - paid_cents - credited_cents)', 'currency', 'coalesce(issue_date, substr(created_at, 1, 10))', currency)}) AS v
          FROM invoices WHERE status = 'open'`,
       ),
       'money',

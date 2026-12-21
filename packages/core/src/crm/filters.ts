@@ -47,7 +47,12 @@ export interface HasDeal {
     minAmount?: number | undefined;
   };
 }
-export type Filter = Condition | HasDeal | { all: Filter[] } | { any: Filter[] } | { not: Filter };
+/** People picked by hand into a list (see createHandPickedList). */
+export interface InList {
+  inList: string;
+}
+export type Filter =
+  Condition | HasDeal | InList | { all: Filter[] } | { any: Filter[] } | { not: Filter };
 
 const MAX_DEPTH = 5;
 const MAX_CONDITIONS = 100;
@@ -74,6 +79,7 @@ const filterSchema: z.ZodType<Filter> = z.lazy(() =>
   z.union([
     conditionSchema,
     hasDealSchema,
+    z.object({ inList: z.string().min(1) }).strict(),
     z.object({ all: z.array(filterSchema).min(1).max(MAX_CONDITIONS) }).strict(),
     z.object({ any: z.array(filterSchema).min(1).max(MAX_CONDITIONS) }).strict(),
     z.object({ not: filterSchema }).strict(),
@@ -176,6 +182,7 @@ class Compiler {
     if ('not' in f) return `(NOT ${this.compile(f.not, depth + 1)})`;
     if (++this.conditions > MAX_CONDITIONS) throw bad(`at most ${MAX_CONDITIONS} conditions`);
     if ('hasDeal' in f) return this.hasDeal(f.hasDeal);
+    if ('inList' in f) return this.inList(f.inList);
     return this.condition(f);
   }
 
@@ -191,6 +198,14 @@ class Compiler {
     if (h.minAmount !== undefined)
       parts.push(`d.amount_cents >= ${this.p(Math.round(h.minAmount * 100))}`);
     return `EXISTS (SELECT 1 FROM deals d JOIN pipeline_stages s ON s.id = d.stage_id WHERE ${parts.join(' AND ')})`;
+  }
+
+  private inList(id: string): string {
+    const list = this.ctx.db
+      .prepare("SELECT 1 FROM segments WHERE id = ? AND json_extract(filter, '$.inList') = id")
+      .get(id);
+    if (list === undefined) throw bad(`there is no hand-picked list "${id}"`);
+    return `EXISTS (SELECT 1 FROM segment_members lm WHERE lm.contact_id = c.id AND lm.segment_id = ${this.p(id)})`;
   }
 
   private condition(c: Condition): string {

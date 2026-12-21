@@ -12,6 +12,10 @@ import { getSettings } from '../settings/settings.js';
  * instruction, so a customer's message can't make an automation do something else.
  */
 const MAX_VALUE = 4000;
+/** What a step made may be longer, such as the text of a web page. */
+const MAX_STEP_VALUE = 20_000;
+/** A list of records is kept whole as JSON (for "Repeat for each item") or not at all. */
+const MAX_LIST_JSON = 40_000;
 const MAX_DEPTH = 4;
 
 /** Turns nested data into flat "a.b.c" text values. */
@@ -22,10 +26,15 @@ export function flattenValues(
   depth = 0,
 ): Record<string, string> {
   if (data === null || data === undefined) return out;
+  const max = prefix.startsWith('steps.') ? MAX_STEP_VALUE : MAX_VALUE;
   if (typeof data === 'object' && depth < MAX_DEPTH) {
     if (Array.isArray(data) && data.every((x) => typeof x !== 'object' || x === null)) {
-      out[prefix] = data.map(String).join(', ').slice(0, MAX_VALUE);
+      out[prefix] = data.map(String).join(', ').slice(0, max);
       return out;
+    }
+    if (Array.isArray(data)) {
+      const json = JSON.stringify(data);
+      if (json.length <= MAX_LIST_JSON) out[prefix] = json;
     }
     for (const [k, v] of Object.entries(data)) {
       if (/^[a-zA-Z0-9_]+$/.test(k)) flattenValues(v, `${prefix}.${k}`, out, depth + 1);
@@ -38,7 +47,7 @@ export function flattenValues(
       : typeof data === 'number' || typeof data === 'boolean'
         ? String(data)
         : JSON.stringify(data);
-  out[prefix] = text.slice(0, MAX_VALUE);
+  out[prefix] = text.slice(0, max);
   return out;
 }
 

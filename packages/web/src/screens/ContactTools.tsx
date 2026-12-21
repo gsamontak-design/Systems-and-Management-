@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import {
   call,
   day,
@@ -8,8 +8,9 @@ import {
   when,
   type Contact,
   type Page,
+  type PriceList,
 } from '../api.js';
-import { ActionButton, SpecForm, Tabs, opt, show, type FieldSpec } from '../kit.js';
+import { ActionButton, SpecForm, Tabs, opt, type FieldSpec } from '../kit.js';
 import {
   Badge,
   Card,
@@ -22,8 +23,23 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
-import { FilesCard, HistoryCard } from './RecordCards.js';
+import {
+  COMPANY_FIELDS,
+  CONTACT_FIELDS,
+  Calculated,
+  customInitial,
+  customSpecs,
+  recordPatch,
+  type CustomField,
+} from '../recordFields.js';
+import { EntryRulesCard } from './EntryRules.js';
+import { FilesCard, HistoryCard, OwnFields } from './RecordCards.js';
+import { ContractsCard } from './Contracts.js';
 import { EquipmentCard } from './Equipment.js';
+import { HealthCard } from './Health.js';
+import { ProjectsCard } from './Projects.js';
+import { SimilarPeopleCard } from './MarketingExtras.js';
+import { ContactPicker } from './Marketing.js';
 import { STAGES, stageText } from '../stages.js';
 import { OwnerSelect, useTeam } from '../owners.js';
 
@@ -41,6 +57,7 @@ export function ContactTabs({ current, can }: { current: string; can: Can }) {
         { path: 'duplicates', label: 'Duplicates', show: can('duplicates') },
         { path: 'fields', label: 'Fields', show: can('defineCustomField') },
         { path: 'scripts', label: 'Call scripts', show: can('playbooks') },
+        { path: 'health', label: 'Customer health', show: can('customersHealth') },
       ]}
     />
   );
@@ -53,6 +70,12 @@ interface Company {
   industry: string | null;
   ownerId: string | null;
   parentId: string | null;
+  country: string | null;
+  region: string | null;
+  postcode: string | null;
+  employees: number | null;
+  priceListId: string | null;
+  custom?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
@@ -75,12 +98,6 @@ interface TimelineEvent {
   occurredAt: string;
   summary?: string;
 }
-
-const COMPANY_FIELDS: FieldSpec[] = [
-  { key: 'name', label: 'Company name', required: true },
-  { key: 'domain', label: 'Website domain', placeholder: 'bloom.example' },
-  { key: 'industry', label: 'Industry' },
-];
 
 // ---------------------------------------------------------------- Companies
 
@@ -121,13 +138,12 @@ export function Companies({ can }: { can: Can }) {
       <ContactTabs current="companies" can={can} />
       {adding ? (
         <Card title="New company">
-          <SpecForm
-            specs={COMPANY_FIELDS}
+          <CompanyForm
             submit="Add company"
             onCancel={() => {
               setAdding(false);
             }}
-            onSubmit={async (company) => {
+            onSave={async (company) => {
               const made = await call<Company>('createCompany', { company });
               go(`/companies/${made.id}`);
             }}
@@ -177,6 +193,52 @@ export function Companies({ can }: { can: Can }) {
   );
 }
 
+/** The details of a company, new or changed, with its price list and own fields. */
+function CompanyForm({
+  company,
+  submit,
+  onSave,
+  onCancel,
+}: {
+  company?: Company;
+  submit: string;
+  onSave: (values: Record<string, unknown>) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const custom = useLoad<CustomField[]>('customFields', { objectType: 'company' });
+  const lists = useLoad<PriceList[]>('priceLists');
+  if (custom.data === null || lists.data === null) {
+    const error = custom.error ?? lists.error;
+    return error === null ? <Loading what="fields" /> : <ErrorNote error={error} />;
+  }
+  const specs: FieldSpec[] = [
+    ...COMPANY_FIELDS,
+    {
+      key: 'priceListId',
+      label: 'Price list',
+      type: 'select',
+      options: lists.data.map((l) => ({ value: l.id, label: l.name })),
+    },
+    ...customSpecs(custom.data),
+  ];
+  const initial = customInitial(custom.data, company?.custom);
+  for (const s of specs) {
+    const v = (company as unknown as Record<string, unknown> | undefined)?.[s.key];
+    if (typeof v === 'string' || typeof v === 'number') initial[s.key] = String(v);
+  }
+  return (
+    <SpecForm
+      specs={specs}
+      initial={initial}
+      submit={submit}
+      onCancel={onCancel}
+      onSubmit={(values) => onSave(recordPatch(specs, values))}
+    >
+      <Calculated fields={custom.data} custom={company?.custom} />
+    </SpecForm>
+  );
+}
+
 export function CompanyPage({ id, can }: { id: string; can: Can }) {
   const data = useLoad<{
     company: Company;
@@ -187,6 +249,7 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
     totals: CompanyTotals;
   }>('company', { id });
   const [editing, setEditing] = useState(false);
+  const priceLists = useLoad<PriceList[]>('priceLists');
   const team = useTeam();
   const owning = useAction();
   if (data.error !== null) return <ErrorNote error={data.error} />;
@@ -230,18 +293,14 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
       </p>
       {editing ? (
         <Card title="Edit company">
-          <SpecForm
-            specs={COMPANY_FIELDS}
-            initial={{ name: c.name, domain: c.domain ?? '', industry: c.industry ?? '' }}
+          <CompanyForm
+            company={c}
             submit="Save company"
             onCancel={() => {
               setEditing(false);
             }}
-            onSubmit={async (patch) => {
-              await call('updateCompany', {
-                id,
-                patch: { domain: null, industry: null, ...patch },
-              });
+            onSave={async (patch) => {
+              await call('updateCompany', { id, patch });
               setEditing(false);
               data.reload();
             }}
@@ -258,6 +317,17 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
             <dd>
               {parent === null ? '—' : <a href={`#/companies/${parent.id}`}>{parent.name}</a>}
             </dd>
+            <dt>Place</dt>
+            <dd>{[c.postcode, c.region, c.country].filter((x) => x !== null).join(', ') || '—'}</dd>
+            <dt>Number of people</dt>
+            <dd>{c.employees ?? '—'}</dd>
+            <dt>Prices</dt>
+            <dd>
+              {c.priceListId === null
+                ? 'Normal prices'
+                : (priceLists.data?.find((l) => l.id === c.priceListId)?.name ?? 'Own price list')}
+            </dd>
+            <OwnFields objectType="company" custom={c.custom} />
             <dt>Added</dt>
             <dd>{day(c.createdAt)}</dd>
           </dl>
@@ -304,6 +374,9 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
           </ul>
         )}
       </Card>
+      <HealthCard type="company" id={id} can={can} />
+      <ContractsCard link={{ companyId: id }} can={can} />
+      <ProjectsCard link={{ companyId: id }} can={can} />
       <EquipmentCard companyId={id} can={can} />
       <FilesCard recordType="company" recordId={id} can={can} />
       {can('history') ? (
@@ -385,7 +458,7 @@ function ParentPicker({ company, done }: { company: Company; done: () => void })
 
 // ---------------------------------------------------------------- Lists (segments)
 
-interface Segment {
+export interface Segment {
   id: string;
   name: string;
   filter: unknown;
@@ -393,12 +466,9 @@ interface Segment {
   updatedAt: string;
 }
 
-interface CustomField {
-  key: string;
-  label: string;
-  type: 'text' | 'number' | 'boolean' | 'date' | 'select';
-  options: string[];
-  required: boolean;
+/** True for a list whose people are picked by hand instead of by rules. */
+export function isHandPicked(s: Segment): boolean {
+  return (s.filter as { inList?: string }).inList === s.id;
 }
 
 type Kind = 'text' | 'enum' | 'number' | 'datetime' | 'boolean' | 'date';
@@ -706,13 +776,19 @@ export function FilterBuilder({
         />
       </Field>
       {children}
-      <FilterRules
-        initial={filter}
-        onChange={(f) => {
-          setPreview(null);
-          setFilter(f);
-        }}
-      />
+      {isSimpleFilter(filter) ? (
+        <FilterRules
+          initial={filter}
+          onChange={(f) => {
+            setPreview(null);
+            setFilter(f);
+          }}
+        />
+      ) : (
+        <p className="muted">
+          These rules are too detailed for the simple boxes, so they stay as they are.
+        </p>
+      )}
       <div className="row">
         <button
           type="button"
@@ -746,12 +822,25 @@ export function FilterBuilder({
   );
 }
 
+const LIST_NAME: FieldSpec[] = [{ key: 'name', label: 'List name', required: true }];
+
 export function Lists({ can }: { can: Can }) {
   const list = useLoad<Segment[]>('segments');
   const [adding, setAdding] = useState(false);
+  const [picking, setPicking] = useState(false);
   return (
     <>
       <Header title="Lists">
+        {can('createHandPickedList') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setPicking(true);
+            }}
+          >
+            New hand-picked list
+          </button>
+        ) : null}
         {can('createSegment') ? (
           <button
             type="button"
@@ -767,8 +856,24 @@ export function Lists({ can }: { can: Can }) {
       <ContactTabs current="lists" can={can} />
       <p className="muted">
         A list keeps itself up to date: anyone who matches its rules is in it, now and later.
-        Automations can start when someone joins a list.
+        Automations can start when someone joins a list. In a hand-picked list, you choose each
+        person yourself.
       </p>
+      {picking ? (
+        <Card title="New hand-picked list">
+          <SpecForm
+            specs={LIST_NAME}
+            submit="Create list"
+            onCancel={() => {
+              setPicking(false);
+            }}
+            onSubmit={async (v) => {
+              const s = await call<Segment>('createHandPickedList', v);
+              go(`/lists/${s.id}`);
+            }}
+          />
+        </Card>
+      ) : null}
       {adding ? (
         <Card title="New list">
           <FilterBuilder
@@ -801,7 +906,8 @@ export function Lists({ can }: { can: Can }) {
             {list.data.map((s) => (
               <tr key={s.id}>
                 <td>
-                  <a href={`#/lists/${s.id}`}>{s.name}</a>
+                  <a href={`#/lists/${s.id}`}>{s.name}</a>{' '}
+                  {isHandPicked(s) ? <Badge>hand-picked</Badge> : null}
                 </td>
                 <td>{s.size ?? 0}</td>
                 <td>{day(s.updatedAt)}</td>
@@ -810,6 +916,7 @@ export function Lists({ can }: { can: Can }) {
           </tbody>
         </table>
       )}
+      {can('similarPeople') ? <SimilarPeopleCard lists={list.data ?? []} can={can} /> : null}
     </>
   );
 }
@@ -817,9 +924,11 @@ export function Lists({ can }: { can: Can }) {
 export function ListPage({ id, can }: { id: string; can: Can }) {
   const data = useLoad<{ segment: Segment; members: Page<Contact> }>('segment', { id });
   const [editing, setEditing] = useState(false);
+  const [adding, setAdding] = useState('');
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="list" />;
   const { segment, members } = data.data;
+  const handPicked = isHandPicked(segment);
   return (
     <>
       <Header title={segment.name}>
@@ -833,7 +942,7 @@ export function ListPage({ id, can }: { id: string; can: Can }) {
               setEditing(true);
             }}
           >
-            Edit rules
+            {handPicked ? 'Rename' : 'Edit rules'}
           </button>
         ) : null}
         {can('deleteSegment') ? (
@@ -852,25 +961,60 @@ export function ListPage({ id, can }: { id: string; can: Can }) {
       </p>
       {editing ? (
         <Card title="Edit list">
-          <FilterBuilder
-            initial={segment}
-            submit="Save list"
-            onCancel={() => {
-              setEditing(false);
-            }}
-            onSubmit={async (name, filter) => {
-              await call('updateSegment', { id, patch: { name, filter } });
-              setEditing(false);
-              data.reload();
-            }}
-          />
+          {handPicked ? (
+            <SpecForm
+              specs={LIST_NAME}
+              initial={{ name: segment.name }}
+              submit="Save list"
+              onCancel={() => {
+                setEditing(false);
+              }}
+              onSubmit={async (patch) => {
+                await call('updateSegment', { id, patch });
+                setEditing(false);
+                data.reload();
+              }}
+            />
+          ) : (
+            <FilterBuilder
+              initial={segment}
+              submit="Save list"
+              onCancel={() => {
+                setEditing(false);
+              }}
+              onSubmit={async (name, filter) => {
+                await call('updateSegment', { id, patch: { name, filter } });
+                setEditing(false);
+                data.reload();
+              }}
+            />
+          )}
+        </Card>
+      ) : null}
+      {handPicked && can('addToList') ? (
+        <Card title="Add someone">
+          <ContactPicker value={adding} onChange={setAdding} />
+          {adding === '' ? null : (
+            <ActionButton
+              label="Add to list"
+              primary
+              run={() => call('addToList', { id, contactIds: [adding] })}
+              done={() => {
+                setAdding('');
+                data.reload();
+              }}
+            />
+          )}
+          <p className="muted">
+            To add many people at once, tick them under <a href="#/contacts">People</a>.
+          </p>
         </Card>
       ) : null}
       <Card
         title={`People in this list (${String(members.items.length)}${members.nextCursor ? '+' : ''})`}
       >
         {members.items.length === 0 ? (
-          <Empty>Nobody matches yet.</Empty>
+          <Empty>{handPicked ? 'Nobody is in this list yet.' : 'Nobody matches yet.'}</Empty>
         ) : (
           <table className="table">
             <tbody>
@@ -883,6 +1027,15 @@ export function ListPage({ id, can }: { id: string; can: Can }) {
                   <td>
                     <Badge>{stageText(c.lifecycleStage)}</Badge>
                   </td>
+                  {handPicked && can('removeFromList') ? (
+                    <td>
+                      <ActionButton
+                        label="Remove"
+                        run={() => call('removeFromList', { id, contactIds: [c.id] })}
+                        done={data.reload}
+                      />
+                    </td>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
@@ -1254,6 +1407,7 @@ function CompanyDuplicates({ can }: { can: Can }) {
 export function Fields({ can }: { can: Can }) {
   const [objectType, setObjectType] = useState('contact');
   const fields = useLoad<CustomField[]>('customFields', { objectType });
+  const [formula, setFormula] = useState('');
   return (
     <>
       <Header title="Fields">
@@ -1262,6 +1416,7 @@ export function Fields({ can }: { can: Can }) {
           value={objectType}
           onChange={(e) => {
             setObjectType(e.target.value);
+            setFormula('');
           }}
         >
           <option value="contact">Contacts</option>
@@ -1290,6 +1445,7 @@ export function Fields({ can }: { can: Can }) {
                 { value: 'date', label: 'Date' },
                 { value: 'boolean', label: 'Yes / no' },
                 { value: 'select', label: 'Pick from a list' },
+                { value: 'calculated', label: 'Calculated from other fields' },
               ],
             },
             {
@@ -1321,14 +1477,26 @@ export function Fields({ can }: { can: Can }) {
                 objectType,
                 key: key === '' ? 'field' : key,
                 label,
-                type: v.type,
+                ...(v.type === 'calculated' ? { type: 'number', formula } : { type: v.type }),
                 ...(options === undefined ? {} : { options }),
                 ...(v.required === true ? { required: true } : {}),
               },
             });
+            setFormula('');
             fields.reload();
           }}
-        />
+        >
+          {(values) =>
+            values.type === 'calculated' ? (
+              <FormulaBox
+                objectType={objectType}
+                fields={fields.data ?? []}
+                value={formula}
+                onChange={setFormula}
+              />
+            ) : null
+          }
+        </SpecForm>
       </Card>
       <ErrorNote error={fields.error} />
       {fields.data === null ? (
@@ -1352,14 +1520,77 @@ export function Fields({ can }: { can: Can }) {
                   {f.label} {f.required ? <Badge>required</Badge> : null}
                 </td>
                 <td className="muted">{f.key}</td>
-                <td>{f.type}</td>
+                <td>{f.formula === null ? f.type : `calculated: ${f.formula}`}</td>
                 <td>{f.options.join(', ') || '—'}</td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
+      {objectType !== 'deal' && can('saveEntryRules') ? (
+        <EntryRulesCard key={objectType} type={objectType === 'company' ? 'company' : 'contact'} />
+      ) : null}
     </>
+  );
+}
+
+/** A formula, with buttons that put a field's name where the cursor is. */
+function FormulaBox({
+  objectType,
+  fields,
+  value,
+  onChange,
+}: {
+  objectType: string;
+  fields: CustomField[];
+  value: string;
+  onChange: (formula: string) => void;
+}) {
+  const box = useRef<HTMLInputElement>(null);
+  const usable = [
+    ...(objectType === 'deal' ? [{ key: 'amount', label: 'Deal amount' }] : []),
+    ...fields.filter(
+      (f) =>
+        f.type === 'number' && f.formula === null && !(objectType === 'deal' && f.key === 'amount'),
+    ),
+  ];
+  return (
+    <div className="wide">
+      <Field label="Formula">
+        <input
+          ref={box}
+          required
+          maxLength={500}
+          placeholder="{seats} * {price}"
+          value={value}
+          onChange={(e) => {
+            onChange(e.target.value);
+          }}
+        />
+      </Field>
+      <div className="row" role="group" aria-label="Add a field to the formula">
+        {usable.map((f) => (
+          <button
+            key={f.key}
+            type="button"
+            className="small"
+            onClick={() => {
+              const from = box.current?.selectionStart ?? value.length;
+              const to = box.current?.selectionEnd ?? from;
+              onChange(`${value.slice(0, from)}{${f.key}}${value.slice(to)}`);
+              box.current?.focus();
+            }}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+      <p className="muted small">
+        {usable.length === 0
+          ? 'Add a number field first: formulas are worked out from those.'
+          : 'Use + - * / and ( ). It stays empty while a number it needs is missing.'}
+      </p>
+    </div>
   );
 }
 
@@ -1486,14 +1717,6 @@ export function ConsentCard({ contactId, can }: { contactId: string; can: Can })
   );
 }
 
-const CONTACT_FIELDS: FieldSpec[] = [
-  { key: 'firstName', label: 'First name' },
-  { key: 'lastName', label: 'Last name' },
-  { key: 'email', label: 'Email', type: 'email' },
-  { key: 'phone', label: 'Phone' },
-  { key: 'source', label: 'Source' },
-];
-
 /** Edit a contact's details, company and own fields. */
 export function EditContact({
   contact,
@@ -1509,22 +1732,6 @@ export function EditContact({
   const custom = useLoad<CustomField[]>('customFields', { objectType: 'contact' });
   const companies = useLoad<Page<Company>>('companies', { limit: 200 });
   if (custom.data === null || companies.data === null) return <Loading what="fields" />;
-  const customSpecs: FieldSpec[] = custom.data.map((f) => ({
-    key: `custom.${f.key}`,
-    label: f.label,
-    required: f.required,
-    type:
-      f.type === 'number'
-        ? 'number'
-        : f.type === 'date'
-          ? 'date'
-          : f.type === 'boolean'
-            ? 'checkbox'
-            : f.type === 'select'
-              ? 'select'
-              : 'text',
-    ...(f.type === 'select' ? { options: opt(f.options) } : {}),
-  }));
   const specs: FieldSpec[] = [
     ...CONTACT_FIELDS,
     {
@@ -1533,7 +1740,7 @@ export function EditContact({
       type: 'select',
       options: companies.data.items.map((c) => ({ value: c.id, label: c.name })),
     },
-    ...customSpecs,
+    ...customSpecs(custom.data),
   ];
   const initial: Record<string, string | boolean> = {};
   for (const s of CONTACT_FIELDS) {
@@ -1541,11 +1748,7 @@ export function EditContact({
     if (typeof v === 'string') initial[s.key] = v;
   }
   if (typeof contact.companyId === 'string') initial.companyId = contact.companyId;
-  for (const f of custom.data) {
-    const v = contact.custom?.[f.key];
-    if (typeof v === 'boolean') initial[`custom.${f.key}`] = v;
-    else if (v !== undefined && v !== null) initial[`custom.${f.key}`] = show(v);
-  }
+  Object.assign(initial, customInitial(custom.data, contact.custom));
   return (
     <SpecForm
       specs={specs}
@@ -1555,21 +1758,11 @@ export function EditContact({
         onDone(false);
       }}
       onSubmit={async (values) => {
-        const patch: Record<string, unknown> = {};
-        const own: Record<string, unknown> = {};
-        for (const s of specs) {
-          const v = values[s.key];
-          if (s.key.startsWith('custom.')) {
-            const f = custom.data?.find((x) => `custom.${x.key}` === s.key);
-            own[s.key.slice(7)] = f?.type === 'boolean' ? v === true : (v ?? null);
-          } else {
-            patch[s.key] = v ?? null;
-          }
-        }
-        if (customSpecs.length > 0) patch.custom = own;
-        await call('updateContact', { id: contact.id, patch });
+        await call('updateContact', { id: contact.id, patch: recordPatch(specs, values) });
         onDone(true);
       }}
-    />
+    >
+      <Calculated fields={custom.data} custom={contact.custom} />
+    </SpecForm>
   );
 }

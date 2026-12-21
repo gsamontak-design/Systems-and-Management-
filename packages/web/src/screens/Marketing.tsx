@@ -1,6 +1,13 @@
 import { useState } from 'react';
 import { call, day, money, personName, when, type Contact, type Page } from '../api.js';
 import { ActionButton, CopyBox, SpecForm, Tabs, opt, type FieldSpec } from '../kit.js';
+import {
+  ApprovalBar,
+  FormPopupCard,
+  PageTestCard,
+  type FormPopup,
+  type PageTest,
+} from './MarketingExtras.js';
 import { EmailDesigner, EmailView } from './EmailDesigner.js';
 import {
   Badge,
@@ -25,6 +32,7 @@ export function MarketingTabs({ current, can }: { current: string; can: Can }) {
         { path: 'emails', label: 'Emails' },
         { path: 'forms', label: 'Forms', show: can('forms') },
         { path: 'pages', label: 'Landing pages', show: can('landingPages') },
+        { path: 'gatherings', label: 'Events', show: can('gatherings') },
         { path: 'surveys', label: 'Surveys', show: can('surveyResults') },
         { path: 'calendar', label: 'Calendar', show: can('marketingCalendar') },
         { path: 'campaigns', label: 'Campaigns', show: can('campaigns') },
@@ -130,6 +138,7 @@ export function Emails({ can }: { can: Can }) {
         ) : null}
       </Header>
       <MarketingTabs current="emails" can={can} />
+      {can('emailHealth') ? <EmailHealthCard /> : null}
       {adding ? (
         <Card title="New email">
           <SpecForm
@@ -281,6 +290,57 @@ function EmailTopics({ can }: { can: Can }) {
   );
 }
 
+interface EmailHealth {
+  sent: number;
+  bounceRate: number;
+  unsubscribeRate: number;
+  openRate: number | null;
+  verdict: 'too_few' | 'good' | 'watch' | 'bad';
+  advice: string[];
+}
+
+const VERDICTS = {
+  too_few: { label: 'too few emails to tell', tone: 'plain' },
+  good: { label: 'good', tone: 'good' },
+  watch: { label: 'keep an eye on it', tone: 'warn' },
+  bad: { label: 'needs fixing', tone: 'bad' },
+};
+
+/** Whether the marketing email of the last 30 days is welcome, and what to do if not. */
+function EmailHealthCard() {
+  const health = useLoad<EmailHealth>('emailHealth');
+  if (health.data === null) return <ErrorNote error={health.error} />;
+  const h = health.data;
+  const verdict = VERDICTS[h.verdict];
+  const numbers = [
+    { label: 'Sent', value: String(h.sent) },
+    { label: 'Bounced', value: `${String(h.bounceRate)}%` },
+    { label: 'Unsubscribed', value: `${String(h.unsubscribeRate)}%` },
+    { label: 'Opened', value: h.openRate === null ? 'Not measured' : `${String(h.openRate)}%` },
+  ];
+  return (
+    <Card
+      title="Email health, last 30 days"
+      actions={<Badge tone={verdict.tone}>{verdict.label}</Badge>}
+    >
+      <div className="kpis" aria-label="Email health">
+        {numbers.map((n) => (
+          <div className="kpi" key={n.label}>
+            <span className="kpi-label">{n.label}</span>
+            <strong className="kpi-value">{n.value}</strong>
+          </div>
+        ))}
+      </div>
+      {h.verdict === 'too_few' ? (
+        <p className="muted">SAM can judge this once you have sent 50 marketing emails.</p>
+      ) : null}
+      {h.advice.map((a) => (
+        <p key={a}>{a}</p>
+      ))}
+    </Card>
+  );
+}
+
 export function ContactPicker({
   value,
   onChange,
@@ -373,6 +433,9 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
       <p>
         <a href="#/emails">← All emails</a>
       </p>
+      {tpl.kind === 'marketing' ? (
+        <ApprovalBar key={tpl.updatedAt} kind="email" id={id} updatedAt={tpl.updatedAt} can={can} />
+      ) : null}
       {editing ? (
         <Card title="Edit email">
           <SpecForm
@@ -609,6 +672,7 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
       <ErrorNote error={action.error} />
       {/* Shown again after each send, so the new one is counted. */}
       <EmailResultsCard key={result ?? ''} id={id} />
+      {tpl.kind === 'marketing' && can('sendAgain') ? <SendAgainCard id={id} /> : null}
     </>
   );
 }
@@ -629,6 +693,7 @@ interface EmailResults {
     contactId: string | null;
     name: string;
     status: string;
+    reason: string | null;
     sentAt: string | null;
     opened: boolean;
     clicked: boolean;
@@ -636,6 +701,76 @@ interface EmailResults {
     bounced: boolean;
     unsubscribed: boolean;
   }[];
+}
+
+/** A second try, with a new subject line, for the people who didn't open the email. */
+function SendAgainCard({ id }: { id: string }) {
+  const [subject, setSubject] = useState('');
+  const [people, setPeople] = useState<number | null>(null);
+  const [sent, setSent] = useState<string | null>(null);
+  const { busy, error, run } = useAction();
+  const who = (n: number) => `${String(n)} ${n === 1 ? 'person' : 'people'}`;
+  return (
+    <Card title="Send again to people who didn't open it">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          setSent(null);
+          void run(async () => {
+            const r = await call<{ people: number }>('unopenedCount', { templateId: id });
+            setPeople(r.people);
+          });
+        }}
+      >
+        <Field label="New subject line">
+          <input
+            required
+            maxLength={300}
+            value={subject}
+            onChange={(e) => {
+              setSubject(e.target.value);
+            }}
+          />
+        </Field>
+        <p className="muted">
+          It goes once to people who got this email at least a day ago and didn't open, click or
+          reply. Some mail apps hide opens, so a few of them may have read it.
+        </p>
+        <button type="submit" disabled={busy}>
+          See how many people
+        </button>
+      </form>
+      {people === null ? null : (
+        <div className="row">
+          <p role="status">
+            {people === 0 ? 'Nobody to send it to right now.' : `It would go to ${who(people)}.`}
+          </p>
+          {people === 0 ? null : (
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || subject.trim() === ''}
+              onClick={() => {
+                if (!window.confirm(`Send this email again to ${who(people)}?`)) return;
+                void run(async () => {
+                  const r = await call<{ enrolled: number }>('sendAgain', {
+                    templateId: id,
+                    subject: subject.trim(),
+                  });
+                  setPeople(null);
+                  setSent(`Sending again to ${who(r.enrolled)}. Follow it under Automations.`);
+                });
+              }}
+            >
+              Send again
+            </button>
+          )}
+        </div>
+      )}
+      {sent === null ? null : <p role="status">{sent}</p>}
+      <ErrorNote error={error} />
+    </Card>
+  );
 }
 
 const OUTCOMES = ['opened', 'clicked', 'replied', 'bounced', 'unsubscribed'] as const;
@@ -734,7 +869,7 @@ function EmailResultsCard({ id }: { id: string }) {
                 <td>
                   {p.status === 'sent' && p.sentAt !== null
                     ? when(p.sentAt)
-                    : `Not sent (${p.status})`}
+                    : `Not sent: ${p.reason ?? p.status}`}
                 </td>
                 <td>{did.length === 0 ? '—' : did.join(', ')}</td>
               </tr>
@@ -755,6 +890,8 @@ interface FormField {
   required?: boolean;
   options?: string[];
   saveTo?: string;
+  /** Asked only when an earlier question has this answer. */
+  showIf?: { field: string; is: string };
 }
 
 interface Form {
@@ -767,6 +904,7 @@ interface Form {
   thankYou: string;
   updatedAt: string;
   archivedAt: string | null;
+  popup: FormPopup | null;
 }
 
 const FORM_TYPES = ['email', 'text', 'textarea', 'phone', 'number', 'date', 'select', 'checkbox'];
@@ -775,6 +913,9 @@ const SAVE_TO: Record<string, string> = {
   phone: 'phone',
 };
 
+const answersOf = (f: FormField): string[] =>
+  f.type === 'checkbox' ? ['yes', 'no'] : f.type === 'select' ? (f.options ?? []) : [];
+
 const keyOf = (label: string) =>
   label
     .toLowerCase()
@@ -782,6 +923,44 @@ const keyOf = (label: string) =>
     .replace(/^_+|_+$/g, '')
     .replace(/^(\d)/, 'f_$1')
     .slice(0, 39) || 'field';
+
+/** "Only ask this if an earlier question has this answer." */
+function AskWhen({
+  index,
+  field,
+  earlier,
+  onChange,
+}: {
+  index: number;
+  field: FormField;
+  earlier: FormField[];
+  onChange: (showIf: FormField['showIf']) => void;
+}) {
+  const now = field.showIf;
+  const choices = earlier.flatMap((q) => answersOf(q).map((is) => ({ field: q.key, is, q })));
+  if (now === undefined && (choices.length === 0 || field.saveTo === 'email')) return null;
+  const at = choices.findIndex((c) => c.field === now?.field && c.is === now.is);
+  return (
+    <select
+      aria-label={`Ask when ${String(index + 1)}`}
+      value={now === undefined ? '' : String(at)}
+      onChange={(e) => {
+        const c = e.target.value === '' ? undefined : choices[Number(e.target.value)];
+        onChange(c === undefined ? undefined : { field: c.field, is: c.is });
+      }}
+    >
+      <option value="">Always ask</option>
+      {now !== undefined && at === -1 ? (
+        <option value="-1">The answer “{now.is}” is gone: choose again</option>
+      ) : null}
+      {choices.map((c, i) => (
+        <option key={`${c.field}=${c.is}`} value={i}>
+          Only if “{c.q.label}” is {c.is}
+        </option>
+      ))}
+    </select>
+  );
+}
 
 function FormEditor({
   initial,
@@ -806,7 +985,17 @@ function FormEditor({
   const [thanks, setThanks] = useState(initial?.thankYou ?? 'Thank you! We will be in touch.');
   const { busy, error, run } = useAction();
   const change = (i: number, patch: Partial<FormField>) => {
-    setFields(fields.map((f, j) => (j === i ? { ...f, ...patch } : f)));
+    const was = fields[i]?.key;
+    setFields(
+      fields.map((f, j) =>
+        j === i
+          ? { ...f, ...patch }
+          : // Questions that wait for this one follow it to its new name.
+            patch.key !== undefined && f.showIf?.field === was && f.showIf !== undefined
+            ? { ...f, showIf: { ...f.showIf, field: patch.key } }
+            : f,
+      ),
+    );
   };
   return (
     <form
@@ -824,6 +1013,7 @@ function FormEditor({
               ...(f.required === true ? { required: true } : {}),
               ...(f.type === 'select' ? { options: f.options ?? [] } : {}),
               ...(f.saveTo === undefined || f.saveTo === '' ? {} : { saveTo: f.saveTo }),
+              ...(f.showIf === undefined ? {} : { showIf: f.showIf }),
             })),
             ...(consent.trim() === '' ? {} : { consentLabel: consent }),
             doubleOptIn: confirmEmail,
@@ -926,12 +1116,32 @@ function FormEditor({
               />
               Required
             </label>
+            <AskWhen
+              index={i}
+              field={f}
+              earlier={fields.slice(0, i)}
+              onChange={(showIf) => {
+                setFields(
+                  fields.map((x, j) => {
+                    if (j !== i) return x;
+                    const { showIf: _old, ...rest } = x;
+                    return showIf === undefined ? rest : { ...rest, showIf };
+                  }),
+                );
+              }}
+            />
             {fields.length > 1 ? (
               <button
                 type="button"
                 aria-label={`Remove question ${String(i + 1)}`}
                 onClick={() => {
-                  setFields(fields.filter((_, j) => j !== i));
+                  setFields(
+                    fields.flatMap((x, j) => {
+                      if (j === i) return [];
+                      const { showIf, ...rest } = x;
+                      return showIf?.field === f.key ? [rest] : [x];
+                    }),
+                  );
                 }}
               >
                 ✕
@@ -1064,9 +1274,12 @@ export function Forms({ can }: { can: Can }) {
 }
 
 export function FormPage({ id, can }: { id: string; can: Can }) {
-  const data = useLoad<{ form: Form; address: string | null; embed: string | null }>('form', {
-    id,
-  });
+  const data = useLoad<{
+    form: Form;
+    address: string | null;
+    embed: string | null;
+    popupCode: string | null;
+  }>('form', { id });
   const [editing, setEditing] = useState(false);
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="form" />;
@@ -1116,6 +1329,13 @@ export function FormPage({ id, can }: { id: string; can: Can }) {
               <li key={f.key}>
                 {f.label} <span className="muted">({f.type})</span>{' '}
                 {f.required === true ? <Badge>required</Badge> : null}
+                {f.showIf === undefined ? null : (
+                  <span className="muted">
+                    {' '}
+                    only if “{form.fields.find((q) => q.key === f.showIf?.field)?.label}” is{' '}
+                    {f.showIf.is}
+                  </span>
+                )}
               </li>
             ))}
           </ol>
@@ -1147,6 +1367,17 @@ export function FormPage({ id, can }: { id: string; can: Can }) {
           form is sent”.
         </p>
       </Card>
+      {form.archivedAt === null ? (
+        <FormPopupCard
+          key={form.updatedAt}
+          id={id}
+          formName={form.name}
+          popup={form.popup}
+          code={data.data.popupCode}
+          can={can}
+          reload={data.reload}
+        />
+      ) : null}
     </>
   );
 }
@@ -1340,8 +1571,11 @@ function PageEditor({
   initial,
   onSave,
   onCancel,
+  versionOnly = false,
 }: {
   initial?: LandingPage;
+  /** The second version of a page test: only a title and the content of its own. */
+  versionOnly?: boolean;
   onSave: (page: Record<string, unknown>) => Promise<unknown>;
   onCancel: () => void;
 }) {
@@ -1392,23 +1626,27 @@ function PageEditor({
           }}
         />
       </Field>
-      <Field label="Short description (for search and sharing)">
-        <input
-          value={description}
-          onChange={(e) => {
-            setDescription(e.target.value);
-          }}
-        />
-      </Field>
-      <Field label="Button colour">
-        <input
-          type="color"
-          value={accent}
-          onChange={(e) => {
-            setAccent(e.target.value);
-          }}
-        />
-      </Field>
+      {versionOnly ? null : (
+        <>
+          <Field label="Short description (for search and sharing)">
+            <input
+              value={description}
+              onChange={(e) => {
+                setDescription(e.target.value);
+              }}
+            />
+          </Field>
+          <Field label="Button colour">
+            <input
+              type="color"
+              value={accent}
+              onChange={(e) => {
+                setAccent(e.target.value);
+              }}
+            />
+          </Field>
+        </>
+      )}
       <div className="wide">
         <strong>Page content</strong>
         {blocks.map((b, i) => (
@@ -1478,7 +1716,7 @@ function PageEditor({
       <ErrorNote error={error} />
       <div className="row">
         <button type="submit" className="primary" disabled={busy}>
-          Save page
+          {versionOnly ? 'Start the test' : 'Save page'}
         </button>
         <button type="button" onClick={onCancel}>
           Cancel
@@ -1571,13 +1809,14 @@ export function LandingPageView({ id, can }: { id: string; can: Can }) {
       bySource: { source: string; views: number }[];
     };
     html: string;
+    tests: PageTest[];
     seo: { score: number; checks: { key: string; ok: boolean; says: string }[] };
   }>('landingPage', { id });
   const [editing, setEditing] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="page" />;
-  const { page, url, stats, html, seo } = data.data;
+  const { page, url, stats, html, seo, tests } = data.data;
   return (
     <>
       <Header title={page.title}>
@@ -1625,6 +1864,7 @@ export function LandingPageView({ id, can }: { id: string; can: Can }) {
         <a href="#/pages">← All pages</a>
       </p>
       {note === null ? null : <p role="status">{note}</p>}
+      <ApprovalBar key={page.updatedAt} kind="page" id={id} updatedAt={page.updatedAt} can={can} />
       {editing ? (
         <Card title="Edit page">
           <PageEditor
@@ -1667,6 +1907,24 @@ export function LandingPageView({ id, can }: { id: string; can: Can }) {
           <iframe title="Page preview" className="page-preview" sandbox="" srcDoc={html} />
         </Card>
       </div>
+      <PageTestCard
+        id={id}
+        tests={tests}
+        can={can}
+        reload={data.reload}
+        editor={(close) => (
+          <PageEditor
+            versionOnly
+            initial={page}
+            onCancel={close}
+            onSave={async ({ title, blocks }) => {
+              await call('startPageTest', { id, version: { title, blocks } });
+              close();
+              data.reload();
+            }}
+          />
+        )}
+      />
       <Card title={`SEO check: ${seo.score} out of 100`}>
         <ul className="plain" aria-label="SEO check">
           {seo.checks.map((c) => (
