@@ -48,6 +48,8 @@ export interface EmailRecipient {
   name: string;
   to: string;
   status: 'sending' | 'sent' | 'failed' | 'suppressed';
+  /** Why it wasn't sent, in plain words. */
+  reason: string | null;
   sentAt: string | null;
   opened: boolean;
   clicked: boolean;
@@ -112,7 +114,7 @@ export function emailResults(ctx: Ctx, templateId: string): EmailResults {
 
   const rows = ctx.db
     .prepare(
-      `SELECT m.id, m.contact_id, m.to_address, m.status, m.sent_at,
+      `SELECT m.id, m.contact_id, m.to_address, m.status, m.status_reason, m.sent_at,
               trim(coalesce(c.first_name, '') || ' ' || coalesce(c.last_name, '')) AS name
        FROM messages m LEFT JOIN contacts c ON c.id = m.contact_id
        WHERE m.template_id = ? AND m.channel = 'email'
@@ -123,6 +125,7 @@ export function emailResults(ctx: Ctx, templateId: string): EmailResults {
     contact_id: string | null;
     to_address: string;
     status: EmailRecipient['status'];
+    status_reason: string | null;
     sent_at: string | null;
     name: string | null;
   }[];
@@ -151,6 +154,7 @@ export function emailResults(ctx: Ctx, templateId: string): EmailResults {
       name: r.name === null || r.name === '' ? r.to_address : r.name,
       to: r.to_address,
       status: r.status,
+      reason: r.status_reason,
       sentAt: r.sent_at,
       opened: did('opened', r.id),
       clicked: did('clicked', r.id),

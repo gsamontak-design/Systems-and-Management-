@@ -2,10 +2,17 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import type { ActionRegistry } from '../workflows/actions.js';
+import { usedActions } from '../workflows/forEach.js';
 import { listSegments } from '../crm/segments.js';
+import { given } from '../crm/validation.js';
 import { BRANCH_OPS, describeCase } from '../workflows/branch.js';
 import { validateDefinition, type WorkflowDefinition } from '../workflows/definition.js';
-import { describeSchedule, SCHEDULE_EVERY, type ScheduleTrigger } from '../workflows/schedule.js';
+import {
+  describeSchedule,
+  SCHEDULE_EVERY,
+  waitUntilSettings,
+  type ScheduleTrigger,
+} from '../workflows/schedule.js';
 
 /**
  * A "recipe" is the simple, step-by-step way the AI (and people) describe an automation:
@@ -28,6 +35,17 @@ const simpleStep = z.union([
     })
     .strict(),
   z.object({ wait: duration }).strict(),
+  z
+    .object({
+      waitUntil: z
+        .string()
+        .regex(/^(\d{4}-\d{2}-\d{2}|custom\.\w+)$/)
+        .describe('A day like "2027-01-31", or a date field like "custom.renewal"'),
+      offsetDays: waitUntilSettings.offsetDays.describe('Days after it; negative is before'),
+      at: waitUntilSettings.at.describe('Time of day, "HH:MM"'),
+      ifPassed: waitUntilSettings.ifPassed.optional(),
+    })
+    .strict(),
   z
     .object({
       waitFor: z.string().min(1).describe('An event, e.g. "email.opened"'),
@@ -140,6 +158,14 @@ export const KNOWN_EVENTS = [
   'meeting.logged',
   'booking.created',
   'booking.cancelled',
+  'event.invited',
+  'event.signed_up',
+  'event.waitlisted',
+  'event.starting_soon',
+  'event.attended',
+  'event.missed',
+  'event.cancelled',
+  'event.left',
   'quote.sent',
   'quote.accepted',
   'quote.declined',
@@ -315,6 +341,18 @@ function simpleNode(
     };
   }
   if ('wait' in s) return { id, type: 'wait', duration: s.wait, next, ui };
+  if ('waitUntil' in s) {
+    const { waitUntil, ifPassed, ...when } = s;
+    return {
+      id,
+      type: 'wait_until',
+      [waitUntil.startsWith('custom.') ? 'field' : 'date']: waitUntil,
+      ...given(when),
+      ifPassed: ifPassed ?? 'continue',
+      next,
+      ui,
+    };
+  }
   return {
     id,
     type: 'wait_for_event',
@@ -330,7 +368,7 @@ function simpleNode(
 export function recipeNeeds(ctx: Ctx, recipe: Recipe, registry: ActionRegistry): string[] {
   return registry.needsFor(
     ctx,
-    flatSteps(recipe.steps).flatMap((s) => ('do' in s ? [s.do] : [])),
+    flatSteps(recipe.steps).flatMap((s) => ('do' in s ? usedActions(s.do, s.with) : [])),
   );
 }
 
@@ -354,6 +392,13 @@ export function describeRecipe(recipe: Recipe, registry: ActionRegistry): string
         : `wait ${durationWords(waited)}`;
     }
     if ('wait' in s) return `wait ${durationWords(s.wait)}`;
+    if ('waitUntil' in s) {
+      const n = s.offsetDays ?? 0;
+      const day = s.waitUntil.startsWith('custom.')
+        ? `their ${s.waitUntil.slice(7).replaceAll('_', ' ')}`
+        : s.waitUntil;
+      return `wait until ${n === 0 ? '' : `${plural(Math.abs(n), 'day')} ${n < 0 ? 'before' : 'after'} `}${day}`;
+    }
     if ('waitFor' in s)
       return `wait up to ${durationWords(s.upTo)} for ${s.waitFor}${s.ifNot === 'stop' ? ' (or stop)' : ''}`;
     const path = (steps: readonly RecipeStep[]) =>

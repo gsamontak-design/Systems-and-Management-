@@ -3,8 +3,21 @@ import { SupportTabs } from './Service.js';
 import { SnippetPicker } from './Snippets.js';
 import { FilesCard } from './RecordCards.js';
 import { AssetPicker } from './Equipment.js';
+import { CoverageNote } from './Contracts.js';
+import { TicketChanges } from './Changes.js';
 import { TimeCard } from './Time.js';
-import { call, when, type Page, type Ticket, type TicketMessage } from '../api.js';
+import { ChecklistCard, LinkedCard } from './TicketCards.js';
+import {
+  call,
+  when,
+  type ChangeRequest,
+  type Coverage,
+  type Page,
+  type Ticket,
+  type TicketMessage,
+  type TicketStep,
+  type TicketTemplate,
+} from '../api.js';
 import {
   Badge,
   Card,
@@ -30,6 +43,8 @@ export function Tickets({ can }: { can: (op: string) => boolean }) {
   });
   const [subject, setSubject] = useState('');
   const [email, setEmail] = useState('');
+  const templates = useLoad<TicketTemplate[]>(can('ticketFromTemplate') ? 'ticketTemplates' : null);
+  const [templateId, setTemplateId] = useState('');
   const action = useAction();
   return (
     <>
@@ -53,7 +68,8 @@ export function Tickets({ can }: { can: (op: string) => boolean }) {
             e.preventDefault();
             void action
               .run(() =>
-                call('createTicket', {
+                call(templateId === '' ? 'createTicket' : 'ticketFromTemplate', {
+                  ...(templateId === '' ? {} : { templateId }),
                   ticket: { subject, channel: 'manual', ...(email === '' ? {} : { email }) },
                 }),
               )
@@ -61,6 +77,7 @@ export function Tickets({ can }: { can: (op: string) => boolean }) {
                 if (ok) {
                   setSubject('');
                   setEmail('');
+                  setTemplateId('');
                 }
                 list.reload();
               });
@@ -83,6 +100,24 @@ export function Tickets({ can }: { can: (op: string) => boolean }) {
               setEmail(e.target.value);
             }}
           />
+          {templates.data === null || templates.data.length === 0 ? null : (
+            <select
+              aria-label="Start from a template"
+              value={templateId}
+              onChange={(e) => {
+                const t = templates.data?.find((x) => x.id === e.target.value);
+                setTemplateId(e.target.value);
+                if (t !== undefined) setSubject(t.subject);
+              }}
+            >
+              <option value="">No template</option>
+              {templates.data.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          )}
           <button type="submit" className="primary" disabled={subject.trim() === ''}>
             Open ticket
           </button>
@@ -130,15 +165,24 @@ export function Tickets({ can }: { can: (op: string) => boolean }) {
 }
 
 export function TicketPage({ id, can }: { id: string; can: (op: string) => boolean }) {
-  const data = useLoad<{ ticket: Ticket; messages: TicketMessage[] }>('ticket', { id });
+  const data = useLoad<{
+    ticket: Ticket;
+    messages: TicketMessage[];
+    steps: TicketStep[];
+    linked: Ticket[];
+    problem: Ticket | null;
+    coverage: Coverage;
+    changes: ChangeRequest[];
+  }>('ticket', { id });
   const [body, setBody] = useState('');
+  const [draftFiles, setDraftFiles] = useState<string[]>([]);
   const [internal, setInternal] = useState(false);
   const [status, setStatus] = useState('pending');
   const [sent, setSent] = useState<string | null>(null);
   const action = useAction();
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="ticket" />;
-  const { ticket: t, messages } = data.data;
+  const { ticket: t, messages, steps, linked, problem } = data.data;
   return (
     <>
       <Header title={`#${String(t.number)} ${t.subject}`}>
@@ -166,6 +210,7 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
         ) : null}
         {can('assets') ? <AssetPicker ticket={t} can={can} done={data.reload} /> : null}
       </Header>
+      <CoverageNote coverage={data.data.coverage} />
       {can('mergeTickets') && t.mergedInto === null ? <MergeTicket key={t.id} ticket={t} /> : null}
       <div className="thread">
         {messages.length === 0 ? <Empty>No messages yet.</Empty> : null}
@@ -251,7 +296,11 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
                   disabled={action.busy}
                   onClick={() => {
                     void action.run(async () => {
-                      setBody((await call<{ draft: string }>('draftTicketReply', { id })).draft);
+                      const r = await call<{ draft: string; files: string[] }>('draftTicketReply', {
+                        id,
+                      });
+                      setBody(r.draft);
+                      setDraftFiles(r.files);
                     });
                   }}
                 >
@@ -266,11 +315,30 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
                 {internal ? 'Save note' : 'Send answer'}
               </button>
             </div>
+            {draftFiles.length === 0 || body === '' ? null : (
+              <p className="muted small">The draft used your files: {draftFiles.join(', ')}</p>
+            )}
             {sent === null ? null : <p className="muted">{sent}</p>}
             <ErrorNote error={action.error} />
           </form>
         </Card>
       ) : null}
+      <LinkedCard
+        key={`links-${t.id}`}
+        ticket={t}
+        linked={linked}
+        problem={problem}
+        can={can}
+        saved={data.reload}
+      />
+      <ChecklistCard
+        key={`steps-${t.id}`}
+        ticketId={id}
+        steps={steps}
+        can={can}
+        saved={data.reload}
+      />
+      <TicketChanges changes={data.data.changes} />
       <TimeCard ticketId={id} can={can} />
       <FilesCard recordType="ticket" recordId={id} can={can} />
     </>

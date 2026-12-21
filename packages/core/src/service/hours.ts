@@ -2,7 +2,8 @@ import type { Settings } from '../settings/settings.js';
 
 /**
  * Time that counts towards service targets. With business hours set, only those hours count
- * (in the business's time zone, daylight saving included); otherwise every minute does.
+ * (in the business's time zone, daylight saving included), and closed days never do;
+ * otherwise every minute counts, closed days too.
  */
 export type BusinessHours = NonNullable<Settings['businessHours']>;
 
@@ -24,6 +25,9 @@ function formatter(timeZone: string): Intl.DateTimeFormat {
     try {
       f = new Intl.DateTimeFormat('en-US', {
         timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
         weekday: 'short',
         hour: 'numeric',
         minute: 'numeric',
@@ -37,15 +41,20 @@ function formatter(timeZone: string): Intl.DateTimeFormat {
   return f;
 }
 
-/** Day of week and minutes since midnight, in the time zone. */
-function local(date: Date, timeZone: string): { day: number; minutes: number } {
+/** The date, day of week and minutes since midnight, in the time zone. */
+function local(date: Date, timeZone: string): { date: string; day: number; minutes: number } {
   const parts = formatter(timeZone).formatToParts(date);
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '0';
   return {
+    date: `${get('year')}-${get('month')}-${get('day')}`,
     day: DAY_INDEX[get('weekday')] ?? 0,
     minutes: Number(get('hour')) * 60 + Number(get('minute')),
   };
 }
+
+/** The dates the business is closed (holidays), as YYYY-MM-DD in its own time zone. */
+export const closedDates = (settings: Settings | null): ReadonlySet<string> =>
+  new Set(settings?.closedDays?.map((d) => d.date));
 
 const toMinutes = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 
@@ -57,6 +66,7 @@ function walk(
   from: Date,
   hours: BusinessHours,
   timeZone: string,
+  closed: ReadonlySet<string>,
   use: (start: number, minutes: number) => boolean,
 ): void {
   const open = toMinutes(hours.start);
@@ -64,13 +74,14 @@ function walk(
   let t = Math.floor(from.getTime() / MINUTE) * MINUTE;
   // At most a year of steps, so bad settings can never loop forever.
   for (let i = 0; i < 366 * 48; i++) {
-    const { day, minutes } = local(new Date(t), timeZone);
+    const { date, day, minutes } = local(new Date(t), timeZone);
+    const works = hours.days.includes(day) && !closed.has(date);
     const toHour = 60 - (minutes % 60);
-    if (hours.days.includes(day) && minutes >= open && minutes < close) {
+    if (works && minutes >= open && minutes < close) {
       const span = Math.min(close - minutes, toHour);
       if (use(t, span)) return;
       t += span * MINUTE;
-    } else if (hours.days.includes(day) && minutes < open) {
+    } else if (works && minutes < open) {
       t += Math.min(open - minutes, toHour) * MINUTE;
     } else {
       t += toHour * MINUTE;
@@ -84,11 +95,12 @@ export function addWorkingMinutes(
   minutes: number,
   hours: BusinessHours | undefined,
   timeZone = 'UTC',
+  closed: ReadonlySet<string> = new Set(),
 ): Date {
   if (hours === undefined) return new Date(from.getTime() + minutes * MINUTE);
   let left = minutes;
   let result = new Date(from);
-  walk(from, hours, timeZone, (start, span) => {
+  walk(from, hours, timeZone, closed, (start, span) => {
     const take = Math.min(left, span);
     left -= take;
     result = new Date(start + take * MINUTE);
@@ -103,12 +115,13 @@ export function workingMinutesBetween(
   to: Date,
   hours: BusinessHours | undefined,
   timeZone = 'UTC',
+  closed: ReadonlySet<string> = new Set(),
 ): number {
   if (to <= from) return 0;
   if (hours === undefined) return Math.floor((to.getTime() - from.getTime()) / MINUTE);
   let total = 0;
   const end = to.getTime();
-  walk(from, hours, timeZone, (start, span) => {
+  walk(from, hours, timeZone, closed, (start, span) => {
     if (start >= end) return true;
     total += Math.min(span, Math.floor((end - start) / MINUTE));
     return start + span * MINUTE >= end;

@@ -16,6 +16,7 @@ import {
 
 import { ownerName, useTeam } from '../owners.js';
 import { SnippetPicker } from './Snippets.js';
+import { KnowledgeFiles } from './KnowledgeFiles.js';
 
 type Can = (op: string) => boolean;
 
@@ -29,9 +30,13 @@ export function SupportTabs({ current, can }: { current: string; can: Can }) {
         { path: 'help', label: 'Help centre', show: can('articles') },
         { path: 'bookings', label: 'Bookings', show: can('bookingPages') },
         { path: 'targets', label: 'Response targets', show: can('servicePolicy') },
+        { path: 'ticket-templates', label: 'Templates', show: can('ticketTemplates') },
         { path: 'snippets', label: 'Snippets', show: can('snippets') },
         { path: 'equipment', label: 'Equipment', show: can('assets') },
         { path: 'time', label: 'Time', show: can('timesheet') },
+        { path: 'contracts', label: 'Contracts', show: can('contracts') },
+        { path: 'changes', label: 'Changes', show: can('changeRequests') },
+        { path: 'status', label: 'Status page', show: can('statusPage') },
       ]}
     />
   );
@@ -432,6 +437,7 @@ export function HelpCentre({ can }: { can: Can }) {
           </tbody>
         </table>
       )}
+      <KnowledgeFiles can={can} />
     </>
   );
 }
@@ -986,8 +992,231 @@ export function Targets({ can }: { can: Can }) {
           {saved ? <p className="muted">Saved.</p> : null}
         </SpecForm>
       </Card>
+      <OpenTimes can={can} />
       {can('saveTicketRules') ? <TicketRules /> : null}
     </>
+  );
+}
+
+interface ClosedDay {
+  date: string;
+  name: string;
+}
+
+interface OpeningHours {
+  days: number[];
+  start: string;
+  end: string;
+}
+interface OpenAndClosed {
+  days: ClosedDay[];
+  hasHours: boolean;
+  /** Missing: always open. */
+  hours?: OpeningHours;
+}
+
+/** When the business is open, and the days off. They load together: one explains the other. */
+function OpenTimes({ can }: { can: Can }) {
+  const list = useLoad<OpenAndClosed>('closedDays');
+  return (
+    <>
+      {list.data === null ? null : (
+        <OpenHours
+          key={JSON.stringify(list.data.hours ?? null)}
+          hours={list.data.hours ?? null}
+          can={can}
+          saved={list.reload}
+        />
+      )}
+      <ClosedDays list={list} can={can} />
+    </>
+  );
+}
+
+/** Business hours: response targets count only the time inside them. */
+function OpenHours({
+  hours,
+  can,
+  saved,
+}: {
+  hours: OpeningHours | null;
+  can: Can;
+  saved: () => void;
+}) {
+  const [always, setAlways] = useState(hours === null);
+  const [days, setDays] = useState(hours?.days ?? [1, 2, 3, 4, 5]);
+  const [start, setStart] = useState(hours?.start ?? '09:00');
+  const [end, setEnd] = useState(hours?.end ?? '17:00');
+  const action = useAction();
+  const locked = !can('saveBusinessHours');
+  return (
+    <Card title="Business hours">
+      <p className="muted">
+        {hours === null
+          ? 'Not set: your targets count day and night, every day.'
+          : 'Your targets count only the time inside these hours.'}
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void action
+            .run(() =>
+              call('saveBusinessHours', {
+                hours: always ? null : { days: [...days].sort(), start, end },
+              }),
+            )
+            .then((ok) => {
+              if (ok) saved();
+            });
+        }}
+      >
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={always}
+            disabled={locked}
+            onChange={(e) => {
+              setAlways(e.target.checked);
+            }}
+          />
+          Always open
+        </label>
+        {always ? null : (
+          <div className="row">
+            {DAYS.map((d, i) => (
+              <label key={d} className="check">
+                <input
+                  type="checkbox"
+                  checked={days.includes(i)}
+                  disabled={locked}
+                  onChange={(e) => {
+                    setDays(e.target.checked ? [...days, i] : days.filter((x) => x !== i));
+                  }}
+                />
+                {d}
+              </label>
+            ))}
+            <input
+              aria-label="Opens at"
+              type="time"
+              required
+              disabled={locked}
+              value={start}
+              onChange={(e) => {
+                setStart(e.target.value);
+              }}
+            />
+            <input
+              aria-label="Closes at"
+              type="time"
+              required
+              disabled={locked}
+              value={end}
+              onChange={(e) => {
+                setEnd(e.target.value);
+              }}
+            />
+          </div>
+        )}
+        <ErrorNote error={action.error} />
+        {locked ? null : (
+          <button
+            type="submit"
+            className="primary"
+            disabled={action.busy || (!always && days.length === 0)}
+          >
+            Save business hours
+          </button>
+        )}
+      </form>
+    </Card>
+  );
+}
+
+/** Holidays and other days off: nobody can book them, and targets skip them. */
+function ClosedDays({
+  list,
+  can,
+}: {
+  list: { data: OpenAndClosed | null; error: string | null; reload: () => void };
+  can: Can;
+}) {
+  const [date, setDate] = useState('');
+  const [name, setName] = useState('');
+  const action = useAction();
+  const days = [...(list.data?.days ?? [])].sort((a, b) => a.date.localeCompare(b.date));
+  const save = (next: ClosedDay[]) =>
+    action
+      .run(() => call('saveClosedDays', { days: next }))
+      .then((ok) => {
+        if (ok) list.reload();
+        return ok;
+      });
+  return (
+    <Card title="Closed days">
+      <p className="muted">
+        Holidays and other days off. Customers can not book a time on them.{' '}
+        {list.data?.hasHours === false
+          ? 'Your business hours are not set, so every minute counts towards your targets, on closed days too.'
+          : 'Time on them does not count towards your targets.'}
+      </p>
+      {can('saveClosedDays') ? (
+        <form
+          className="row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save([...days, { date, name }]).then((ok) => {
+              if (ok) {
+                setDate('');
+                setName('');
+              }
+            });
+          }}
+        >
+          <input
+            type="date"
+            aria-label="Closed on"
+            value={date}
+            onChange={(e) => {
+              setDate(e.target.value);
+            }}
+          />
+          <input
+            aria-label="Why you are closed"
+            placeholder="Such as New Year’s Day"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+            }}
+          />
+          <button type="submit" disabled={date === '' || name.trim() === '' || action.busy}>
+            Add closed day
+          </button>
+        </form>
+      ) : null}
+      <ErrorNote error={action.error ?? list.error} />
+      {list.data !== null && days.length === 0 ? <Empty>No closed days yet.</Empty> : null}
+      <ul className="plain">
+        {days.map((d) => (
+          <li key={d.date} className="row">
+            <strong>{day(d.date)}</strong> {d.name}
+            {can('saveClosedDays') ? (
+              <button
+                type="button"
+                className="link"
+                aria-label={`Remove ${d.name}`}
+                disabled={action.busy}
+                onClick={() => {
+                  void save(days.filter((x) => x.date !== d.date));
+                }}
+              >
+                Remove
+              </button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }
 

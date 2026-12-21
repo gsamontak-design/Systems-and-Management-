@@ -20,3 +20,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+        env:
+          # GitHub's Mac runner gives Node about 2 GB by default; type-aware eslint needs more.
+          NODE_OPTIONS: --max-old-space-size=4096

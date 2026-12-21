@@ -8,7 +8,9 @@ import {
   type LifecycleStage,
 } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
+import { calculateFields } from './customFields.js';
 import { recordEvent, reassignCompanyEvents, reassignContactEvents } from '../events/events.js';
+import { mergeGuests } from '../marketing/gatherings.js';
 import { logChanges, moveHistory } from './history.js';
 import { normalizeCompanyName, normalizeDomain } from './normalize.js';
 
@@ -132,6 +134,10 @@ const CONTACT_LINKS = [
   'custom_records',
   'files',
   'assets',
+  'projects',
+  'service_contracts',
+  'recurring_tickets',
+  'sales_orders',
 ] as const;
 
 /**
@@ -152,10 +158,14 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
     ctx.db
       .prepare('UPDATE OR IGNORE deal_contacts SET contact_id = ? WHERE contact_id = ?')
       .run(p.id, d.id);
+    ctx.db
+      .prepare('UPDATE OR IGNORE segment_members SET contact_id = ? WHERE contact_id = ?')
+      .run(p.id, d.id);
     // Everything else that belongs to the duplicate moves too, so deleting it loses nothing.
     for (const table of CONTACT_LINKS) {
       ctx.db.prepare(`UPDATE ${table} SET contact_id = ? WHERE contact_id = ?`).run(p.id, d.id);
     }
+    mergeGuests(ctx, d.id, p.id);
     reassignContactEvents(ctx, d.id, p.id);
     moveHistory(ctx, 'contact', d.id, p.id);
     ctx.db
@@ -168,7 +178,8 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
     ctx.db
       .prepare(
         `UPDATE contacts SET email = ?, first_name = ?, last_name = ?, phone = ?, company_id = ?,
-           lifecycle_stage = ?, source = ?, custom = ?, updated_at = ? WHERE id = ?`,
+           lifecycle_stage = ?, source = ?, country = ?, region = ?, postcode = ?, custom = ?,
+           updated_at = ? WHERE id = ?`,
       )
       .run(
         p.email ?? d.email,
@@ -178,7 +189,8 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
         p.companyId ?? d.companyId,
         rank(d.lifecycleStage) > rank(p.lifecycleStage) ? d.lifecycleStage : p.lifecycleStage,
         p.source ?? d.source,
-        JSON.stringify({ ...d.custom, ...p.custom }),
+        ...mergedPlace(p, d),
+        JSON.stringify(calculateFields(ctx, 'contact', { ...d.custom, ...p.custom })),
         at,
         p.id,
       );
@@ -191,6 +203,13 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
     });
     return getContact(ctx, p.id);
   })();
+}
+
+type Place = Pick<Contact, 'country' | 'region' | 'postcode'>;
+/** One whole address: the primary's, or the duplicate's when the primary has none at all. */
+function mergedPlace(p: Place, d: Place): (string | null)[] {
+  const from = (p.country ?? p.region ?? p.postcode) === null ? d : p;
+  return [from.country, from.region, from.postcode];
 }
 
 export interface MergeRecord {
@@ -260,6 +279,11 @@ const COMPANY_LINKS = [
   'assets',
   'time_entries',
   'hour_blocks',
+  'projects',
+  'service_contracts',
+  'expenses',
+  'recurring_tickets',
+  'sales_orders',
 ] as const;
 
 /**
@@ -297,15 +321,19 @@ export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string)
       p.parentId ?? (d.parentId !== null && !isBranchOf(ctx, d.parentId, p.id) ? d.parentId : null);
     ctx.db
       .prepare(
-        `UPDATE companies SET domain = ?, industry = ?, owner_id = ?, parent_id = ?, custom = ?,
-           updated_at = ? WHERE id = ?`,
+        `UPDATE companies SET domain = ?, industry = ?, owner_id = ?, parent_id = ?, country = ?,
+           region = ?, postcode = ?, employees = ?, price_list_id = ?, custom = ?, updated_at = ?
+         WHERE id = ?`,
       )
       .run(
         p.domain ?? d.domain,
         p.industry ?? d.industry,
         p.ownerId ?? d.ownerId,
         parentId,
-        JSON.stringify({ ...d.custom, ...p.custom }),
+        ...mergedPlace(p, d),
+        p.employees ?? d.employees,
+        p.priceListId ?? d.priceListId,
+        JSON.stringify(calculateFields(ctx, 'company', { ...d.custom, ...p.custom })),
         at,
         p.id,
       );

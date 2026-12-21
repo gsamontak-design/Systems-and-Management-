@@ -14,7 +14,7 @@ import { signTrackingToken, verifyTrackingToken } from '../security/tracking.js'
 import { getSettings } from '../settings/settings.js';
 import { listUsers } from '../team/users.js';
 import { busyTimes, invitation, wallTime, zonedTime, type BusyBlock } from './calendar.js';
-import type { BusinessHours } from './hours.js';
+import { closedDates, type BusinessHours } from './hours.js';
 import { slugify } from './knowledge.js';
 
 /**
@@ -434,7 +434,7 @@ function busyBetween(ctx: Ctx, from: Date, to: Date, exceptBookingId: string | n
 /**
  * The times customers can book on a page, soonest first. Each starts on the page's
  * rhythm (every `durationMinutes` from the start of the day's hours), fits inside the
- * hours, and keeps the buffer clear of anything busy.
+ * hours, keeps the buffer clear of anything busy, and is never on a closed day.
  */
 export function availableSlots(
   ctx: Ctx,
@@ -457,11 +457,14 @@ export function availableSlots(
   const length = page.durationMinutes * 60_000;
   const open = minutesOf(hours.start);
   const close = hours.end === '24:00' ? 1440 : minutesOf(hours.end);
+  const closed = closedDates(settings);
   const slots: Slot[] = [];
   const today = wallTime(earliest, zone);
   for (let i = 0; i <= page.daysAhead + 1; i++) {
     const day = new Date(Date.UTC(today.y, today.m - 1, today.d + i));
-    if (!hours.days.includes(day.getUTCDay())) continue;
+    if (!hours.days.includes(day.getUTCDay()) || closed.has(day.toISOString().slice(0, 10))) {
+      continue;
+    }
     const wall = { y: day.getUTCFullYear(), m: day.getUTCMonth() + 1, d: day.getUTCDate() };
     for (let m = open; m + page.durationMinutes <= close; m += page.durationMinutes) {
       const start = zonedTime({ ...wall, h: Math.floor(m / 60), mi: m % 60 }, zone);

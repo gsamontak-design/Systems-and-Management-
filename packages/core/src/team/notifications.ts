@@ -16,6 +16,12 @@ export interface Notification {
   isNew: boolean;
 }
 
+/** "the email “Spring sale”" or "the page “Weddings”", for approval messages. */
+const content = (p: Record<string, unknown>) =>
+  `the ${p.kind === 'page' ? 'page' : 'email'} “${typeof p.name === 'string' ? p.name : ''}”`;
+
+const text = (value: unknown, otherwise: string) => (typeof value === 'string' ? value : otherwise);
+
 const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string> = {
   'team.notified': (who, p) =>
     (typeof p.message === 'string' ? p.message.trim() : '') || `A note about ${who}`,
@@ -38,6 +44,14 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     } by ${typeof p.by === 'string' ? p.by : 'an admin'}${
       typeof p.note === 'string' ? `: ${p.note}` : ''
     }`,
+  'marketing.approval_requested': (_who, p) =>
+    `${typeof p.by === 'string' ? p.by : 'Someone'} asks you to approve ${content(p)}`,
+  'marketing.approval_decided': (_who, p) =>
+    `${content(p).replace(/^./, (c) => c.toUpperCase())} was ${
+      p.decision === 'approved' ? 'approved' : 'rejected'
+    } by ${typeof p.by === 'string' ? p.by : 'an admin'}${
+      typeof p.note === 'string' ? `: ${p.note}` : ''
+    }`,
   'invoice.paid': (who) => `${who} paid an invoice`,
   'deal.won': (who) => `A deal with ${who} was won`,
   'deal.stuck': (_who, p) =>
@@ -55,6 +69,27 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `${typeof p.name === 'string' ? p.name : 'Equipment'} for ${
       typeof p.for === 'string' ? p.for : who
     } runs out on ${typeof p.renewsOn === 'string' ? p.renewsOn : 'soon'}`,
+  'contract.nearly_used': (who, p) =>
+    `“${text(p.name, 'A contract')}” for ${text(p.for, who)} has ${
+      typeof p.left !== 'number'
+        ? 'little'
+        : p.unit === 'hours'
+          ? formatMinutes(p.left)
+          : `${String(p.left)} ${p.left === 1 ? 'ticket' : 'tickets'}`
+    } left for now`,
+  'contract.ending': (who, p) =>
+    `“${text(p.name, 'A contract')}” for ${text(p.for, who)} ends on ${text(p.endsOn, 'a day soon')}`,
+  'stock.low': (_who, p) =>
+    `${text(p.name, 'A product')} is running low: ${
+      typeof p.onHand === 'number' ? String(p.onHand) : 'few'
+    } left`,
+  'change.approval_requested': (_who, p) =>
+    `${text(p.by, 'Someone')} asks you to approve the change “${text(p.title, '')}”`,
+  'change.approval_decided': (_who, p) =>
+    `The change “${text(p.title, '')}” was ${
+      p.decision === 'approved' ? 'approved' : 'rejected'
+    } by ${text(p.by, 'an admin')}${typeof p.note === 'string' ? `: ${p.note}` : ''}`,
+  'document.opened': (who, p) => `${who} opened the document “${text(p.name, '')}”`,
   'email.first_opened': (who, p) =>
     `${who} opened your email${typeof p.subject === 'string' ? ` “${p.subject}”` : ''}`,
   'email.first_clicked': (who, p) =>
@@ -88,9 +123,9 @@ export function listNotifications(
   // whoever asked; everything else to the contact's owner (or all).
   const mine = `(CASE WHEN e.type = 'team.mentioned'
       THEN EXISTS (SELECT 1 FROM json_each(e.properties, '$.userIds') WHERE value = @me)
-      WHEN e.type = 'quote.approval_requested'
+      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested')
       THEN EXISTS (SELECT 1 FROM users WHERE id = @me AND role IN ('owner', 'admin'))
-      WHEN e.type = 'quote.approval_decided'
+      WHEN e.type IN ('quote.approval_decided', 'marketing.approval_decided', 'change.approval_decided')
       THEN json_extract(e.properties, '$.requestedBy') IS @me
       ELSE (c.id IS NULL OR c.owner_id IS NULL OR c.owner_id = @me) END)`;
   const rows = ctx.db

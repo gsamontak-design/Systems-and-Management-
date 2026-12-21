@@ -10,7 +10,16 @@ import { parseInput } from '../crm/validation.js';
 import { sendBlocker } from './consent.js';
 import { getEmailPicture, pictureIds } from './emailPictures.js';
 import { listTopics, topicBlocker } from './topics.js';
-import { escapeHtml, fieldValues, fillFields, getTemplate, renderBody } from './templates.js';
+import { emailApprovalBlocker } from '../marketing/contentApprovals.js';
+import {
+  bodyFor,
+  escapeHtml,
+  fieldValues,
+  fillFields,
+  getTemplate,
+  renderBody,
+  type EmailTemplate,
+} from './templates.js';
 
 /** One email ready to hand to a provider. */
 export interface OutgoingEmail {
@@ -140,7 +149,8 @@ export function composeEmail(
     base === undefined
       ? url
       : `${base}/t/c/${signTrackingToken(ctx, { kind: 'click', contactId, messageId, url })}`;
-  const body = renderBody(fillFields(template.body, values), track);
+  const source = bodyFor(ctx, template.body, contactId);
+  const body = renderBody(fillFields(source, values), track);
   const headers: Record<string, string> = { 'X-SAM-Message-Id': messageId };
   let text = body.text;
   let html = body.html;
@@ -179,7 +189,7 @@ export function composeEmail(
     html: `<!doctype html><html><body>\n${html}\n</body></html>`,
     headers,
     messageId,
-    ...inlinePictures(ctx, template.body),
+    ...inlinePictures(ctx, source),
   };
 }
 
@@ -219,6 +229,33 @@ export async function sendTestEmail(
 
 const HOUR_MS = 3_600_000;
 
+/** Why this person can't get another marketing email yet (the limit per person), or null. */
+function weeklyLimitBlocker(ctx: Ctx, contactId: string): string | null {
+  const limit = getSettings(ctx)?.emailsPerPersonPerWeek;
+  if (limit === undefined) return null;
+  const since = new Date(ctx.now().getTime() - 7 * 24 * HOUR_MS).toISOString();
+  const { n } = ctx.db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM messages m JOIN email_templates t ON t.id = m.template_id
+       WHERE m.contact_id = ? AND m.channel = 'email' AND m.status = 'sent'
+         AND t.kind = 'marketing' AND m.sent_at > ?`,
+    )
+    .get(contactId, since) as { n: number };
+  if (n < limit) return null;
+  return `the contact already got ${String(limit)} marketing ${limit === 1 ? 'email' : 'emails'} in the last 7 days, your limit per person`;
+}
+
+/** Why this email may not go to this contact now, in plain words, or null when it may. */
+export function emailBlocker(
+  ctx: Ctx,
+  contactId: string,
+  template: Pick<EmailTemplate, 'kind' | 'topic'>,
+): string | null {
+  const blocker = sendBlocker(ctx, contactId, 'email', template.kind);
+  if (blocker !== null || template.kind !== 'marketing') return blocker;
+  return topicBlocker(ctx, contactId, template.topic) ?? weeklyLimitBlocker(ctx, contactId);
+}
+
 /**
  * Keeps marketing email under the business's hourly limit, which protects their mailbox
  * from being flagged as spam (Gmail and Outlook cap sending too). Over the limit, throws
@@ -247,7 +284,8 @@ function checkHourlyLimit(ctx: Ctx): void {
  * Sends a template to a contact, after checking consent and the do-not-send list.
  * A blocked send is recorded as "suppressed" (not an error), so workflows carry on.
  * With an idempotency key, a message that was already sent is never sent again.
- * Marketing email over the hourly limit throws RetryLater and records nothing.
+ * Marketing email over the hourly limit, or still waiting for an admin's approval, throws
+ * RetryLater and records nothing.
  */
 export async function sendEmail(
   ctx: Ctx,
@@ -266,8 +304,10 @@ export async function sendEmail(
   const contact = getContact(ctx, input.contactId);
   const id = ctx.newId();
   const blocker =
-    sendBlocker(ctx, contact.id, 'email', template.kind) ??
-    (template.kind === 'marketing' ? topicBlocker(ctx, contact.id, template.topic) : null);
+    emailBlocker(ctx, contact.id, template) ??
+    (bodyFor(ctx, template.body, contact.id) === ''
+      ? 'every part of it is for other people'
+      : null);
   const insert = (status: Message['status'], reason: string | null, subject: string | null) => {
     ctx.db
       .prepare(
@@ -298,6 +338,11 @@ export async function sendEmail(
       });
     })();
     return getMessage(ctx, id);
+  }
+  const unapproved = emailApprovalBlocker(ctx, template.id, input.subject);
+  if (unapproved !== null) {
+    // Automations wait and try again; nothing is sent until an admin says yes.
+    throw new RetryLater(unapproved, new Date(ctx.now().getTime() + HOUR_MS));
   }
   if (template.kind === 'marketing') checkHourlyLimit(ctx);
   const email = composeEmail(ctx, template.id, contact.id, id, input.subject);

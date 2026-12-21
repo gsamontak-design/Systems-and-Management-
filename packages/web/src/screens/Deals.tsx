@@ -28,16 +28,20 @@ import {
 } from '../ui.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 import { ContactPicker } from './Marketing.js';
+import { DealCreditCard, DealFields, DealScoreCard } from './DealSales.js';
 import { CurrencyInput } from '../currency.js';
+import { DealViews, changeSettings, type DealSettings } from './DealViews.js';
 import {
   FilesCard,
   HistoryCard,
   NotesCard,
+  OwnFields,
   TasksCard,
   TimelineCard,
   type SamEvent,
 } from './RecordCards.js';
 import { TimeCard } from './Time.js';
+import { ProjectsCard } from './Projects.js';
 
 /** One board column's totals (core's StageSummary). */
 interface StageSummary {
@@ -58,20 +62,20 @@ export const DEAL_ROLES: Record<string, string> = {
 /** The pipeline as a board: drag a deal to another column to move it. */
 export function Deals({ can }: { can: (op: string) => boolean }) {
   const pipelines = useLoad<Pipeline[]>('pipelines');
-  const [pipelineId, setPipelineId] = useState<string | null>(null);
-  const pipeline = pipelines.data?.find((p) => p.id === pipelineId) ?? pipelines.data?.[0];
-  const [owner, setOwner] = useState('');
+  const [settings, setSettings] = useState<DealSettings>({});
+  const pipeline = pipelines.data?.find((p) => p.id === settings.pipelineId) ?? pipelines.data?.[0];
+  const { sort, ...filters } = { ...settings, pipelineId: pipeline?.id };
   const team = useTeam();
   const deals = useLoad<Page<Deal>>(pipeline === undefined ? null : 'deals', {
-    pipelineId: pipeline?.id,
+    ...filters,
+    ...(sort === undefined ? {} : { sort }),
     limit: 500,
-    ...(owner === '' ? {} : { ownerId: owner }),
   });
   const stuck = useLoad<{ dealId: string; days: number }[]>('stuckDeals', {}, [deals.data]);
   // Column totals in the home currency, converted on the server with each deal's rate.
   const summary = useLoad<StageSummary[]>(
     pipeline === undefined ? null : 'pipelineSummary',
-    { pipelineId: pipeline?.id, ...(owner === '' ? {} : { ownerId: owner }) },
+    filters,
     [deals.data],
   );
   const [adding, setAdding] = useState(false);
@@ -108,7 +112,7 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
             aria-label="Pipeline"
             value={pipeline.id}
             onChange={(e) => {
-              setPipelineId(e.target.value);
+              setSettings(changeSettings(settings, { pipelineId: e.target.value }));
             }}
           >
             {pipelines.data?.map((p) => (
@@ -118,7 +122,13 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
             ))}
           </select>
         ) : null}
-        <OwnerFilter team={team} value={owner} onChange={setOwner} />
+        <OwnerFilter
+          team={team}
+          value={settings.ownerId ?? ''}
+          onChange={(ownerId) => {
+            setSettings(changeSettings(settings, { ownerId }));
+          }}
+        />
         {can('createDeal') ? (
           <button
             type="button"
@@ -131,6 +141,7 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
           </button>
         ) : null}
       </Header>
+      <DealViews settings={settings} onChange={setSettings} can={can} />
       {adding ? (
         <NewDeal
           pipeline={pipeline}
@@ -668,8 +679,12 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
             </dd>
             <dt>Owner</dt>
             <dd>{ownerName(team, d.ownerId)}</dd>
+            <OwnFields objectType="deal" custom={d.custom} />
           </dl>
+          {can('updateDeal') ? <DealFields deal={d} done={data.reload} /> : null}
         </Card>
+        {can('dealScore') ? <DealScoreCard key={d.updatedAt} id={id} /> : null}
+        {can('dealSplit') ? <DealCreditCard key={d.ownerId} deal={d} can={can} /> : null}
         <DealPeople deal={d} can={can} />
         <NotesCard link={{ dealId: id }} notes={notes} can={can} saved={data.reload} />
         <TasksCard link={{ dealId: id }} tasks={tasks} can={can} saved={data.reload} />
@@ -691,6 +706,7 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
             ))}
           </ul>
         </Card>
+        <ProjectsCard link={{ dealId: id }} can={can} startable={stage?.outcome === 'won'} />
         <FilesCard recordType="deal" recordId={id} can={can} />
         <TimeCard dealId={id} can={can} />
       </div>

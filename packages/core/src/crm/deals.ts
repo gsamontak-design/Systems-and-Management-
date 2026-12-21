@@ -185,7 +185,7 @@ export function createDeal(ctx: Ctx, input: DealInput): Deal {
     company_id: v.companyId ?? null,
     close_date: v.closeDate ?? null,
     owner_id: v.ownerId ?? null,
-    custom: JSON.stringify(applyCustomValues(ctx, 'deal', {}, v.custom)),
+    custom: JSON.stringify(applyCustomValues(ctx, 'deal', {}, v.custom, toCents(v.amount))),
     created_at: at,
     updated_at: at,
     closed_at: closedAtFor(stage, at),
@@ -235,17 +235,18 @@ export function updateDeal(ctx: Ctx, id: string, patch: DealPatch): Deal {
          owner_id = @owner_id, custom = @custom, updated_at = @updated_at
        WHERE id = @id`,
   );
+  const amountCents = v.amount === undefined ? d.amountCents : toCents(v.amount);
   ctx.db.transaction(() => {
     save.run({
       id,
       name: v.name ?? d.name,
-      amount_cents: v.amount === undefined ? d.amountCents : toCents(v.amount),
+      amount_cents: amountCents,
       currency: v.currency === undefined ? d.currency : v.currency.toUpperCase(),
       contact_id: v.contactId === undefined ? d.contactId : v.contactId,
       company_id: v.companyId === undefined ? d.companyId : v.companyId,
       close_date: v.closeDate === undefined ? d.closeDate : v.closeDate,
       owner_id: v.ownerId === undefined ? d.ownerId : v.ownerId,
-      custom: JSON.stringify(applyCustomValues(ctx, 'deal', d.custom, v.custom)),
+      custom: JSON.stringify(applyCustomValues(ctx, 'deal', d.custom, v.custom, amountCents)),
       updated_at: timestamp(ctx),
     });
     logDealChanges(ctx, d);
@@ -355,18 +356,59 @@ export function dealStageHistory(ctx: Ctx, id: string): StageChange[] {
   }));
 }
 
+export const DEAL_SORTS = ['amount', 'close_date'] as const;
+
+const homeAmount = z.number().nonnegative().max(1e13);
+
+/** Ways to narrow down deals, shared by the list, the board's totals and saved views. */
+export const dealFilterFields = {
+  /** A team member's id, or "none" for deals nobody looks after. */
+  ownerId: z.string().min(1).optional(),
+  /** Amounts in the home currency, both ends included. */
+  amountMin: homeAmount.optional(),
+  amountMax: homeAmount.optional(),
+  /** Close dates, both ends included. */
+  closeFrom: isoDate.optional(),
+  closeTo: isoDate.optional(),
+  /** Whatever month it is when the list is opened. */
+  closing: z.enum(['this_month']).optional(),
+};
+const filterSchema = z.object(dealFilterFields).strict();
+export type DealFilters = z.input<typeof filterSchema>;
+
+/** SQL conditions (on `deals d`) for deal filters, and their values. */
+function filterSql(ctx: Ctx, v: z.output<typeof filterSchema>): [string, unknown][] {
+  const home = convertedSql(ctx, 'd.amount_cents', 'd.currency', DEAL_DAY('d'));
+  const conditions: [string, unknown][] = [
+    ['round(' + home + ') >= ?', v.amountMin === undefined ? undefined : toCents(v.amountMin)],
+    ['round(' + home + ') <= ?', v.amountMax === undefined ? undefined : toCents(v.amountMax)],
+    ['d.close_date >= ?', v.closeFrom],
+    ['d.close_date <= ?', v.closeTo],
+    ['substr(d.close_date, 1, 7) = ?', v.closing && timestamp(ctx).slice(0, 7)],
+    v.ownerId === 'none'
+      ? ["(d.owner_id IS NULL AND ? = 'none')", v.ownerId]
+      : ['d.owner_id = ?', v.ownerId],
+  ];
+  return conditions.filter(([, value]) => value !== undefined);
+}
+
 const listSchema = z
   .object({
     ...pageInput,
+    ...dealFilterFields,
     pipelineId: z.string().min(1).optional(),
     stageId: z.string().min(1).optional(),
     contactId: z.string().min(1).optional(),
     companyId: z.string().min(1).optional(),
     outcome: z.enum(STAGE_OUTCOMES).optional(),
-    /** A team member's id, or "none" for deals nobody looks after. */
-    ownerId: z.string().min(1).optional(),
+    /** Biggest first or closing soonest first (one page only); left out, oldest first. */
+    sort: z.enum(DEAL_SORTS).optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => v.sort === undefined || v.after === undefined, {
+    error: 'a sorted list has no next page',
+    path: ['sort'],
+  });
 export type DealListOptions = z.input<typeof listSchema>;
 
 export function listDeals(ctx: Ctx, options: DealListOptions = {}): Page<Deal> {
@@ -388,19 +430,25 @@ export function listDeals(ctx: Ctx, options: DealListOptions = {}): Page<Deal> {
       params.push(value);
     }
   }
-  if (v.ownerId === 'none') where.push('d.owner_id IS NULL');
-  else if (v.ownerId !== undefined) {
-    where.push('d.owner_id = ?');
-    params.push(v.ownerId);
+  for (const [condition, value] of filterSql(ctx, v)) {
+    where.push(condition);
+    params.push(value);
   }
   if (v.after !== undefined) {
     where.push('d.id > ?');
     params.push(v.after);
   }
+  const order =
+    v.sort === 'amount'
+      ? `${convertedSql(ctx, 'd.amount_cents', 'd.currency', DEAL_DAY('d'))} DESC NULLS LAST, d.id`
+      : v.sort === 'close_date'
+        ? 'd.close_date NULLS LAST, d.id'
+        : 'd.id';
   const sql = `SELECT d.* FROM deals d JOIN pipeline_stages s ON s.id = d.stage_id
-    ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY d.id LIMIT ?`;
+    ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order} LIMIT ?`;
   const rows = ctx.db.prepare(sql).all(...params, limit + 1) as DealRow[];
-  return toPage(rows, limit, fromRow);
+  const page = toPage(rows, limit, fromRow);
+  return v.sort === undefined ? page : { ...page, nextCursor: null };
 }
 
 export interface StageSummary {
@@ -418,20 +466,20 @@ export interface StageSummary {
 export function pipelineSummary(
   ctx: Ctx,
   pipelineId: string,
-  /** Only one owner's deals, or 'none' for deals nobody owns. */
-  options: { ownerId?: string } = {},
+  options: DealFilters = {},
 ): StageSummary[] {
   const pipeline = getPipeline(ctx, pipelineId);
+  const filters = filterSql(ctx, parseInput(filterSchema, options, 'deal filters'));
   const rows = ctx.db
     .prepare(
       `SELECT stage_id, currency, COUNT(*) AS count, COALESCE(SUM(amount_cents), 0) AS amount,
          SUM(${convertedSql(ctx, 'd.amount_cents', 'd.currency', DEAL_DAY('d'))}) AS home,
          SUM(amount_cents IS NOT NULL AND
            ${convertedSql(ctx, 'd.amount_cents', 'd.currency', DEAL_DAY('d'))} IS NULL) AS unconverted
-       FROM deals d WHERE pipeline_id = @pipeline AND archived_at IS NULL AND (@owner IS NULL OR owner_id = @owner OR (@owner = 'none' AND owner_id IS NULL))
+       FROM deals d WHERE ${['pipeline_id = ?', 'archived_at IS NULL', ...filters.map(([sql]) => sql)].join(' AND ')}
        GROUP BY stage_id, currency`,
     )
-    .all({ pipeline: pipelineId, owner: options.ownerId ?? null }) as {
+    .all(pipelineId, ...filters.map(([, value]) => value)) as {
     stage_id: string;
     currency: string;
     count: number;

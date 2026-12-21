@@ -15,6 +15,7 @@ import {
 } from '../ui.js';
 import { ContactPicker } from './Marketing.js';
 import { CurrencyInput } from '../currency.js';
+import { CreditNotesCard, LinePrice, PdfButton, PriceListsCard } from './SalesDocs.js';
 
 type Can = (op: string) => boolean;
 
@@ -25,8 +26,13 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
       tabs={[
         { path: 'money', label: 'Invoices' },
         { path: 'quotes', label: 'Quotes', show: can('quotes') },
+        { path: 'sales-orders', label: 'Sales orders', show: can('salesOrders') },
         { path: 'repeat', label: 'Repeat invoices', show: can('recurringInvoices') },
         { path: 'products', label: 'Products', show: can('products') },
+        { path: 'stock', label: 'Stock', show: can('stock') },
+        { path: 'suppliers', label: 'Suppliers', show: can('suppliers') },
+        { path: 'purchase-orders', label: 'Purchase orders', show: can('purchaseOrders') },
+        { path: 'expenses', label: 'Expenses', show: can('expenses') },
       ]}
     />
   );
@@ -111,6 +117,14 @@ interface Repeat {
   autoSend: boolean;
 }
 
+/** An invoice settled only by credit notes was never paid, so don't call it that. */
+const statusWord = (i: Invoice) =>
+  i.overdue
+    ? 'overdue'
+    : i.status === 'paid' && i.paidCents === 0 && i.creditedCents > 0
+      ? 'credited'
+      : i.status;
+
 const tone = (status: string, overdue = false) =>
   overdue || status === 'declined' || status === 'void' || status === 'cancelled'
     ? 'bad'
@@ -163,9 +177,14 @@ const fromLine = (l: Line): LineDraft => ({
 /** What is being sold: pick a product or type a line, with quantity, price and tax. */
 function LinesEditor({
   lines,
+  contactId = '',
+  currency = '',
   onChange,
 }: {
   lines: LineDraft[];
+  /** Who it is for and in what currency, to show the price they get. */
+  contactId?: string;
+  currency?: string;
   onChange: (lines: LineDraft[]) => void;
 }) {
   const products = useLoad<Product[]>('products');
@@ -204,7 +223,8 @@ function LinesEditor({
                           : {
                               productId: p.id,
                               name: p.name,
-                              unitPrice: (p.unitPriceCents / 100).toFixed(2),
+                              // Empty: SAM uses this customer's price, shown beside it.
+                              unitPrice: '',
                               taxPercent: p.taxRateBp === 0 ? '' : String(p.taxRateBp / 100),
                             },
                       );
@@ -240,15 +260,16 @@ function LinesEditor({
                   />
                 </td>
                 <td>
-                  <input
-                    aria-label={`Line ${n} price`}
-                    type="number"
-                    min="0"
-                    step="0.01"
+                  <LinePrice
+                    label={`Line ${n} price`}
                     value={l.unitPrice}
-                    onChange={(e) => {
-                      set(i, { unitPrice: e.target.value });
+                    onChange={(unitPrice) => {
+                      set(i, { unitPrice });
                     }}
+                    productId={l.productId}
+                    quantity={l.quantity}
+                    contactId={contactId}
+                    currency={currency}
                   />
                 </td>
                 <td>
@@ -365,7 +386,14 @@ function DocForm({
   onCancel,
 }: {
   kind: 'quote' | 'invoice';
-  initial?: { contactId: string; title: string; days: string; notes: string; lines: LineDraft[] };
+  initial?: {
+    contactId: string;
+    title: string;
+    days: string;
+    notes: string;
+    currency: string;
+    lines: LineDraft[];
+  };
   onSave: (doc: Record<string, unknown>) => Promise<void>;
   onCancel: () => void;
 }) {
@@ -431,7 +459,12 @@ function DocForm({
           />
         </Field>
       ) : null}
-      <LinesEditor lines={lines} onChange={setLines} />
+      <LinesEditor
+        lines={lines}
+        contactId={contactId}
+        currency={currency === '' ? (initial?.currency ?? '') : currency}
+        onChange={setLines}
+      />
       <div className="wide">
         <Field label="Notes for the customer">
           <textarea
@@ -555,9 +588,7 @@ export function Money({ can }: { can: Can }) {
                   <td>{money(i.balanceCents, i.currency)}</td>
                   <td>{day(i.dueDate)}</td>
                   <td>
-                    <Badge tone={tone(i.status, i.overdue)}>
-                      {i.overdue ? 'overdue' : i.status}
-                    </Badge>
+                    <Badge tone={tone(i.status, i.overdue)}>{statusWord(i)}</Badge>
                   </td>
                 </tr>
               ))}
@@ -585,7 +616,7 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
   return (
     <>
       <Header title={label}>
-        <Badge tone={tone(inv.status, inv.overdue)}>{inv.overdue ? 'overdue' : inv.status}</Badge>
+        <Badge tone={tone(inv.status, inv.overdue)}>{statusWord(inv)}</Badge>
       </Header>
       <MoneyTabs current="money" can={can} />
       <p>
@@ -654,7 +685,10 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
             Record payment
           </button>
         ) : null}
-        {inv.status === 'open' && inv.paidCents === 0 && can('voidInvoice') ? (
+        {inv.status === 'open' &&
+        inv.paidCents === 0 &&
+        inv.creditedCents === 0 &&
+        can('voidInvoice') ? (
           <ActionButton
             label="Void"
             confirm={`Void ${label}? It stays on record but nobody owes it.`}
@@ -672,6 +706,7 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
             }}
           />
         ) : null}
+        <PdfButton op="invoicePdf" id={id} name={label} />
       </div>
       {paying ? (
         <RecordPayment
@@ -691,6 +726,7 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
               title: '',
               days: String(inv.dueDays),
               notes: inv.notes ?? '',
+              currency: inv.currency,
               lines: inv.lines.map(fromLine),
             }}
             onCancel={() => {
@@ -713,6 +749,12 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
           <span className="kpi-label">Still owed</span>
           <strong className="kpi-value">{money(inv.balanceCents, inv.currency)}</strong>
         </div>
+        {inv.creditedCents === 0 ? null : (
+          <div className="kpi">
+            <span className="kpi-label">Credited</span>
+            <strong className="kpi-value">−{money(inv.creditedCents, inv.currency)}</strong>
+          </div>
+        )}
         <div className="kpi">
           <span className="kpi-label">Issued · due</span>
           <strong className="kpi-value">
@@ -742,6 +784,9 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
           </ul>
         )}
       </Card>
+      {inv.status === 'open' || inv.status === 'paid' ? (
+        <CreditNotesCard invoice={inv} can={can} done={one.reload} />
+      ) : null}
     </>
   );
 }
@@ -907,7 +952,9 @@ export function Quotes({ can }: { can: Can }) {
 }
 
 export function QuotePage({ id, can }: { id: string; can: Can }) {
-  const one = useLoad<{ quote: FullQuote; link: string | null }>('quote', { id });
+  const one = useLoad<{ quote: FullQuote; link: string | null; orderId: string | null }>('quote', {
+    id,
+  });
   const [editing, setEditing] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [approvalNote, setApprovalNote] = useState('');
@@ -983,7 +1030,18 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
             />
           </>
         ) : null}
-        {q.status === 'accepted' && can('invoiceFromQuote') ? (
+        {one.data.orderId !== null ? (
+          <a href={`#/sales-orders/${one.data.orderId}`}>Open its order</a>
+        ) : q.status === 'accepted' && can('orderFromQuote') ? (
+          <ActionButton
+            label="Make order"
+            run={async () => {
+              const order = await call<{ id: string }>('orderFromQuote', { id });
+              go(`/sales-orders/${order.id}`);
+            }}
+          />
+        ) : null}
+        {q.status === 'accepted' && one.data.orderId === null && can('invoiceFromQuote') ? (
           <ActionButton
             label="Make invoice"
             primary
@@ -1003,6 +1061,7 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
             }}
           />
         ) : null}
+        <PdfButton op="quotePdf" id={id} name={label} />
       </div>
       {blocked ? (
         <Card title="Approval">
@@ -1073,6 +1132,7 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
               title: q.title,
               days: '',
               notes: q.notes ?? '',
+              currency: q.currency,
               lines: q.lines.map(fromLine),
             }}
             onCancel={() => {
@@ -1244,6 +1304,9 @@ export function Products({ can }: { can: Can }) {
           </tbody>
         </table>
       )}
+      {can('priceLists') ? (
+        <PriceListsCard products={(list.data ?? []).filter((p) => p.active)} can={can} />
+      ) : null}
     </>
   );
 }

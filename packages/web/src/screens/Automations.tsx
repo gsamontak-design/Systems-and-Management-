@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  CalendarClock,
   Clock,
   GitBranch,
   Hourglass,
@@ -40,12 +41,14 @@ import {
   call,
   day,
   personName,
+  saveFile,
   when,
   type ActionInfo,
   type Contact,
   type Page,
   type PlannedChange,
   type Workflow,
+  type WorkflowResults,
 } from '../api.js';
 import {
   addStep,
@@ -53,6 +56,7 @@ import {
   describeStep,
   describeTrigger,
   disconnect,
+  durationText,
   emptyDefinition,
   freshId,
   moveStep,
@@ -89,13 +93,16 @@ import {
   useLoad,
 } from '../ui.js';
 import { cheer } from '../mobius.js';
+import { ActionButton } from '../kit.js';
 import { CodeEditor, SettingsForm } from './SettingsForm.js';
 import { FilterRules, isSimpleFilter } from './ContactTools.js';
+import { AutomationTabs, LookupFields } from './AutomationData.js';
 
 type Can = (op: string) => boolean;
 
 const STEP_KINDS: { type: StepType; label: string; hint: string }[] = [
   { type: 'wait', label: 'Wait', hint: 'Pause for a while' },
+  { type: 'wait_until', label: 'Wait until a date', hint: 'A set day, or a date in their record' },
   { type: 'condition', label: 'If / otherwise', hint: 'Go one way or another' },
   { type: 'wait_for_event', label: 'Wait for…', hint: 'Until they open, click, reply…' },
   { type: 'branch', label: 'Choose a path', hint: 'By a value, e.g. what the AI sorted' },
@@ -105,6 +112,7 @@ const STEP_KINDS: { type: StepType; label: string; hint: string }[] = [
 
 export function Automations({ can }: { can: Can }) {
   const list = useLoad<Workflow[]>('workflows');
+  const rates = useLoad<Record<string, number>>('automationRates');
   return (
     <>
       <Header title="Automations">
@@ -120,10 +128,12 @@ export function Automations({ can }: { can: Can }) {
           </button>
         ) : null}
       </Header>
+      <AutomationTabs current="automations" can={can} />
       <p className="muted">
         Draw what should happen, step by step. Nothing runs until you switch an automation on.
       </p>
-      <ErrorNote error={list.error} />
+      {can('importWorkflow') ? <ImportFile done={list.reload} /> : null}
+      <ErrorNote error={list.error ?? rates.error} />
       {list.data === null ? (
         list.error === null ? (
           <Loading what="automations" />
@@ -137,6 +147,7 @@ export function Automations({ can }: { can: Can }) {
               <th>Name</th>
               <th>Starts</th>
               <th>Status</th>
+              <th>Went well (30 days)</th>
               <th>Changed</th>
             </tr>
           </thead>
@@ -154,6 +165,7 @@ export function Automations({ can }: { can: Can }) {
                     {w.status}
                   </Badge>
                 </td>
+                <td>{rates.data?.[w.id] === undefined ? '—' : `${String(rates.data[w.id])}%`}</td>
                 <td>{day(w.updatedAt)}</td>
               </tr>
             ))}
@@ -164,6 +176,52 @@ export function Automations({ can }: { can: Can }) {
         <WhenOneFails workflows={list.data} can={can} />
       ) : null}
     </>
+  );
+}
+
+/** Brings in an automation from a file downloaded in SAM. It arrives switched off. */
+function ImportFile({ done }: { done: () => void }) {
+  const [made, setMade] = useState<{ workflow: Workflow; notes: string[] } | null>(null);
+  const action = useAction();
+  return (
+    <details className="ready-made">
+      <summary>Bring in an automation from a file</summary>
+      <input
+        type="file"
+        accept=".json,application/json"
+        aria-label="Automation file"
+        disabled={action.busy}
+        onChange={(e) => {
+          const box = e.target;
+          const file = box.files?.[0];
+          if (file === undefined) return;
+          setMade(null);
+          void action
+            .run(async () => {
+              setMade(await call('importWorkflow', { text: await file.text() }));
+              done();
+            })
+            .then(() => {
+              // So the same file can be chosen again once what was missing is there.
+              box.value = '';
+            });
+        }}
+      />
+      <ErrorNote error={action.error} />
+      {made === null ? null : (
+        <div role="status">
+          <p>
+            Added <a href={`#/automations/${made.workflow.id}`}>{made.workflow.name}</a>, switched
+            off. Look it over, then switch it on.
+          </p>
+          <ul className="issues">
+            {made.notes.map((n, i) => (
+              <li key={i}>{n}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </details>
   );
 }
 
@@ -219,6 +277,7 @@ type Box = Node<BoxData, 'box'>;
 const KIND_NAMES: Record<string, string> = {
   action: 'Do',
   wait: 'Wait',
+  wait_until: 'Wait until',
   condition: 'If',
   wait_for_event: 'Wait for',
   split: 'Split',
@@ -231,6 +290,7 @@ const KIND_ICONS: Record<string, LucideIcon> = {
   start: Zap,
   action: Play,
   wait: Hourglass,
+  wait_until: CalendarClock,
   wait_for_event: Clock,
   condition: GitBranch,
   branch: GitBranch,
@@ -524,6 +584,7 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
     workflow: Workflow;
     enrollments: Run[];
     nextRun: string | null;
+    feed: { checkedAt: string; error: string | null; waiting: number } | null;
   }>(isNew ? null : 'workflow', { id });
   const actions = useLoad<ActionInfo[]>('actions');
   const events = useLoad<string[]>('events');
@@ -663,6 +724,28 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
           >
             {workflow.status === 'active' ? 'Pause' : 'Switch on'}
           </button>
+        ) : null}
+        {workflow !== undefined && can('duplicateWorkflow') ? (
+          <ActionButton
+            label="Make a copy"
+            run={async () => {
+              const copy = await call<Workflow>('duplicateWorkflow', { id });
+              go(`/automations/${copy.id}`);
+            }}
+          />
+        ) : null}
+        {workflow !== undefined && can('exportWorkflow') ? (
+          <ActionButton
+            label="Download"
+            run={async () => {
+              const file = await call<{ name: string }>('exportWorkflow', { id });
+              saveFile(
+                `${file.name.replace(/[^\p{L}\p{N}]+/gu, '-')}.json`,
+                JSON.stringify(file, null, 2),
+                'application/json',
+              );
+            }}
+          />
         ) : null}
         {workflow !== undefined && can('deleteWorkflow') ? (
           <button
@@ -881,6 +964,16 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
                   }}
                 />
               )}
+              {workflow === undefined ? null : (
+                <Results
+                  id={id}
+                  runs={loaded.data}
+                  stepName={(nodeId) => {
+                    const n = def.nodes.find((x) => x.id === nodeId);
+                    return n === undefined ? 'a step since removed' : describeStep(n, labels);
+                  }}
+                />
+              )}
               {loaded.data === null ? null : (
                 <RunHistory
                   runs={loaded.data.enrollments}
@@ -890,6 +983,18 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
                     const n = def.nodes.find((x) => x.id === nodeId);
                     return n === undefined ? nodeId : describeStep(n, labels);
                   }}
+                />
+              )}
+              {loaded.data?.feed == null ? null : loaded.data.feed.error === null ? (
+                <p className="muted small">
+                  Feed checked {when(loaded.data.feed.checkedAt)}
+                  {loaded.data.feed.waiting === 0
+                    ? '.'
+                    : `. New items waiting to start: ${String(loaded.data.feed.waiting)}.`}
+                </p>
+              ) : (
+                <ErrorNote
+                  error={`The feed could not be read (${when(loaded.data.feed.checkedAt)}): ${loaded.data.feed.error}. SAM keeps trying.`}
                 />
               )}
               {workflow === undefined ? null : (
@@ -954,7 +1059,7 @@ function TriggerEditor({
   const value =
     trigger.type === 'manual'
       ? 'manual'
-      : trigger.type === 'schedule' || trigger.type === 'date'
+      : trigger.type !== 'event'
         ? trigger.type
         : trigger.eventType;
   return (
@@ -972,13 +1077,16 @@ function TriggerEditor({
                   ? { type: 'schedule', every: 'day', at: '09:00', segmentId: '' }
                   : v === 'date'
                     ? { type: 'date', field: '', at: '09:00' }
-                    : { type: 'event', eventType: v },
+                    : v === 'feed'
+                      ? { type: 'feed', url: '', segmentId: '' }
+                      : { type: 'event', eventType: v },
             );
           }}
         >
           <option value="manual">When I start someone by hand</option>
           <option value="schedule">On a schedule, for everyone in a list</option>
           <option value="date">On a date in each person&apos;s record (birthday, renewal…)</option>
+          <option value="feed">When a website feed has something new, for a list</option>
           {events.map((ev) => (
             <option key={ev} value={ev}>
               When {ev.replaceAll('.', ' ').replaceAll('_', ' ')}
@@ -991,6 +1099,44 @@ function TriggerEditor({
       </Field>
       {trigger.type === 'date' ? (
         <DateTriggerFields trigger={trigger} disabled={disabled} onChange={onChange} />
+      ) : null}
+      {trigger.type === 'feed' ? (
+        <div className="settings-form">
+          <Field label="Address of the feed (RSS or Atom)">
+            <input
+              type="url"
+              disabled={disabled}
+              placeholder="https://example.com/feed.xml"
+              value={trigger.url}
+              onChange={(e) => {
+                onChange({ ...trigger, url: e.target.value });
+              }}
+            />
+          </Field>
+          <Field label="Each new item starts everyone in">
+            <select
+              disabled={disabled}
+              value={trigger.segmentId}
+              onChange={(e) => {
+                onChange({ ...trigger, segmentId: e.target.value });
+              }}
+            >
+              <option value="">Choose a list…</option>
+              {(lists.data ?? []).map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <p className="muted small">
+            SAM looks every 15 minutes. What is in the feed when you switch this on doesn&apos;t
+            count; after that each item starts the automation once. Steps can use{' '}
+            {'{{trigger.title}}'}, {'{{trigger.link}}'}, {'{{trigger.summary}}'} and{' '}
+            {'{{trigger.date}}'}. If people are still going through an earlier item, the next one
+            waits for them, a day at most.
+          </p>
+        </div>
       ) : null}
       {trigger.type === 'schedule' ? (
         <div className="settings-form">
@@ -1270,27 +1416,51 @@ function StepEditor({
           <p className="muted small">
             Text can use {'{{firstName}}'} and other contact fields, {'{{trigger.…}}'} for what
             started the run (e.g. {'{{trigger.answers.message}}'}), and {'{{steps.<step id>.…}}'}{' '}
-            for what earlier steps made. This step's id is <code>{step.id}</code>.
+            for what earlier steps made. This step's id is <code>{step.id}</code>. {'{{shared.…}}'}{' '}
+            is one of your <a href="#/shared">shared values</a>.
           </p>
-          <SettingsForm
-            schema={actions.find((a) => a.name === step.action)?.settings ?? {}}
-            value={step.params ?? {}}
-            disabled={disabled}
-            onChange={(params) => {
-              onChange({ params });
-            }}
-          />
-          <label className="check">
-            <input
-              type="checkbox"
+          {step.action === 'for_each' ? (
+            <RepeatFields
+              params={step.params ?? {}}
+              actions={actions}
               disabled={disabled}
-              checked={step.onError !== undefined}
-              onChange={(e) => {
-                onChange({ onError: e.target.checked ? null : undefined });
+              onChange={(params) => {
+                onChange({ params });
               }}
             />
-            If it still fails after 3 tries, go another way
-          </label>
+          ) : step.action === 'find_row' || step.action === 'save_row' ? (
+            <LookupFields
+              action={step.action}
+              params={step.params ?? {}}
+              stepId={step.id}
+              disabled={disabled}
+              onChange={(params) => {
+                onChange({ params });
+              }}
+            />
+          ) : (
+            <SettingsForm
+              schema={actions.find((a) => a.name === step.action)?.settings ?? {}}
+              value={step.params ?? {}}
+              disabled={disabled}
+              onChange={(params) => {
+                onChange({ params });
+              }}
+            />
+          )}
+          {step.action === 'stop_with_error' ? null : (
+            <label className="check">
+              <input
+                type="checkbox"
+                disabled={disabled}
+                checked={step.onError !== undefined}
+                onChange={(e) => {
+                  onChange({ onError: e.target.checked ? null : undefined });
+                }}
+              />
+              If it still fails after 3 tries, go another way
+            </label>
+          )}
           {step.onError === undefined ? null : (
             <p className="muted small">
               Join the “if it fails” path to the steps to take instead (left unjoined, the run
@@ -1309,6 +1479,9 @@ function StepEditor({
             }}
           />
         </Field>
+      ) : null}
+      {step.type === 'wait_until' ? (
+        <WaitUntilFields step={step} disabled={disabled} onChange={onChange} />
       ) : null}
       {step.type === 'wait_for_event' ? (
         <>
@@ -1535,6 +1708,172 @@ function StepEditor({
   );
 }
 
+/** The list, the action to repeat for each item in it, and that action's own settings. */
+function RepeatFields({
+  params,
+  actions,
+  disabled,
+  onChange,
+}: {
+  params: Record<string, unknown>;
+  actions: ActionInfo[];
+  disabled: boolean;
+  onChange: (params: Record<string, unknown>) => void;
+}) {
+  const inner = actions.find((a) => a.name === params.action);
+  return (
+    <div className="settings-form">
+      <Field label="The list *">
+        <textarea
+          rows={3}
+          disabled={disabled}
+          placeholder="{{trigger.products}}"
+          value={typeof params.list === 'string' ? params.list : ''}
+          onChange={(e) => {
+            onChange({ ...params, list: e.target.value });
+          }}
+        />
+      </Field>
+      <Field label="For each item, do *">
+        <select
+          disabled={disabled}
+          value={inner?.name ?? ''}
+          onChange={(e) => {
+            const { action: _a, params: _p, ...rest } = params;
+            onChange(
+              e.target.value === '' ? rest : { ...rest, action: e.target.value, params: {} },
+            );
+          }}
+        >
+          <option value="">Choose…</option>
+          {actions
+            .filter((a) => a.name !== 'for_each')
+            .map((a) => (
+              <option key={a.name} value={a.name}>
+                {a.label}
+              </option>
+            ))}
+        </select>
+      </Field>
+      {inner === undefined ? null : (
+        <>
+          <p className="muted small">
+            {inner.description} Use {'{{item}}'} for the item and {'{{itemNumber}}'} for its place
+            in the list.
+          </p>
+          {inner.name === 'find_row' || inner.name === 'save_row' ? (
+            <LookupFields
+              key={inner.name}
+              action={inner.name}
+              params={(params.params ?? {}) as Record<string, unknown>}
+              disabled={disabled}
+              onChange={(p) => {
+                onChange({ ...params, params: p });
+              }}
+            />
+          ) : (
+            <SettingsForm
+              key={inner.name}
+              schema={inner.settings}
+              value={(params.params ?? {}) as Record<string, unknown>}
+              disabled={disabled}
+              onChange={(p) => {
+                onChange({ ...params, params: p });
+              }}
+            />
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Which day (set, or from the person's record), moved by some days, and what if it is over. */
+function WaitUntilFields({
+  step,
+  disabled,
+  onChange,
+}: {
+  step: Extract<Step, { type: 'wait_until' }>;
+  disabled: boolean;
+  onChange: (patch: Partial<Step>) => void;
+}) {
+  const fields = useLoad<{ key: string; label: string; type: string }[]>('customFields', {
+    objectType: 'contact',
+  });
+  const dates = (fields.data ?? []).filter((f) => f.type === 'date');
+  return (
+    <>
+      <Field label="Which date">
+        <select
+          disabled={disabled}
+          value={step.field ?? ''}
+          onChange={(e) => {
+            onChange(
+              e.target.value === ''
+                ? { field: undefined, date: '' }
+                : { field: e.target.value, date: undefined },
+            );
+          }}
+        >
+          <option value="">A day I choose</option>
+          {dates.map((f) => (
+            <option key={f.key} value={`custom.${f.key}`}>
+              Their {f.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {step.field !== undefined ? null : (
+        <Field label="Day">
+          <input
+            type="date"
+            disabled={disabled}
+            value={step.date ?? ''}
+            onChange={(e) => {
+              onChange({ date: e.target.value });
+            }}
+          />
+        </Field>
+      )}
+      <Field label="Days after it (use a minus for days before)">
+        <input
+          type="number"
+          min={-365}
+          max={365}
+          disabled={disabled}
+          value={step.offsetDays ?? ''}
+          onChange={(e) => {
+            onChange({ offsetDays: e.target.value === '' ? undefined : Number(e.target.value) });
+          }}
+        />
+      </Field>
+      <Field label="Time">
+        <input
+          type="time"
+          disabled={disabled}
+          value={step.at ?? '09:00'}
+          onChange={(e) => {
+            onChange({ at: e.target.value });
+          }}
+        />
+      </Field>
+      <Field label="If it has already passed, or is empty">
+        <select
+          disabled={disabled}
+          value={step.ifPassed}
+          onChange={(e) => {
+            onChange({ ifPassed: e.target.value as typeof step.ifPassed });
+          }}
+        >
+          <option value="continue">Carry on with the next step</option>
+          <option value="leave">Leave the automation</option>
+        </select>
+      </Field>
+    </>
+  );
+}
+
 /** Try the automation on one contact (nothing is sent), or start them in it for real. */
 function TryIt({
   workflowId,
@@ -1739,7 +2078,15 @@ function ReadyMade({ onDraft }: { onDraft: (d: Definition, name: string) => void
 /** What has to be connected or turned on before the steps can work. */
 function Needs({ def }: { def: Definition }) {
   const used = [
-    ...new Set(def.nodes.flatMap((n) => (n.type === 'action' ? [n.action] : []))),
+    ...new Set(
+      def.nodes.flatMap((n) =>
+        n.type !== 'action'
+          ? []
+          : n.action === 'for_each' && typeof n.params?.action === 'string'
+            ? [n.action, n.params.action]
+            : [n.action],
+      ),
+    ),
   ].sort();
   const needs = useLoad<string[]>(used.length === 0 ? null : 'workflowNeeds', {
     definition: { nodes: used.map((action) => ({ action })) },
@@ -1820,6 +2167,67 @@ function stepResult(detail: Record<string, unknown>): string {
     .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`)
     .join(', ')
     .slice(0, 300);
+}
+
+/** How it did over the last 30 days, and what went wrong most. */
+function Results({
+  id,
+  runs,
+  stepName,
+}: {
+  id: string;
+  /** Loaded again whenever the runs are. */
+  runs: unknown;
+  stepName: (nodeId: string) => string;
+}) {
+  const results = useLoad<WorkflowResults>('workflowResults', { id }, [runs]);
+  const r = results.data;
+  const minutes = r?.typicalMinutes ?? null;
+  return (
+    <Card title={`Results (last ${String(r?.days ?? 30)} days)`}>
+      {r === null ? null : (
+        <>
+          <p>
+            {r.started} started, {r.finished} finished, {r.failed} failed.
+          </p>
+          {r.successRate === null ? null : (
+            <p>
+              <strong>{r.successRate}%</strong> went well
+            </p>
+          )}
+          {minutes === null ? null : (
+            <p>
+              Typical time to finish:{' '}
+              {minutes === 0
+                ? 'under a minute'
+                : durationText({
+                    days: Math.floor(minutes / 1440),
+                    hours: Math.floor((minutes % 1440) / 60),
+                    minutes: minutes % 60,
+                  })}
+            </p>
+          )}
+          {r.failures.length === 0 ? null : (
+            <>
+              <p className="muted small">What went wrong most:</p>
+              <ul className="plain" aria-label="What went wrong most">
+                {r.failures.map((f, i) => (
+                  <li key={i}>
+                    {f.message}{' '}
+                    <span className="muted">
+                      · {f.nodeId === null ? 'the run' : stepName(f.nodeId)} · {f.count}{' '}
+                      {f.count === 1 ? 'time' : 'times'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </>
+      )}
+      <ErrorNote error={results.error} />
+    </Card>
+  );
 }
 
 /** Who went through this automation, what happened at each step, and a retry for failures. */
@@ -1904,7 +2312,8 @@ function RunHistory({
                         {result === '' ? null : <div className="small">{result}</div>}
                         {typeof s.detail.error === 'string' ? (
                           <div className="small error">Error: {s.detail.error}</div>
-                        ) : typeof s.detail.reason === 'string' && s.outcome !== 'completed' ? (
+                        ) : typeof s.detail.reason === 'string' &&
+                          (s.outcome !== 'completed' || s.detail.status === 'suppressed') ? (
                           <div className="small muted">{s.detail.reason}</div>
                         ) : null}
                         {lastFailure && s.nodeId !== null && can('retryEnrollment') ? (

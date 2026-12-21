@@ -310,7 +310,10 @@ export function Webhooks({ can }: { can: Can }) {
         header <code>X-SAM-Signature: sha256=…</code>.
         {list.data?.relayAddress === null
           ? ' Connect the website relay in Settings so services on the internet can reach it.'
-          : ''}
+          : ''}{' '}
+        An automation can choose the answer the service gets with the step “Reply to a webhook”.
+        That only works for posts sent straight to this computer: the website relay answers by
+        itself, before SAM has seen the post.
       </p>
       {adding ? (
         <Card title="New webhook">

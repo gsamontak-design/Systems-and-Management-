@@ -32,6 +32,16 @@ export type Step =
       onError?: string | null | undefined;
     })
   | (Base & { type: 'wait'; duration: Duration; next: string | null })
+  | (Base & {
+      type: 'wait_until';
+      /** A fixed day, or a date field such as "custom.renewal": one of the two. */
+      date?: string | undefined;
+      field?: string | undefined;
+      offsetDays?: number | undefined;
+      at?: string | undefined;
+      ifPassed: 'continue' | 'leave';
+      next: string | null;
+    })
   | (Base & { type: 'condition'; filter: unknown; yes: string | null; no: string | null })
   | (Base & {
       type: 'wait_for_event';
@@ -93,7 +103,8 @@ export type Trigger =
       dayOfMonth?: number;
       segmentId: string;
     }
-  | { type: 'date'; field: string; daysBefore?: number; yearly?: boolean; at?: string };
+  | { type: 'date'; field: string; daysBefore?: number; yearly?: boolean; at?: string }
+  | { type: 'feed'; url: string; segmentId: string };
 
 export interface Definition {
   trigger: Trigger;
@@ -125,6 +136,7 @@ export function outlets(step: Step): Outlet[] {
           : [{ handle: 'onError', label: 'if it fails', target: step.onError }]),
       ];
     case 'wait':
+    case 'wait_until':
       return [{ handle: 'next', label: 'then', target: step.next }];
     case 'condition':
       return [
@@ -167,6 +179,7 @@ export function setOutlet(step: Step, handle: string, target: string | null): St
         ? { ...step, [handle]: target }
         : step;
     case 'wait':
+    case 'wait_until':
       return handle === 'next' ? { ...step, next: target } : step;
     case 'condition':
       return handle === 'yes' || handle === 'no' ? { ...step, [handle]: target } : step;
@@ -320,6 +333,8 @@ function makeStep(type: StepType, id: string, ui: Position, action?: string): St
       return { id, type, action: action ?? 'create_task', params: {}, next: null, ui };
     case 'wait':
       return { id, type, duration: { days: 1 }, next: null, ui };
+    case 'wait_until':
+      return { id, type, date: '', at: '09:00', ifPassed: 'continue', next: null, ui };
     case 'condition':
       return {
         id,
@@ -407,6 +422,12 @@ export function durationText(d: Duration | undefined): string {
   return parts.join(' ') || '0 minutes';
 }
 
+/** "3 days before ", "1 day after " or nothing. */
+function dayOffset(days: number): string {
+  if (days === 0) return '';
+  return `${durationText({ days: Math.abs(days) })} ${days < 0 ? 'before' : 'after'} `;
+}
+
 /** One line about a step, for its box on the canvas. */
 export function describeStep(step: Step, actionLabels: Record<string, string> = {}): string {
   if (step.label !== undefined && step.label !== '') return step.label;
@@ -418,6 +439,11 @@ export function describeStep(step: Step, actionLabels: Record<string, string> = 
     }
     case 'wait':
       return `Wait ${durationText(step.duration)}`;
+    case 'wait_until': {
+      const what =
+        step.field === undefined ? step.date : `their ${step.field.slice(7).replaceAll('_', ' ')}`;
+      return `Wait until ${dayOffset(step.offsetDays ?? 0)}${what === undefined || what === '' ? '…' : what}`;
+    }
     case 'condition':
       return 'If / otherwise';
     case 'wait_for_event':
@@ -436,6 +462,7 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 export function describeTrigger(t: Trigger): string {
   if (t.type === 'manual') return 'Started by hand';
   if (t.type === 'event') return `When ${t.eventType} happens`;
+  if (t.type === 'feed') return 'When a feed has a new item, for a list';
   const at = t.at ?? '09:00';
   if (t.type === 'date') {
     const n = t.daysBefore ?? 0;
@@ -472,11 +499,25 @@ export function problems(def: Definition): string[] {
       out.push(`“${describeStep(n)}” is not connected to anything before it.`);
     }
   }
+  for (const n of def.nodes) {
+    if (n.type === 'wait_until' && (n.field ?? n.date ?? '') === '') {
+      out.push(`Choose the date for “${describeStep(n)}”.`);
+    }
+    if (n.type === 'action' && n.action === 'for_each' && typeof n.params?.action !== 'string') {
+      out.push('Choose what “Repeat for each item” should do.');
+    }
+  }
   if (def.trigger.type === 'event' && def.trigger.eventType.trim() === '') {
     out.push('Choose what starts the automation.');
   }
   if (def.trigger.type === 'schedule' && def.trigger.segmentId === '') {
     out.push('Choose the list the schedule runs for.');
+  }
+  if (def.trigger.type === 'feed' && def.trigger.url.trim() === '') {
+    out.push('Fill in the address of the feed.');
+  }
+  if (def.trigger.type === 'feed' && def.trigger.segmentId === '') {
+    out.push('Choose the list each new item starts.');
   }
   if (def.trigger.type === 'date' && def.trigger.field === '') {
     out.push('Choose the date field the automation goes by.');

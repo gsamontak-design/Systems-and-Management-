@@ -123,7 +123,9 @@ function fromRow(ctx: Ctx, r: Row): RecurringInvoice {
   const lines = JSON.parse(r.lines) as z.output<typeof linesInput>;
   let amountCents = 0;
   try {
-    amountCents = totalsOf(buildLines(ctx, lines, r.currency)).totalCents;
+    amountCents = totalsOf(
+      buildLines(ctx, lines, r.currency, { contactId: r.contact_id }),
+    ).totalCents;
   } catch {
     // A product on it was deleted or changed currency; billing will say so.
   }
@@ -197,7 +199,7 @@ export function createRecurringInvoice(ctx: Ctx, input: RecurringInvoiceInput): 
   const contact = getContact(ctx, v.contactId);
   const deal = v.dealId == null ? null : getDeal(ctx, v.dealId);
   const currency = v.currency ?? deal?.currency ?? defaultCurrency(ctx);
-  const totals = totalsOf(buildLines(ctx, v.lines, currency));
+  const totals = totalsOf(buildLines(ctx, v.lines, currency, { contactId: contact.id }));
   if (totals.totalCents <= 0)
     throw new SamError('VALIDATION', 'A subscription needs something to pay');
   const today = businessToday(ctx);
@@ -278,7 +280,10 @@ export function updateRecurringInvoice(
       `This subscription has ${sub.status === 'ended' ? 'ended' : 'been cancelled'}`,
     );
   }
-  if (v.lines !== undefined && totalsOf(buildLines(ctx, v.lines, sub.currency)).totalCents <= 0) {
+  if (
+    v.lines !== undefined &&
+    totalsOf(buildLines(ctx, v.lines, sub.currency, { contactId: sub.contactId })).totalCents <= 0
+  ) {
     throw new SamError('VALIDATION', 'A subscription needs something to pay');
   }
   const endDate = v.endDate === undefined ? sub.endDate : v.endDate;

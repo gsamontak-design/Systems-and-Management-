@@ -1,3 +1,5 @@
+import type { PopupData } from './popup.js';
+
 /**
  * Storage for one client's site, inside its own Durable Object (SQLite). Holds the site's
  * settings and a queue ("inbox") of things that happened, which the client's app collects.
@@ -36,6 +38,7 @@ export const ITEM_KINDS = [
   'view',
   'portal',
   'confirm',
+  'document',
 ] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
@@ -86,8 +89,10 @@ export interface LandingPageData {
   description: string | null;
   /** The button and link colour, e.g. "#1d4ed8". */
   accent: string;
-  /** Made safe by the app; shown with no scripts allowed. */
+  /** Made safe by the app; shown with no scripts of its own allowed. */
   html: string;
+  /** A second version, shown to half of the visitors while a page test runs. */
+  test?: { id: string; title: string; html: string };
 }
 
 /** One customer's portal page, encrypted with a key made from their link's secret. */
@@ -98,6 +103,29 @@ export interface PortalEntry {
   iv: string;
   ct: string;
 }
+
+export const SERVICE_STATES = ['working', 'slow', 'down', 'maintenance'] as const;
+
+/** The public status page, exactly as the app published it. */
+export interface StatusPageData {
+  title: string;
+  updatedAt: string;
+  services: {
+    name: string;
+    description: string | null;
+    state: (typeof SERVICE_STATES)[number];
+  }[];
+  incidents: {
+    title: string;
+    service: string | null;
+    startedAt: string;
+    resolvedAt: string | null;
+    updates: { message: string; at: string }[];
+  }[];
+}
+
+/** A Durable Object keeps at most 2 MB in one value, so files are stored in pieces. */
+const PIECE_BYTES = 1024 * 1024;
 
 export interface ChatReply {
   id: number;
@@ -119,8 +147,16 @@ export class SiteStore {
     );
     sql.exec(`CREATE TABLE IF NOT EXISTS booking (slug TEXT PRIMARY KEY, data TEXT NOT NULL)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS pages (slug TEXT PRIMARY KEY, data TEXT NOT NULL)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS popups (id TEXT PRIMARY KEY, data TEXT NOT NULL)`);
     sql.exec(
       `CREATE TABLE IF NOT EXISTS portal (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, iv TEXT NOT NULL, ct TEXT NOT NULL)`,
+    );
+    // Shared files, encrypted with a key made from the link's secret; id is that secret's sha256.
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0)`,
+    );
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS document_parts (id TEXT NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (id, n))`,
     );
     sql.exec(
       `CREATE TABLE IF NOT EXISTS chat_out (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, at TEXT NOT NULL, text TEXT NOT NULL)`,
@@ -170,6 +206,76 @@ export class SiteStore {
       : { id: String(r.id), expiresAt: String(r.expires_at), iv: String(r.iv), ct: String(r.ct) };
   }
 
+  /** Replaces the status page; null takes it down. */
+  replaceStatus(page: StatusPageData | null): void {
+    this.sql.exec("DELETE FROM config WHERE k = 'status_page'");
+    if (page !== null) {
+      this.sql.exec("INSERT INTO config (k, v) VALUES ('status_page', ?)", JSON.stringify(page));
+    }
+  }
+
+  statusPage(): StatusPageData | null {
+    const row = this.sql.exec("SELECT v FROM config WHERE k = 'status_page'").toArray()[0];
+    return row === undefined ? null : (JSON.parse(String(row.v)) as StatusPageData);
+  }
+
+  /** Keeps only these shared files. Returns the ids whose contents are still needed. */
+  keepDocuments(links: { id: string; expiresAt: string }[]): string[] {
+    const wanted = new Set(links.map((l) => l.id));
+    for (const { id } of this.sql.exec('SELECT id FROM documents').toArray()) {
+      if (wanted.has(String(id))) continue;
+      this.sql.exec('DELETE FROM document_parts WHERE id = ?', String(id));
+      this.sql.exec('DELETE FROM documents WHERE id = ?', String(id));
+    }
+    for (const l of links) {
+      this.sql.exec(
+        'INSERT INTO documents (id, expires_at) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET expires_at = excluded.expires_at',
+        l.id,
+        l.expiresAt,
+      );
+    }
+    return this.sql
+      .exec('SELECT id FROM documents WHERE ready = 0 ORDER BY id')
+      .toArray()
+      .map((r) => String(r.id));
+  }
+
+  /** Saves a shared file's (encrypted) contents. False if its link isn't on. */
+  saveDocument(id: string, bytes: ArrayBuffer): boolean {
+    if (this.document(id) === null) return false;
+    this.sql.exec('DELETE FROM document_parts WHERE id = ?', id);
+    for (let n = 0; n * PIECE_BYTES < bytes.byteLength; n++) {
+      // The storage also takes and returns blobs as ArrayBuffers; only this table has them.
+      const part = bytes.slice(n * PIECE_BYTES, (n + 1) * PIECE_BYTES) as unknown as SqlValue;
+      this.sql.exec('INSERT INTO document_parts (id, n, bytes) VALUES (?, ?, ?)', id, n, part);
+    }
+    this.sql.exec('UPDATE documents SET ready = 1 WHERE id = ?', id);
+    return true;
+  }
+
+  document(id: string): { expiresAt: string; ready: boolean } | null {
+    const row = this.sql
+      .exec('SELECT expires_at, ready FROM documents WHERE id = ?', id)
+      .toArray()[0];
+    return row === undefined
+      ? null
+      : { expiresAt: String(row.expires_at), ready: Number(row.ready) === 1 };
+  }
+
+  documentBytes(id: string): Uint8Array<ArrayBuffer> {
+    const parts = this.sql
+      .exec('SELECT bytes FROM document_parts WHERE id = ? ORDER BY n', id)
+      .toArray()
+      .map((r) => new Uint8Array(r.bytes as unknown as ArrayBuffer));
+    const all = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+    let at = 0;
+    for (const p of parts) {
+      all.set(p, at);
+      at += p.byteLength;
+    }
+    return all;
+  }
+
   /** Replaces all landing pages with what the app published. */
   replacePages(pages: LandingPageData[]): void {
     this.sql.exec('DELETE FROM pages');
@@ -181,6 +287,19 @@ export class SiteStore {
   landingPage(slug: string): LandingPageData | null {
     const row = this.sql.exec('SELECT data FROM pages WHERE slug = ?', slug).toArray()[0];
     return row === undefined ? null : (JSON.parse(String(row.data)) as LandingPageData);
+  }
+
+  /** Replaces all website pop-ups with what the app published. */
+  replacePopups(popups: PopupData[]): void {
+    this.sql.exec('DELETE FROM popups');
+    for (const p of popups) {
+      this.sql.exec('INSERT INTO popups (id, data) VALUES (?, ?)', p.formId, JSON.stringify(p));
+    }
+  }
+
+  popup(formId: string): PopupData | null {
+    const row = this.sql.exec('SELECT data FROM popups WHERE id = ?', formId).toArray()[0];
+    return row === undefined ? null : (JSON.parse(String(row.data)) as PopupData);
   }
 
   /** Replaces all booking pages with what the app published. */
@@ -311,7 +430,9 @@ export class SiteStore {
   push(kind: ItemKind, data: string, at: string): boolean {
     const n = this.count();
     const limit =
-      kind === 'open' || kind === 'click' || kind === 'view' ? MAX_TRACKING_ITEMS : MAX_ITEMS;
+      kind === 'open' || kind === 'click' || kind === 'view' || kind === 'document'
+        ? MAX_TRACKING_ITEMS
+        : MAX_ITEMS;
     if (n >= limit) return false;
     this.sql.exec('INSERT INTO inbox (at, kind, data) VALUES (?, ?, ?)', at, kind, data);
     return true;

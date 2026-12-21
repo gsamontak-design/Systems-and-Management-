@@ -1,10 +1,13 @@
 import { z } from 'zod';
-import { SamError } from '../errors.js';
+import { isSamError, SamError } from '../errors.js';
 import { getCompany } from '../crm/companies.js';
 import type { Contact } from '../crm/contacts.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { listCustomFields } from '../crm/customFields.js';
+import { getSegment, isInSegment } from '../crm/segments.js';
 import { notFound, parseInput } from '../crm/validation.js';
+import { sharedFieldValues } from '../workflows/sharedValues.js';
+import { clearContentApproval } from '../marketing/contentApprovals.js';
 
 /**
  * Email templates are written in very simple text:
@@ -61,7 +64,11 @@ const BUILT_IN_FIELDS = [
 
 /** Fields a template may use, including this workspace's custom contact fields. */
 export function templateFields(ctx: Ctx): string[] {
-  return [...BUILT_IN_FIELDS, ...listCustomFields(ctx, 'contact').map((d) => `custom.${d.key}`)];
+  return [
+    ...BUILT_IN_FIELDS,
+    ...listCustomFields(ctx, 'contact').map((d) => `custom.${d.key}`),
+    ...Object.keys(sharedFieldValues(ctx)),
+  ];
 }
 
 function unknownTags(ctx: Ctx, ...texts: string[]): string[] {
@@ -181,6 +188,8 @@ export function updateTemplate(ctx: Ctx, id: string, patch: Partial<TemplateInpu
       'UPDATE email_templates SET name = ?, subject = ?, body = ?, kind = ?, topic = ?, updated_at = ? WHERE id = ?',
     )
     .run(v.name, v.subject, v.body, v.kind ?? current.kind, v.topic ?? null, timestamp(ctx), id);
+  if (v.subject !== current.subject || v.body !== current.body || v.kind !== current.kind)
+    clearContentApproval(ctx, 'email', id);
   return getTemplate(ctx, id);
 }
 
@@ -203,6 +212,7 @@ export function fieldValues(
     phone: contact.phone ?? '',
     'company.name': contact.companyId === null ? '' : getCompany(ctx, contact.companyId).name,
     'business.name': businessName,
+    ...sharedFieldValues(ctx),
   };
   for (const [key, value] of Object.entries(contact.custom))
     values[`custom.${key}`] = String(value);
@@ -270,6 +280,61 @@ const looks = (line: string): Record<string, string> =>
       .map((p) => p.split('=') as [string, string]),
   );
 
+/** First line of a block (before its look), e.g. `%? on=<list id>`: who gets that block. */
+const CONDITION = /^%\? (on|not)=([A-Za-z0-9_-]{1,64})$/;
+export interface BlockCondition {
+  listId: string;
+  /** True: only people on the list get the block. False: only people who aren't. */
+  on: boolean;
+}
+
+function splitCondition(whole: string): { condition: BlockCondition | null; block: string } {
+  const first = whole.split('\n')[0] ?? '';
+  const m = CONDITION.exec(first);
+  return m === null
+    ? { condition: null, block: whole }
+    : {
+        condition: { listId: m[2] ?? '', on: m[1] === 'on' },
+        block: whole.slice(first.length).trim(),
+      };
+}
+
+const splitBlocks = (source: string): string[] =>
+  source
+    .replace(/\r\n?/g, '\n')
+    .split(/\n\s*\n/)
+    .map((b) => b.trim())
+    .filter((b) => b !== '');
+
+/**
+ * The email body for one contact, without the blocks meant for other people. A block whose
+ * list is gone (or whose rules no longer work) is left out. Empty when nothing is left.
+ */
+export function bodyFor(ctx: Ctx, body: string, contactId: string): string {
+  const kept = splitBlocks(body).flatMap((whole) => {
+    const { condition, block } = splitCondition(whole);
+    if (condition === null) return [block];
+    try {
+      return isInSegment(ctx, condition.listId, contactId) === condition.on ? [block] : [];
+    } catch (error) {
+      if (!isSamError(error)) throw error;
+      return [];
+    }
+  });
+  return kept.every((b) => DESIGN.test(b)) ? '' : kept.join('\n\n');
+}
+
+/** Who gets a block, in plain words for previews. */
+export function conditionWords(ctx: Ctx, c: BlockCondition): string {
+  try {
+    const { name } = getSegment(ctx, c.listId);
+    return c.on ? `Only for people on “${name}”` : `Only for people not on “${name}”`;
+  } catch (error) {
+    if (!isSamError(error, 'NOT_FOUND')) throw error;
+    return 'Hidden for everyone: its list was deleted';
+  }
+}
+
 export interface RenderedBody {
   text: string;
   html: string;
@@ -281,11 +346,17 @@ export interface RenderedBody {
  * from the template and the contact is escaped; only our own tags make it into the HTML.
  * `wrapLink` lets the caller swap each link for a tracked one. `picture` says where an added
  * picture comes from (an inline attachment when sent, the picture itself in a preview).
+ * Blocks for some people only are all shown here (bodyFor leaves them out); a preview gives
+ * `condition` to say above each one who gets it.
  */
 export function renderBody(
   source: string,
   wrapLink: (url: string) => string = (u) => u,
-  options: { now?: Date; picture?: (id: string) => string } = {},
+  options: {
+    now?: Date;
+    picture?: (id: string) => string;
+    condition?: (c: BlockCondition) => string;
+  } = {},
 ): RenderedBody {
   const now = options.now ?? new Date();
   const picture = options.picture ?? ((id: string) => `cid:${id}@sam`);
@@ -303,15 +374,18 @@ export function renderBody(
     }
     return out + escapeHtml(line.slice(last)).replace(BOLD, '<strong>$1</strong>');
   };
-  const all = source
-    .replace(/\r\n?/g, '\n')
-    .split(/\n\s*\n/)
-    .map((b) => b.trim())
-    .filter((b) => b !== '');
+  const conditions = new Map<number, BlockCondition>();
+  const all = splitBlocks(source);
   const designBlock = all.find((b) => DESIGN.test(b));
   const design = designBlock === undefined ? {} : looks(designBlock);
   const accent = design.accent ?? '#1f6f5c';
-  const blocks = all.filter((b) => b !== designBlock);
+  const blocks = all
+    .filter((b) => b !== designBlock)
+    .map((whole, i) => {
+      const { condition, block } = splitCondition(whole);
+      if (condition !== null) conditions.set(i, condition);
+      return block;
+    });
   /** One block's HTML; inside columns and product boxes each line is a block of its own. */
   const renderBlock = (whole: string, nested = false): string => {
     const first = whole.split('\n')[0] ?? '';
@@ -402,7 +476,13 @@ export function renderBody(
     ].filter(Boolean);
     return css.length === 0 ? out : `<div style="${css.join(';')}">${out}</div>`;
   };
-  const html = blocks.map((b) => renderBlock(b)).join('\n');
+  const html = blocks
+    .map((b, i) => {
+      const condition = conditions.get(i);
+      if (condition === undefined || options.condition === undefined) return renderBlock(b);
+      return `<div style="border-left:3px solid #8e8e93;padding-left:12px"><p style="margin:0;font-size:12px;color:#6e6e73">${escapeHtml(options.condition(condition))}</p>${renderBlock(b)}</div>`;
+    })
+    .join('\n');
   /** The plain-text copy of a designer block (`::` line), or the block as it is. */
   const plain = (b: string): string => {
     const lines = b.split('\n');

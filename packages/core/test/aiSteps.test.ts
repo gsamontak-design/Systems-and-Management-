@@ -49,7 +49,7 @@ describe('values passed between steps', () => {
         { a: { b: 1, list: ['x', 'y'], rows: [{ q: 1 }] }, 'bad key': 2, n: null },
         't',
       ),
-    ).toEqual({ 't.a.b': '1', 't.a.list': 'x, y', 't.a.rows.0.q': '1' });
+    ).toEqual({ 't.a.b': '1', 't.a.list': 'x, y', 't.a.rows': '[{"q":1}]', 't.a.rows.0.q': '1' });
     expect(flattenValues({ a: { b: { c: { d: { e: 1 } } } } }, 't')).toEqual({
       't.a.b.c.d': '{"e":1}',
     });

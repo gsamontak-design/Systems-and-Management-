@@ -16,7 +16,8 @@ interface SettingsData {
   publicBaseUrl?: string;
   timezone?: string;
   defaultCurrency?: string;
-  emailsPerHour?: number;
+  emailsPerHour?: number | null;
+  emailsPerPersonPerWeek?: number | null;
   [key: string]: unknown;
 }
 
@@ -49,8 +50,9 @@ export function Settings({ can }: { can: (op: string) => boolean }) {
           className="form-grid"
           onSubmit={(e) => {
             e.preventDefault();
+            // An emptied box is sent as null, which removes the setting.
             const settings = Object.fromEntries(
-              Object.entries(form).filter(([, v]) => v !== '' && v !== undefined),
+              Object.entries(form).map(([k, v]) => [k, v === '' ? null : v]),
             );
             void run(() => call('saveSettings', { settings })).then((ok) => {
               setSaved(ok);
@@ -82,10 +84,25 @@ export function Settings({ can }: { can: (op: string) => boolean }) {
               value={form.emailsPerHour ?? ''}
               onChange={(e) => {
                 setSaved(false);
-                const next = { ...form };
-                if (e.target.value === '') Reflect.deleteProperty(next, 'emailsPerHour');
-                else next.emailsPerHour = Number(e.target.value);
-                setForm(next);
+                setForm({
+                  ...form,
+                  emailsPerHour: e.target.value === '' ? null : Number(e.target.value),
+                });
+              }}
+            />
+          </Field>
+          <Field label="Most marketing emails one person gets in a week (optional)">
+            <input
+              type="number"
+              min="1"
+              max="50"
+              value={form.emailsPerPersonPerWeek ?? ''}
+              onChange={(e) => {
+                setSaved(false);
+                setForm({
+                  ...form,
+                  emailsPerPersonPerWeek: e.target.value === '' ? null : Number(e.target.value),
+                });
               }}
             />
           </Field>

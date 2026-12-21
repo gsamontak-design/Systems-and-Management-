@@ -183,6 +183,16 @@ export async function createPaymentLink(
   return getInvoice(ctx, inv.id);
 }
 
+/** After a credit note: the old pay link asks for too much, so it is switched off at Stripe. */
+export async function retirePaymentLink(
+  ctx: Ctx,
+  invoiceId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const linkId = paymentLinkId(ctx, invoiceId);
+  if (linkId !== null) await deactivate(ctx, fetchImpl, linkId);
+}
+
 async function deactivate(ctx: Ctx, fetchImpl: typeof fetch, linkId: string): Promise<void> {
   try {
     await stripeCall(ctx, fetchImpl, 'POST', `/v1/payment_links/${linkId}`, { active: 'false' });

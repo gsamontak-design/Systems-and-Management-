@@ -85,7 +85,7 @@ function PlaybookEditor({
   onSave: (playbook: Record<string, unknown>) => Promise<unknown>;
   onCancel: () => void;
 }) {
-  const fields = useLoad<{ key: string; label: string }[]>('customFields', {
+  const fields = useLoad<{ key: string; label: string; formula: string | null }[]>('customFields', {
     objectType: 'contact',
   });
   const [name, setName] = useState(initial?.name ?? '');
@@ -110,7 +110,9 @@ function PlaybookEditor({
     { value: 'firstName', label: 'First name' },
     { value: 'lastName', label: 'Last name' },
     { value: 'phone', label: 'Phone' },
-    ...(fields.data ?? []).map((f) => ({ value: `custom.${f.key}`, label: f.label })),
+    ...(fields.data ?? [])
+      .filter((f) => f.formula === null)
+      .map((f) => ({ value: `custom.${f.key}`, label: f.label })),
   ];
   return (
     <form

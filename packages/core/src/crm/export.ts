@@ -5,6 +5,7 @@ import { listCustomFields, type ObjectType } from './customFields.js';
 import { getSegment, segmentMembers } from './segments.js';
 import { DEAL_DAY, convertedSql } from '../revenue/currency.js';
 import { defaultCurrency } from '../revenue/money.js';
+import { csvCell as cell } from '../util/csv.js';
 
 /**
  * Exports records to a CSV file that opens in Excel, Numbers or Google Sheets (like
@@ -15,13 +16,6 @@ export const EXPORT_KINDS = ['contacts', 'companies', 'deals'] as const;
 export type ExportKind = (typeof EXPORT_KINDS)[number];
 
 const MAX_ROWS = 100_000;
-
-/** One CSV cell; cells that a spreadsheet would read as a formula are made plain text. */
-function cell(v: string | number | boolean | null | undefined): string {
-  let s = v === null || v === undefined ? '' : String(v);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
-}
 
 const TOTALS = companyTotalsSql('c.id');
 
@@ -37,6 +31,9 @@ const SQL: Record<ExportKind, { columns: [string, string][]; from: string }> = {
       ['Source', 'c.source'],
       ['Owner', 'u.name'],
       ['Added', 'c.created_at'],
+      ['Country', 'c.country'],
+      ['Region', 'c.region'],
+      ['Postcode', 'c.postcode'],
     ],
     from: `contacts c LEFT JOIN companies co ON co.id = c.company_id
            LEFT JOIN users u ON u.id = c.owner_id WHERE c.archived_at IS NULL`,
@@ -53,6 +50,10 @@ const SQL: Record<ExportKind, { columns: [string, string][]; from: string }> = {
       ['Won', moneyTextSql(TOTALS.wonCents)],
       ['Open tickets', TOTALS.openTickets],
       ['Last activity', TOTALS.lastActivityAt],
+      ['Country', 'c.country'],
+      ['Region', 'c.region'],
+      ['Postcode', 'c.postcode'],
+      ['Employees', 'c.employees'],
     ],
     from: `companies c LEFT JOIN users u ON u.id = c.owner_id WHERE c.archived_at IS NULL`,
   },

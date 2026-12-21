@@ -5,6 +5,7 @@ import {
   deleteFile,
   listFiles,
   recordHistory,
+  publishFileLinks,
   readRecordFile,
   companyTimeline,
   companyTotals,
@@ -17,6 +18,13 @@ import {
   listNotes,
   listQuotes,
   listTasks,
+  createProject,
+  deleteProject,
+  getProject,
+  listProjects,
+  projectFromDeal,
+  projectTasks,
+  updateProject,
   contactMergeHistory,
   countContacts,
   createCompany,
@@ -38,6 +46,14 @@ import {
   mergeCompanies,
   saveStuckDays,
   stuckDeals,
+  salesGoals,
+  saveGoal,
+  copyLastGoals,
+  deleteGoal,
+  dealChanges,
+  listSavedViews,
+  saveView,
+  deleteSavedView,
   eraseContact,
   exportContactData,
   companyBranches,
@@ -73,8 +89,14 @@ import {
   saveLeadRotation,
   queryContacts,
   searchRecords,
+  addToList,
+  contactLists,
+  createHandPickedList,
+  removeFromList,
   segmentMembers,
+  saveAsList,
   segmentSize,
+  similarPeople,
   setDealArchived,
   setCompanyArchived,
   subscribe,
@@ -93,7 +115,9 @@ import {
   bool,
   checked,
   Download,
+  goLive,
   obj,
+  optNum,
   optStr,
   str,
   workspaceOf,
@@ -128,6 +152,39 @@ export const crmOps: Record<string, Operation> = {
   saveStuckDays: { permission: 'configure', run: (c, a) => saveStuckDays(c, obj(a, 'days')) },
   stuckDeals: { permission: 'read', reads: true, run: (c) => stuckDeals(c) },
 
+  // ---- Sales goals, saved views and what changed ----
+  salesGoals: { permission: 'read', reads: true, run: (c, a) => salesGoals(c, optStr(a, 'month')) },
+  saveGoal: {
+    permission: 'configure',
+    run: (c, a) => {
+      saveGoal(c, as(obj(a, 'goal')));
+    },
+  },
+  copyLastGoals: { permission: 'configure', run: (c, a) => copyLastGoals(c, str(a, 'month')) },
+  deleteGoal: {
+    permission: 'configure',
+    run: (c, a) => {
+      deleteGoal(c, str(a, 'id'));
+    },
+  },
+  dealChanges: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => dealChanges(c, optNum(a, 'days')),
+  },
+  savedViews: {
+    permission: 'read',
+    reads: true,
+    run: (c, _a, { user }) => listSavedViews(c, 'deals', user),
+  },
+  saveView: { permission: 'write', run: (c, a, { user }) => saveView(c, as(obj(a, 'view')), user) },
+  deleteSavedView: {
+    permission: 'write',
+    run: (c, a, { user }) => {
+      deleteSavedView(c, str(a, 'id'), user);
+    },
+  },
+
   // ---- Privacy requests for one person (owners and admins) ----
   exportContactData: {
     permission: 'configure',
@@ -135,8 +192,13 @@ export const crmOps: Record<string, Operation> = {
   },
   eraseContact: {
     permission: 'configure',
-    run: (c, a, { options }) =>
-      eraseContact(c, str(a, 'id'), str(a, 'confirmation'), options.workspace),
+    run: async (c, a, { options }) => {
+      const { workspace } = options;
+      const done = eraseContact(c, str(a, 'id'), str(a, 'confirmation'), workspace);
+      // Files of theirs that were shared by link go from the relay too.
+      if (workspace !== undefined) await goLive(c, (x) => publishFileLinks(x, workspace));
+      return done;
+    },
   },
 
   /** Who changed which field of a contact, company or deal, newest first. */
@@ -173,8 +235,10 @@ export const crmOps: Record<string, Operation> = {
   },
   deleteFile: {
     permission: 'write',
-    run: (c, a, { user, options }) => {
-      deleteFile(c, workspaceOf(options, 'Files can only be deleted'), str(a, 'id'), user);
+    run: async (c, a, { user, options }) => {
+      const workspace = workspaceOf(options, 'Files can only be deleted');
+      deleteFile(c, workspace, str(a, 'id'), user);
+      await goLive(c, (x) => publishFileLinks(x, workspace));
     },
   },
   exportCsv: {
@@ -368,6 +432,26 @@ export const crmOps: Record<string, Operation> = {
     }),
   },
   createSegment: { permission: 'write', run: (c, a) => createSegment(c, as(obj(a, 'segment'))) },
+  createHandPickedList: {
+    permission: 'write',
+    run: (c, a) => createHandPickedList(c, as(a)),
+  },
+  addToList: { permission: 'write', run: (c, a) => addToList(c, as(a)) },
+  removeFromList: { permission: 'write', run: (c, a) => removeFromList(c, as(a)) },
+  contactLists: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => contactLists(c, str(a, 'contactId')),
+  },
+  similarPeople: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => similarPeople(c, as(a)),
+  },
+  saveSimilarList: {
+    permission: 'write',
+    run: (c, a) => saveAsList(c, { name: str(a, 'name'), contactIds: as(a.contactIds) }),
+  },
   updateSegment: {
     permission: 'write',
     run: (c, a) => updateSegment(c, str(a, 'id'), as(obj(a, 'patch'))),
@@ -491,6 +575,28 @@ export const crmOps: Record<string, Operation> = {
   },
 
   // ---- Small edits ----
+  // ---- Projects ----
+  projects: { permission: 'read', reads: true, run: (c, a) => listProjects(c, as(a)) },
+  project: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const project = getProject(c, str(a, 'id'));
+      return { project, tasks: projectTasks(c, project.id) };
+    },
+  },
+  createProject: { permission: 'write', run: (c, a) => createProject(c, as(obj(a, 'project'))) },
+  projectFromDeal: { permission: 'write', run: (c, a) => projectFromDeal(c, str(a, 'dealId')) },
+  updateProject: {
+    permission: 'write',
+    run: (c, a) => updateProject(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  deleteProject: {
+    permission: 'delete',
+    run: (c, a) => {
+      deleteProject(c, str(a, 'id'));
+    },
+  },
   updateTask: {
     permission: 'write',
     run: (c, a) => updateTask(c, str(a, 'id'), as(obj(a, 'patch'))),

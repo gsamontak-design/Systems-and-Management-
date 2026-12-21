@@ -117,6 +117,7 @@ export function missingRates(ctx: Ctx): string[] {
          UNION SELECT currency FROM products
          UNION SELECT currency FROM quotes
          UNION SELECT currency FROM invoices
+         UNION SELECT currency FROM price_lists
          UNION SELECT currency FROM recurring_invoices)
        WHERE currency <> ? AND currency NOT IN (SELECT currency FROM exchange_rates)
        ORDER BY currency`,

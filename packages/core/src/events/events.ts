@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { SamError } from '../errors.js';
-import { timestamp, type Ctx } from '../crm/context.js';
+import { hot, timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 
 /**
@@ -160,14 +160,13 @@ export function recordEvent(ctx: Ctx, input: RecordEventInput): SamEvent {
     properties: json,
     idempotency_key: v.idempotencyKey ?? null,
   };
-  ctx.db
-    .prepare(
-      `INSERT INTO events (id, type, contact_id, anonymous_id, company_id, deal_id, occurred_at,
+  hot(
+    ctx,
+    `INSERT INTO events (id, type, contact_id, anonymous_id, company_id, deal_id, occurred_at,
          recorded_at, source, properties, idempotency_key)
        VALUES (@id, @type, @contact_id, @anonymous_id, @company_id, @deal_id, @occurred_at,
          @recorded_at, @source, @properties, @idempotency_key)`,
-    )
-    .run(row);
+  ).run(row);
   return fromRow(row);
 }
 

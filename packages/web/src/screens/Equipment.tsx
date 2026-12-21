@@ -14,10 +14,29 @@ const STATUS: Record<Asset['status'], string> = {
 };
 const KINDS = ['laptop', 'computer', 'phone', 'server', 'printer', 'software', 'licence', 'other'];
 
-/** The form, with companies and people to choose from. */
-function useFields(): FieldSpec[] {
+/** Form fields to choose a company and a person (used by projects and repeating tickets too). */
+export function useCustomerFields(): FieldSpec[] {
   const companies = useLoad<Page<{ id: string; name: string }>>('companies', { limit: 500 });
   const contacts = useLoad<Page<Contact>>('contacts', { limit: 500 });
+  return [
+    {
+      key: 'companyId',
+      label: 'Company',
+      type: 'select',
+      options: (companies.data?.items ?? []).map((c) => ({ value: c.id, label: c.name })),
+    },
+    {
+      key: 'contactId',
+      label: 'Person',
+      type: 'select',
+      options: (contacts.data?.items ?? []).map((c) => ({ value: c.id, label: personName(c) })),
+    },
+  ];
+}
+
+/** The form, with companies and people to choose from. */
+function useFields(): FieldSpec[] {
+  const customer = useCustomerFields();
   return [
     { key: 'name', label: 'Name', required: true },
     {
@@ -33,18 +52,7 @@ function useFields(): FieldSpec[] {
       type: 'select',
       options: Object.entries(STATUS).map(([value, label]) => ({ value, label })),
     },
-    {
-      key: 'companyId',
-      label: 'Company',
-      type: 'select',
-      options: (companies.data?.items ?? []).map((c) => ({ value: c.id, label: c.name })),
-    },
-    {
-      key: 'contactId',
-      label: 'Person',
-      type: 'select',
-      options: (contacts.data?.items ?? []).map((c) => ({ value: c.id, label: personName(c) })),
-    },
+    ...customer,
     { key: 'purchasedOn', label: 'Bought on', type: 'date' },
     { key: 'renewsOn', label: 'Warranty or licence ends', type: 'date' },
     { key: 'notes', label: 'Notes', type: 'textarea', wide: true },

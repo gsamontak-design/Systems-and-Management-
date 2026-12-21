@@ -1,4 +1,6 @@
 import { call, when } from '../api.js';
+import { ChangeApprovalCard } from './Changes.js';
+import { MarketingApprovalCard } from './MarketingExtras.js';
 import { Badge, Card, Empty, ErrorNote, Header, useAction, useLoad } from '../ui.js';
 
 interface Change {
@@ -131,6 +133,8 @@ export function Approvals({ can }: { can: (op: string) => boolean }) {
           </ul>
         </Card>
       )}
+      {can('changeRequests') ? <ChangeApprovalCard can={can} /> : null}
+      {can('marketingApprovals') ? <MarketingApprovalCard can={can} /> : null}
       <Card title="Recent decisions">
         <ul className="list">
           {recent.data?.items

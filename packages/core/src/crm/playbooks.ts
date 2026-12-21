@@ -70,7 +70,9 @@ function check(ctx: Ctx, v: z.infer<typeof playbookSchema>, except = ''): void {
   const problems: string[] = [];
   const keys = new Set<string>();
   const targets = new Set<string>();
-  const customs = new Set(listCustomFields(ctx, 'contact').map((f) => f.key));
+  const customs = new Set(
+    listCustomFields(ctx, 'contact').flatMap((f) => (f.formula === null ? [f.key] : [])),
+  );
   for (const q of v.questions) {
     if (keys.has(q.key)) problems.push(`two questions are called ${q.key}`);
     keys.add(q.key);

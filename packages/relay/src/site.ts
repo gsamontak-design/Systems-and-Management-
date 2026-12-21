@@ -1,6 +1,7 @@
 import {
   fromBase64Url,
   hmacSha256Hex,
+  openFile,
   openPortal,
   randomToken,
   safeEqual,
@@ -13,9 +14,13 @@ import {
   type HelpArticle,
   type LandingPageData,
   type PortalEntry,
+  SERVICE_STATES,
   type SiteConfig,
   type SiteStore,
+  type StatusPageData,
 } from './store.js';
+import { FORM_LOGIC } from './formLogic.js';
+import { isPopup, popupScript } from './popup.js';
 import { chatWidgetScript } from './widget.js';
 
 /**
@@ -128,10 +133,16 @@ const UTM_KEYS = ['source', 'medium', 'campaign', 'term', 'content'] as const;
 
 /**
  * A landing page. Its HTML comes from the client's app, already made safe; like the help
- * centre it may run no scripts and is sandboxed. The link's utm_ tags go into each form on
+ * centre it is sandboxed and may run no scripts, except the relay's own FORM_LOGIC when a
+ * form has questions that depend on an earlier answer. The link's utm_ tags go into each form on
  * the page as hidden fields, so a sign-up shows which campaign brought it.
  */
-function landingPage(p: LandingPageData, utm: Record<string, string>): Response {
+function landingPage(
+  p: Pick<LandingPageData, 'title' | 'description' | 'accent' | 'html'>,
+  utm: Record<string, string>,
+  cookie: string | null,
+): Response {
+  const nonce = p.html.includes(' data-sam-if="') ? randomToken(16) : null;
   const hidden = Object.entries(utm)
     .map(([k, v]) => `<input type="hidden" name="_utm_${k}" value="${escapeHtml(v)}">`)
     .join('');
@@ -151,7 +162,11 @@ function landingPage(p: LandingPageData, utm: Record<string, string>): Response 
     `.f{background:#f9fafb;border:1px solid #e5e7eb;border-radius:12px;padding:1em 1.25em;margin:1.5em 0}` +
     `input,textarea,select{font:inherit;width:100%;box-sizing:border-box;padding:.5em;border:1px solid #cbd5e1;border-radius:8px}` +
     `input[type=checkbox]{width:auto}</style>` +
-    `</head><body>${p.html.split(UTM_MARKER).join(hidden)}</body></html>`;
+    `</head><body>${p.html.split(UTM_MARKER).join(hidden)}` +
+    (nonce === null
+      ? ''
+      : `<script nonce="${nonce}">${FORM_LOGIC}\ndocument.querySelectorAll('form').forEach(samForm)</script>`) +
+    `</body></html>`;
   return new Response(html, {
     status: 200,
     headers: {
@@ -159,10 +174,34 @@ function landingPage(p: LandingPageData, utm: Record<string, string>): Response 
       'Cache-Control': 'no-store',
       'Referrer-Policy': 'strict-origin-when-cross-origin',
       'Content-Type': 'text/html; charset=utf-8',
+      ...(cookie === null ? {} : { 'Set-Cookie': cookie }),
       'Content-Security-Policy':
-        "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; form-action 'self'; frame-ancestors 'none'; sandbox allow-forms allow-popups allow-top-navigation-by-user-activation",
+        "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; form-action 'self'; frame-ancestors 'none'; sandbox allow-forms allow-popups allow-top-navigation-by-user-activation" +
+        (nonce === null ? '' : ` allow-scripts; script-src 'nonce-${nonce}'`),
     },
   });
+}
+
+/**
+ * Which version of a page test this visitor gets: the one they had before (kept in a cookie
+ * that says nothing else), or one of the two by the toss of a coin.
+ */
+function pickVersion(
+  request: Request,
+  slug: string,
+  testId: string,
+): { version: 'a' | 'b'; cookie: string | null } {
+  const name = `sam_test_${slug}`;
+  const had = (request.headers.get('cookie') ?? '')
+    .split(/;\s*/)
+    .find((c) => c.startsWith(`${name}=${testId}.`))
+    ?.slice(-1);
+  if (had === 'a' || had === 'b') return { version: had, cookie: null };
+  const version = (crypto.getRandomValues(new Uint8Array(1))[0] ?? 0) % 2 === 0 ? 'a' : 'b';
+  return {
+    version,
+    cookie: `${name}=${testId}.${version}; Max-Age=${String(90 * 86_400)}; HttpOnly; Secure; SameSite=Lax`,
+  };
 }
 
 interface PortalView {
@@ -232,6 +271,63 @@ async function openPortalFor(
 }
 
 const day = (iso: string) => iso.slice(0, 10);
+
+const DOCUMENT_ID = /^[0-9a-f]{64}$/;
+/** Must match MAX_LIVE_FILE_LINKS in packages/core/src/crm/fileLinks.ts. */
+const MAX_DOCUMENTS = 50;
+/** A 10 MB file, encrypted, with its name. */
+const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024 + 4096;
+const DOCUMENT_GONE =
+  '<h1>This link no longer works</h1><p>It has expired or was turned off. Ask for a new link.</p>';
+
+/** A shared file whose link is on, still valid and uploaded. */
+async function liveDocument(store: SiteStore, token: string, now: Date): Promise<string | null> {
+  const id = await sha256Hex(token);
+  const doc = store.document(id);
+  return doc?.ready === true && doc.expiresAt > now.toISOString() ? id : null;
+}
+
+const STATE_WORDS: Record<StatusPageData['services'][number]['state'], string> = {
+  working: 'Working',
+  slow: 'Slow',
+  down: 'Not working',
+  maintenance: 'Planned maintenance',
+};
+const minute = (iso: string) => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
+
+/** The status page's contents: only text the app published, all of it escaped. */
+function statusHtml(p: StatusPageData): string {
+  const incident = (i: StatusPageData['incidents'][number]) =>
+    `<h3>${escapeHtml(i.title)}</h3><p class="m">${
+      i.service === null ? '' : `${escapeHtml(i.service)} · `
+    }started ${minute(i.startedAt)}${
+      i.resolvedAt === null ? '' : ` · solved ${minute(i.resolvedAt)}`
+    }</p><ul class="k">${i.updates
+      .map((u) => `<li><span class="m">${minute(u.at)}</span><br>${escapeHtml(u.message)}</li>`)
+      .join('')}</ul>`;
+  const open = p.incidents.filter((i) => i.resolvedAt === null);
+  const past = p.incidents.filter((i) => i.resolvedAt !== null);
+  const fine = open.length === 0 && p.services.every((s) => s.state === 'working');
+  return (
+    `<h1>${escapeHtml(p.title)}</h1>` +
+    `<p><strong>${fine ? 'Everything is working.' : 'We know about a problem or planned work. Details are below.'}</strong></p>` +
+    (p.services.length === 0
+      ? ''
+      : `<ul class="k">${p.services
+          .map(
+            (s) =>
+              `<li><strong>${escapeHtml(s.name)}</strong>: ${STATE_WORDS[s.state]}${
+                s.description === null || s.description === ''
+                  ? ''
+                  : `<br><span class="m">${escapeHtml(s.description)}</span>`
+              }</li>`,
+          )
+          .join('')}</ul>`) +
+    (open.length === 0 ? '' : `<h2>Happening now</h2>${open.map(incident).join('')}`) +
+    (past.length === 0 ? '' : `<h2>Solved recently</h2>${past.map(incident).join('')}`) +
+    `<p class="m">Last updated ${minute(p.updatedAt)}</p>`
+  );
+}
 
 /** Simple word matching over the published articles, best first. */
 function searchHelp(articles: HelpArticle[], query: string): HelpArticle[] {
@@ -655,6 +751,25 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       ),
   },
   {
+    method: 'GET',
+    pattern: /^\/popup\/([a-z0-9][a-z0-9_-]{0,63})\.js$/,
+    run: ({ store }, _config, formId) => {
+      const popup = store.popup(formId);
+      // Turned off: an empty script, so the business's website shows no error.
+      return Promise.resolve(
+        new Response(popup === null ? '/* This pop-up is off. */' : popupScript(popup), {
+          status: 200,
+          headers: {
+            ...BASE_HEADERS,
+            'Content-Type': 'text/javascript; charset=utf-8',
+            'Cache-Control': 'public, max-age=300',
+            'Access-Control-Allow-Origin': '*',
+          },
+        }),
+      );
+    },
+  },
+  {
     method: 'OPTIONS',
     pattern: /^\/chat(?:\/[A-Za-z0-9_-]{1,64})?$/,
     run: () =>
@@ -937,6 +1052,7 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         const v = params.get(`utm_${k}`)?.trim().slice(0, 100) ?? '';
         if (v !== '') utm[k] = v;
       }
+      const picked = p.test === undefined ? null : pickVersion(request, slug, p.test.id);
       // Counted like opens: if the inbox is nearly full, the page still shows.
       store.push(
         'view',
@@ -945,10 +1061,17 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
           source: utm.source ?? null,
           medium: utm.medium ?? null,
           campaign: utm.campaign ?? null,
+          ...(p.test === undefined || picked === null
+            ? {}
+            : { test: p.test.id, version: picked.version }),
         }),
         now().toISOString(),
       );
-      return Promise.resolve(landingPage(p, utm));
+      const shown =
+        p.test !== undefined && picked?.version === 'b'
+          ? { ...p, title: p.test.title, html: p.test.html }
+          : p;
+      return Promise.resolve(landingPage(shown, utm, picked?.cookie ?? null));
     },
   },
   {
@@ -1019,6 +1142,55 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         'Thank you',
         `<h1>Thank you, we got your message</h1><p>It will show on your page within a few minutes.</p>${back}`,
       );
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/status$/,
+    run: ({ store }) => {
+      const p = store.statusPage();
+      return Promise.resolve(
+        p === null
+          ? helpPage(404, 'Not found', '<h1>There is nothing here yet</h1>')
+          : helpPage(200, p.title, statusHtml(p)),
+      );
+    },
+  },
+  {
+    // Shows a button first: email scanners and link previews open every link.
+    method: 'GET',
+    pattern: /^\/d\/([A-Za-z0-9_-]{43})$/,
+    run: async ({ store, now }, config, token) =>
+      (await liveDocument(store, token, now())) === null
+        ? page(404, 'Link not valid', DOCUMENT_GONE)
+        : page(
+            200,
+            'A document for you',
+            `<h1>A document for you</h1><p>${escapeHtml(config.businessName)} shared a document with you. ` +
+              `They can see when it is opened.</p>` +
+              `<form method="post"><button type="submit">Open the document</button></form>`,
+          ),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/d\/([A-Za-z0-9_-]{43})$/,
+    run: async ({ store, now }, _config, token) => {
+      const id = await liveDocument(store, token, now());
+      const file = id === null ? null : await openFile(token, store.documentBytes(id));
+      if (file === null) return page(404, 'Link not valid', DOCUMENT_GONE);
+      store.push('document', JSON.stringify({ id }), now().toISOString());
+      // Always a download, never shown as a page, so an HTML file can't run here.
+      return new Response(file.bytes, {
+        status: 200,
+        headers: {
+          ...BASE_HEADERS,
+          'Content-Type': 'application/octet-stream',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(
+            file.name,
+          ).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`,
+        },
+      });
     },
   },
   {
@@ -1112,6 +1284,18 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
     },
   },
 ];
+
+const isTest = (v: unknown): boolean => {
+  const t = v as Record<string, unknown> | null;
+  return (
+    /^[0-9A-Z]{26}$/.test(String(t?.id)) &&
+    typeof t?.title === 'string' &&
+    t.title.trim() !== '' &&
+    t.title.length <= 200 &&
+    typeof t.html === 'string' &&
+    t.html.length <= 500_000
+  );
+};
 
 async function ownerRoute(
   { request, path, store, now }: SiteRequest,
@@ -1226,6 +1410,45 @@ async function ownerRoute(
     );
     return json(200, { ok: true, entries: entries.length });
   }
+  if (request.method === 'PUT' && path === '/status') {
+    // It is stored as one value, and a Durable Object keeps at most 2 MB in one.
+    const raw = await readLimited(request, 1024 * 1024);
+    if (raw === null) return fail(413, 'The status page is too big (1 MB at most)');
+    const p = cleanStatus(raw);
+    if (p === null) return fail(400, 'Needs a title, updatedAt, services and incidents');
+    store.replaceStatus(p.services.length + p.incidents.length === 0 ? null : p);
+    return json(200, { ok: true });
+  }
+  if (request.method === 'PUT' && path === '/documents') {
+    const body = (await request.json().catch(() => null)) as { links?: unknown } | null;
+    const links = Array.isArray(body?.links) ? (body.links as Record<string, unknown>[]) : null;
+    const valid =
+      links !== null &&
+      links.length <= MAX_DOCUMENTS &&
+      links.every(
+        (l) =>
+          typeof l.id === 'string' &&
+          DOCUMENT_ID.test(l.id) &&
+          typeof l.expiresAt === 'string' &&
+          !Number.isNaN(Date.parse(l.expiresAt)),
+      );
+    if (!valid) return fail(400, 'Needs up to 50 links, each with id and expiresAt');
+    const missing = store.keepDocuments(
+      links.map((l) => ({
+        id: String(l.id),
+        expiresAt: new Date(String(l.expiresAt)).toISOString(),
+      })),
+    );
+    return json(200, { ok: true, missing });
+  }
+  if (request.method === 'PUT' && path.startsWith('/documents/')) {
+    const bytes = await request.arrayBuffer();
+    if (bytes.byteLength > MAX_DOCUMENT_BYTES) return fail(413, 'The file is larger than 10 MB');
+    if (bytes.byteLength < 28) return fail(400, 'Not an encrypted file');
+    return store.saveDocument(path.slice('/documents/'.length), bytes)
+      ? json(200, { ok: true })
+      : fail(404, 'That link is not on');
+  }
   if (request.method === 'PUT' && path === '/pages') {
     const raw = await readLimited(request, MAX_HELP_BYTES);
     if (raw === null) return fail(413, 'The pages are too big (3 MB at most)');
@@ -1251,7 +1474,8 @@ async function ownerRoute(
           (x.description === null || text(x.description, 300)) &&
           typeof x.accent === 'string' &&
           typeof x.html === 'string' &&
-          x.html.length <= 500_000
+          x.html.length <= 500_000 &&
+          (x.test === undefined || isTest(x.test))
         );
       });
     if (!valid) return fail(400, 'Needs up to 100 pages, each with a slug, title and html');
@@ -1261,9 +1485,29 @@ async function ownerRoute(
       description: p.description,
       accent: p.accent,
       html: p.html,
+      ...(p.test === undefined
+        ? {}
+        : { test: { id: p.test.id, title: p.test.title, html: p.test.html } }),
     }));
     store.replacePages(clean);
     return json(200, { ok: true, pages: clean.length });
+  }
+  if (request.method === 'PUT' && path === '/popups') {
+    const raw = await readLimited(request, MAX_HELP_BYTES);
+    if (raw === null) return fail(413, 'The pop-ups are too big (3 MB at most)');
+    const body = (() => {
+      try {
+        return JSON.parse(raw) as { popups?: unknown };
+      } catch {
+        return null;
+      }
+    })();
+    const popups = Array.isArray(body?.popups) ? (body.popups as unknown[]) : null;
+    if (popups === null || popups.length > 100 || !popups.every(isPopup)) {
+      return fail(400, 'Needs up to 100 pop-ups, each with a form, title and settings');
+    }
+    store.replacePopups(popups);
+    return json(200, { ok: true, popups: popups.length });
   }
   if (request.method === 'PUT' && path === '/booking') {
     const raw = await readLimited(request, MAX_BOOKING_BYTES);
@@ -1329,6 +1573,48 @@ async function ownerRoute(
     return json(200, { ok: true });
   }
   return fail(404, 'Not found');
+}
+
+/** A published status page with only the fields it may have, or null if it isn't one. */
+function cleanStatus(raw: string): StatusPageData | null {
+  const text = (v: unknown, max: number): v is string =>
+    typeof v === 'string' && v.trim() !== '' && v.length <= max;
+  /** As written by us, never as sent: the page shows it as it is. */
+  const time = (v: unknown): string | null =>
+    text(v, 40) && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null;
+  const list = (v: unknown, max: number): v is Record<string, unknown>[] =>
+    Array.isArray(v) && v.length <= max && v.every((x) => typeof x === 'object' && x !== null);
+  let p: Record<string, unknown> | null;
+  try {
+    p = JSON.parse(raw) as Record<string, unknown> | null;
+  } catch {
+    return null;
+  }
+  const updatedAt = time(p?.updatedAt);
+  if (!text(p?.title, 250) || updatedAt === null) return null;
+  if (!list(p.services, 100) || !list(p.incidents, 100)) return null;
+  const services: StatusPageData['services'] = [];
+  for (const { name, description, state } of p.services) {
+    const known = SERVICE_STATES.find((s) => s === state);
+    if (!text(name, 100) || known === undefined) return null;
+    services.push({ name, description: text(description, 300) ? description : null, state: known });
+  }
+  const incidents: StatusPageData['incidents'] = [];
+  for (const { title, service, updates, ...i } of p.incidents) {
+    const startedAt = time(i.startedAt);
+    const resolvedAt = time(i.resolvedAt);
+    if (!text(title, 200) || startedAt === null || !list(updates, 50)) return null;
+    if (resolvedAt === null && i.resolvedAt !== null) return null;
+    const notes: { message: string; at: string }[] = [];
+    for (const { message, ...u } of updates) {
+      const at = time(u.at);
+      if (!text(message, 2000) || at === null) return null;
+      notes.push({ message, at });
+    }
+    const about = text(service, 100) ? service : null;
+    incidents.push({ title, service: about, startedAt, resolvedAt, updates: notes });
+  }
+  return { title: p.title, updatedAt, services, incidents };
 }
 
 const isKey = (v: unknown): v is { x: string; y: string } =>

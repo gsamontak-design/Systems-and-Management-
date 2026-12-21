@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { fillFields } from '../channels/templates.js';
 import { fillDeep, stepValues } from './values.js';
+import { htmlToText, pageTitle } from './pageText.js';
 import type { ActionRegistry } from './actions.js';
 
 /**
@@ -60,6 +61,117 @@ const FORBIDDEN_HEADERS = new Set([
 ]);
 const MAX_RESPONSE = 64 * 1024;
 
+const TIMEOUT_MS = 15_000;
+const MAX_PAGE_TEXT = 20_000;
+/** How many times a page may send us on to another address (each one is checked again). */
+const MAX_HOPS = 3;
+
+type Lookup = NonNullable<WebRequestDeps['lookup']>;
+
+/** Refuses any address that isn't on the public internet. */
+async function assertPublic(url: URL, lookup: Lookup): Promise<void> {
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const addresses = isIP(host) === 0 ? await lookup(host) : [host];
+  if (addresses.length === 0 || addresses.some(isPrivateAddress)) {
+    throw new SamError('VALIDATION', `${url.hostname} is not a public internet address`);
+  }
+}
+
+/** The start of an answer, at most `max` bytes; the rest is never downloaded. */
+async function readBytes(res: Response, max: number): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  // Leaving the loop early closes the connection.
+  for await (const chunk of (res.body ?? []) as AsyncIterable<Uint8Array>) {
+    chunks.push(chunk);
+    size += chunk.length;
+    if (size >= max) break;
+  }
+  return Buffer.concat(chunks).subarray(0, max);
+}
+
+async function readText(res: Response): Promise<string> {
+  return new TextDecoder().decode(await readBytes(res, MAX_RESPONSE));
+}
+
+/**
+ * Opens a public web address, following at most a few redirects and checking each address on
+ * the way, all within the time limit. Throws when the site answers with an error.
+ */
+async function openPublic(
+  start: URL,
+  accept: string,
+  deps: WebRequestDeps,
+): Promise<{ res: Response; url: URL }> {
+  const doFetch = deps.fetch ?? fetch;
+  let url = start;
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  for (let hop = 0; hop <= MAX_HOPS; hop += 1) {
+    if (!/^https?:$/.test(url.protocol)) {
+      throw new SamError('VALIDATION', 'Only http:// and https:// addresses');
+    }
+    await assertPublic(url, deps.lookup ?? defaultLookup);
+    const res = await doFetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      signal,
+      headers: { 'User-Agent': 'SAM-Workflow/1', Accept: accept },
+    });
+    const next = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (next !== null) {
+      await res.body?.cancel();
+      url = new URL(next, url);
+      continue;
+    }
+    if (res.status >= 300) throw new Error(`${url.hostname} answered ${String(res.status)}`);
+    return { res, url };
+  }
+  throw new Error('That page keeps sending us to another address');
+}
+
+const MAX_FEED = 5 * 1024 * 1024;
+
+/** The text of a feed, in the character set it says it uses. */
+export async function fetchFeed(
+  address: string,
+  deps: WebRequestDeps = {},
+): Promise<{ text: string; url: string }> {
+  const { res, url } = await openPublic(
+    new URL(address),
+    'application/rss+xml, application/atom+xml, application/xml, text/xml',
+    deps,
+  );
+  const bytes = await readBytes(res, MAX_FEED + 1);
+  if (bytes.length > MAX_FEED) throw new Error('That feed is larger than 5 MB');
+  const charset =
+    /charset="?([\w-]+)/i.exec(res.headers.get('content-type') ?? '')?.[1] ??
+    /^[^>]{0,200}encoding=["']([\w-]+)/.exec(bytes.toString('latin1', 0, 300))?.[1];
+  let decoder = new TextDecoder();
+  try {
+    decoder = new TextDecoder(charset);
+  } catch {
+    // A made-up character set: read it as UTF-8.
+  }
+  return { text: decoder.decode(bytes), url: url.href };
+}
+
+/** Fills {{tags}} in a web address, each value made safe for one. */
+function fillUrl(url: string, values: Record<string, string>): URL {
+  const encoded = Object.fromEntries(
+    Object.entries(values).map(([k, v]) => [k, encodeURIComponent(v)]),
+  );
+  return new URL(fillFields(url, encoded));
+}
+
+/** An address as people write it: "example.com" means https://example.com. */
+function pageAddress(text: string): URL {
+  try {
+    return new URL(/^[a-z]+:\/\//i.test(text) ? text : `https://${text}`);
+  } catch {
+    throw new SamError('VALIDATION', `"${text.slice(0, 100)}" is not a web address`);
+  }
+}
+
 const params = z
   .object({
     url: z.url({ protocol: /^https$/, error: 'must be an https:// address' }).max(2000),
@@ -83,6 +195,43 @@ export function registerWebRequestAction(
 ): ActionRegistry {
   const doFetch = deps.fetch ?? fetch;
   const lookup = deps.lookup ?? defaultLookup;
+  registry.register({
+    name: 'read_web_page',
+    label: 'Read a web page',
+    description:
+      'Open a public web page and give later steps its words: {{steps.<id>.title}} and {{steps.<id>.text}}, e.g. to let the AI summarise it.',
+    params: z
+      .object({
+        url: z
+          .string()
+          .trim()
+          .max(2000)
+          .regex(/^(https?:\/\/|\{\{)/i, 'must start with https:// or be a {{tag}}'),
+      })
+      .strict(),
+    run: async (ac, p) => {
+      let url: URL;
+      try {
+        url = fillUrl(p.url, stepValues(ac));
+      } catch {
+        // The whole address may come from a tag, e.g. {{custom.website}}.
+        url = pageAddress(fillFields(p.url, stepValues(ac)));
+      }
+      const { res, url: opened } = await openPublic(url, 'text/html, text/plain', deps);
+      const type = res.headers.get('content-type') ?? 'text/html';
+      if (!/^(text\/(html|plain)|application\/xhtml\+xml)/i.test(type)) {
+        await res.body?.cancel();
+        throw new SamError('VALIDATION', `${opened.hostname} sent a file, not a web page`);
+      }
+      const page = await readText(res);
+      const plain = /^text\/plain/i.test(type);
+      return {
+        title: plain ? '' : pageTitle(page).slice(0, 300),
+        text: (plain ? page.trim() : htmlToText(page)).slice(0, MAX_PAGE_TEXT),
+        url: opened.href,
+      };
+    },
+  });
   return registry.register({
     name: 'web_request',
     label: 'Send to a web address',
@@ -91,21 +240,14 @@ export function registerWebRequestAction(
     run: async (ac, p) => {
       const { stepKey } = ac;
       const values = stepValues(ac);
-      const encoded = Object.fromEntries(
-        Object.entries(values).map(([k, v]) => [k, encodeURIComponent(v)]),
-      );
-      const url = new URL(fillFields(p.url, encoded));
+      const url = fillUrl(p.url, values);
       if (url.protocol !== 'https:') throw new SamError('VALIDATION', 'Only https:// addresses');
-      const host = url.hostname.replace(/^\[|\]$/g, '');
-      const addresses = isIP(host) === 0 ? await lookup(host) : [host];
-      if (addresses.length === 0 || addresses.some(isPrivateAddress)) {
-        throw new SamError('VALIDATION', `${url.hostname} is not a public internet address`);
-      }
+      await assertPublic(url, lookup);
       const method = p.method ?? (p.body === undefined ? 'GET' : 'POST');
       const res = await doFetch(url, {
         method,
         redirect: 'manual',
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
         headers: {
           'User-Agent': 'SAM-Workflow/1',
           'Idempotency-Key': stepKey,
@@ -116,8 +258,7 @@ export function registerWebRequestAction(
           ? {}
           : { body: JSON.stringify(fillDeep(p.body, values)) }),
       });
-      const buf = new Uint8Array(await res.arrayBuffer()).slice(0, MAX_RESPONSE);
-      const text = new TextDecoder().decode(buf);
+      const text = await readText(res);
       if (res.status >= 300) {
         // Thrown so the step is retried (1 and 10 minutes later) before it counts as failed.
         throw new Error(`${url.hostname} answered ${String(res.status)}: ${text.slice(0, 200)}`);

@@ -24,6 +24,8 @@ export const settingsSchema = z
       .optional(),
     /** Most marketing emails to send per hour (protects the sender's reputation). */
     emailsPerHour: z.number().int().min(1).max(100_000).optional(),
+    /** Most marketing emails one person gets in any 7 days. */
+    emailsPerPersonPerWeek: z.number().int().min(1).max(50).optional(),
     /**
      * When the business answers customers (in `timezone`). Service targets only count these
      * hours. Days are 0 (Sunday) to 6 (Saturday); times are "09:00" style.
@@ -36,6 +38,12 @@ export const settingsSchema = z
       })
       .strict()
       .refine((h) => h.start < h.end, 'business hours must end after they start')
+      .optional(),
+    /** Days the business is closed (holidays): no bookings, and no time counts on targets. */
+    closedDays: z
+      .array(z.object({ date: z.iso.date(), name: z.string().trim().min(1).max(100) }).strict())
+      .max(100)
+      .refine((l) => new Set(l.map((d) => d.date)).size === l.length, 'a date is listed twice')
       .optional(),
   })
   .strict();
@@ -51,10 +59,18 @@ export function getSettings(ctx: Ctx): Settings | null {
   return row === undefined ? null : settingsSchema.parse(JSON.parse(row.value));
 }
 
-/** Saves settings. Pass a partial object to change some fields of existing settings. */
-export function saveSettings(ctx: Ctx, input: Partial<Settings>): Settings {
+/**
+ * Saves settings. Pass a partial object to change some fields of existing settings; null
+ * empties an optional one.
+ */
+export function saveSettings(
+  ctx: Ctx,
+  input: { [K in keyof Settings]?: Settings[K] | null | undefined },
+): Settings {
   const before = getSettings(ctx);
-  const merged = { ...(before ?? {}), ...input };
+  const merged = Object.fromEntries(
+    Object.entries({ ...(before ?? {}), ...input }).filter(([, v]) => v !== null),
+  );
   const settings = parseInput(settingsSchema, merged, 'settings');
   // Exchange rates are relative to the home currency, so they follow it.
   rebaseRates(ctx, before?.defaultCurrency ?? 'USD', settings.defaultCurrency ?? 'USD');

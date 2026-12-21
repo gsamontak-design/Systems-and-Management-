@@ -15,6 +15,8 @@ import {
   getSettings,
   identify,
   receiveWebhook,
+  webhookReply,
+  type ActionRegistry,
   recordEvent,
   isSamError,
   recordSurveyAnswer,
@@ -223,7 +225,9 @@ type Handler = (
   res: ServerResponse,
   param: string,
   body: Buffer,
-) => void;
+  /** The steps automations can run; left out, webhooks always get the usual reply. */
+  registry: ActionRegistry | undefined,
+) => void | Promise<void>;
 
 const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
   {
@@ -533,7 +537,7 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
   {
     method: 'POST',
     pattern: /^\/hooks\/([A-Za-z0-9]+)$/,
-    handler: (ctx, req, res, hookId, body) => {
+    handler: async (ctx, req, res, hookId, body, registry) => {
       const signature = req.headers['x-sam-signature'];
       const delivery = req.headers['x-sam-delivery'];
       const event = receiveWebhook(ctx, {
@@ -542,7 +546,20 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
         signature: typeof signature === 'string' ? signature : undefined,
         delivery: typeof delivery === 'string' ? delivery : undefined,
       });
-      sendJson(res, 202, { eventId: event.id });
+      const reply = registry === undefined ? null : await webhookReply(ctx, registry, event);
+      if (reply === null) {
+        sendJson(res, 202, { eventId: event.id });
+        return;
+      }
+      sendRaw(
+        res,
+        reply.status,
+        {
+          'Content-Type':
+            reply.type === 'json' ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+        },
+        reply.body,
+      );
     },
   },
 ];
@@ -588,7 +605,7 @@ export function createSamServer(options: SamServerOptions): Server {
         }
         const param = route.pattern.exec(path)?.[1] ?? '';
         const body = req.method === 'POST' ? await readBody(req, maxBody) : Buffer.alloc(0);
-        route.handler(options.ctx, req, res, param, body);
+        await route.handler(options.ctx, req, res, param, body, options.app?.registry);
       } catch (error) {
         sendError(res, error);
       }

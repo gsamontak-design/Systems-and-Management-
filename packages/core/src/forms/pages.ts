@@ -3,6 +3,12 @@ import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { escapeHtml, renderBody } from '../channels/templates.js';
+import {
+  clearContentApproval,
+  getContentApproval,
+  livePageContent,
+  marketingApprovalOn,
+} from '../marketing/contentApprovals.js';
 import { getRelayConnection, relayPublicBaseUrl } from '../relay/relay.js';
 import { slugify } from '../service/knowledge.js';
 import { getSettings } from '../settings/settings.js';
@@ -142,7 +148,7 @@ export function listLandingPages(ctx: Ctx, options: { published?: boolean } = {}
 }
 
 /** Forms on the page must exist and be switched on. */
-function checkBlocks(ctx: Ctx, blocks: PageBlock[]): void {
+export function checkBlocks(ctx: Ctx, blocks: PageBlock[]): void {
   for (const b of blocks) {
     if (b.type !== 'form') continue;
     const form = getForm(ctx, b.formId);
@@ -230,7 +236,11 @@ export function updateLandingPage(
       timestamp(ctx),
       page.id,
     );
-  return getLandingPage(ctx, page.id);
+  const content = (p: Pick<LandingPage, 'title' | 'description' | 'blocks' | 'accent'>) =>
+    JSON.stringify([p.title, p.description, p.blocks, p.accent]);
+  const saved = getLandingPage(ctx, page.id);
+  if (content(saved) !== content(page)) clearContentApproval(ctx, 'page', page.id);
+  return saved;
 }
 
 export function deleteLandingPage(ctx: Ctx, id: string): void {
@@ -241,6 +251,16 @@ export function deleteLandingPage(ctx: Ctx, id: string): void {
 /** Only published pages are sent to the relay. Publish again with `publishLandingPages`. */
 export function setLandingPagePublished(ctx: Ctx, id: string, published: boolean): LandingPage {
   const page = getLandingPage(ctx, id);
+  if (
+    published &&
+    marketingApprovalOn(ctx) &&
+    getContentApproval(ctx, 'page', page.id).status !== 'approved'
+  ) {
+    throw new SamError(
+      'CONFLICT',
+      `The page “${page.title}” needs an admin's approval before it is published`,
+    );
+  }
   const now = timestamp(ctx);
   ctx.db
     .prepare(
@@ -261,6 +281,8 @@ export function renderLandingPage(
   ctx: Ctx,
   page: Pick<LandingPage, 'slug' | 'blocks'>,
   publicBaseUrl: string,
+  /** Which version of a page test this is, "<test id>:a" or ":b"; its forms say so. */
+  variant?: string,
 ): string {
   const base = publicBaseUrl.replace(/\/+$/, '');
   return page.blocks
@@ -279,10 +301,14 @@ export function renderLandingPage(
         case 'list':
           return `<ul>${b.items.map((i) => `<li>${escapeHtml(i)}</li>`).join('')}</ul>`;
         case 'form': {
-          const html = formEmbedHtml(getForm(ctx, b.formId), base);
+          const html = formEmbedHtml(getForm(ctx, b.formId), base, { script: false });
           return `<div class="f">${html.replace(
             '</form>',
-            `<input type="hidden" name="_page" value="${escapeHtml(page.slug)}">${UTM_MARKER}\n</form>`,
+            `<input type="hidden" name="_page" value="${escapeHtml(page.slug)}">${
+              variant === undefined
+                ? ''
+                : `<input type="hidden" name="_variant" value="${variant}">`
+            }${UTM_MARKER}\n</form>`,
           )}</div>`;
         }
         case 'booking':
@@ -307,13 +333,25 @@ export async function publishLandingPages(
   const conn = getRelayConnection(ctx);
   if (conn === null) throw new SamError('VALIDATION', 'The relay is not connected yet');
   const base = relayPublicBaseUrl(conn);
-  const pages = listLandingPages(ctx, { published: true }).map((p) => ({
-    slug: p.slug,
-    title: p.title,
-    description: p.description,
-    accent: p.accent,
-    html: renderLandingPage(ctx, p, base),
-  }));
+  const pages = listLandingPages(ctx, { published: true }).flatMap((p) => {
+    const live = livePageContent(ctx, p.id);
+    if (live === null) return [];
+    const html = (blocks: unknown, variant?: string) =>
+      renderLandingPage(ctx, { slug: p.slug, blocks: blocks as PageBlock[] }, base, variant);
+    const { test } = live;
+    return [
+      {
+        slug: p.slug,
+        title: live.title,
+        description: live.description,
+        accent: live.accent,
+        html: html(live.blocks, test === null ? undefined : `${test.id}:a`),
+        ...(test === null
+          ? {}
+          : { test: { id: test.id, title: test.title, html: html(test.blocks, `${test.id}:b`) } }),
+      },
+    ];
+  });
   const res = await fetchImpl(`${conn.url}/v1/sites/${conn.siteId}/pages`, {
     method: 'PUT',
     headers: { Authorization: `Bearer ${conn.pullKey}`, 'Content-Type': 'application/json' },
@@ -334,7 +372,15 @@ const tag = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase().slic
 /** Counts one visit to a page, by day and campaign (from the relay). */
 export function recordPageView(
   ctx: Ctx,
-  view: { slug: unknown; source?: unknown; medium?: unknown; campaign?: unknown },
+  view: {
+    slug: unknown;
+    source?: unknown;
+    medium?: unknown;
+    campaign?: unknown;
+    /** The page test and the version ("a" or "b") this visitor saw, if one is running. */
+    test?: unknown;
+    version?: unknown;
+  },
   at: Date,
 ): void {
   if (typeof view.slug !== 'string' || !/^[a-z0-9-]{1,80}$/.test(view.slug)) {
@@ -352,6 +398,10 @@ export function recordPageView(
       tag(view.medium),
       tag(view.campaign),
     );
+  if (typeof view.test === 'string' && (view.version === 'a' || view.version === 'b')) {
+    const column = view.version === 'a' ? 'views_a' : 'views_b';
+    ctx.db.prepare(`UPDATE page_tests SET ${column} = ${column} + 1 WHERE id = ?`).run(view.test);
+  }
 }
 
 export interface PageStats {

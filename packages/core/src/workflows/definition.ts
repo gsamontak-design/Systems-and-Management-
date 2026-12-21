@@ -5,7 +5,9 @@ import { compileFilter } from '../crm/filters.js';
 import { listCustomFields } from '../crm/customFields.js';
 import { parseInput } from '../crm/validation.js';
 import type { ActionRegistry } from './actions.js';
-import { dateTrigger, scheduleTrigger } from './schedule.js';
+import { dateTrigger, scheduleTrigger, waitUntilSettings } from './schedule.js';
+import { feedTrigger } from './feedItems.js';
+import { missingShared } from './sharedValues.js';
 import { BRANCH_OPS } from './branch.js';
 
 /**
@@ -15,6 +17,7 @@ import { BRANCH_OPS } from './branch.js';
  * Step types, in plain words:
  *   action          do something (update the contact, create a deal, send an email...)
  *   wait            wait a while
+ *   wait_until      wait until a date: a fixed one, or a date in the person's record
  *   condition       "if / otherwise", using the same filters as segments
  *   wait_for_event  wait until they do something (open, click, buy), or give up after a while
  *   split           A/B test: send people down different paths by percentage
@@ -85,6 +88,20 @@ const waitNode = z
     ui,
   })
   .strict();
+const waitUntilNode = z
+  .object({
+    id: nodeId,
+    type: z.literal('wait_until'),
+    ...waitUntilSettings,
+    next: nextId,
+    label,
+    ui,
+  })
+  .strict()
+  .refine((n) => (n.date === undefined) !== (n.field === undefined), {
+    error: 'needs either a date or a date field',
+    path: ['date'],
+  });
 const conditionNode = z
   .object({
     id: nodeId,
@@ -169,6 +186,7 @@ const approvalNode = z
 const nodeSchema = z.union([
   actionNode,
   waitNode,
+  waitUntilNode,
   conditionNode,
   waitForEventNode,
   splitNode,
@@ -188,6 +206,7 @@ const triggerSchema = z.union([
   z.object({ type: z.literal('manual') }).strict(),
   scheduleTrigger,
   dateTrigger,
+  feedTrigger,
 ]);
 
 export const definitionSchema = z
@@ -217,6 +236,7 @@ export function successors(node: WorkflowNode): (string | null)[] {
     case 'action':
       return node.onError === undefined ? [node.next] : [node.next, node.onError];
     case 'wait':
+    case 'wait_until':
       return [node.next];
     case 'condition':
       return [node.yes, node.no];
@@ -264,22 +284,28 @@ export function validateDefinition(
           problems.push(
             `step "${node.id}" (${node.action}): ${parsed.error.issues.map((i) => `${i.path.join('.') || 'params'} ${i.message}`).join('; ')}`,
           );
+        } else {
+          const problem = action.check?.(ctx, parsed.data) ?? null;
+          if (problem !== null) problems.push(`step "${node.id}": ${problem}`);
         }
       }
     }
+    if (node.type === 'wait_until' && node.field !== undefined)
+      checkDateField(ctx, node.field, problems);
     if (node.type === 'condition') checkFilter(ctx, node.filter, `step "${node.id}"`, problems);
   }
   if (def.exitWhen !== undefined) checkFilter(ctx, def.exitWhen, 'the goal', problems);
   if (
-    def.trigger.type === 'schedule' &&
+    (def.trigger.type === 'schedule' || def.trigger.type === 'feed') &&
     ctx.db.prepare('SELECT 1 FROM segments WHERE id = ?').get(def.trigger.segmentId) === undefined
   ) {
     problems.push('the list it runs for no longer exists');
   }
+  for (const name of missingShared(ctx, def)) {
+    problems.push(`there is no shared value called “${name}”`);
+  }
   if (def.trigger.type === 'date') {
-    const key = def.trigger.field.slice(7);
-    const field = listCustomFields(ctx, 'contact').find((f) => f.key === key);
-    if (field?.type !== 'date') problems.push(`there is no date field called "${key}" on contacts`);
+    checkDateField(ctx, def.trigger.field, problems);
   }
 
   if (problems.length === 0) {
@@ -311,6 +337,13 @@ export function validateDefinition(
     });
   }
   return def;
+}
+
+/** `field` is like "custom.renewal". */
+function checkDateField(ctx: Ctx, field: string, problems: string[]): void {
+  const key = field.slice(7);
+  const found = listCustomFields(ctx, 'contact').find((f) => f.key === key);
+  if (found?.type !== 'date') problems.push(`there is no date field called "${key}" on contacts`);
 }
 
 function checkFilter(ctx: Ctx, filter: unknown, where: string, problems: string[]): void {

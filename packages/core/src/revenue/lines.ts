@@ -11,7 +11,7 @@ import {
   toCents,
 } from './money.js';
 import { getProduct } from './products.js';
-import { convertCents } from './currency.js';
+import { customerPrice, type Customer } from './priceLists.js';
 
 /** One line on a quote or invoice. */
 export interface LineItem {
@@ -55,33 +55,33 @@ export const lineInput = z
 export type LineInput = z.input<typeof lineInput>;
 export const linesInput = z.array(lineInput).min(1).max(200);
 
-type NewLine = Omit<LineItem, 'id'>;
+export type NewLine = Omit<LineItem, 'id'>;
 
 /**
- * Works out each line, checking products exist. A product priced in another currency is
- * converted at today's exchange rate; without a rate it can't be used.
+ * Works out each line, checking products exist. The customer's price list decides a product's
+ * price, unless a price is typed. A price in another currency is converted at today's exchange
+ * rate; without a rate it can't be used.
  */
 export function buildLines(
   ctx: Ctx,
   inputs: z.output<typeof linesInput>,
   currency: string,
+  customer: Customer,
 ): NewLine[] {
   return inputs.map((l, i) => {
     const product = l.productId === undefined ? null : getProduct(ctx, l.productId);
-    const productPrice =
-      product === null
-        ? undefined
-        : convertCents(ctx, product.unitPriceCents, product.currency, currency);
-    if (product !== null && productPrice === null && l.unitPrice === undefined) {
+    const price =
+      product === null ? null : customerPrice(ctx, product, l.quantity, currency, customer);
+    if (product !== null && price?.unitPriceCents === null && l.unitPrice === undefined) {
       throw new SamError(
         'VALIDATION',
-        `Line ${String(i + 1)}: ${product.name} is priced in ${product.currency}, not ${currency}. ` +
+        `Line ${String(i + 1)}: ${product.name} is priced in ${price.pricedIn}, not ${currency}. ` +
           'Add an exchange rate in Settings > Currencies, or type the price',
       );
     }
     const name = l.name ?? product?.name;
     const unitPriceCents =
-      l.unitPrice === undefined ? (productPrice ?? undefined) : toCents(l.unitPrice);
+      l.unitPrice === undefined ? (price?.unitPriceCents ?? undefined) : toCents(l.unitPrice);
     if (name === undefined || unitPriceCents === undefined) {
       throw new SamError(
         'VALIDATION',

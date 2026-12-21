@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { findTeamMember, nextLeadOwner } from '../crm/owners.js';
+import { territoryOwner } from '../crm/territories.js';
 import { createTask, TASK_PRIORITIES } from '../crm/activities.js';
 import { createDeal } from '../crm/deals.js';
 import { getContact, LIFECYCLE_STAGES, updateContact } from '../crm/contacts.js';
@@ -7,6 +8,9 @@ import { fillFields } from '../channels/templates.js';
 import { stepValues } from './values.js';
 import { registerFlowSteps } from './flowSteps.js';
 import { registerTidyStep } from './tidy.js';
+import { registerForEach } from './forEach.js';
+import { registerLookupSteps } from './lookupTables.js';
+import { registerWebhookReply } from './webhookReply.js';
 import { createTicket, findTicketBySource, TICKET_PRIORITIES } from '../service/tickets.js';
 import type { Ctx } from '../crm/context.js';
 import { EVENT_TYPE_PATTERN, recordEvent } from '../events/events.js';
@@ -22,6 +26,14 @@ export class RetryLater extends Error {
   ) {
     super(message);
     this.name = 'RetryLater';
+  }
+}
+
+/** Thrown by the "Stop with an error" step: the run fails at once, with no more tries. */
+export class StopRun extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StopRun';
   }
 }
 
@@ -59,6 +71,11 @@ export interface ActionDefinition<P extends z.ZodType = z.ZodType> {
    * Settings > Connections"), or null when it is ready.
    */
   needs?: (ctx: Ctx) => string | null;
+  /**
+   * What the settings name that isn't in this workspace (a table, a column), in plain words,
+   * or null. Asked when an automation is saved or switched on.
+   */
+  check?: (ctx: Ctx, params: z.output<P>) => string | null;
 }
 
 export class ActionRegistry {
@@ -235,7 +252,7 @@ export function builtInActions(): ActionRegistry {
       name: 'assign_owner',
       label: 'Give the contact an owner',
       description:
-        'Make a team member the owner of the contact. Name someone, or leave it empty to share contacts out in turn (Team > Share out new leads); a contact who already has an owner keeps them then.',
+        'Make a team member the owner of the contact. Name someone, or leave it empty to use your territories, then share contacts out in turn (Team > Share out new leads); a contact who already has an owner keeps them then.',
       params: z
         .object({
           person: z.string().trim().min(1).max(200).optional(),
@@ -247,9 +264,9 @@ export function builtInActions(): ActionRegistry {
           updateContact(ctx, contactId, { ownerId: row.id });
           return { ownerId: row.id };
         }
-        const current = getContact(ctx, contactId).ownerId;
-        if (current !== null) return { ownerId: current };
-        const next = nextLeadOwner(ctx);
+        const contact = getContact(ctx, contactId);
+        if (contact.ownerId !== null) return { ownerId: contact.ownerId };
+        const next = territoryOwner(ctx, contact, contact.companyId) ?? nextLeadOwner(ctx);
         if (next !== null) updateContact(ctx, contactId, { ownerId: next });
         return { ownerId: next };
       },
@@ -270,6 +287,20 @@ export function builtInActions(): ActionRegistry {
         });
         return undefined;
       },
+    })
+    .register({
+      name: 'stop_with_error',
+      label: 'Stop with an error',
+      description:
+        'End the run here as failed, with a message saying why, e.g. "No budget given by {{fullName}}". It is not tried again, and the "when an automation fails" automation starts.',
+      params: z.object({ message: z.string().trim().min(1).max(1000) }).strict(),
+      run: (ac, params) => {
+        throw new StopRun(
+          fillFields(params.message, stepValues(ac)).trim().slice(0, 1000) || params.message,
+        );
+      },
     });
-  return registerTidyStep(registerFlowSteps(registry));
+  return registerForEach(
+    registerWebhookReply(registerLookupSteps(registerTidyStep(registerFlowSteps(registry)))),
+  );
 }

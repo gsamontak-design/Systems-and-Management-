@@ -64,6 +64,76 @@ export function cleanValues(specs: FieldSpec[], values: FormValues): Record<stri
   return out;
 }
 
+/** One field of a form, drawn from its description. */
+export function SpecField({
+  spec: s,
+  value: v,
+  onChange: set,
+}: {
+  spec: FieldSpec;
+  value: string | boolean | undefined;
+  onChange: (next: string | boolean) => void;
+}) {
+  const text = typeof v === 'string' ? v : '';
+  if (s.type === 'checkbox') {
+    return (
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={v === true}
+          onChange={(e) => {
+            set(e.target.checked);
+          }}
+        />
+        {s.label}
+      </label>
+    );
+  }
+  return (
+    <div className={s.wide === true || s.type === 'textarea' ? 'wide' : undefined}>
+      <Field label={s.label}>
+        {s.type === 'select' ? (
+          <select
+            required={s.required}
+            value={text}
+            onChange={(e) => {
+              set(e.target.value);
+            }}
+          >
+            {s.required === true ? null : <option value="">—</option>}
+            {(s.options ?? []).map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        ) : s.type === 'textarea' ? (
+          <textarea
+            required={s.required}
+            rows={5}
+            placeholder={s.placeholder}
+            value={text}
+            onChange={(e) => {
+              set(e.target.value);
+            }}
+          />
+        ) : (
+          <input
+            type={s.type === 'datetime' ? 'datetime-local' : (s.type ?? 'text')}
+            step={s.type === 'number' ? 'any' : undefined}
+            required={s.required}
+            placeholder={s.placeholder}
+            value={text}
+            onChange={(e) => {
+              set(e.target.value);
+            }}
+          />
+        )}
+      </Field>
+    </div>
+  );
+}
+
 /** A simple form from a list of fields. `onSubmit` gets the cleaned values. */
 export function SpecForm({
   specs,
@@ -78,7 +148,8 @@ export function SpecForm({
   submit: string;
   onSubmit: (values: Record<string, unknown>) => Promise<unknown>;
   onCancel?: () => void;
-  children?: ReactNode;
+  /** Extra rows; a function is given what has been filled in so far. */
+  children?: ReactNode | ((values: FormValues) => ReactNode);
 }) {
   const [values, setValues] = useState<FormValues>(initial);
   const { busy, error, run } = useAction();
@@ -90,74 +161,17 @@ export function SpecForm({
         void run(() => onSubmit(cleanValues(specs, values)));
       }}
     >
-      {specs.map((s) => {
-        const v = values[s.key];
-        const text = typeof v === 'string' ? v : '';
-        const set = (next: string | boolean) => {
-          setValues((old) => ({ ...old, [s.key]: next }));
-        };
-        if (s.type === 'checkbox') {
-          return (
-            <label key={s.key} className="check">
-              <input
-                type="checkbox"
-                checked={v === true}
-                onChange={(e) => {
-                  set(e.target.checked);
-                }}
-              />
-              {s.label}
-            </label>
-          );
-        }
-        return (
-          <div
-            key={s.key}
-            className={s.wide === true || s.type === 'textarea' ? 'wide' : undefined}
-          >
-            <Field label={s.label}>
-              {s.type === 'select' ? (
-                <select
-                  required={s.required}
-                  value={text}
-                  onChange={(e) => {
-                    set(e.target.value);
-                  }}
-                >
-                  {s.required === true ? null : <option value="">—</option>}
-                  {(s.options ?? []).map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-              ) : s.type === 'textarea' ? (
-                <textarea
-                  required={s.required}
-                  rows={5}
-                  placeholder={s.placeholder}
-                  value={text}
-                  onChange={(e) => {
-                    set(e.target.value);
-                  }}
-                />
-              ) : (
-                <input
-                  type={s.type === 'datetime' ? 'datetime-local' : (s.type ?? 'text')}
-                  step={s.type === 'number' ? 'any' : undefined}
-                  required={s.required}
-                  placeholder={s.placeholder}
-                  value={text}
-                  onChange={(e) => {
-                    set(e.target.value);
-                  }}
-                />
-              )}
-            </Field>
-          </div>
-        );
-      })}
-      {children}
+      {specs.map((s) => (
+        <SpecField
+          key={s.key}
+          spec={s}
+          value={values[s.key]}
+          onChange={(next) => {
+            setValues((old) => ({ ...old, [s.key]: next }));
+          }}
+        />
+      ))}
+      {typeof children === 'function' ? children(values) : children}
       <ErrorNote error={error} />
       <div className="row">
         <button type="submit" className="primary" disabled={busy}>

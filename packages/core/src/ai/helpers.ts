@@ -8,6 +8,7 @@ import { contactTimeline } from '../events/events.js';
 import { listInvoices, invoiceLabel } from '../revenue/invoices.js';
 import { formatMoney } from '../revenue/money.js';
 import { searchArticles } from '../service/knowledge.js';
+import { searchFiles } from '../service/knowledgeFiles.js';
 import { getTicket, listTickets, ticketMessages } from '../service/tickets.js';
 import { getSettings } from '../settings/settings.js';
 import { asData } from './assistant.js';
@@ -80,6 +81,8 @@ export interface ReplyDraft {
   draft: string;
   /** Help articles the draft was based on, to link or check. */
   articles: { title: string; slug: string }[];
+  /** Names of the business's files it was given, only ever ones marked OK for customers. */
+  files: string[];
   /** Details the AI added that SAM could not find in the records: check them first. */
   warnings: string[];
 }
@@ -97,17 +100,24 @@ export async function draftTicketReply(
     publishedOnly: true,
     limit: 3,
   });
+  const files = searchFiles(
+    ctx,
+    `${t.subject} ${lastCustomer?.body ?? ''}`.slice(0, 500),
+    'customers',
+    2,
+  );
   const contact = t.contactId === null ? null : getContact(ctx, t.contactId);
   const written = await write(
     ctx,
     model,
     'Draft a short, kind reply to this support request from the team. Answer the latest customer message. ' +
-      'Use the help articles if they fit. If you do not know the answer, say the team will check and come back. ' +
+      'Use the help articles and files if they fit. If you do not know the answer, say the team will check and come back. ' +
       'Internal notes are for the team only: use them, but never quote them.',
     {
       business: getSettings(ctx)?.businessName ?? null,
       customer: contact === null ? null : nameOf(contact),
       subject: t.subject,
+      files,
       messages: messages.map((m) => ({ from: m.kind, text: m.body.slice(0, 3000) })),
       helpArticles: matches.map((m) => ({
         title: m.article.title,
@@ -122,6 +132,7 @@ export async function draftTicketReply(
   return {
     draft: written.text,
     articles: matches.map((m) => ({ title: m.article.title, slug: m.article.slug })),
+    files: [...new Set(files.map((f) => f.file))],
     warnings: written.warnings,
   };
 }
@@ -138,13 +149,15 @@ export async function draftChatReply(
   if (lastIn === undefined)
     throw new SamError('CONFLICT', 'The visitor has not written anything yet');
   const matches = searchArticles(ctx, lastIn.text.slice(0, 500), { publishedOnly: true, limit: 3 });
+  const files = searchFiles(ctx, lastIn.text.slice(0, 500), 'customers', 2);
   const written = await write(
     ctx,
     model,
-    'Draft a short, friendly chat reply (one to three sentences) to the visitor’s latest message. Use the help articles if they fit.',
+    'Draft a short, friendly chat reply (one to three sentences) to the visitor’s latest message. Use the help articles and files if they fit.',
     {
       business: getSettings(ctx)?.businessName ?? null,
       visitor: chat.visitorName,
+      files,
       messages: messages.map((m) => ({
         from: m.direction === 'in' ? 'visitor' : 'us',
         text: m.text,
@@ -162,6 +175,7 @@ export async function draftChatReply(
   return {
     draft: written.text,
     articles: matches.map((m) => ({ title: m.article.title, slug: m.article.slug })),
+    files: [...new Set(files.map((f) => f.file))],
     warnings: written.warnings,
   };
 }

@@ -17,7 +17,13 @@ export type EmailBlock = (
   | { type: 'countdown'; date: string; words: string }
   | { type: 'product'; card: Card }
   | { type: 'columns'; cards: Card[] }
-) & { look?: Look };
+) & { look?: Look; when?: When };
+
+/** Shows a block only to people on (or not on) a list. */
+export interface When {
+  list: string;
+  on: boolean;
+}
 
 /** What a product box or one column holds; every part is optional. */
 export interface Card {
@@ -52,6 +58,7 @@ export interface Design {
 const BUTTON = /^>> \[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
 const IMAGE = /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+|sam:[A-Za-z0-9_-]{6,64})\)$/;
 const STYLE = /^% (?:(?:align=(?:left|center|right)|(?:color|bg)=#[0-9a-fA-F]{6}) ?)+$/;
+const WHEN = /^%\? (on|not)=([A-Za-z0-9_-]{1,64})$/;
 const DESIGN =
   /^%% (?:(?:(?:bg|card|text|accent)=#[0-9a-fA-F]{6}|font=(?:sans|serif|rounded|modern|elegant)) ?)+$/;
 const HEX = /^#[0-9a-fA-F]{6}$/;
@@ -124,11 +131,17 @@ export function parseDesign(body: string): Design {
 export function parseEmail(body: string): EmailBlock[] {
   return chunks(body)
     .filter((b) => !DESIGN.test(b))
-    .map((whole): EmailBlock => {
+    .map((full): EmailBlock => {
+      const top = full.split('\n')[0] ?? '';
+      const cond = WHEN.exec(top);
+      const whole = cond === null ? full : full.slice(top.length).trim();
       const first = whole.split('\n')[0] ?? '';
       const styled = STYLE.test(first);
       const b = styled ? whole.slice(first.length).trim() : whole;
-      const look = styled ? { look: pairs(first) as Look } : {};
+      const look = {
+        ...(styled ? { look: pairs(first) as Look } : {}),
+        ...(cond === null ? {} : { when: { list: cond[2] ?? '', on: cond[1] === 'on' } }),
+      };
       const lines = b.split('\n');
       if (lines.length === 1 && /^-{3,}$/.test(b)) return { type: 'divider', ...look };
       const space = SPACE.exec(b);
@@ -232,7 +245,8 @@ export function writeEmail(blocks: EmailBlock[], design: Design = {}): string {
     ...blocks.map((b) => {
       const text = blockText(b);
       const look = tag('%', b.look ?? {});
-      return text === '' || look === '' ? text : `${look}\n${text}`;
+      const when = b.when === undefined ? '' : `%? ${b.when.on ? 'on' : 'not'}=${b.when.list}`;
+      return text === '' ? '' : [when, look, text].filter((x) => x !== '').join('\n');
     }),
   ]
     .filter((x) => x !== '')

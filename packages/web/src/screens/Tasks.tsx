@@ -144,6 +144,11 @@ export function Tasks({
                       contact
                     </a>
                   )}
+                  {t.projectId == null ? null : (
+                    <a href={`#/projects/${t.projectId}`} className="small">
+                      project
+                    </a>
+                  )}
                 </label>
                 <span className="row">
                   {t.priority === 'normal' ? null : (

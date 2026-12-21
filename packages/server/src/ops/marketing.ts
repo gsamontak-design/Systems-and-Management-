@@ -23,7 +23,10 @@ import {
   createWorkflow,
   deleteLandingPage,
   deleteTemplate,
+  emailHealth,
   emailResults,
+  SEND_AGAIN_STEP,
+  unopenedRecipients,
   enrollContact,
   formEmbedHtml,
   getForm,
@@ -61,7 +64,32 @@ import {
   updateForm,
   updateLandingPage,
   updateTemplate,
-  type Contact,
+  approveSubject,
+  conditionWords,
+  decideContentApproval,
+  emailApprovalBlocker,
+  endPageTest,
+  getContentApproval,
+  listPageTests,
+  marketingApprovalOn,
+  pendingContentApprovals,
+  popupSnippet,
+  publishPopups,
+  requestContentApproval,
+  setMarketingApproval,
+  startPageTest,
+  cancelGathering,
+  createGathering,
+  deleteGathering,
+  getGathering,
+  inviteGuests,
+  listGatherings,
+  listGuests,
+  markGuest,
+  removeGuest,
+  signUpGuest,
+  updateGathering,
+  type ContentKind,
   type Ctx,
   type EmailTransport,
 } from '@sam/core';
@@ -84,6 +112,34 @@ function publicBase(c: Ctx): string | null {
 }
 
 const MAX_CAMPAIGN = 5000;
+
+/** Stops a send right away when the email still needs an admin's yes (core would hold it). */
+function checkApproved(c: Ctx, templateId: string): void {
+  const blocker = emailApprovalBlocker(c, templateId);
+  if (blocker !== null) throw new SamError('CONFLICT', blocker);
+}
+
+const contentKind = (a: Record<string, unknown>): ContentKind =>
+  checked(z.enum(['email', 'page']), a.kind, 'kind of content');
+
+/** Puts a form's pop-up on the relay after a change, if it has or had one. */
+async function popupLive(c: Ctx, had: boolean, has: boolean): Promise<void> {
+  if (had || has) await goLive(c, (x) => publishPopups(x));
+}
+
+/** An automation step that sends an email, optionally with its own subject line. */
+const sendStep = (
+  id: string,
+  templateId: string,
+  subject?: string,
+  next: string | null = null,
+) => ({
+  id,
+  type: 'action',
+  action: 'send_email',
+  params: { templateId, ...(subject === undefined ? {} : { subject }) },
+  next,
+});
 
 const campaignOptions = z
   .object({
@@ -124,15 +180,8 @@ function campaignFlow(
     nodes.push({ id: 'later', type: 'wait', duration: { minutes }, next: 'send' });
     entry = 'later';
   }
-  const send = (id: string, subject?: string, next: string | null = null) => ({
-    id,
-    type: 'action',
-    action: 'send_email',
-    params: { templateId, ...(subject === undefined ? {} : { subject }) },
-    next,
-  });
   if (o.subjectB === undefined) {
-    nodes.push(send('send'));
+    nodes.push(sendStep('send', templateId));
     return { trigger: { type: 'manual' }, entry, nodes };
   }
   const test = o.testPercent ?? 20;
@@ -148,8 +197,8 @@ function campaignFlow(
         ...(test === 100 ? [] : [{ label: 'Winner', weight: 100 - test, next: 'wait' }]),
       ],
     },
-    send('a', subjectA),
-    send('b', o.subjectB),
+    sendStep('a', templateId, subjectA),
+    sendStep('b', templateId, o.subjectB),
   );
   if (test < 100) {
     nodes.push(
@@ -166,29 +215,21 @@ function campaignFlow(
   return { trigger: { type: 'manual' }, entry, nodes };
 }
 
-/** Emails a template to everyone in a list, through a one-step automation, so the hourly
- * limit, consent and quiet sending are handled the same way as any automation. */
-function sendCampaign(c: Ctx, a: Record<string, unknown>, env: Parameters<Operation['run']>[2]) {
-  const template = getTemplate(c, str(a, 'templateId'));
-  const segment = getSegment(c, str(a, 'segmentId'));
-  emailTransport(env.options);
-  const people: Contact[] = [];
-  let after: string | undefined;
-  do {
-    const page = segmentMembers(c, segment.id, {
-      limit: 500,
-      ...(after === undefined ? {} : { after }),
-    });
-    people.push(...page.items);
-    after = page.nextCursor ?? undefined;
-  } while (after !== undefined && people.length < MAX_CAMPAIGN);
-  if (people.length === 0) throw new SamError('VALIDATION', `Nobody is in "${segment.name}" yet`);
-  const o = checked(campaignOptions, a, 'campaign');
-  const stamp = (o.sendAt === undefined ? c.now() : new Date(o.sendAt))
-    .toISOString()
-    .slice(0, 16)
-    .replace('T', ' ');
-  const base = `Email "${template.name}" to ${segment.name}`.slice(0, 70);
+/** Sends to these people through an automation of its own, so the hourly limit, consent and
+ * quiet sending are handled the same way as any automation. */
+function startSend(
+  c: Ctx,
+  env: Parameters<Operation['run']>[2],
+  send: {
+    title: string;
+    at: Date;
+    definition: Record<string, unknown>;
+    contactIds: string[];
+    campaignId?: string | undefined;
+  },
+) {
+  const stamp = send.at.toISOString().slice(0, 16).replace('T', ' ');
+  const base = send.title.slice(0, 70);
   let name = `${base} (${stamp})`;
   for (
     let n = 2;
@@ -196,17 +237,14 @@ function sendCampaign(c: Ctx, a: Record<string, unknown>, env: Parameters<Operat
     n += 1
   )
     name = `${base} (${stamp}, ${String(n)})`;
-  const wf = createWorkflow(c, env.registry, {
-    name,
-    definition: campaignFlow(c, template.id, template.subject, o),
-  });
-  if (o.campaignId !== undefined) setCampaignWorkflow(c, o.campaignId, wf.id, true);
+  const wf = createWorkflow(c, env.registry, { name, definition: send.definition });
+  if (send.campaignId !== undefined) setCampaignWorkflow(c, send.campaignId, wf.id, true);
   setWorkflowStatus(c, env.registry, wf.id, 'active');
   let enrolled = 0;
   let skipped = 0;
-  for (const p of people.slice(0, MAX_CAMPAIGN)) {
+  for (const id of send.contactIds) {
     try {
-      enrollContact(c, wf.id, p.id);
+      enrollContact(c, wf.id, id);
       enrolled += 1;
     } catch (error) {
       if (!isSamError(error)) throw error;
@@ -214,6 +252,61 @@ function sendCampaign(c: Ctx, a: Record<string, unknown>, env: Parameters<Operat
     }
   }
   return { workflowId: wf.id, enrolled, skipped };
+}
+
+/** Emails a template to everyone in a list. */
+function sendCampaign(c: Ctx, a: Record<string, unknown>, env: Parameters<Operation['run']>[2]) {
+  const template = getTemplate(c, str(a, 'templateId'));
+  const segment = getSegment(c, str(a, 'segmentId'));
+  emailTransport(env.options);
+  const people: string[] = [];
+  let after: string | undefined;
+  do {
+    const page = segmentMembers(c, segment.id, {
+      limit: 500,
+      ...(after === undefined ? {} : { after }),
+    });
+    people.push(...page.items.map((p) => p.id));
+    after = page.nextCursor ?? undefined;
+  } while (after !== undefined && people.length < MAX_CAMPAIGN);
+  if (people.length === 0) throw new SamError('VALIDATION', `Nobody is in "${segment.name}" yet`);
+  const o = checked(campaignOptions, a, 'campaign');
+  checkApproved(c, template.id);
+  if (o.subjectB !== undefined) approveSubject(c, env.user, template.id, o.subjectB);
+  return startSend(c, env, {
+    title: `Email "${template.name}" to ${segment.name}`,
+    at: o.sendAt === undefined ? c.now() : new Date(o.sendAt),
+    definition: campaignFlow(c, template.id, template.subject, o),
+    contactIds: people.slice(0, MAX_CAMPAIGN),
+    campaignId: o.campaignId,
+  });
+}
+
+const sendAgainInput = z
+  .object({ templateId: z.string().min(1), subject: z.string().trim().min(1).max(300) })
+  .strict();
+
+/** Emails a template once more, with a new subject, to those who got it but didn't open it. */
+function sendAgain(c: Ctx, a: Record<string, unknown>, env: Parameters<Operation['run']>[2]) {
+  const v = checked(sendAgainInput, a, 'second send');
+  const template = getTemplate(c, v.templateId);
+  emailTransport(env.options);
+  const contactIds = unopenedRecipients(c, template.id).slice(0, MAX_CAMPAIGN);
+  if (contactIds.length === 0) {
+    throw new SamError('VALIDATION', 'There is nobody to send this to again right now');
+  }
+  checkApproved(c, template.id);
+  approveSubject(c, env.user, template.id, v.subject);
+  return startSend(c, env, {
+    title: `Email "${template.name}" again`,
+    at: c.now(),
+    definition: {
+      trigger: { type: 'manual' },
+      entry: SEND_AGAIN_STEP,
+      nodes: [sendStep(SEND_AGAIN_STEP, template.id, v.subject)],
+    },
+    contactIds,
+  });
 }
 
 const surveyKind = z.enum(['csat', 'nps']);
@@ -261,6 +354,15 @@ export const marketingOps: Record<string, Operation> = {
     reads: true,
     run: (c, a) => emailResults(c, str(a, 'id')),
   },
+  emailHealth: { permission: 'read', reads: true, run: (c) => emailHealth(c) },
+  unopenedCount: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => ({
+      people: Math.min(unopenedRecipients(c, str(a, 'templateId')).length, MAX_CAMPAIGN),
+    }),
+  },
+  sendAgain: { permission: 'write', run: sendAgain },
   emailTopics: { permission: 'read', reads: true, run: (c) => listTopics(c) },
   createEmailTopic: { permission: 'write', run: (c, a) => createTopic(c, as(obj(a, 'topic'))) },
   deleteEmailTopic: {
@@ -302,6 +404,7 @@ export const marketingOps: Record<string, Operation> = {
     run: (c, a) => ({
       html: renderBody(typeof a.body === 'string' ? a.body.slice(0, 100_000) : '', undefined, {
         picture: (id) => pictureDataUrl(c, id),
+        condition: (x) => conditionWords(c, x),
       }).html,
     }),
   },
@@ -327,11 +430,12 @@ export const marketingOps: Record<string, Operation> = {
   },
   sendEmail: {
     permission: 'write',
-    run: (c, a, { options }) =>
-      sendEmail(c, emailTransport(options), {
-        contactId: str(a, 'contactId'),
-        templateId: str(a, 'templateId'),
-      }),
+    run: (c, a, { options }) => {
+      const templateId = str(a, 'templateId');
+      const email = emailTransport(options);
+      checkApproved(c, templateId);
+      return sendEmail(c, email, { contactId: str(a, 'contactId'), templateId });
+    },
   },
   sendCampaign: { permission: 'write', run: sendCampaign },
   sendText: { permission: 'write', run: sendText },
@@ -357,17 +461,34 @@ export const marketingOps: Record<string, Operation> = {
         form,
         address: base === null ? null : `${base.replace(/\/+$/, '')}/f/${form.id}`,
         embed: base === null ? null : formEmbedHtml(form, base),
+        popupCode: popupSnippet(c, form.id),
       };
     },
   },
-  createForm: { permission: 'write', run: (c, a) => createForm(c, as(obj(a, 'form'))) },
+  createForm: {
+    permission: 'write',
+    run: async (c, a) => {
+      const form = createForm(c, as(obj(a, 'form')));
+      await popupLive(c, false, form.popup !== null);
+      return form;
+    },
+  },
   updateForm: {
     permission: 'write',
-    run: (c, a) => updateForm(c, str(a, 'id'), as(obj(a, 'patch'))),
+    run: async (c, a) => {
+      const had = getForm(c, str(a, 'id')).popup !== null;
+      const form = updateForm(c, str(a, 'id'), as(obj(a, 'patch')));
+      await popupLive(c, had, form.popup !== null);
+      return form;
+    },
   },
   archiveForm: {
     permission: 'write',
-    run: (c, a) => setFormArchived(c, str(a, 'id'), bool(a, 'archived')),
+    run: async (c, a) => {
+      const form = setFormArchived(c, str(a, 'id'), bool(a, 'archived'));
+      await popupLive(c, false, form.popup !== null);
+      return form;
+    },
   },
 
   // ---- Landing pages ----
@@ -386,12 +507,17 @@ export const marketingOps: Record<string, Operation> = {
     reads: true,
     run: (c, a) => {
       const page = getLandingPage(c, str(a, 'id'));
+      const base = publicBase(c) ?? 'https://example.invalid';
       return {
         page,
+        tests: listPageTests(c, page.id).map((t) => ({
+          ...t,
+          html: renderLandingPage(c, { slug: page.slug, blocks: t.blocks }, base),
+        })),
         url: landingPageUrl(c, page),
         stats: landingPageStats(c, page.id),
         seo: seoCheck(c, page.id),
-        html: renderLandingPage(c, page, publicBase(c) ?? 'https://example.invalid'),
+        html: renderLandingPage(c, page, base),
       };
     },
   },
@@ -415,6 +541,111 @@ export const marketingOps: Record<string, Operation> = {
     permission: 'write',
     run: (c, a) => {
       deleteLandingPage(c, str(a, 'id'));
+    },
+  },
+
+  startPageTest: {
+    permission: 'write',
+    run: async (c, a) => {
+      const test = startPageTest(c, str(a, 'id'), as(obj(a, 'version')));
+      return { test, live: await goLive(c, (x) => publishLandingPages(x)) };
+    },
+  },
+  endPageTest: {
+    permission: 'write',
+    run: async (c, a) => {
+      const page = endPageTest(c, str(a, 'id'), checked(z.enum(['a', 'b']), a.keep, 'version'));
+      return { page, live: await goLive(c, (x) => publishLandingPages(x)) };
+    },
+  },
+
+  // ---- Approve before publishing ----
+  marketingApprovals: {
+    permission: 'read',
+    reads: true,
+    run: (c) => ({ on: marketingApprovalOn(c), items: pendingContentApprovals(c) }),
+  },
+  contentApproval: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => ({
+      on: marketingApprovalOn(c),
+      ...getContentApproval(c, contentKind(a), str(a, 'id')),
+    }),
+  },
+  setMarketingApproval: {
+    permission: 'configure',
+    run: async (c, a, { user }) => {
+      const set = setMarketingApproval(c, user, bool(a, 'on'));
+      // Turned off: changes that were waiting for a yes go live.
+      await goLive(c, (x) => publishLandingPages(x));
+      return set;
+    },
+  },
+  requestContentApproval: {
+    permission: 'write',
+    run: (c, a, { user }) => requestContentApproval(c, user, contentKind(a), str(a, 'id')),
+  },
+  decideContentApproval: {
+    permission: 'configure',
+    run: async (c, a, { user }) => {
+      const kind = contentKind(a);
+      const { decision, note, updatedAt } = a;
+      const done = decideContentApproval(
+        c,
+        user,
+        kind,
+        str(a, 'id'),
+        as({ decision, note, updatedAt }),
+      );
+      if (kind === 'page') await goLive(c, (x) => publishLandingPages(x));
+      return done;
+    },
+  },
+
+  // ---- Events people sign up for ----
+  gatherings: { permission: 'read', reads: true, run: (c) => listGatherings(c) },
+  gathering: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => ({
+      gathering: getGathering(c, str(a, 'id')),
+      guests: listGuests(c, str(a, 'id')),
+    }),
+  },
+  createGathering: {
+    permission: 'write',
+    run: (c, a) => createGathering(c, as(obj(a, 'gathering'))),
+  },
+  updateGathering: {
+    permission: 'write',
+    run: (c, a) => updateGathering(c, str(a, 'id'), as(obj(a, 'patch'))),
+  },
+  cancelGathering: { permission: 'write', run: (c, a) => cancelGathering(c, str(a, 'id')) },
+  deleteGathering: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteGathering(c, str(a, 'id'));
+    },
+  },
+  inviteGuests: {
+    permission: 'write',
+    run: (c, a) => inviteGuests(c, str(a, 'id'), as(a.contactIds)),
+  },
+  signUpGuest: {
+    permission: 'write',
+    run: (c, a) => ({ status: signUpGuest(c, str(a, 'id'), str(a, 'contactId')) }),
+  },
+  markGuest: {
+    permission: 'write',
+    run: (c, a) => {
+      markGuest(c, str(a, 'id'), str(a, 'contactId'), as(a.status));
+    },
+  },
+  removeGuest: {
+    permission: 'write',
+    run: (c, a) => {
+      removeGuest(c, str(a, 'id'), str(a, 'contactId'));
     },
   },
 

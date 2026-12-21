@@ -78,6 +78,7 @@ describe('AI helpers', () => {
     expect(r).toEqual({
       draft: 'Sorry Ann! We refund within 30 days.',
       articles: [{ title: 'Refunds', slug: 'refunds' }],
+      files: [],
       warnings: [],
     });
     expect(prompt()).toContain('never quote them');

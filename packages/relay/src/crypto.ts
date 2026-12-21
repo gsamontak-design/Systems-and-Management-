@@ -117,6 +117,44 @@ export async function seal(
   };
 }
 
+/** The key that a link's secret opens its contents with. */
+async function tokenKey(token: string, info: string): Promise<CryptoKey> {
+  const base = await crypto.subtle.importKey('raw', enc.encode(token), 'HKDF', false, [
+    'deriveKey',
+  ]);
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: enc.encode(info) },
+    base,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt'],
+  );
+}
+
+/** Must match FILE_LINK_INFO in packages/core/src/crm/fileLinks.ts. */
+export const FILE_LINK_INFO = 'sam-file-v1';
+
+/** Opens a shared file (the twin of sealFile in core/crm/fileLinks.ts); null if it doesn't fit. */
+export async function openFile(
+  token: string,
+  sealed: Uint8Array<ArrayBuffer>,
+): Promise<{ name: string; bytes: Uint8Array<ArrayBuffer> } | null> {
+  try {
+    const key = await tokenKey(token, FILE_LINK_INFO);
+    const iv = sealed.subarray(0, 12);
+    const plain = new Uint8Array(
+      await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, sealed.subarray(12)),
+    );
+    const end = plain.indexOf(10); // The name is the first line, as JSON.
+    const { name } = JSON.parse(new TextDecoder().decode(plain.subarray(0, end))) as {
+      name: string;
+    };
+    return { name, bytes: plain.subarray(end + 1) };
+  } catch {
+    return null;
+  }
+}
+
 export const PORTAL_INFO = 'sam-portal-v1';
 
 /** Opens a customer portal page with the secret from its link; null if it doesn't fit. */
@@ -127,16 +165,7 @@ export async function openPortal(
   const iv = fromBase64Url(box.iv);
   const ct = fromBase64Url(box.ct);
   if (iv === null || ct === null || iv.length !== 12) return null;
-  const base = await crypto.subtle.importKey('raw', enc.encode(token), 'HKDF', false, [
-    'deriveKey',
-  ]);
-  const key = await crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: enc.encode(PORTAL_INFO) },
-    base,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['decrypt'],
-  );
+  const key = await tokenKey(token, PORTAL_INFO);
   try {
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
     return new TextDecoder().decode(plain);

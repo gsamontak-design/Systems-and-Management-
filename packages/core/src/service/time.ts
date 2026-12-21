@@ -9,6 +9,7 @@ import { addDays, businessToday, formatDate } from '../revenue/documents.js';
 import { createInvoice, type Invoice } from '../revenue/invoices.js';
 import { defaultCurrency, moneyInput, toCents } from '../revenue/money.js';
 import { can, type User } from '../team/users.js';
+import { drawFromContracts } from './contractUse.js';
 import { getTicket } from './tickets.js';
 
 /**
@@ -30,7 +31,7 @@ export interface TimeEntry {
   note: string | null;
   billable: boolean;
   workDate: string;
-  /** Minutes taken from prepaid hours. */
+  /** Minutes already paid for: taken from prepaid hours or a service contract. */
   prepaidMinutes: number;
   /** Set once the time is on an invoice; it can't change after that. */
   invoiceId: string | null;
@@ -59,7 +60,8 @@ interface EntryRow {
 
 const SELECT = `SELECT t.*, u.name AS user_name, c.name AS company_name, k.number AS ticket_number,
     k.subject AS ticket_subject, d.name AS deal_name,
-    coalesce((SELECT sum(minutes) FROM hour_block_uses WHERE entry_id = t.id), 0) AS prepaid
+    coalesce((SELECT sum(minutes) FROM hour_block_uses WHERE entry_id = t.id), 0)
+      + coalesce((SELECT sum(minutes) FROM contract_uses WHERE entry_id = t.id), 0) AS prepaid
   FROM time_entries t LEFT JOIN users u ON u.id = t.user_id
   LEFT JOIN companies c ON c.id = t.company_id LEFT JOIN tickets k ON k.id = t.ticket_id
   LEFT JOIN deals d ON d.id = t.deal_id`;
@@ -148,7 +150,7 @@ export function logTime(ctx: Ctx, userId: string, input: LogTimeInput): TimeEntr
         now,
         now,
       );
-    if (companyId !== null) drawDown(ctx, companyId);
+    redraw(ctx, companyId, ticket?.id ?? null);
   })();
   return getTimeEntry(ctx, id);
 }
@@ -197,7 +199,7 @@ export function updateTimeEntry(
         timestamp(ctx),
         e.id,
       );
-    if (e.companyId !== null) drawDown(ctx, e.companyId);
+    redraw(ctx, e.companyId, e.ticketId);
   })();
   return getTimeEntry(ctx, e.id);
 }
@@ -207,7 +209,7 @@ export function deleteTimeEntry(ctx: Ctx, id: string, by: Pick<User, 'id' | 'rol
   mustBeAllowed(e, by);
   ctx.db.transaction(() => {
     ctx.db.prepare('DELETE FROM time_entries WHERE id = ?').run(e.id);
-    if (e.companyId !== null) drawDown(ctx, e.companyId);
+    redraw(ctx, e.companyId, e.ticketId);
   })();
 }
 
@@ -393,10 +395,30 @@ const blockFromRow = (b: BlockRow): HourBlock => ({
   createdAt: b.created_at,
 });
 
+/** After a change to time: what pays for it is worked out again. */
+function redraw(ctx: Ctx, companyId: string | null, ticketId: string | null): void {
+  const contactId = ticketId === null ? null : getTicket(ctx, ticketId).contactId;
+  if (companyId !== null) drawDown(ctx, companyId);
+  else if (contactId !== null) drawFromContracts(ctx, { contactId });
+}
+
+/** After a change to a contract: all the unbilled time it could pay for is worked out again. */
+export function redrawFor(ctx: Ctx, contactId: string | null, companyId: string | null): void {
+  const companies = ctx.db
+    .prepare(
+      `SELECT t.company_id AS id FROM time_entries t JOIN tickets k ON k.id = t.ticket_id
+       WHERE k.contact_id = ? AND t.invoice_id IS NULL AND t.company_id IS NOT NULL
+       UNION SELECT id FROM companies WHERE id = ?`,
+    )
+    .all(contactId, companyId) as { id: string }[];
+  for (const { id } of companies) drawDown(ctx, id);
+  if (contactId !== null) drawFromContracts(ctx, { contactId });
+}
+
 /**
  * Works out again which prepaid block each of the company's unbilled billable entries comes
- * out of: oldest work first, from the oldest block that covers its date and has minutes
- * left. Time already on an invoice keeps what it took. Records `hours.low` once per newest
+ * out of (after what its service contracts cover): oldest work first, from the oldest block
+ * that covers its date and has minutes left. Time already on an invoice keeps what it took. Records `hours.low` once per newest
  * block when the hours left fall under a tenth of those bought.
  */
 function drawDown(ctx: Ctx, companyId: string): void {
@@ -415,11 +437,12 @@ function drawDown(ctx: Ctx, companyId: string): void {
        WHERE company_id = ? AND billable = 1 AND invoice_id IS NULL ORDER BY work_date, created_at, id`,
     )
     .all(companyId) as { id: string; minutes: number; work_date: string }[];
+  const afterContracts = drawFromContracts(ctx, { companyId });
   const use = ctx.db.prepare(
     'INSERT INTO hour_block_uses (block_id, entry_id, minutes) VALUES (?, ?, ?)',
   );
   for (const e of entries) {
-    let need = e.minutes;
+    let need = afterContracts.get(e.id) ?? e.minutes;
     for (const b of blocks) {
       if (need === 0) break;
       if (b.left <= 0 || b.starts_on > e.work_date) continue;

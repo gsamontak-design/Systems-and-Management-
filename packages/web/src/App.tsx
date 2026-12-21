@@ -4,6 +4,7 @@ import {
   ChartNoAxesColumn,
   Database,
   Handshake,
+  FolderKanban,
   History,
   House,
   LifeBuoy,
@@ -64,8 +65,16 @@ import {
 } from './screens/Marketing.js';
 import { Playbooks } from './screens/Playbooks.js';
 import { Snippets } from './screens/Snippets.js';
+import { ChangePage, Changes } from './screens/Changes.js';
+import { Contracts } from './screens/Contracts.js';
 import { Equipment, EquipmentPage } from './screens/Equipment.js';
+import { Expenses } from './screens/Expenses.js';
+import { Health } from './screens/Health.js';
+import { StatusPage } from './screens/StatusPage.js';
+import { PurchaseOrderPage, PurchaseOrders, Stock, Suppliers } from './screens/Stock.js';
+import { ProjectPage, Projects } from './screens/Projects.js';
 import { Tasks } from './screens/Tasks.js';
+import { TicketTemplates } from './screens/TicketTemplates.js';
 import { Tickets, TicketPage } from './screens/Tickets.js';
 import { Time } from './screens/Time.js';
 import {
@@ -76,9 +85,12 @@ import {
   Quotes,
   RepeatInvoices,
 } from './screens/Money.js';
+import { SalesOrderPage, SalesOrders } from './screens/SalesOrders.js';
 import { Reports } from './screens/Reports.js';
 import { Automations, AutomationEditor } from './screens/Automations.js';
+import { LookupTablePage, LookupTables, SharedValues } from './screens/AutomationData.js';
 import { Approvals } from './screens/Approvals.js';
+import { GatheringPage, Gatherings } from './screens/Gatherings.js';
 import { Records } from './screens/Records.js';
 import { Team, YourSignIn } from './screens/Team.js';
 import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
@@ -105,6 +117,7 @@ const ICONS: Record<string, [LucideIcon, string]> = {
   emails: [Megaphone, 'Grow'],
   deals: [Handshake, 'Grow'],
   tasks: [SquareCheckBig, 'Serve'],
+  projects: [FolderKanban, 'Serve'],
   tickets: [LifeBuoy, 'Serve'],
   money: [Wallet, 'Insight'],
   reports: [ChartNoAxesColumn, 'Insight'],
@@ -160,9 +173,11 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'duplicates', label: 'Duplicates', needs: 'duplicates', hidden: true, group: 'contacts' },
   { path: 'fields', label: 'Fields', needs: 'defineCustomField', hidden: true, group: 'contacts' },
   { path: 'scripts', label: 'Call scripts', needs: 'playbooks', hidden: true, group: 'contacts' },
+  { path: 'health', label: 'Health', needs: 'customersHealth', hidden: true, group: 'contacts' },
   { path: 'emails', label: 'Marketing', needs: 'templates' },
   { path: 'forms', label: 'Forms', needs: 'forms', hidden: true, group: 'emails' },
   { path: 'pages', label: 'Pages', needs: 'landingPages', hidden: true, group: 'emails' },
+  { path: 'gatherings', label: 'Events', needs: 'gatherings', hidden: true, group: 'emails' },
   { path: 'surveys', label: 'Surveys', needs: 'surveyResults', hidden: true, group: 'emails' },
   {
     path: 'calendar',
@@ -187,20 +202,56 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   },
   { path: 'deals', label: 'Deals', needs: 'deals' },
   { path: 'tasks', label: 'Tasks', needs: 'tasks' },
+  { path: 'projects', label: 'Projects', needs: 'projects' },
   { path: 'tickets', label: 'Support', needs: 'tickets' },
   { path: 'chats', label: 'Chat', needs: 'chats', hidden: true, group: 'tickets' },
   { path: 'help', label: 'Help centre', needs: 'articles', hidden: true, group: 'tickets' },
   { path: 'bookings', label: 'Bookings', needs: 'bookingPages', hidden: true, group: 'tickets' },
   { path: 'targets', label: 'Targets', needs: 'servicePolicy', hidden: true, group: 'tickets' },
+  {
+    path: 'ticket-templates',
+    label: 'Ticket templates',
+    needs: 'ticketTemplates',
+    hidden: true,
+    group: 'tickets',
+  },
   { path: 'snippets', label: 'Snippets', needs: 'snippets', hidden: true, group: 'tickets' },
   { path: 'equipment', label: 'Equipment', needs: 'assets', hidden: true, group: 'tickets' },
   { path: 'time', label: 'Time', needs: 'timesheet', hidden: true, group: 'tickets' },
+  { path: 'contracts', label: 'Contracts', needs: 'contracts', hidden: true, group: 'tickets' },
+  { path: 'changes', label: 'Changes', needs: 'changeRequests', hidden: true, group: 'tickets' },
+  { path: 'status', label: 'Status page', needs: 'statusPage', hidden: true, group: 'tickets' },
   { path: 'money', label: 'Money', needs: 'invoices' },
   { path: 'quotes', label: 'Quotes', needs: 'quotes', hidden: true, group: 'money' },
+  {
+    path: 'sales-orders',
+    label: 'Sales orders',
+    needs: 'salesOrders',
+    hidden: true,
+    group: 'money',
+  },
   { path: 'repeat', label: 'Repeat', needs: 'recurringInvoices', hidden: true, group: 'money' },
   { path: 'products', label: 'Products', needs: 'products', hidden: true, group: 'money' },
+  { path: 'stock', label: 'Stock', needs: 'stock', hidden: true, group: 'money' },
+  { path: 'suppliers', label: 'Suppliers', needs: 'suppliers', hidden: true, group: 'money' },
+  {
+    path: 'purchase-orders',
+    label: 'Purchase orders',
+    needs: 'purchaseOrders',
+    hidden: true,
+    group: 'money',
+  },
+  { path: 'expenses', label: 'Expenses', needs: 'expenses', hidden: true, group: 'money' },
   { path: 'reports', label: 'Reports', needs: 'report' },
   { path: 'automations', label: 'Automations', needs: 'workflows' },
+  { path: 'tables', label: 'Tables', needs: 'lookupTables', hidden: true, group: 'automations' },
+  {
+    path: 'shared',
+    label: 'Shared values',
+    needs: 'sharedValues',
+    hidden: true,
+    group: 'automations',
+  },
   { path: 'approvals', label: 'Approvals', needs: 'pendingChanges' },
   { path: 'records', label: 'Records', needs: 'objects' },
   { path: 'team', label: 'Team', needs: 'users' },
@@ -320,6 +371,31 @@ export function App() {
     case 'equipment':
       page = id === undefined ? <Equipment can={can} /> : <EquipmentPage id={id} can={can} />;
       break;
+    case 'contracts':
+      page = <Contracts can={can} />;
+      break;
+    case 'changes':
+      page = id === undefined ? <Changes can={can} /> : <ChangePage id={id} can={can} />;
+      break;
+    case 'status':
+      page = <StatusPage can={can} />;
+      break;
+    case 'health':
+      page = <Health can={can} />;
+      break;
+    case 'stock':
+      page = <Stock can={can} />;
+      break;
+    case 'suppliers':
+      page = <Suppliers can={can} />;
+      break;
+    case 'purchase-orders':
+      page =
+        id === undefined ? <PurchaseOrders can={can} /> : <PurchaseOrderPage id={id} can={can} />;
+      break;
+    case 'expenses':
+      page = <Expenses can={can} />;
+      break;
     case 'emails':
       page = id === undefined ? <Emails can={can} /> : <EmailPage id={id} can={can} />;
       break;
@@ -335,6 +411,9 @@ export function App() {
     case 'calendar':
       page = <MarketingCalendar can={can} />;
       break;
+    case 'gatherings':
+      page = id === undefined ? <Gatherings can={can} /> : <GatheringPage id={id} can={can} />;
+      break;
     case 'links':
       page = <TrackingLinks can={can} />;
       break;
@@ -346,6 +425,12 @@ export function App() {
       break;
     case 'tasks':
       page = <Tasks can={can} focus={id} />;
+      break;
+    case 'projects':
+      page = id === undefined ? <Projects can={can} /> : <ProjectPage id={id} can={can} />;
+      break;
+    case 'ticket-templates':
+      page = <TicketTemplates can={can} />;
       break;
     case 'tickets':
       page = id === undefined ? <Tickets can={can} /> : <TicketPage id={id} can={can} />;
@@ -371,6 +456,9 @@ export function App() {
     case 'quotes':
       page = id === undefined ? <Quotes can={can} /> : <QuotePage id={id} can={can} />;
       break;
+    case 'sales-orders':
+      page = id === undefined ? <SalesOrders can={can} /> : <SalesOrderPage id={id} can={can} />;
+      break;
     case 'repeat':
       page = <RepeatInvoices can={can} />;
       break;
@@ -382,6 +470,12 @@ export function App() {
       break;
     case 'automations':
       page = id === undefined ? <Automations can={can} /> : <AutomationEditor id={id} can={can} />;
+      break;
+    case 'tables':
+      page = id === undefined ? <LookupTables can={can} /> : <LookupTablePage id={id} can={can} />;
+      break;
+    case 'shared':
+      page = <SharedValues can={can} />;
       break;
     case 'approvals':
       page = <Approvals can={can} />;

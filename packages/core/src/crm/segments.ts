@@ -6,7 +6,11 @@ import { compileFilter, type Filter } from './filters.js';
 import { DEFAULT_PAGE_SIZE, type Page } from './pagination.js';
 import { notFound, parseInput } from './validation.js';
 
-/** A saved, named contact filter. Membership is always live: it's recomputed on every read. */
+/**
+ * A saved, named contact filter. Membership is always live: it's recomputed on every read.
+ * A hand-picked list is a segment whose filter is {"inList": "<its own id>"}, so everything
+ * that takes a segment works with it; its people are in segment_members.
+ */
 export interface Segment {
   id: string;
   name: string;
@@ -65,12 +69,16 @@ export function listSegments(ctx: Ctx): Segment[] {
 export function createSegment(ctx: Ctx, input: SegmentInput): Segment {
   const v = parseInput(segmentInput, input, 'segment');
   compileFilter(ctx, v.filter);
-  assertNameFree(ctx, v.name);
+  return insertSegment(ctx, ctx.newId(), v.name, v.filter);
+}
+
+function insertSegment(ctx: Ctx, id: string, name: string, filter: unknown): Segment {
+  assertNameFree(ctx, name);
   const at = timestamp(ctx);
   const row: SegmentRow = {
-    id: ctx.newId(),
-    name: v.name,
-    filter: JSON.stringify(v.filter),
+    id,
+    name,
+    filter: JSON.stringify(filter),
     created_at: at,
     updated_at: at,
   };
@@ -85,6 +93,12 @@ export function createSegment(ctx: Ctx, input: SegmentInput): Segment {
 export function updateSegment(ctx: Ctx, id: string, patch: Partial<SegmentInput>): Segment {
   const v = parseInput(segmentPatch, patch, 'segment update');
   const current = getSegment(ctx, id);
+  if (isHandPicked(current) && 'filter' in v) {
+    throw new SamError(
+      'VALIDATION',
+      `"${current.name}" is hand-picked, so it has no rules to change`,
+    );
+  }
   const name = v.name ?? current.name;
   const filter = 'filter' in v ? v.filter : current.filter;
   compileFilter(ctx, filter);
@@ -96,8 +110,106 @@ export function updateSegment(ctx: Ctx, id: string, patch: Partial<SegmentInput>
 }
 
 export function deleteSegment(ctx: Ctx, id: string): void {
-  getSegment(ctx, id);
+  const segment = getSegment(ctx, id);
+  // An email that shows a block only to this list (see BlockCondition in channels/templates.ts).
+  const email = ctx.db
+    .prepare(
+      `SELECT name FROM email_templates
+       WHERE instr(body, '%? on=' || @id) > 0 OR instr(body, '%? not=' || @id) > 0 LIMIT 1`,
+    )
+    .get({ id }) as { name: string } | undefined;
+  if (email !== undefined) {
+    throw new SamError(
+      'CONFLICT',
+      `The email "${email.name}" shows a block to this list. Change that first`,
+    );
+  }
+  if (isHandPicked(segment)) {
+    // A rule pointing at a list that is gone would break wherever it is used.
+    const user = ctx.db
+      .prepare(
+        `SELECT name FROM segments WHERE id <> @id AND instr(filter, @rule) > 0
+         UNION ALL SELECT name FROM score_rules WHERE instr(filter, @rule) > 0
+         UNION ALL SELECT w.name FROM workflows w JOIN workflow_versions v
+           ON v.workflow_id = w.id AND v.version = w.current_version WHERE instr(v.definition, @rule) > 0
+         LIMIT 1`,
+      )
+      .get({ id, rule: JSON.stringify(segment.filter).slice(1, -1) }) as
+      { name: string } | undefined;
+    if (user !== undefined) {
+      throw new SamError('CONFLICT', `"${user.name}" uses this list. Change that first`);
+    }
+  }
   ctx.db.prepare('DELETE FROM segments WHERE id = ?').run(id);
+}
+
+/** True for a list whose people are picked by hand instead of by rules. */
+export function isHandPicked(segment: Pick<Segment, 'id' | 'filter'>): boolean {
+  return 'inList' in segment.filter && segment.filter.inList === segment.id;
+}
+
+export function createHandPickedList(ctx: Ctx, input: { name: string }): Segment {
+  const v = parseInput(segmentInput.pick({ name: true }), input, 'list');
+  const id = ctx.newId();
+  return insertSegment(ctx, id, v.name, { inList: id });
+}
+
+const listChange = z
+  .object({ id: z.string().min(1), contactIds: z.array(z.string().min(1)).min(1).max(1000) })
+  .strict();
+
+/** The list, or an error when its people come from rules. */
+export function handPickedList(ctx: Ctx, id: string): Segment {
+  const list = getSegment(ctx, id);
+  if (!isHandPicked(list)) {
+    throw new SamError('VALIDATION', `"${list.name}" fills itself by its rules, not by hand`);
+  }
+  return list;
+}
+
+function changeList(ctx: Ctx, input: z.input<typeof listChange>, sql: string): { changed: number } {
+  const v = parseInput(listChange, input, 'list change');
+  handPickedList(ctx, v.id);
+  return ctx.db.transaction(() => {
+    const at = timestamp(ctx);
+    const change = ctx.db.prepare(sql);
+    let changed = 0;
+    for (const contactId of v.contactIds) {
+      getContact(ctx, contactId);
+      changed += change.run({ id: v.id, contactId, at }).changes;
+    }
+    if (changed > 0)
+      ctx.db.prepare('UPDATE segments SET updated_at = ? WHERE id = ?').run(at, v.id);
+    return { changed };
+  })();
+}
+
+/** Adds people to a hand-picked list; those already in it stay as they are. */
+export function addToList(ctx: Ctx, input: z.input<typeof listChange>): { changed: number } {
+  return changeList(
+    ctx,
+    input,
+    'INSERT INTO segment_members (segment_id, contact_id, added_at) VALUES (@id, @contactId, @at) ON CONFLICT DO NOTHING',
+  );
+}
+
+export function removeFromList(ctx: Ctx, input: z.input<typeof listChange>): { changed: number } {
+  return changeList(
+    ctx,
+    input,
+    'DELETE FROM segment_members WHERE segment_id = @id AND contact_id = @contactId',
+  );
+}
+
+/** The hand-picked lists a contact is in. */
+export function contactLists(ctx: Ctx, contactId: string): { id: string; name: string }[] {
+  getContact(ctx, contactId);
+  return ctx.db
+    .prepare(
+      `SELECT s.id, s.name FROM segment_members m JOIN segments s ON s.id = m.segment_id
+       WHERE m.contact_id = ? ORDER BY s.name`,
+    )
+    .all(contactId) as { id: string; name: string }[];
 }
 
 /** Active (not archived) contacts matching a filter, a page at a time in creation order. */
@@ -125,6 +237,11 @@ export function queryContacts(
     items: ids.map((id) => getContact(ctx, id)),
     nextCursor: hasMore ? (ids.at(-1) ?? null) : null,
   };
+}
+
+/** A list's rules as SQL on contacts `c`. */
+export function compileList(ctx: Ctx, id: string): ReturnType<typeof compileFilter> {
+  return compileFilter(ctx, getSegment(ctx, id).filter);
 }
 
 export function countContacts(ctx: Ctx, filter: unknown): number {

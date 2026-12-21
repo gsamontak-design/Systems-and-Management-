@@ -3,6 +3,8 @@ import { call, money, moneyByCurrency, type ReportResult } from '../api.js';
 import { Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 import { PeriodPicker } from './Home.js';
 import { MissingRates } from '../currency.js';
+import { SalesGoals, WhatChanged } from './SalesGoals.js';
+import { FunnelCard } from './Funnel.js';
 
 interface SavedReport {
   id: string;
@@ -291,6 +293,11 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
           </div>
         </Card>
       )}
+      <div className="grid2">
+        <SalesGoals can={can} />
+        <WhatChanged />
+      </div>
+      {can('funnelReport') ? <FunnelCard /> : null}
       <div className="grid2">
         <Forecast />
         <Attribution />

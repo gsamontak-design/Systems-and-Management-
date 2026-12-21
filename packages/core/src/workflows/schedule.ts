@@ -27,7 +27,8 @@ export const scheduleTrigger = z
   .strict();
 export type ScheduleTrigger = z.infer<typeof scheduleTrigger>;
 
-function validZone(timeZone: string | undefined): string {
+/** The zone, or UTC when it is missing or not a real one. */
+export function validZone(timeZone: string | undefined): string {
   if (timeZone === undefined) return 'UTC';
   try {
     new Intl.DateTimeFormat('en-US', { timeZone });
@@ -102,6 +103,43 @@ export const dateTrigger = z
   })
   .strict();
 export type DateTrigger = z.infer<typeof dateTrigger>;
+
+/**
+ * The "Wait until a date" step: a fixed date or a date field, moved by some days, at a time
+ * of day in the business's time zone. `ifPassed` is what happens when that moment is already
+ * over, or the field is empty: carry on with the next step, or leave the automation.
+ */
+export const waitUntilSettings = {
+  date: z.iso.date('a date like 2027-01-31').optional(),
+  field: dateTrigger.shape.field.optional(),
+  /** Days after the date (negative: before). */
+  offsetDays: z.number().int().min(-365).max(365).optional(),
+  at: dateTrigger.shape.at,
+  ifPassed: z.enum(['continue', 'leave']),
+};
+export interface WaitUntil {
+  date?: string | undefined;
+  field?: string | undefined;
+  offsetDays?: number | undefined;
+  at?: string | undefined;
+}
+
+/** The moment to wait for, or null when the person's date field is empty. */
+export function waitUntilMoment(
+  w: WaitUntil,
+  custom: Record<string, unknown>,
+  timeZoneSetting?: string,
+): Date | null {
+  const date = w.date ?? custom[(w.field ?? '').slice(7)];
+  if (typeof date !== 'string') return null;
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  const day = new Date(Date.UTC(y, m - 1, d + (w.offsetDays ?? 0)));
+  const [h, mi] = (w.at ?? '09:00').split(':').map(Number) as [number, number];
+  return zonedTime(
+    { y: day.getUTCFullYear(), m: day.getUTCMonth() + 1, d: day.getUTCDate(), h, mi },
+    validZone(timeZoneSetting),
+  );
+}
 
 /** The day's check runs daily at the trigger's time. */
 export const dateCheckSchedule = (t: DateTrigger): ScheduleTrigger => ({

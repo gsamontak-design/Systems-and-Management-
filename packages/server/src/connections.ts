@@ -14,7 +14,10 @@ import {
   refreshRatesIfDue,
   autoBackup,
   billRecurringInvoices,
+  openRecurringTickets,
   builtInActions,
+  checkFeeds,
+  hasFeeds,
   checkOverdueInvoices,
   checkServiceTargets,
   expireQuotes,
@@ -22,7 +25,11 @@ import {
   publishBookingPages,
   publishHelpCentre,
   publishLandingPages,
+  publishPopups,
+  remindGuests,
   publishPortal,
+  publishStatusPage,
+  publishFileLinks,
   sendBookingEmails,
   sendOptInEmails,
   syncBusyTimes,
@@ -36,6 +43,7 @@ import {
   recomputeScores,
   runOutgoingWebhooks,
   checkAssetRenewals,
+  checkContracts,
   checkStuckDeals,
   sendDigest,
   registerEmailActions,
@@ -235,13 +243,17 @@ const JOBS = {
   stripe: { label: 'Card payments from Stripe', everyMs: 300_000 },
   invoices: { label: 'Repeat invoices, overdue and expired quotes', everyMs: 3_600_000 },
   bookings: { label: 'Booking emails and your calendars', everyMs: 300_000 },
-  service: { label: 'Ticket response targets', everyMs: 300_000 },
+  service: { label: 'Ticket response targets and repeating tickets', everyMs: 300_000 },
   publish: { label: 'Pages, help centre and bookings on your website', everyMs: 600_000 },
-  scores: { label: 'Lead scores, stuck deals and equipment renewals', everyMs: 3_600_000 },
+  scores: {
+    label: 'Lead scores, stuck deals, equipment renewals and contracts',
+    everyMs: 3_600_000,
+  },
   digest: { label: 'Weekly summary email', everyMs: 300_000 },
   backup: { label: 'Daily backup', everyMs: 3_600_000 },
   webhooks: { label: 'Outgoing webhooks', everyMs: 15_000 },
   rates: { label: 'Daily exchange rates', everyMs: 3_600_000 },
+  feeds: { label: 'Feeds that start automations', everyMs: 60_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -351,6 +363,7 @@ export function createBackground(
     backup: () => options.workspace !== undefined,
     webhooks: () => true,
     rates: () => ratesAutoUpdate(ctx),
+    feeds: () => hasFeeds(ctx),
   };
 
   const work: Record<JobName, () => Promise<unknown>> = {
@@ -376,17 +389,28 @@ export function createBackground(
       if (getCalendarFeeds(ctx).length > 0) await syncBusyTimes(ctx, fetchImpl);
       if (readMailbox(ctx) !== null) await sendBookingEmails(ctx, email);
     },
-    service: () => Promise.resolve(checkServiceTargets(ctx)),
+    service: () => {
+      openRecurringTickets(ctx);
+      remindGuests(ctx);
+      checkServiceTargets(ctx);
+      return Promise.resolve();
+    },
     publish: async () => {
       await publishLandingPages(ctx, fetchImpl);
+      await publishPopups(ctx, fetchImpl);
       await publishHelpCentre(ctx, fetchImpl);
       await publishBookingPages(ctx, fetchImpl);
       await publishPortal(ctx, fetchImpl);
+      await publishStatusPage(ctx, fetchImpl);
+      if (options.workspace !== undefined) {
+        await publishFileLinks(ctx, options.workspace, fetchImpl);
+      }
     },
     scores: () => {
       recomputeScores(ctx);
       checkStuckDeals(ctx);
       checkAssetRenewals(ctx);
+      checkContracts(ctx);
       return Promise.resolve();
     },
     digest: () => sendDigest(ctx, email),
@@ -396,6 +420,7 @@ export function createBackground(
     },
     webhooks: () => runOutgoingWebhooks(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     rates: () => refreshRatesIfDue(ctx, fetchImpl),
+    feeds: () => checkFeeds(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
   };
 
   const report =

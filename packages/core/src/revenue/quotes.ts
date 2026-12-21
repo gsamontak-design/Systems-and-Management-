@@ -226,7 +226,7 @@ export function createQuote(ctx: Ctx, input: QuoteInput): Quote {
   const v = parseInput(quoteSchema, input, 'quote');
   const l = links(ctx, v, { dealId: null, contactId: null, companyId: null });
   const currency = v.currency ?? l.deal?.currency ?? defaultCurrency(ctx);
-  const lines = buildLines(ctx, v.lines, currency);
+  const lines = buildLines(ctx, v.lines, currency, l);
   const totals = totalsOf(lines);
   const validDays = v.validDays ?? 30;
   const id = ctx.newId();
@@ -288,7 +288,7 @@ export function updateQuote(
     throw new SamError('VALIDATION', 'Give the lines again when changing the currency');
   }
   const lines =
-    v.lines === undefined ? q.lines.map((x) => ({ ...x })) : buildLines(ctx, v.lines, currency);
+    v.lines === undefined ? q.lines.map((x) => ({ ...x })) : buildLines(ctx, v.lines, currency, l);
   const totals = totalsOf(lines);
   ctx.db.transaction(() => {
     ctx.db

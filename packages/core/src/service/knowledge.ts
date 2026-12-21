@@ -215,32 +215,35 @@ function ftsQuery(text: string, any: boolean): string | null {
   return words.map((w) => `"${w}"*`).join(any ? ' OR ' : ' ');
 }
 
-/**
- * Finds articles by meaning of the words (stemmed, best match first). Looks for all the
- * words first, then any of them, so a long question still finds something.
- */
+/** Looks for all the words first, then any of them, so a long question still finds something. */
+export function searchWords<T>(text: string, run: (query: string) => T[]): T[] {
+  for (const any of [false, true]) {
+    const q = ftsQuery(text, any);
+    const rows = q === null ? [] : run(q);
+    if (rows.length > 0) return rows;
+  }
+  return [];
+}
+
+/** Finds articles by meaning of the words (stemmed, best match first). */
 export function searchArticles(
   ctx: Ctx,
   text: string,
   options: { publishedOnly?: boolean; limit?: number } = {},
 ): ArticleMatch[] {
   const limit = Math.min(Math.max(options.limit ?? 10, 1), 50);
-  for (const any of [false, true]) {
-    const q = ftsQuery(text, any);
-    if (q === null) return [];
-    const rows = ctx.db
-      .prepare(
-        `SELECT a.*, snippet(kb_fts, 1, '', '', '...', 16) AS snip
+  return searchWords(
+    text,
+    (q) =>
+      ctx.db
+        .prepare(
+          `SELECT a.*, snippet(kb_fts, 1, '', '', '...', 16) AS snip
          FROM kb_fts JOIN kb_articles a ON a.rowid = kb_fts.rowid
          WHERE kb_fts MATCH ? AND (? = 0 OR a.status = 'published')
          ORDER BY bm25(kb_fts, 5.0, 1.0) LIMIT ?`,
-      )
-      .all(q, options.publishedOnly === true ? 1 : 0, limit) as (ArticleRow & { snip: string })[];
-    if (rows.length > 0) {
-      return rows.map((r) => ({ article: fromRow(r), snippet: r.snip }));
-    }
-  }
-  return [];
+        )
+        .all(q, options.publishedOnly === true ? 1 : 0, limit) as (ArticleRow & { snip: string })[],
+  ).map((r) => ({ article: fromRow(r), snippet: r.snip }));
 }
 
 /** Records a "Was this helpful?" answer or a view from the help centre. */

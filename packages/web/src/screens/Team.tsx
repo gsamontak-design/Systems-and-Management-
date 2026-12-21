@@ -3,6 +3,7 @@ import { call, when, type TwoStepStatus, type User } from '../api.js';
 import { ActionButton, CopyBox } from '../kit.js';
 import { Badge, Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { useTeam } from '../owners.js';
+import { TerritoriesCard } from './Territories.js';
 
 const ROLES: Record<string, string> = {
   owner: 'Owner: everything, including the team',
@@ -91,6 +92,7 @@ export function Team({ me }: { me: User }) {
             </table>
           </Card>
           <LeadSharing />
+          <TerritoriesCard />
           <Card title="Add someone">
             <form
               className="form-grid"

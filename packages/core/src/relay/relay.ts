@@ -24,6 +24,7 @@ import { answerQuote } from '../revenue/quotes.js';
 import { confirmOptIn } from '../forms/optIn.js';
 import { recordPageView } from '../forms/pages.js';
 import { receivePortalMessage } from '../service/portal.js';
+import { receiveFileOpen } from '../crm/fileLinks.js';
 
 /**
  * The relay is a small free service on the internet (Cloudflare Workers) that receives email
@@ -156,7 +157,8 @@ export interface RelayItem {
     | 'quote'
     | 'view'
     | 'portal'
-    | 'confirm';
+    | 'confirm'
+    | 'document';
   data: string;
 }
 
@@ -277,6 +279,9 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
       if (!confirmOptIn(ctx, item.data, at)) {
         throw new SamError('VALIDATION', 'The confirm link is not genuine or has expired');
       }
+      return;
+    case 'document':
+      receiveFileOpen(ctx, parseJson(item.data), { key, at });
       return;
   }
 }
