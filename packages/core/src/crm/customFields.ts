@@ -320,7 +320,10 @@ export function applyCustomValues(
   current: CustomValues,
   changes: Record<string, unknown> | undefined,
   amountCents: number | null = null,
+  /** Only these are asked for and may change (a ticket's kind decides which). */
+  asked: readonly CustomFieldDef[] | null = null,
 ): CustomValues {
   const fields = listCustomFields(ctx, objectType);
-  return calculate(fields, checkFieldValues(fields, current, changes), amountCents);
+  const next = checkFieldValues(asked ?? fields, current, changes);
+  return calculate(fields, next, amountCents);
 }

@@ -6,8 +6,25 @@ import { AssetPicker } from './Equipment.js';
 import { CoverageNote } from './Contracts.js';
 import { TicketChanges } from './Changes.js';
 import { TimeCard } from './Time.js';
-import { RecordFieldsCard } from './Work.js';
+import { OthersHere, TicketDetails } from './TicketExtras.js';
+import {
+  TICKET_STATUS,
+  TicketViews,
+  useTicketQuery,
+  type TicketSettings,
+  type TicketType,
+} from './TicketViews.js';
 import { ChecklistCard, LinkedCard } from './TicketCards.js';
+import {
+  ArticleFromTicket,
+  MoodBadge,
+  MoodNote,
+  TicketAiCard,
+  type TicketHint,
+} from './TicketAi.js';
+import { MajorCard, MajorProblems, type MajorProblem } from './MajorProblem.js';
+import { CallerCheckCard } from './CallerCheck.js';
+import { VisitsCard } from './Visits.js';
 import {
   call,
   when,
@@ -39,11 +56,15 @@ const tone = (status: string) =>
   status === 'new' ? 'warn' : status === 'solved' || status === 'closed' ? 'good' : 'plain';
 
 export function Tickets({ can }: { can: (op: string) => boolean }) {
-  const [show, setShow] = useState<'open' | 'all'>('open');
-  const list = useLoad<Page<Ticket>>('tickets', {
-    limit: 200,
-    ...(show === 'open' ? { status: OPEN } : {}),
+  const [settings, setSettings] = useState<TicketSettings>({});
+  const { show, ...filters } = settings;
+  const query = useTicketQuery(settings);
+  const list = useLoad<Page<Ticket>>(query === null ? null : 'tickets', query ?? {});
+  const hints = useLoad<Record<string, TicketHint>>(can('ticketHints') ? 'ticketHints' : null, {
+    ids: (list.data?.items ?? []).map((t) => t.id),
   });
+  const types = useLoad<TicketType[]>('ticketTypes');
+  const [typeId, setTypeId] = useState('');
   const [subject, setSubject] = useState('');
   const [email, setEmail] = useState('');
   const templates = useLoad<TicketTemplate[]>(can('ticketFromTemplate') ? 'ticketTemplates' : null);
@@ -54,13 +75,18 @@ export function Tickets({ can }: { can: (op: string) => boolean }) {
       <Header title="Support">
         <select
           aria-label="Show"
-          value={show}
+          value={show ?? ''}
           onChange={(e) => {
-            setShow(e.target.value as 'open' | 'all');
+            setSettings(e.target.value === '' ? filters : { ...filters, show: e.target.value });
           }}
         >
-          <option value="open">Waiting on us</option>
+          <option value="">Waiting on us</option>
           <option value="all">All tickets</option>
+          {Object.entries(TICKET_STATUS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
         </select>
       </Header>
       <SupportTabs current="tickets" can={can} />
@@ -73,7 +99,12 @@ export function Tickets({ can }: { can: (op: string) => boolean }) {
               .run(() =>
                 call(templateId === '' ? 'createTicket' : 'ticketFromTemplate', {
                   ...(templateId === '' ? {} : { templateId }),
-                  ticket: { subject, channel: 'manual', ...(email === '' ? {} : { email }) },
+                  ticket: {
+                    subject,
+                    channel: 'manual',
+                    ...(email === '' ? {} : { email }),
+                    ...(typeId === '' ? {} : { typeId }),
+                  },
                 }),
               )
               .then((ok) => {
@@ -81,6 +112,7 @@ export function Tickets({ can }: { can: (op: string) => boolean }) {
                   setSubject('');
                   setEmail('');
                   setTemplateId('');
+                  setTypeId('');
                 }
                 list.reload();
               });
@@ -121,51 +153,83 @@ export function Tickets({ can }: { can: (op: string) => boolean }) {
               ))}
             </select>
           )}
+          {types.data === null || types.data.length === 0 ? null : (
+            <select
+              aria-label="Kind of ticket"
+              value={typeId}
+              onChange={(e) => {
+                setTypeId(e.target.value);
+              }}
+            >
+              <option value="">No kind</option>
+              {types.data.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          )}
           <button type="submit" className="primary" disabled={subject.trim() === ''}>
             Open ticket
           </button>
         </form>
       ) : null}
-      <ErrorNote error={action.error ?? list.error} />
+      <MajorProblems can={can} />
+      <TicketViews settings={settings} onChange={setSettings} types={types.data ?? []} can={can} />
+      <ErrorNote error={action.error ?? list.error ?? types.error} />
       {list.data === null ? (
         list.error === null ? (
           <Loading what="tickets" />
         ) : null
       ) : list.data.items.length === 0 ? (
-        <Empty>No tickets waiting. Well done!</Empty>
+        <Empty>
+          {Object.keys(settings).length === 0
+            ? 'No tickets waiting. Well done!'
+            : 'No tickets like this.'}
+        </Empty>
       ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Subject</th>
-              <th>Status</th>
-              <th>Priority</th>
-              <th>From</th>
-              <th>Due</th>
-            </tr>
-          </thead>
-          <tbody>
-            {list.data.items.map((t) => (
-              <tr key={t.id}>
-                <td>{t.number}</td>
-                <td>
-                  <span className="row">
-                    <a href={`#/tickets/${t.id}`}>{t.subject}</a>
-                    <AiBadge by={t.madeByAi} />
-                  </span>
-                </td>
-                <td>
-                  <Badge tone={tone(t.status)}>{t.status}</Badge>
-                </td>
-                <td>{t.priority}</td>
-                <td>{t.channel}</td>
-                <td>{when(t.resolutionDueAt)}</td>
+        <div className="sideways">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Subject</th>
+                <th>Status</th>
+                <th>Priority</th>
+                <th>From</th>
+                <th>Due</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {list.data.items.map((t) => (
+                <tr key={t.id}>
+                  <td>{t.number}</td>
+                  <td>
+                    <span className="row">
+                      <a href={`#/tickets/${t.id}`}>{t.subject}</a>
+                      <AiBadge by={t.madeByAi} />
+                      <MoodBadge hint={hints.data?.[t.id]} />
+                    </span>
+                  </td>
+                  <td>
+                    <Badge tone={tone(t.status)}>{t.status}</Badge>
+                  </td>
+                  <td>{t.priority}</td>
+                  <td>{t.channel}</td>
+                  <td>{when(t.resolutionDueAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
+      <TicketAiCard
+        can={can}
+        changed={() => {
+          list.reload();
+          hints.reload();
+        }}
+      />
     </>
   );
 }
@@ -179,6 +243,8 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
     problem: Ticket | null;
     coverage: Coverage;
     changes: ChangeRequest[];
+    major: MajorProblem | null;
+    hint: TicketHint | null;
   }>('ticket', { id });
   const [body, setBody] = useState('');
   const [draftFiles, setDraftFiles] = useState<string[]>([]);
@@ -190,6 +256,24 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="ticket" />;
   const { ticket: t, messages, steps, linked, problem } = data.data;
+  const answer = (anyway: boolean) => {
+    void action
+      .run(async () => {
+        const r = await call<{ sentBy: string | null }>('replyToTicket', {
+          id,
+          reply: { body, internal, status, seen: messages.at(-1)?.id ?? null, anyway },
+        });
+        setSent(
+          internal
+            ? 'Note saved.'
+            : r.sentBy === null
+              ? 'Saved (no way to reach the customer is set up).'
+              : `Sent by ${r.sentBy}.`,
+        );
+        setBody('');
+      })
+      .then(data.reload);
+  };
   return (
     <>
       <Header title={`#${String(t.number)} ${t.subject}`}>
@@ -220,6 +304,13 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
       </Header>
       <CoverageNote coverage={data.data.coverage} />
       {can('mergeTickets') && t.mergedInto === null ? <MergeTicket key={t.id} ticket={t} /> : null}
+      <MoodNote id={id} hint={data.data.hint} can={can} saved={data.reload} />
+      <OthersHere
+        ticketId={id}
+        writing={body.trim() !== ''}
+        last={messages.at(-1)?.id ?? null}
+        reload={data.reload}
+      />
       <div className="thread">
         {messages.length === 0 ? <Empty>No messages yet.</Empty> : null}
         {messages.map((m) => (
@@ -242,22 +333,7 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              void action
-                .run(async () => {
-                  const r = await call<{ sentBy: string | null }>('replyToTicket', {
-                    id,
-                    reply: { body, internal, status },
-                  });
-                  setSent(
-                    internal
-                      ? 'Note saved.'
-                      : r.sentBy === null
-                        ? 'Saved (no way to reach the customer is set up).'
-                        : `Sent by ${r.sentBy}.`,
-                  );
-                  setBody('');
-                })
-                .then(data.reload);
+              answer(false);
             }}
           >
             <textarea
@@ -332,9 +408,28 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
             )}
             {sent === null ? null : <p className="muted">{sent}</p>}
             <ErrorNote error={action.error} />
+            {action.error?.includes('or send anyway') === true ? (
+              <button
+                type="button"
+                disabled={action.busy}
+                onClick={() => {
+                  answer(true);
+                }}
+              >
+                Send anyway
+              </button>
+            ) : null}
           </form>
         </Card>
       ) : null}
+      <ArticleFromTicket key={`article-${t.id}`} ticket={t} can={can} />
+      <MajorCard
+        key={`major-${t.id}`}
+        ticket={t}
+        major={data.data.major}
+        can={can}
+        saved={data.reload}
+      />
       <LinkedCard
         key={`links-${t.id}`}
         ticket={t}
@@ -351,7 +446,11 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
         saved={data.reload}
       />
       <TicketChanges changes={data.data.changes} />
-      <RecordFieldsCard type="ticket" id={id} can={can} />
+      <TicketDetails key={`fields-${t.id}`} ticket={t} can={can} saved={data.reload} />
+      {t.contactId === null ? null : (
+        <CallerCheckCard key={`caller-${t.id}`} contactId={t.contactId} ticketId={t.id} can={can} />
+      )}
+      <VisitsCard key={`visits-${t.id}`} ticket={t} can={can} />
       <TimeCard ticketId={id} can={can} />
       <FilesCard recordType="ticket" recordId={id} can={can} />
     </>

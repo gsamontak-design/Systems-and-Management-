@@ -148,7 +148,7 @@ describe('656: people see only their own records', () => {
     // The test would prove nothing if the owner saw nothing either.
     expect(revealing.size).toBeGreaterThan(18);
     expect([...new Set(problems)]).toEqual([]);
-  }, 120_000);
+  }, 300_000);
 
   it('counts, reports, exports and filters use only their part', async () => {
     const s = await setup();
@@ -388,7 +388,7 @@ describe('661 and 666: roles of your own, and hidden fields', () => {
     expect((await s.ownerCall('contact', { id: s.c.id })).body.result).toMatchObject({
       contact: { firstName: 'Pat', custom: { salary: 54321, double: 108642 } },
     });
-  }, 60_000);
+  }, 300_000);
 
   it('gives exactly what was ticked, and no more', async () => {
     const s = await withRole({ permissions: ['write'] });

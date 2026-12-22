@@ -9,7 +9,13 @@ import { hmacSha256, safeEqual, workspaceSecret } from './secrets.js';
 export type TrackingPayload =
   | { kind: 'open'; contactId: string; messageId: string }
   | { kind: 'click'; contactId: string; messageId: string; url: string }
-  | { kind: 'unsubscribe'; contactId: string; messageId: string }
+  /** Topics are only in a person's own preferences link, for the relay's page to show. */
+  | {
+      kind: 'unsubscribe';
+      contactId: string;
+      messageId: string;
+      topics?: { key: string; name: string; on: boolean }[] | undefined;
+    }
   | {
       kind: 'survey';
       contactId: string;
@@ -22,7 +28,11 @@ export type TrackingPayload =
   /** A quote's accept link; messageId is the quote's id, label what the page shows. */
   | { kind: 'quote'; contactId: string; messageId: string; label?: string | undefined }
   /** A double opt-in confirm link; messageId is the request's id. Stops working after expiresAt. */
-  | { kind: 'confirm'; contactId: string; messageId: string; expiresAt: string };
+  | { kind: 'confirm'; contactId: string; messageId: string; expiresAt: string }
+  /** Stops automatic card payments; messageId is the agreement's id (revenue/cardAgreements.ts). */
+  | { kind: 'card'; contactId: string; messageId: string }
+  /** Someone's own link to a survey (service/ownSurveys.ts); messageId is made for each link. */
+  | { kind: 'ask'; contactId: string; messageId: string; survey: string };
 
 const payloadSchema = z.union([
   z
@@ -41,6 +51,9 @@ const payloadSchema = z.union([
       kind: z.literal('unsubscribe'),
       contactId: z.string().min(1),
       messageId: z.string().min(1),
+      topics: z
+        .array(z.object({ key: z.string(), name: z.string(), on: z.boolean() }).strict())
+        .optional(),
     })
     .strict(),
   z
@@ -66,6 +79,17 @@ const payloadSchema = z.union([
       contactId: z.string().min(1),
       messageId: z.string().min(1),
       label: z.string().max(200).optional(),
+    })
+    .strict(),
+  z
+    .object({ kind: z.literal('card'), contactId: z.string().min(1), messageId: z.string().min(1) })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('ask'),
+      contactId: z.string().min(1),
+      messageId: z.string().min(1),
+      survey: z.string().min(1).max(64),
     })
     .strict(),
   z

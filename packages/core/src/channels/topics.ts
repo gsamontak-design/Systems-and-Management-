@@ -4,6 +4,7 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { SamError } from '../errors.js';
 import { recordEvent } from '../events/events.js';
+import { verifyTrackingToken } from '../security/tracking.js';
 
 /**
  * Email topics (like HubSpot's subscription types): the kinds of marketing email a business
@@ -111,6 +112,28 @@ export function saveTopicChoices(
       });
     }
   })();
+}
+
+const choicesSchema = z.object({
+  token: z.string().max(4096),
+  on: z.array(z.string().max(60)).max(200),
+  off: z.array(z.string().max(60)).max(200),
+});
+
+/**
+ * Choices made on the relay's preferences page (see preferenceLink.ts). Only the topics that
+ * page showed are touched; any added since stay as they are.
+ */
+export function receiveTopicChoices(ctx: Ctx, data: unknown): void {
+  const v = parseInput(choicesSchema, data, 'email preferences');
+  const p = verifyTrackingToken(ctx, v.token);
+  if (p?.kind !== 'unsubscribe') {
+    throw new SamError('VALIDATION', 'The preferences link is not genuine');
+  }
+  const wanted = contactTopics(ctx, p.contactId)
+    .filter((t) => v.on.includes(t.key) || (t.wanted && !v.off.includes(t.key)))
+    .map((t) => t.key);
+  saveTopicChoices(ctx, p.contactId, wanted, 'preferences page');
 }
 
 /** Why an email of this topic may not go to this person, or null. */

@@ -41,6 +41,7 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
   'mail.assigned': (_who, p) => `${text(p.by, 'Someone')} gave you an email conversation to answer`,
   'chat.received': (who) => `${who} sent a chat message`,
   'sms.received': (who) => `${who} sent a text`,
+  'whatsapp.received': (who) => `${who} sent a WhatsApp message`,
   'booking.created': (who) => `${who} booked an appointment`,
   'booking.cancelled': (who) => `${who} cancelled an appointment`,
   'quote.opened': (who, p) => `${who} opened quote ${text(p.number, '')}: ${text(p.title, '')}`,
@@ -108,6 +109,7 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `The change “${text(p.title, '')}” was ${
       p.decision === 'approved' ? 'approved' : 'rejected'
     } by ${text(p.by, 'an admin')}${typeof p.note === 'string' ? `: ${p.note}` : ''}`,
+  'form.file': (who, p) => `${who} sent the file “${text(p.name, '')}” with a form`,
   'portal.file': (who, p) => `${who} sent the file “${text(p.name, '')}” from their page`,
   'plan.step': (who, p) =>
     `${who === 'Someone' ? 'The buyer' : who} marked “${text(p.step, 'a step')}” as ${
@@ -123,6 +125,8 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
   /** `dueText` is the due time in the reader's own time zone. */
   'task.reminder': (_who, p) =>
     `Reminder: “${text(p.title, 'a task')}”${typeof p.dueText === 'string' ? `, due ${p.dueText}` : ''}`,
+  'number.unusual': (_who, p) =>
+    `${text(p.label, 'A number')} ${p.direction === 'down' ? 'dropped' : 'jumped'} on ${text(p.day, 'one day')}: ${text(p.value, 'unusual')}. That weekday usually has about ${text(p.usual, 'another number')}`,
   'team.mentioned': (who, p) =>
     `${typeof p.by === 'string' ? p.by : 'Someone'} mentioned you${
       who === 'Someone' ? '' : ` about ${who}`
@@ -150,7 +154,7 @@ export function listNotifications(
   // whoever asked; everything else to the contact's owner (or all).
   const mine = `(CASE WHEN e.type = 'team.mentioned'
       THEN EXISTS (SELECT 1 FROM json_each(e.properties, '$.userIds') WHERE value = @me)
-      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested')
+      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested', 'number.unusual')
       THEN EXISTS (SELECT 1 FROM users u LEFT JOIN roles r ON r.id = u.custom_role_id
         WHERE u.id = @me AND (u.role IN ('owner', 'admin') OR r.permissions LIKE '%"configure"%'))
       WHEN e.type IN ('quote.approval_decided', 'marketing.approval_decided', 'change.approval_decided')

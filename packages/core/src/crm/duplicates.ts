@@ -15,6 +15,7 @@ import { timestamp, type Ctx } from './context.js';
 import { calculateFields } from './customFields.js';
 import { recordEvent, reassignCompanyEvents, reassignContactEvents } from '../events/events.js';
 import { mergeGuests } from '../marketing/gatherings.js';
+import { mergePartners } from '../revenue/rewards.js';
 import { logChanges, moveHistory } from './history.js';
 import { mergedLabels } from './labels.js';
 import { normalizeCompanyName, normalizeDomain } from './normalize.js';
@@ -136,6 +137,7 @@ const rank = (s: LifecycleStage) => (s === 'other' ? -1 : LIFECYCLE_STAGES.index
 /** Tables whose rows simply point at a contact (no one-per-contact rule), moved on merge. */
 const CONTACT_LINKS = [
   'identities',
+  'discord_people',
   'mail_conversations',
   'messages',
   'tasks',
@@ -160,6 +162,14 @@ const CONTACT_LINKS = [
   'call_notes',
   'ai_suggestions',
   'portal_uploads',
+  'form_files',
+  'card_agreements',
+  'online_payments',
+  'own_survey_answers',
+  'e_invoice_buyers',
+  'caller_checks',
+  'field_jobs',
+  'loyalty_points',
 ] as const;
 
 /**
@@ -184,6 +194,13 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
       .prepare('UPDATE OR IGNORE segment_members SET contact_id = ? WHERE contact_id = ?')
       .run(p.id, d.id);
     moveLinks(ctx, d.id, p.id);
+    // One of each per person: the primary keeps theirs.
+    for (const table of ['age_checks', 'text_campaign_people', 'referrals', 'referral_partners']) {
+      ctx.db
+        .prepare(`UPDATE OR IGNORE ${table} SET contact_id = ? WHERE contact_id = ?`)
+        .run(p.id, d.id);
+    }
+    mergePartners(ctx, d.id, p.id);
     // Where the primary is on the map stays; without a place it takes the duplicate's.
     ctx.db
       .prepare('UPDATE OR IGNORE map_places SET contact_id = ? WHERE contact_id = ?')
@@ -193,6 +210,9 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
     for (const table of CONTACT_LINKS) {
       ctx.db.prepare(`UPDATE ${table} SET contact_id = ? WHERE contact_id = ?`).run(p.id, d.id);
     }
+    ctx.db
+      .prepare('UPDATE OR IGNORE caller_questions SET contact_id = ? WHERE contact_id = ?')
+      .run(p.id, d.id);
     // Their addresses all stay. Marketing goes where the primary gets it now.
     const duplicateLabel = mainEmailLabel(ctx, d.id);
     ctx.db
@@ -323,6 +343,7 @@ const COMPANY_LINKS = [
   'assets',
   'time_entries',
   'hour_blocks',
+  'e_invoice_buyers',
   'projects',
   'service_contracts',
   'written_contracts',
@@ -331,6 +352,7 @@ const COMPANY_LINKS = [
   'sales_orders',
   'call_notes',
   'ai_suggestions',
+  'field_jobs',
 ] as const;
 
 /**

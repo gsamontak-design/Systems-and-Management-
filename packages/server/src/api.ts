@@ -110,7 +110,11 @@ import {
   recipeToWorkflow,
   recomputeScores,
   answerTicket,
+  askForReport,
+  numberAlerts,
+  setNumberAlerts,
   reportFields,
+  reportValues,
   runDashboard,
   runReport,
   saveReport,
@@ -131,6 +135,9 @@ import {
   updateDeal,
   updateRecord,
   updateTicket,
+  unseenOnTicket,
+  majorProblemOf,
+  ticketHint,
   updateUser,
   aiStopped,
   assertAiOn,
@@ -144,6 +151,7 @@ import {
   enrollSegment,
   nextScheduledRun,
   KNOWN_EVENTS,
+  MORE_EVENTS,
   SamError,
   WORKFLOW_STATUSES,
   type ActionRegistry,
@@ -153,6 +161,7 @@ import {
   type Ctx,
   type PdfReader,
   type Listener,
+  type BarcodeReader,
   type Readers,
   type Session,
   type User,
@@ -176,6 +185,7 @@ import { mayUse, roleAllows, runFor } from './limited.js';
 import { careOps } from './ops/care.js';
 import { recordOps } from './ops/records.js';
 import { crmOps } from './ops/crm.js';
+import { findableOps } from './ops/findable.js';
 import { marketingOps } from './ops/marketing.js';
 import { websiteOps } from './ops/website.js';
 import { adminOps } from './ops/admin.js';
@@ -184,18 +194,24 @@ import { moneyExtraOps } from './ops/moneyExtras.js';
 import { signingOps } from './ops/signing.js';
 import { salesOps } from './ops/sales.js';
 import { serviceOps } from './ops/service.js';
+import { checkSolving, supportOps } from './ops/support.js';
 import { answerOps } from './ops/answers.js';
 import { officeOps } from './ops/office.js';
 import { portalOps } from './ops/portal.js';
 import { automationDataOps } from './ops/automationData.js';
 import { emailOps } from './ops/email.js';
+import { emailMarketingOps } from './ops/emailMarketing.js';
 import { mailOps } from './ops/mail.js';
 import { callOps } from './ops/calls.js';
 import { workOps } from './ops/work.js';
 import { safetyOps } from './ops/safety.js';
+import { automationMoreOps } from './ops/automationMore.js';
+import { stockPlaceOps } from './ops/stockPlaces.js';
 import { agentOps } from './ops/agents.js';
 import { startOps } from './ops/start.js';
 import { aiChatOps } from './ops/aiChat.js';
+import { textOps } from './ops/texts.js';
+import { rewardOps } from './ops/rewards.js';
 import { NOT_IN_PRACTICE, type Practice } from './practice.js';
 import { HttpError, parseJsonObject, sendInPieces, sendJson, sendRaw } from './http.js';
 
@@ -234,6 +250,8 @@ export interface AppOptions {
   readPdf?: PdfReader;
   /** How PDFs, photos and scans are read for receipts (tests swap it). */
   readers?: Readers;
+  /** How a barcode in a photo is read (tests swap it). */
+  readBarcode?: BarcodeReader;
   /** Writes down recordings on this Mac (left out: this copy of SAM can't). */
   listener?: Listener;
 }
@@ -245,6 +263,10 @@ const replySchema = z
     body: z.string(),
     internal: z.boolean().optional(),
     status: z.enum(['open', 'pending', 'solved', 'closed']).optional(),
+    /** The last message on the screen of whoever answers (null: none), to notice a newer one. */
+    seen: z.string().nullable().optional(),
+    /** Send it although somebody else wrote meanwhile. */
+    anyway: z.boolean().optional(),
   })
   .strict();
 
@@ -319,18 +341,25 @@ export const OPERATIONS: Record<string, Operation> = {
   ...careOps,
   ...recordOps,
   ...marketingOps,
+  ...findableOps,
+  ...textOps,
+  ...rewardOps,
   ...websiteOps,
   ...serviceOps,
+  ...supportOps,
   ...answerOps,
   ...officeOps,
   ...portalOps,
   ...automationDataOps,
+  ...automationMoreOps,
   ...emailOps,
+  ...emailMarketingOps,
   ...mailOps,
   ...callOps,
   ...workOps,
   ...moneyOps,
   ...moneyExtraOps,
+  ...stockPlaceOps,
   ...signingOps,
   ...salesOps,
   ...adminOps,
@@ -468,19 +497,33 @@ export const OPERATIONS: Record<string, Operation> = {
         /** Whether a service contract covers this customer. */
         coverage: ticketCoverage(c, t),
         changes: listChangeRequests(c, { ticketId: t.id }),
+        /** Set while it is, or was, a major problem. */
+        major: majorProblemOf(c, t.id),
+        /** What the AI makes of the customer's last message. */
+        hint: ticketHint(c, t.id),
       };
     },
   },
   createTicket: { permission: 'write', run: (c, a) => createTicket(c, as(obj(a, 'ticket'))) },
   updateTicket: {
     permission: 'write',
-    run: (c, a) => updateTicket(c, str(a, 'id'), as(obj(a, 'patch'))),
+    run: (c, a, { user }) => {
+      checkSolving(c, str(a, 'id'), obj(a, 'patch').status, user);
+      return updateTicket(c, str(a, 'id'), as(obj(a, 'patch')));
+    },
   },
   replyToTicket: {
     permission: 'write',
     run: (c, a, { user, options }) => {
       const r = replySchema.safeParse(obj(a, 'reply'));
       if (!r.success) throw new SamError('VALIDATION', 'A reply needs a body');
+      checkSolving(c, str(a, 'id'), r.data.status, user);
+      if (r.data.seen !== undefined && r.data.internal !== true && r.data.anyway !== true) {
+        const newer = unseenOnTicket(c, str(a, 'id'), r.data.seen, user.name);
+        if (newer !== null) {
+          throw new SamError('CONFLICT', `${newer} Nothing was sent. Look first, or send anyway.`);
+        }
+      }
       return answerTicket(
         c,
         str(a, 'id'),
@@ -501,7 +544,25 @@ export const OPERATIONS: Record<string, Operation> = {
     reads: true,
     run: (c, a) => runReport(c, as(obj(a, 'definition'))),
   },
-  reportFields: { permission: 'read', reads: true, run: () => reportFields() },
+  reportFields: { permission: 'read', reads: true, run: (c) => reportFields(c) },
+  reportValues: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => reportValues(c, str(a, 'object'), str(a, 'field')),
+  },
+  askForReport: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) => askForReport(c, modelOf(options), str(a, 'question')),
+  },
+  numberAlerts: { permission: 'read', reads: true, run: (c) => numberAlerts(c) },
+  setNumberAlerts: {
+    permission: 'configure',
+    run: (c, a) => {
+      setNumberAlerts(c, bool(a, 'on'));
+      return null;
+    },
+  },
   reports: { permission: 'read', reads: true, run: (c) => listReports(c) },
   saveReport: {
     permission: 'write',
@@ -695,7 +756,7 @@ export const OPERATIONS: Record<string, Operation> = {
       return registry.needsFor(c, names);
     },
   },
-  events: { permission: 'read', reads: true, run: () => KNOWN_EVENTS },
+  events: { permission: 'read', reads: true, run: () => [...KNOWN_EVENTS, ...MORE_EVENTS] },
   enroll: {
     permission: 'write',
     run: (c, a, { user }) => {
@@ -1012,7 +1073,8 @@ const SETUP_OPS = new Set([
   'changePassword',
 ]);
 
-const SECRET_KEYS = /pass(?:word|phrase)|token|secret|key|confirmation/i;
+const SECRET_KEYS =
+  /pass(?:word|phrase)|token|secret|key|confirmation|^web(?:hook|App)Url$|^authorization$|^firstMessage$/i;
 
 function redact(value: unknown, depth = 0): unknown {
   if (depth > 4 || value === null || typeof value !== 'object') return value;

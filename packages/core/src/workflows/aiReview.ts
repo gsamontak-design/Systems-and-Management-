@@ -1,11 +1,7 @@
-import {
-  bodyFor,
-  fieldValues,
-  fillFields,
-  getTemplate,
-  renderBody,
-  TEMPLATE_TAG,
-} from '../channels/templates.js';
+import { emailContent } from '../channels/emailContent.js';
+import { runRecord } from '../channels/recordFields.js';
+import { expandSaved } from '../channels/savedBlockText.js';
+import { fillFields, getTemplate, renderBody, TEMPLATE_TAG } from '../channels/templates.js';
 import { getContact } from '../crm/contacts.js';
 import type { Ctx } from '../crm/context.js';
 import { SamError } from '../errors.js';
@@ -17,6 +13,7 @@ import {
   type WorkflowNode,
 } from './definition.js';
 import { fillAsIs } from './forEach.js';
+import { fillLayout, getPdfLayout, type PdfLayout } from './pdfLayouts.js';
 import { liveDefinitions } from './uses.js';
 
 /**
@@ -145,8 +142,28 @@ function trace(ctx: Ctx, def: WorkflowDefinition): Traced {
   return { steps, all };
 }
 
+/** The layouts of the PDFs that could go with this email. */
+function layoutsWith(
+  ctx: Ctx,
+  def: WorkflowDefinition,
+  params: Record<string, unknown>,
+): PdfLayout[] {
+  if (params.attachPdfs !== true) return [];
+  const ids = def.nodes.flatMap((n) => {
+    const real = n.type === 'action' ? realAction(n) : null;
+    return real?.action === 'make_pdf' ? [String(real.params.layoutId)] : [];
+  });
+  return [...new Set(ids)].flatMap((id) => {
+    try {
+      return [getPdfLayout(ctx, id)];
+    } catch {
+      return [];
+    }
+  });
+}
+
 /** The tags in what a sending step sends, or null when it isn't one or its email is gone. */
-function sentTags(ctx: Ctx, node: ActionNode): string[] | null {
+function sentTags(ctx: Ctx, def: WorkflowDefinition, node: ActionNode): string[] | null {
   const { action, params } = realAction(node);
   if (SENDERS[action] === undefined) return null;
   const tags = tagsIn(node.params);
@@ -154,7 +171,11 @@ function sentTags(ctx: Ctx, node: ActionNode): string[] | null {
   const template = ctx.db
     .prepare('SELECT subject, body FROM email_templates WHERE id = ?')
     .get(params.templateId) as { subject: string; body: string } | undefined;
-  return [...tags, ...tagsIn(template)];
+  return [
+    ...tags,
+    ...tagsIn(template && { ...template, body: expandSaved(ctx, template.body) }),
+    ...tagsIn(layoutsWith(ctx, def, params)),
+  ];
 }
 
 export interface ReviewedStep {
@@ -170,7 +191,8 @@ export function aiReviewSteps(ctx: Ctx, definition: unknown): ReviewedStep[] {
   const def = parsed.data;
   const { steps, all } = trace(ctx, def);
   return def.nodes.flatMap((node) =>
-    node.type === 'action' && sentTags(ctx, node)?.some((t) => tagIsAi(t, def, steps, all)) === true
+    node.type === 'action' &&
+    sentTags(ctx, def, node)?.some((t) => tagIsAi(t, def, steps, all)) === true
       ? [{ nodeId: node.id, waits: node.aiReview !== false }]
       : [],
   );
@@ -246,7 +268,7 @@ export function reviewFor(
   run: { enrollmentId: string; contactId: string; values: Record<string, string> },
 ): Review | null {
   if (node.aiReview === false) return null;
-  const tags = sentTags(ctx, node);
+  const tags = sentTags(ctx, def, node);
   if (tags === null) return null;
   const written = aiTags(ctx, def, trace(ctx, def), tags, run.contactId)
     .map((t) => (run.values[t] ?? '').trim())
@@ -261,7 +283,7 @@ export function reviewFor(
   const who = name === '' ? (c.email ?? c.phone) : name;
   return {
     question: `The AI wrote part of this ${SENDERS[action] ?? 'message'} to ${who ?? 'this contact'}. Is it OK to send?`,
-    preview: previewOf(ctx, node, run),
+    preview: previewOf(ctx, def, node, run),
   };
 }
 
@@ -281,8 +303,9 @@ function approvedQuestions(ctx: Ctx, enrollmentId: string): string[] {
 
 function previewOf(
   ctx: Ctx,
+  def: WorkflowDefinition,
   node: ActionNode,
-  run: { contactId: string; values: Record<string, string> },
+  run: { enrollmentId: string; contactId: string; values: Record<string, string> },
 ): string {
   const { action, params } = realAction(node);
   const repeats = node.action === 'for_each';
@@ -295,16 +318,22 @@ function previewOf(
     return `${list}${filled.text ?? filled.question ?? ''}`;
   }
   const template = getTemplate(ctx, String(params.templateId));
-  const own = fieldValues(
-    ctx,
-    getContact(ctx, run.contactId),
-    getSettings(ctx)?.businessName ?? '',
-  );
   const subjects = (params.bestOf as string[] | undefined) ?? [
     (params.subject as string | undefined) ?? template.subject,
   ];
-  const body = renderBody(fillFields(bodyFor(ctx, template.body, run.contactId), own)).text;
-  return `${list}Subject: ${subjects.map((s) => fillFields(s, own)).join(' / ')}\n\n${body}`;
+  const content = emailContent(
+    ctx,
+    { subject: subjects.join(' / '), body: template.body },
+    getContact(ctx, run.contactId),
+    getSettings(ctx)?.businessName ?? '',
+    runRecord(ctx, run.enrollmentId),
+    false,
+  );
+  const pdfs = layoutsWith(ctx, def, params).map((l) => {
+    const words = fillLayout(l, run.values);
+    return `\n\nIn the attached PDF “${l.name}”:\n${words.heading}\n${words.body}\n${words.footer}`;
+  });
+  return `${list}Subject: ${content.subject}\n\n${renderBody(content.source).text}${pdfs.join('')}`;
 }
 
 const switchedOff = (def: WorkflowDefinition): string[] =>

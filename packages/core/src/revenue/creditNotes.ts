@@ -5,6 +5,7 @@ import { notFound, parseInput } from '../crm/validation.js';
 import { recordEvent } from '../events/events.js';
 import { businessToday } from './documents.js';
 import { eventProps, getInvoice, invoiceLabel, type Invoice } from './invoices.js';
+import { settleRewards } from './rewards.js';
 import { totalsOf, type NewLine, type Totals } from './lines.js';
 import { returnSold, soldOn } from './invoiceStock.js';
 import { formatMoney, lineTotals, moneyInput, near, toCents } from './money.js';
@@ -264,6 +265,7 @@ export function createCreditNote(
       )
       .run(credited, now, settled ? 1 : 0, settled ? 1 : 0, now, inv.id);
     if (v.restock) restock(ctx, getInvoice(ctx, inv.id));
+    settleRewards(ctx, inv.id);
     const note = getCreditNote(ctx, id);
     if (inv.contactId !== null) {
       recordEvent(ctx, {

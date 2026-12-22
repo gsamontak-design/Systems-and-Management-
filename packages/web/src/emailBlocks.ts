@@ -17,6 +17,10 @@ export type EmailBlock = (
   | { type: 'countdown'; date: string; words: string }
   | { type: 'product'; card: Card }
   | { type: 'columns'; cards: Card[] }
+  /** A block kept once for many emails; the email only names it. */
+  | { type: 'saved'; id: string }
+  /** Products chosen for each person from past orders. */
+  | { type: 'suggested'; count: number; label: string; url: string }
 ) & { look?: Look; when?: When };
 
 /** Shows a block only to people on (or not on) a list. */
@@ -55,7 +59,12 @@ export interface Design {
 }
 
 // Same patterns as core's renderBody, so the designer only writes what the sender understands.
-const BUTTON = /^>> \[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
+// A button may lead to an address from the person's record: `{{custom.page | https://…}}`.
+const TARGET = String.raw`(?:https?:\/\/|(?=\{\{))(?:\{\{[^{}\n]*\}\}|[^\s(){}])+`;
+const BUTTON = new RegExp(String.raw`^>> \[([^\]]+)\]\((${TARGET})\)$`);
+const GOES_TO = new RegExp(`^${TARGET}$`);
+const SAVED = /^:: saved ([A-Za-z0-9_-]{1,64})$/;
+const SUGGESTED = /^:: suggested ([1-6])(?: \[([^\]]+)\]\((https?:\/\/[^\s)]+)\))?$/;
 const IMAGE = /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+|sam:[A-Za-z0-9_-]{6,64})\)$/;
 const STYLE = /^% (?:(?:align=(?:left|center|right)|(?:color|bg)=#[0-9a-fA-F]{6}) ?)+$/;
 const WHEN = /^%\? (on|not)=([A-Za-z0-9_-]{1,64})$/;
@@ -94,7 +103,7 @@ function writeCard(c: Card): string[] {
     // A text line that looks like one of the lines above would be read back as that line,
     // so it starts with an invisible zero-width space.
     ...c.text.split('\n').map((l) => l.trim().replace(/^(?=###|>>|!\[|\*\*|\|\||::)/, '\u200b')),
-    c.label.trim() !== '' && /^https?:\/\/\S+$/.test(c.url.trim())
+    c.label.trim() !== '' && GOES_TO.test(c.url.trim())
       ? `>> [${flat(c.label)}](${c.url.trim()})`
       : '',
   ].filter((l) => l !== '');
@@ -171,6 +180,13 @@ export function parseEmail(body: string): EmailBlock[] {
           .map((c) => readCard(c.split('\n').filter((l) => l.trim() !== '')));
         return { type: 'columns', cards, ...look };
       }
+      const saved = SAVED.exec(b);
+      if (saved !== null) return { type: 'saved', id: saved[1] ?? '', ...look };
+      const suggested = SUGGESTED.exec(b);
+      if (suggested !== null) {
+        const [, count, label = '', url = ''] = suggested;
+        return { type: 'suggested', count: Number(count), label, url, ...look };
+      }
       const button = BUTTON.exec(b);
       if (lines.length === 1 && button !== null) {
         return { type: 'button', label: button[1] ?? '', url: button[2] ?? '', ...look };
@@ -230,6 +246,14 @@ function blockText(b: EmailBlock): string {
       const lines = writeCard(b.card);
       return lines.length === 0 ? '' : [':: product', ...lines].join('\n');
     }
+    case 'saved':
+      return b.id === '' ? '' : `:: saved ${b.id}`;
+    case 'suggested':
+      return `:: suggested ${String(b.count)}${
+        b.label.trim() !== '' && /^https?:\/\/[^\s)]+\.[^\s)]+$/.test(b.url.trim())
+          ? ` [${flat(b.label)}](${b.url.trim()})`
+          : ''
+      }`;
     case 'columns':
       // No blank lines inside: an empty column is just its `||`.
       return [

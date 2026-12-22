@@ -26,6 +26,8 @@ import {
   ReplyTools,
   useChatExtras,
 } from './Answers.js';
+import { BookingResourcesCard } from './BookingResources.js';
+import { OnlinePayCard } from './OnlinePay.js';
 
 type Can = (op: string) => boolean;
 
@@ -40,7 +42,9 @@ export function SupportTabs({ current, can }: { current: string; can: Can }) {
         { path: 'ai-answers', label: 'AI answers', show: can('aiAnswers') },
         { path: 'help', label: 'Help centre', show: can('articles') },
         { path: 'bookings', label: 'Bookings', show: can('bookingPages') },
+        { path: 'visits', label: 'Visits', show: can('fieldJobs') },
         { path: 'targets', label: 'Response targets', show: can('servicePolicy') },
+        { path: 'ticket-kinds', label: 'Kinds of ticket', show: can('ticketTypes') },
         { path: 'ticket-templates', label: 'Templates', show: can('ticketTemplates') },
         { path: 'snippets', label: 'Snippets', show: can('snippets') },
         { path: 'equipment', label: 'Equipment', show: can('assets') },
@@ -828,7 +832,18 @@ export function Bookings({ can }: { can: Can }) {
                       <Badge tone="warn">reminder not sent: {b.remindError}</Badge>
                     )}
                   </td>
-                  <td>
+                  <td className="row">
+                    {can('fieldJobFromBooking') ? (
+                      <ActionButton
+                        label="Make it a visit"
+                        run={async () => {
+                          const v = await call<{ id: string }>('fieldJobFromBooking', {
+                            bookingId: b.id,
+                          });
+                          go(`/visits/${v.id}`);
+                        }}
+                      />
+                    ) : null}
                     {can('cancelBooking') ? (
                       <ActionButton
                         label="Cancel"
@@ -973,6 +988,10 @@ export function BookingPageView({ id, can }: { id: string; can: Can }) {
       ) : (
         <CopyBox label="Booking link for customers" value={address} />
       )}
+      {can('onlinePay') ? <OnlinePayCard target={{ pageId: page.id }} can={can} /> : null}
+      {can('bookingResources') ? (
+        <BookingResourcesCard pageId={page.id} can={can} onChanged={data.reload} />
+      ) : null}
       <Card title="Free times">
         {slots.length === 0 ? (
           <Empty>No free times in the coming days.</Empty>

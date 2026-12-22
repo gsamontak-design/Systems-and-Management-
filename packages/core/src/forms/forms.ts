@@ -13,8 +13,11 @@ import { linkVisitor } from '../marketing/websiteVisits.js';
 import { flagMissingDetails } from '../crm/arrivals.js';
 import { addToList } from './addToList.js';
 import { DEAL_TARGET, checkDealSettings, dealFromForm } from './formDeal.js';
+import { eventPrice, expectPayment, onlinePrice } from '../revenue/expectPayment.js';
+import { relayCan } from '../relay/relayCan.js';
 import { FORM_LOGIC } from './formScript.js';
 import { requestOptIn } from './optIn.js';
+import { referralFromForm } from '../revenue/referrals.js';
 
 /**
  * Website forms: built in SAM, pasted onto any website, and answered through the relay.
@@ -32,7 +35,11 @@ export const FORM_FIELD_TYPES = [
   'checkbox',
   /** Several boxes to tick; the answer is every option ticked. */
   'choices',
+  /** A picture or PDF; the answer is its name (see formFiles.ts). */
+  'file',
 ] as const;
+/** Must match the relay (packages/relay/src/formUpload.ts). */
+export const MAX_FORM_FILES = 3;
 export type FormFieldType = (typeof FORM_FIELD_TYPES)[number];
 
 const CONTACT_TARGETS = ['email', 'firstName', 'lastName', 'phone'] as const;
@@ -184,6 +191,9 @@ function checkForm(ctx: Ctx, form: z.infer<typeof formSchema>): void {
     if (!picks && f.options !== undefined) {
       problems.push(`field "${f.key}" has options but isn't a pick-list`);
     }
+    if (f.type === 'file' && f.saveTo !== undefined) {
+      problems.push(`field "${f.key}" is a file, which is always kept with the contact's files`);
+    }
     const custom = f.saveTo?.startsWith('custom.') === true ? f.saveTo.slice(7) : null;
     const isText = custom !== null && customs.get(custom)?.type === 'text';
     if (f.addTo === true && !isText) {
@@ -209,6 +219,11 @@ function checkForm(ctx: Ctx, form: z.infer<typeof formSchema>): void {
   if (email.length !== 1 || email[0]?.required !== true) {
     problems.push('a form needs exactly one required email field that saves to email');
   }
+  const files = form.fields.filter((f) => f.type === 'file').length;
+  if (files > MAX_FORM_FILES) {
+    problems.push(`a form can ask for ${String(MAX_FORM_FILES)} files at most`);
+  }
+  if (files > 0 && form.popup != null) problems.push("a pop-up form can't ask for a file");
   problems.push(...checkDealSettings(ctx, form));
   if (problems.length > 0) {
     throw new SamError('VALIDATION', `Invalid form: ${problems.join('; ')}`, {
@@ -278,6 +293,9 @@ export function updateForm(ctx: Ctx, id: string, patch: Partial<Omit<FormInput, 
     'form',
   );
   checkForm(ctx, v);
+  if (v.popup != null && onlinePrice(ctx, { formId: id }) !== null) {
+    throw new SamError('VALIDATION', "A form that takes a payment can't be a pop-up");
+  }
   ctx.db
     .prepare('UPDATE forms SET name = ?, definition = ?, updated_at = ? WHERE id = ?')
     .run(v.name, definitionOf(v), timestamp(ctx), id);
@@ -302,6 +320,7 @@ const INPUT_TYPES: Record<FormFieldType, string> = {
   select: 'text',
   checkbox: 'checkbox',
   choices: 'checkbox',
+  file: 'file',
 };
 
 /** FORM_LOGIC for a pasted form, on one line so website editors leave it alone. */
@@ -310,13 +329,18 @@ const FORM_SCRIPT = `<script>(function(){${FORM_LOGIC.replace(/\n\s*/g, ' ')};sa
 /**
  * The HTML to paste on a website. Plain HTML that works without scripts; every text is
  * escaped. `publicBaseUrl` is SAM's public address (the relay's site address). Landing pages
- * leave out the script: the relay adds its own.
+ * leave out the script: the relay adds its own. `files: false` leaves out questions for a file,
+ * for a relay that can't take one yet.
  */
 export function formEmbedHtml(
-  form: Form,
+  whole: Form,
   publicBaseUrl: string,
-  options: { script?: boolean } = {},
+  options: { script?: boolean; files?: boolean } = {},
 ): string {
+  const form =
+    options.files === false
+      ? { ...whole, fields: whole.fields.filter((f) => f.type !== 'file') }
+      : whole;
   const action = `${publicBaseUrl.replace(/\/+$/, '')}/f/${form.id}`;
   const id = (key: string) => `sam-${form.id}-${key}`;
   const rows = form.fields.map((f) => {
@@ -349,6 +373,9 @@ export function formEmbedHtml(
     if (f.type === 'checkbox') {
       return `${p}<input type="checkbox" id="${id(f.key)}" name="${f.key}" value="yes"${req}> ${label}</p>`;
     }
+    if (f.type === 'file') {
+      return `${p}${label}<br><input type="file" id="${id(f.key)}" name="${f.key}" accept="image/png,image/jpeg,image/gif,image/webp,application/pdf"${req}><br><small>A picture or PDF, 5 MB at most</small></p>`;
+    }
     return `${p}${label}<br><input type="${INPUT_TYPES[f.type]}" id="${id(f.key)}" name="${f.key}" maxlength="500"${req}></p>`;
   });
   if (form.consentLabel !== null) {
@@ -364,7 +391,7 @@ export function formEmbedHtml(
     rows.push('</div>');
   }
   return [
-    `<form method="post" action="${escapeHtml(action)}" accept-charset="utf-8">`,
+    `<form method="post" action="${escapeHtml(action)}" accept-charset="utf-8"${form.fields.some((f) => f.type === 'file') ? ' enctype="multipart/form-data"' : ''}>`,
     ...rows,
     // Hidden from people; bots fill it in, and those entries are dropped.
     `<p style="position:absolute;left:-9999px" aria-hidden="true"><input type="text" name="_hp" tabindex="-1" autocomplete="off"></p>`,
@@ -491,7 +518,9 @@ export function submitForm(
     if (!shown.has(f.key)) continue;
     const given = raw[f.key];
     if (given === undefined || given.trim() === '') {
-      if (f.required === true) problems.push(`${f.label} is required`);
+      // An older relay never showed a question for a file.
+      const asked = f.type !== 'file' || relayCan(ctx, 'files');
+      if (f.required === true && asked) problems.push(`${f.label} is required`);
       continue;
     }
     const clean = cleanAnswer(f, given);
@@ -559,8 +588,20 @@ export function submitForm(
           source: `form:${form.id}`,
         });
       }
-      signUpFromForm(ctx, form.id, contact.id, options.at ?? ctx.now());
-      if (known === null) flagMissingDetails(ctx, contact.id);
+      signUpFromForm(ctx, form.id, contact.id, options.at ?? ctx.now(), raw._pay);
+      if (raw._pay !== undefined && !eventPrice(ctx, form.id)) {
+        expectPayment(ctx, {
+          target: { formId: form.id },
+          contactId: contact.id,
+          what: form.name,
+          ref: raw._pay,
+          emailAfterMinutes: 10,
+        });
+      }
+      if (known === null) {
+        flagMissingDetails(ctx, contact.id);
+        referralFromForm(ctx, contact.id, origin(raw).utm, form.name);
+      }
       if (form.deal !== null) {
         dealFromForm(
           ctx,

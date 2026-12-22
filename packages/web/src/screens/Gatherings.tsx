@@ -3,6 +3,7 @@ import { boxTime, call, when } from '../api.js';
 import { ActionButton, SpecForm, type FieldSpec } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, go, useLoad } from '../ui.js';
 import { ContactPicker, MarketingTabs } from './Marketing.js';
+import { OnlinePayCard } from './OnlinePay.js';
 
 type Can = (op: string) => boolean;
 type GuestStatus = 'invited' | 'coming' | 'waiting' | 'came' | 'missed';
@@ -248,6 +249,9 @@ export function GatheringPage({ id, can }: { id: string; can: Can }) {
           </>
         )}
       </Card>
+      {can('onlinePay') && g.cancelledAt === null ? (
+        <OnlinePayCard target={{ gatheringId: g.id }} can={can} />
+      ) : null}
       <Card title={`Guests: ${placesText(g)}`}>
         {can('signUpGuest') && g.cancelledAt === null ? (
           <div className="row">

@@ -29,6 +29,7 @@ import { ActionButton, SpecField, cleanValues, type FormValues } from '../kit.js
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 import { EmailAddressesCard } from './EmailExtras.js';
 import { ContactEmails } from './Marketing.js';
+import { PreferenceLinkCard, SuggestedCard } from './EmailTools.js';
 import { PortalCard } from './Service.js';
 import {
   ConsentCard,
@@ -53,6 +54,7 @@ import { ProjectsCard } from './Projects.js';
 import { NearbyCard } from './CustomerMap.js';
 import { PeopleLinksCard } from './PeopleLinks.js';
 import { CallNotesCard } from './CallNotes.js';
+import { CallerCheckCard } from './CallerCheck.js';
 import { restoreLink } from './Restore.js';
 import { LoggedFields } from './Work.js';
 import { CustomerValueCard } from './WorkReports.js';
@@ -65,6 +67,8 @@ import {
   TimelineCard,
   type SamEvent,
 } from './RecordCards.js';
+import { PointsCard } from './Rewards.js';
+import { AgeCard } from './Texts.js';
 
 type Can = (op: string) => boolean;
 
@@ -643,6 +647,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
       </div>
       <PeopleLinksCard key={id} contactId={id} name={personName(c)} can={can} />
       <NearbyCard key={`near ${id}`} type="contact" id={id} can={can} />
+      <CallerCheckCard key={`caller ${id}`} contactId={id} can={can} />
       <HealthCard type="contact" id={id} can={can} />
       <CustomerValueCard type="contact" id={id} />
       <StatementCard of={{ contactId: id }} people={[c]} can={can} />
@@ -652,6 +657,10 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
       <FilesCard key={filesAdded} recordType="contact" recordId={id} can={can} />
       <EmailAddressesCard contactId={id} version={c.updatedAt} can={can} onChange={reload} />
       <ConsentCard key={c.updatedAt} contactId={id} can={can} />
+      {c.email === null ? null : <PreferenceLinkCard key={`link ${id}`} contactId={id} can={can} />}
+      <AgeCard key={`age ${id}`} contactId={id} can={can} />
+      <PointsCard key={`points ${id}`} contactId={id} can={can} />
+      {can('suggestedProducts') ? <SuggestedCard contactId={id} /> : null}
       <ContactEmails
         contactId={id}
         can={can}

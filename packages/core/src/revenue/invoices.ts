@@ -5,6 +5,7 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import type { EmailTransport, Message } from '../channels/email.js';
 import { recordEvent } from '../events/events.js';
+import { cardNote } from './cardNote.js';
 import {
   addDays,
   businessToday,
@@ -26,6 +27,7 @@ import { currencyInput, defaultCurrency, formatMoney, moneyInput, toCents } from
 import { chosenLines } from './choices.js';
 import { returnSold, takeSold } from './invoiceStock.js';
 import { getQuote, quoteLabel } from './quotes.js';
+import { settleRewards } from './rewards.js';
 import { getCompany } from '../crm/companies.js';
 import { getDeal } from '../crm/deals.js';
 
@@ -443,6 +445,16 @@ export const eventProps = (inv: Invoice) => ({
   currency: inv.currency,
 });
 
+/** For an invoice that the customer's saved card pays by itself: when, and how to stop it. */
+function cardParagraphs(ctx: Ctx, inv: Invoice): Paragraph[] | null {
+  const card = cardNote(ctx, inv);
+  if (card === null) return null;
+  return [
+    `You don’t have to do anything: we charge ${formatMoney(inv.balanceCents, inv.currency)} to your ${card.cardLabel} on ${formatDate(inv.dueDate ?? '')} or soon after.`,
+    { label: 'Stop automatic payments', url: card.stopUrl },
+  ];
+}
+
 /** Emails the invoice (issuing it first if it's a draft), with the pay link if there is one. */
 export async function sendInvoice(
   ctx: Ctx,
@@ -460,6 +472,7 @@ export async function sendInvoice(
   const contact = getContact(ctx, before.contactId);
   const inv = issueInvoice(ctx, id);
   const money = (c: number) => formatMoney(c, inv.currency);
+  const card = cardParagraphs(ctx, inv);
   const intro: Paragraph[] = [
     `Hi ${contact.firstName ?? 'there'},`,
     `Here is invoice ${invoiceLabel(inv)} from ${settings.businessName}, dated ${formatDate(inv.issueDate ?? '')}.`,
@@ -469,7 +482,8 @@ export async function sendInvoice(
     ...(inv.creditedCents > 0 ? [`Taken off by credit notes: ${money(inv.creditedCents)}`] : []),
     `Amount due: ${money(inv.balanceCents)} by ${formatDate(inv.dueDate ?? '')}.`,
     ...(inv.notes === null ? [] : [inv.notes]),
-    ...(inv.paymentLinkUrl === null ? [] : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }]),
+    ...(card ??
+      (inv.paymentLinkUrl === null ? [] : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }])),
   ];
   const message = await sendDocumentEmail(ctx, transport, {
     contactId: contact.id,
@@ -521,9 +535,10 @@ export async function sendPaymentReminder(
     ],
     table: linesForEmail(inv.lines, inv, inv.currency),
     outro: [
-      ...(inv.paymentLinkUrl === null
-        ? []
-        : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }]),
+      ...(cardParagraphs(ctx, inv) ??
+        (inv.paymentLinkUrl === null
+          ? []
+          : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }])),
       'If you have already paid, thank you, and please ignore this email.',
     ],
   });
@@ -585,6 +600,7 @@ export function recordPayment(ctx: Ctx, invoiceId: string, input: PaymentInput):
         `UPDATE invoices SET paid_cents = paid_cents + ?, status = ?, paid_at = ?, updated_at = ? WHERE id = ?`,
       )
       .run(cents, full ? 'paid' : 'open', full ? paidAt : null, timestamp(ctx), inv.id);
+    if (full) settleRewards(ctx, inv.id);
     if (inv.contactId !== null) {
       recordEvent(ctx, {
         type: 'payment.received',

@@ -1,5 +1,6 @@
 import { call, when } from '../api.js';
 import { Proof } from '../proof.js';
+import { AutomationChecksCard } from './AutomationChecks.js';
 import { ChangeApprovalCard } from './Changes.js';
 import { MarketingApprovalCard } from './MarketingExtras.js';
 import { Badge, Card, Empty, ErrorNote, Header, useAction, useLoad } from '../ui.js';
@@ -166,6 +167,7 @@ export function Approvals({ can }: { can: (op: string) => boolean }) {
           </ul>
         </Card>
       )}
+      {can('automationChecks') ? <AutomationChecksCard can={can} /> : null}
       {can('changeRequests') ? <ChangeApprovalCard can={can} /> : null}
       {can('marketingApprovals') ? <MarketingApprovalCard can={can} /> : null}
       <Card title="Recent decisions">

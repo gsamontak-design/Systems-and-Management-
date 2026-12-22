@@ -23,7 +23,7 @@ const words = (s: string) =>
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 function headOf(r: ReportResult): string[] {
-  const by = r.groupBy === null ? '' : capital(words(r.groupBy));
+  const by = r.groupBy === null ? '' : capital(r.groupLabel ?? words(r.groupBy));
   return r.before === undefined ? [by, 'Result'] : [by, 'Result', 'Before', 'Change'];
 }
 

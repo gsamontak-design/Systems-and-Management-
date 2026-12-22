@@ -1,3 +1,4 @@
+import type { SurveyData } from './ask.js';
 import { hmacSha256Hex, randomToken } from './crypto.js';
 import type { PopupData } from './popup.js';
 import { visitorNetwork } from './visitorNetwork.js';
@@ -44,6 +45,9 @@ export const ITEM_KINDS = [
   'document',
   'visit',
   'sign',
+  'card',
+  'ask',
+  'topics',
 ] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
@@ -52,6 +56,8 @@ export interface InboxItem {
   at: string;
   kind: ItemKind;
   data: string;
+  /** What the program that opened or clicked calls itself, when that says it is no person. */
+  agent?: string;
 }
 
 /** Most items one site may have waiting. Opens and clicks stop being queued earlier. */
@@ -100,6 +106,14 @@ export interface BookingPageData {
   slots: BookingSlot[];
   /** Bookings each day still takes, by its label, when the page has a daily limit. */
   dayLeft?: Record<string, number>;
+  /** The deposit, paid after booking. */
+  pay?: PayPage;
+}
+
+/** Where a visitor pays, on a page of Stripe, and how much it says there. */
+export interface PayPage {
+  url: string;
+  label: string;
 }
 
 /** A form that closes: after some more entries, at a time, or already. */
@@ -108,6 +122,10 @@ export interface FormStateData {
   left: number | null;
   closesAt: string | null;
   message: string;
+  /** Its questions that take a file. */
+  files?: string[];
+  /** What answering it costs. */
+  pay?: PayPage;
 }
 
 /**
@@ -189,6 +207,9 @@ export const MAX_CHAT_FILES = 40;
 /** Files customers sent from their portal, until the app collects them or a month is over. */
 export const MAX_PORTAL_UPLOADS = 60;
 const UPLOAD_DAYS = 30;
+/** Files sent with website forms are kept next to those, with a limit of their own. */
+export const FORM_FILE = 'form-';
+export const MAX_FORM_UPLOADS = 40;
 /** Where shared files are listed; the bytes of each are in document_parts, under this prefix. */
 const FILE_PARTS = { documents: '', portal_files: 'portal:' } as const;
 type FileTable = keyof typeof FILE_PARTS;
@@ -202,6 +223,7 @@ export class SiteStore {
     sql.exec(
       `CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL)`,
     );
+    sql.exec(`CREATE TABLE IF NOT EXISTS robots (id INTEGER PRIMARY KEY, agent TEXT NOT NULL)`);
     sql.exec(
       `CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, created_at TEXT NOT NULL, last_at TEXT NOT NULL, messages INTEGER NOT NULL DEFAULT 0)`,
     );
@@ -210,6 +232,7 @@ export class SiteStore {
     );
     sql.exec(`CREATE TABLE IF NOT EXISTS booking (slug TEXT PRIMARY KEY, data TEXT NOT NULL)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS pages (slug TEXT PRIMARY KEY, data TEXT NOT NULL)`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS own_surveys (id TEXT PRIMARY KEY, data TEXT NOT NULL)`);
     sql.exec(`CREATE TABLE IF NOT EXISTS popups (id TEXT PRIMARY KEY, data TEXT NOT NULL)`);
     sql.exec(
       `CREATE TABLE IF NOT EXISTS portal (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, iv TEXT NOT NULL, ct TEXT NOT NULL)`,
@@ -319,8 +342,15 @@ export class SiteStore {
   /** Keeps a file a customer sent (already sealed). False when too many are waiting. */
   addPortalUpload(id: string, bytes: ArrayBuffer, now: Date): boolean {
     this.forgetOldUploads(now);
-    const n = Number(this.sql.exec('SELECT count(*) AS n FROM portal_uploads').toArray()[0]?.n);
-    if (n >= MAX_PORTAL_UPLOADS) return false;
+    const form = id.startsWith(FORM_FILE);
+    const n = Number(
+      this.sql
+        .exec(
+          `SELECT count(*) AS n FROM portal_uploads WHERE id ${form ? '' : 'NOT'} LIKE '${FORM_FILE}%'`,
+        )
+        .toArray()[0]?.n,
+    );
+    if (n >= (form ? MAX_FORM_UPLOADS : MAX_PORTAL_UPLOADS)) return false;
     this.sql.exec('INSERT INTO portal_uploads (id, at) VALUES (?, ?)', id, now.toISOString());
     this.saveParts(`upload:${id}`, bytes);
     return true;
@@ -390,7 +420,7 @@ export class SiteStore {
     }
   }
 
-  private formState(id: string): FormStateData | null {
+  formState(id: string): FormStateData | null {
     const row = this.sql.exec('SELECT data FROM form_states WHERE id = ?', id).toArray()[0];
     return row === undefined ? null : (JSON.parse(String(row.data)) as FormStateData);
   }
@@ -617,6 +647,18 @@ export class SiteStore {
   }
 
   /** Replaces all website pop-ups with what the app published. */
+  replaceSurveys(surveys: SurveyData[]): void {
+    this.sql.exec('DELETE FROM own_surveys');
+    for (const s of surveys) {
+      this.sql.exec('INSERT INTO own_surveys (id, data) VALUES (?, ?)', s.id, JSON.stringify(s));
+    }
+  }
+
+  survey(id: string): SurveyData | null {
+    const row = this.sql.exec('SELECT data FROM own_surveys WHERE id = ?', id).toArray()[0];
+    return row === undefined ? null : (JSON.parse(String(row.data)) as SurveyData);
+  }
+
   replacePopups(popups: PopupData[]): void {
     this.sql.exec('DELETE FROM popups');
     for (const p of popups) {
@@ -821,7 +863,7 @@ export class SiteStore {
   }
 
   /** Queues an item. Returns false when the inbox is full (the client hasn't collected it). */
-  push(kind: ItemKind, data: string, at: string): boolean {
+  push(kind: ItemKind, data: string, at: string, robot?: string): boolean {
     const n = this.count();
     const limit =
       kind === 'open' ||
@@ -834,23 +876,33 @@ export class SiteStore {
         : MAX_ITEMS;
     if (n >= limit) return false;
     this.sql.exec('INSERT INTO inbox (at, kind, data) VALUES (?, ?, ?)', at, kind, data);
+    if (robot !== undefined) {
+      this.sql.exec('INSERT INTO robots (id, agent) SELECT max(id), ? FROM inbox', robot);
+    }
     return true;
   }
 
   list(after: number, limit: number): InboxItem[] {
     return this.sql
-      .exec('SELECT id, at, kind, data FROM inbox WHERE id > ? ORDER BY id LIMIT ?', after, limit)
+      .exec(
+        `SELECT i.id, i.at, i.kind, i.data, r.agent FROM inbox i LEFT JOIN robots r ON r.id = i.id
+         WHERE i.id > ? ORDER BY i.id LIMIT ?`,
+        after,
+        limit,
+      )
       .toArray()
       .map((r) => ({
         id: Number(r.id),
         at: String(r.at),
         kind: String(r.kind) as ItemKind,
         data: String(r.data),
+        ...(typeof r.agent === 'string' ? { agent: r.agent } : {}),
       }));
   }
 
   /** Forgets everything up to and including `upTo`, once the client has saved it. */
   ack(upTo: number): void {
     this.sql.exec('DELETE FROM inbox WHERE id <= ?', upTo);
+    this.sql.exec('DELETE FROM robots WHERE id <= ?', upTo);
   }
 }

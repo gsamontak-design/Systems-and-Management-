@@ -321,8 +321,9 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
   {
     method: 'GET',
     pattern: /^\/t\/o\/([A-Za-z0-9_.-]+)$/,
-    handler: (ctx, _req, res, token) => {
-      if (verifyTrackingToken(ctx, token)?.kind === 'open') recordTrackingHit(ctx, token);
+    handler: (ctx, req, res, token) => {
+      if (verifyTrackingToken(ctx, token)?.kind === 'open')
+        recordTrackingHit(ctx, token, undefined, req.headers['user-agent']);
       // Always answer with the pixel so a bad token reveals nothing.
       sendRaw(res, 200, { 'Content-Type': 'image/gif', 'Content-Length': PIXEL.length }, PIXEL);
     },
@@ -330,10 +331,10 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
   {
     method: 'GET',
     pattern: /^\/t\/c\/([A-Za-z0-9_.-]+)$/,
-    handler: (ctx, _req, res, token) => {
+    handler: (ctx, req, res, token) => {
       const payload = verifyTrackingToken(ctx, token);
       if (payload?.kind !== 'click') throw new HttpError(400, 'This link is not valid');
-      recordTrackingHit(ctx, token);
+      recordTrackingHit(ctx, token, undefined, req.headers['user-agent']);
       sendRaw(res, 302, { Location: payload.url });
     },
   },

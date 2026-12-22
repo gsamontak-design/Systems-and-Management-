@@ -69,13 +69,13 @@ describe('automations drawn from a description', () => {
       ],
       otherwise: 's5',
     });
-    // Paths sit side by side under the choice.
+    // Paths sit side by side under the choice, and everything below the start box at the top.
     expect(def.nodes.map((n) => n.ui)).toEqual([
-      { x: 0, y: 0 },
       { x: 0, y: 140 },
       { x: 0, y: 280 },
       { x: 0, y: 420 },
-      { x: 520, y: 280 },
+      { x: 0, y: 560 },
+      { x: 520, y: 420 },
     ]);
     expect(def.nodes.find((n) => n.id === 's1')).toMatchObject({ next: 's2' });
     expect(describeRecipe(triage, registry)).toBe(

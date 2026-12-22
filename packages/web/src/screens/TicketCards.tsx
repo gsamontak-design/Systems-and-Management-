@@ -46,6 +46,9 @@ export function ChecklistCard({
                 }}
               />
               <span className={s.doneAt === null ? '' : 'struck'}>{s.text}</span>
+              {s.because === null ? null : (
+                <span className="muted small">because of “{s.because}”</span>
+              )}
             </label>
             <span className="row">
               {s.doneAt === null ? null : (

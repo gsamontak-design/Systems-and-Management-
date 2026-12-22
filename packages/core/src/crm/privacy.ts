@@ -2,7 +2,10 @@ import { aiRecordsAbout, eraseAiRecordsAbout } from '../ai/questionLog.js';
 import { SamError } from '../errors.js';
 import { marketingSuppression, suppressErased, suppressionReason } from '../channels/consent.js';
 import { eraseChatFiles, exportChatFiles } from '../channels/chatFiles.js';
+import { eraseTextFiles, exportTextFiles } from '../channels/textInbox.js';
 import type { Workspace } from '../config/workspace.js';
+import { dropFormFilesOf } from '../forms/formFiles.js';
+import { forgetCardsOf } from '../revenue/cardsToForget.js';
 import { eraseHeldEntries, heldEntriesOf } from '../forms/heldEntries.js';
 import { forgetGuest } from '../marketing/gatherings.js';
 import { audit } from '../team/audit.js';
@@ -108,6 +111,33 @@ export function exportContactData(
     suggestedChanges: of('ai_suggestions'),
     emailConversations: conversations,
     emails: children('SELECT * FROM mail_messages WHERE conversation_id = ?', conversations),
+    textPictures: exportTextFiles(ctx, workspace, id),
+    textsWaiting:
+      contact.phone === null
+        ? []
+        : rows(ctx, 'SELECT * FROM text_held WHERE phone = ?', contact.phone),
+    textCampaigns: rows(
+      ctx,
+      `SELECT c.name, p.status, p.reason, p.done_at FROM text_campaign_people p
+       JOIN text_campaigns c ON c.id = p.campaign_id WHERE p.contact_id = ? ORDER BY p.done_at`,
+      id,
+    ),
+    ageCheck: of('age_checks')[0] ?? null,
+    referralPartner: of('referral_partners')[0] ?? null,
+    referralRewards: rows(
+      ctx,
+      `SELECT r.kind, r.amount_cents, r.currency, r.note, r.created_at FROM referral_rewards r
+       JOIN referral_partners p ON p.id = r.partner_id WHERE p.contact_id = ? ORDER BY r.id`,
+      id,
+    ),
+    // That someone brought them in; who that was is not theirs to have.
+    referredBySomeone: rows(
+      ctx,
+      'SELECT source, created_at FROM referrals WHERE contact_id = ?',
+      id,
+    ),
+    loyaltyPoints: of('loyalty_points'),
+    discordNames: of('discord_people'),
     emailsWaiting: rows(
       ctx,
       'SELECT * FROM mail_held WHERE lower(contact_address) IN (SELECT value FROM json_each(?))',
@@ -126,6 +156,10 @@ export function exportContactData(
       id,
     ),
     equipment: of('assets'),
+    visits: of('field_jobs'),
+    // Not the hashes of codes and answers: they only help someone guess.
+    callerChecks: of('caller_checks').map(({ code_hash: _hash, ...c }) => c),
+    securityQuestion: of('caller_questions').map(({ answer_hash: _hash, ...q }) => q)[0] ?? null,
     tasks: of('tasks'),
     projects: of('projects'),
     serviceContracts: of('service_contracts'),
@@ -143,6 +177,7 @@ export function exportContactData(
       doNotSend: {
         email: marketingSuppression(ctx, contact),
         sms: contact.phone === null ? null : suppressionReason(ctx, 'sms', contact.phone),
+        whatsapp: contact.phone === null ? null : suppressionReason(ctx, 'whatsapp', contact.phone),
       },
     },
     formEntries: timeline.filter((e) => e.type === 'form.submitted'),
@@ -202,6 +237,11 @@ export function exportContactData(
     // Nor those of the portal and the shared plans.
     filesShared: of('portal_shares').map(({ token: _token, ...s }) => s),
     filesSent: of('portal_uploads'),
+    filesSentWithForms: of('form_files'),
+    automaticCardPayments: of('card_agreements'),
+    onlinePayments: of('online_payments'),
+    ownSurveyAnswers: of('own_survey_answers'),
+    eInvoiceDetails: of('e_invoice_buyers'),
     sharedPlans: rows(
       ctx,
       `SELECT s.* FROM deal_plan_steps s JOIN deals d ON d.id = s.deal_id
@@ -263,6 +303,7 @@ export function eraseContact(
     ).map((c) => String(c.id));
     const removeChatBytes = eraseChatFiles(ctx, workspace, chatIds);
     const removeSounds = eraseCallNotes(ctx, workspace, id);
+    const removePictures = eraseTextFiles(ctx, workspace, id);
     // Timeline events stay (so counts add up) but lose their details and the person.
     run(
       `UPDATE events SET properties = '{"erased":true}', contact_id = NULL,
@@ -291,7 +332,21 @@ export function eraseContact(
       'UPDATE time_entries SET note = NULL WHERE ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)',
       id,
     );
-    run("UPDATE tickets SET subject = '(erased)', contact_id = NULL WHERE contact_id = ?", id);
+    run(
+      'DELETE FROM ticket_hints WHERE ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)',
+      id,
+    );
+    run(
+      `UPDATE field_jobs SET title = '(erased)', details = NULL, address = NULL, work_done = NULL,
+         signed_name = NULL, signed_drawing = NULL
+       WHERE contact_id = ? OR ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)`,
+      id,
+      id,
+    );
+    run(
+      "UPDATE tickets SET subject = '(erased)', custom = '{}', contact_id = NULL WHERE contact_id = ?",
+      id,
+    );
     run(
       'DELETE FROM chats WHERE contact_id = ? OR lower(visitor_email) IN (SELECT value FROM json_each(?))',
       id,
@@ -334,8 +389,19 @@ export function eraseContact(
     // What they signed, or were asked to sign, is about them in every line.
     run('DELETE FROM written_contracts WHERE contact_id = ?', id);
     eraseHeldEntries(ctx, allEmails(ctx, contact));
+    dropFormFilesOf(ctx, contact.id);
+    forgetCardsOf(ctx, contact.id);
     for (const email of emailList) suppressErased(ctx, 'email', email);
-    if (contact.phone !== null) suppressErased(ctx, 'sms', contact.phone);
+    if (contact.phone !== null) {
+      suppressErased(ctx, 'sms', contact.phone);
+      suppressErased(ctx, 'whatsapp', contact.phone);
+      run('DELETE FROM text_held WHERE phone = ?', contact.phone);
+    }
+    // What was paid to a partner stays in the numbers; their code may have their name in it.
+    run(
+      "UPDATE referral_partners SET code = 'gone-' || lower(id), active = 0 WHERE contact_id = ?",
+      id,
+    );
     // Links to other people, their place on the map,
     // notes, tasks, consent, scores, automation runs and visitor ids go with the contact;
     // deals, quotes, invoices, custom records, equipment,
@@ -380,6 +446,7 @@ export function eraseContact(
       removeBytes();
       removeChatBytes();
       removeSounds();
+      removePictures();
     };
   })();
   removeFileBytes();

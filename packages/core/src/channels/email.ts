@@ -12,14 +12,14 @@ import { parseInput } from '../crm/validation.js';
 import { emailFiles, type EmailFile } from './attachments.js';
 import { sendBlocker, suppressionReason, type SendKind } from './consent.js';
 import { getEmailPicture, pictureIds } from './emailPictures.js';
+import { emailContent, sampleContent, type EmailContent } from './emailContent.js';
+import type { RecordChoice } from './recordFields.js';
 import { senderFor, type SendAs } from './mailboxes.js';
 import { signatureParts } from './signature.js';
 import { listTopics, topicBlocker } from './topics.js';
 import { emailApprovalBlocker } from '../marketing/contentApprovals.js';
 import {
-  bodyFor,
   escapeHtml,
-  fieldValues,
   fillFields,
   getTemplate,
   renderBody,
@@ -85,6 +85,9 @@ export interface Message {
   cc: string[];
   bcc: string[];
   attachments: string[];
+  /** The deal and ticket whose details it used, if any. */
+  dealId: string | null;
+  ticketId: string | null;
   createdAt: string;
   sentAt: string | null;
 }
@@ -103,6 +106,8 @@ interface MessageRow {
   cc: string | null;
   bcc: string | null;
   attachments: string | null;
+  deal_id: string | null;
+  ticket_id: string | null;
   created_at: string;
   sent_at: string | null;
 }
@@ -122,6 +127,8 @@ const fromRow = (r: MessageRow): Message => ({
   cc: list(r.cc),
   bcc: list(r.bcc),
   attachments: list(r.attachments),
+  dealId: r.deal_id,
+  ticketId: r.ticket_id,
   createdAt: r.created_at,
   sentAt: r.sent_at,
 });
@@ -172,6 +179,12 @@ export function composeEmail(
     copy?: boolean;
     /** Whose email it is; left out, it comes from the default mailbox. */
     sendAs?: SendAs | undefined;
+    /** Only to look at: no open pixel, and links that lead nowhere, so nothing is recorded. */
+    preview?: boolean;
+    /** Already made for this person (sendEmail does); left out, it is made here. */
+    content?: EmailContent;
+    /** The deal and ticket whose details to use, when the content is made here. */
+    about?: RecordChoice;
   } = {},
 ): OutgoingEmail {
   const settings = requireSettings(ctx);
@@ -182,14 +195,21 @@ export function composeEmail(
   const marketing = template.kind === 'marketing';
   const to = marketing ? marketingEmail(ctx, contact) : contact.email;
   if (to === null) throw new SamError('VALIDATION', 'The contact has no email address');
-  const values = fieldValues(ctx, contact, settings.businessName);
+  const { source, subject } =
+    extra.content ??
+    emailContent(
+      ctx,
+      { subject: subjectOverride ?? template.subject, body: template.body },
+      contact,
+      settings.businessName,
+      extra.about,
+    );
   const base = extra.copy === true ? undefined : settings.publicBaseUrl?.replace(/\/+$/, '');
   const track = (url: string) =>
-    base === undefined
+    base === undefined || extra.preview === true
       ? url
       : `${base}/t/c/${signTrackingToken(ctx, { kind: 'click', contactId, messageId, url })}`;
-  const source = bodyFor(ctx, template.body, contactId);
-  const body = renderBody(fillFields(source, values), track);
+  const body = renderBody(source, track);
   const headers: Record<string, string> = { 'X-SAM-Message-Id': messageId };
   // In a colleague's name, it ends with their signature too.
   const signs = !marketing || extra.sendAs?.inTheirName === true;
@@ -223,14 +243,14 @@ export function composeEmail(
         : `<a href="${escapeHtml(unsubscribeUrl)}">${linkText}</a>`) +
       '</p>';
   }
-  if (base !== undefined) {
+  if (base !== undefined && extra.preview !== true) {
     const pixel = `${base}/t/o/${signTrackingToken(ctx, { kind: 'open', contactId, messageId })}`;
     html += `\n<img src="${escapeHtml(pixel)}" width="1" height="1" alt="" style="display:none">`;
   }
   return {
     ...sender,
     to,
-    subject: oneLine(fillFields(subjectOverride ?? template.subject, values)),
+    subject: oneLine(subject),
     text,
     html: `<!doctype html><html><body>\n${html}\n</body></html>`,
     headers,
@@ -258,7 +278,9 @@ export async function sendTestEmail(
 ): Promise<{ sentTo: string }> {
   const v = parseInput(testSchema, input, 'test email');
   const settings = requireSettings(ctx);
-  const filled = fillFields(v.body, { 'business.name': settings.businessName });
+  const filled = fillFields(sampleContent(ctx, v.body), {
+    'business.name': settings.businessName,
+  });
   const body = renderBody(filled);
   await transport.send({
     from: { name: oneLine(settings.fromName), address: settings.fromEmail },
@@ -384,6 +406,10 @@ export async function sendEmail(
     fileIds?: readonly string[] | undefined;
     signatureOf?: string | undefined;
     sendAs?: SendAs | undefined;
+    /** The deal and ticket whose details to use; left out, the person's newest open ones. */
+    about?: RecordChoice | undefined;
+    /** Whether a deal or ticket of someone else is refused (the default) or passed over. */
+    strictAbout?: boolean | undefined;
     /** Where the files are; needed when there are any. */
     workspace?: Workspace | undefined;
   },
@@ -401,16 +427,20 @@ export async function sendEmail(
   const to = template.kind === 'marketing' ? marketingEmail(ctx, contact) : contact.email;
   const copies = copiesFor(ctx, allEmails(ctx, contact), template.kind, input);
   const id = ctx.newId();
-  const blocker =
-    emailBlocker(ctx, contact.id, template) ??
-    (bodyFor(ctx, template.body, contact.id) === ''
-      ? 'every part of it is for other people'
-      : null);
+  const content = emailContent(
+    ctx,
+    { subject: input.subject ?? template.subject, body: template.body },
+    contact,
+    getSettings(ctx)?.businessName ?? '',
+    input.about,
+    input.strictAbout,
+  );
+  const blocker = emailBlocker(ctx, contact.id, template) ?? content.problem;
   const insert = (status: Message['status'], reason: string | null, subject: string | null) => {
     ctx.db
       .prepare(
-        `INSERT INTO messages (id, channel, contact_id, template_id, to_address, subject, status, status_reason, idempotency_key, created_at, variant)
-         VALUES (?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, channel, contact_id, template_id, to_address, subject, status, status_reason, idempotency_key, created_at, variant, deal_id, ticket_id)
+         VALUES (?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -423,6 +453,8 @@ export async function sendEmail(
         input.idempotencyKey ?? null,
         timestamp(ctx),
         input.subject ?? null,
+        content.deal?.id ?? null,
+        content.ticket?.id ?? null,
       );
   };
   if (blocker !== null) {
@@ -453,6 +485,7 @@ export async function sendEmail(
     ...composeEmail(ctx, template.id, contact.id, id, input.subject, {
       signatureOf: input.signatureOf,
       sendAs: input.sendAs,
+      content,
       copy,
     }),
     ...(copies.cc.length === 0 ? {} : { cc: copies.cc }),

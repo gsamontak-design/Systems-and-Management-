@@ -48,6 +48,11 @@ import {
   listSnippets,
   updateSnippet,
   createBookingPage,
+  deleteBookingResource,
+  listBookingResources,
+  pageResources,
+  saveBookingResource,
+  setPageResources,
   createPortalLink,
   deleteArticle,
   deleteBookingPage,
@@ -217,6 +222,39 @@ export const serviceOps: Record<string, Operation> = {
         slots: availableSlots(c, page.id).slice(0, 40),
         address: conn === null ? null : `${relayPublicBaseUrl(conn)}/book/${page.slug}`,
       };
+    },
+  },
+  bookingResources: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const pageId = optStr(a, 'pageId');
+      return {
+        resources: listBookingResources(c),
+        uses: pageId === undefined ? [] : (pageResources(c).get(pageId) ?? []),
+      };
+    },
+  },
+  saveBookingResource: {
+    permission: 'write',
+    run: async (c, a) => {
+      const saved = saveBookingResource(c, as(obj(a, 'resource')), optStr(a, 'id'));
+      await goLive(c, (x) => publishBookingPages(x));
+      return saved;
+    },
+  },
+  deleteBookingResource: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteBookingResource(c, str(a, 'id'));
+    },
+  },
+  setPageResources: {
+    permission: 'write',
+    run: async (c, a) => {
+      const uses = setPageResources(c, str(a, 'pageId'), as(a.uses));
+      await goLive(c, (x) => publishBookingPages(x));
+      return uses;
     },
   },
   createBookingPage: {

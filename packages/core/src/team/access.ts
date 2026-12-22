@@ -32,6 +32,7 @@ const OWNED: Record<string, (group: { ids: string; names: string }) => string> =
   tickets: (g) => `lower(t.assignee) IN (${g.names})`,
   mail_conversations: (g) => `t.assignee_id IN (${g.ids})`,
   time_entries: (g) => `t.user_id IN (${g.ids})`,
+  field_jobs: (g) => `t.user_id IN (${g.ids})`,
   bookings: (g) => `t.host_id IN (${g.ids})`,
   sales_goals: (g) => `t.user_id IN (${g.ids})`,
   activity_goals: (g) => `t.user_id IN (${g.ids})`,
@@ -40,6 +41,7 @@ const OWNER_COLUMN: Record<string, string> = {
   tickets: 'assignee',
   mail_conversations: 'assignee_id',
   time_entries: 'user_id',
+  field_jobs: 'user_id',
   bookings: 'host_id',
   sales_goals: 'user_id',
   activity_goals: 'user_id',
@@ -82,11 +84,14 @@ function special(me: string, hidden: readonly string[]): Record<string, string> 
     held_entries: '0',
     // Email sent in to be logged, before anyone has said whose it is.
     mail_held: '0',
+    text_held: '0',
     ai_agent_runs: '0',
     ai_tests: '0',
     ai_memories: '0',
     ai_questions: `t.user_id = ${me}`,
     sample_records: '0',
+    // Numbers of the whole business.
+    number_alerts: '0',
     webhook_deliveries: '0',
     // Postcodes of people they may not see.
     address_lookups: '0',

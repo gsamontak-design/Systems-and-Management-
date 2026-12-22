@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { SamError } from '../errors.js';
+import { isSamError, SamError } from '../errors.js';
+import { listCustomFields, type FieldType, type ObjectType } from '../crm/customFields.js';
+import { listObjects } from '../crm/customObjects.js';
 import { CREDIT_JOIN } from '../crm/dealSplits.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
@@ -40,7 +42,7 @@ interface ObjectSpec {
   /** Group-by and filter fields: name → SQL expression. */
   dims: Record<string, string>;
   /** Number fields for sum and average: name → [SQL, unit]. */
-  values: Record<string, [string, 'money' | 'hours']>;
+  values: Record<string, [string, 'money' | 'hours' | 'number']>;
   /** For money: the record's currency, and the day whose exchange rate converts it. */
   money?: { currency: string; day: string };
 }
@@ -171,15 +173,116 @@ const SPECS: Record<ReportObject, ObjectSpec> = {
   },
 };
 
+/**
+ * The business's own fields and own kinds of record ("custom:vehicle"), read from what it set
+ * up. On the connection of someone with limits, fields and records they may not see are not
+ * there, so they can't be reported on either.
+ */
+const OWN = 'custom:';
+const CUSTOM_ON = {
+  contacts: 'contact',
+  deals: 'deal',
+  tickets: 'ticket',
+  invoices: 'invoice',
+} as const;
+
+interface OwnField {
+  key: string;
+  label: string;
+  type: FieldType;
+}
+
+/** What to group and add up by for these fields, whose values are in the JSON column `col`. */
+function ownFields(col: string, fields: readonly OwnField[]) {
+  const dims: ObjectSpec['dims'] = {};
+  const values: ObjectSpec['values'] = {};
+  const labels: Record<string, string> = {};
+  const months: string[] = [];
+  for (const f of fields) {
+    if (!/^[a-z][a-z0-9_]*$/.test(f.key)) continue;
+    const name = `custom.${f.key}`;
+    const at = `json_extract(${col}, '$.${f.key}')`;
+    labels[name] = f.label;
+    if (f.type === 'number') values[name] = [at, 'number'];
+    else if (f.type === 'date') {
+      dims[name] = `coalesce(${month(at)}, 'no date')`;
+      labels[name] = `${f.label} (month)`;
+      months.push(name);
+    } else if (f.type === 'boolean') {
+      dims[name] = `CASE ${at} WHEN 1 THEN 'yes' WHEN 0 THEN 'no' ELSE 'not filled in' END`;
+    } else dims[name] = `coalesce(${at}, 'not filled in')`;
+  }
+  return { dims, values, labels, months };
+}
+
+type FullSpec = ObjectSpec & {
+  name: string;
+  labels: Record<string, string>;
+  /** The business's own fields that group by month. */
+  months: string[];
+};
+
+function specOf(ctx: Ctx, object: string): FullSpec {
+  if (object.startsWith(OWN)) {
+    const o = listObjects(ctx).find((x) => x.key === object.slice(OWN.length));
+    if (o === undefined) throw bad('that kind of record is not there any more');
+    const own = ownFields('x.data', o.fields);
+    return {
+      name: o.plural,
+      from: `custom_records x JOIN custom_objects ob ON ob.id = x.object_id AND ob.key = '${o.key}'
+        LEFT JOIN contacts c ON c.id = x.contact_id LEFT JOIN companies co ON co.id = x.company_id`,
+      date: 'x.created_at',
+      where: 'x.archived_at IS NULL',
+      dims: {
+        month: month('x.created_at'),
+        day: dayOf('x.created_at'),
+        contact: `CASE WHEN x.contact_id IS NULL THEN 'nobody' ELSE coalesce(
+          nullif(trim(coalesce(c.first_name, '') || ' ' || coalesce(c.last_name, '')), ''),
+          c.email, 'someone without a name') END`,
+        company: "coalesce(co.name, 'none')",
+        ...own.dims,
+      },
+      values: own.values,
+      labels: own.labels,
+      months: own.months,
+    };
+  }
+  const spec = SPECS[object as ReportObject];
+  const type = CUSTOM_ON[object as keyof typeof CUSTOM_ON] as ObjectType | undefined;
+  if (type === undefined) return { ...spec, name: object, labels: {}, months: [] };
+  const own = ownFields('x.custom', listCustomFields(ctx, type));
+  return {
+    ...spec,
+    name: object,
+    dims: { ...spec.dims, ...own.dims },
+    values: { ...spec.values, ...own.values },
+    labels: own.labels,
+    months: own.months,
+  };
+}
+
+/** Everything a report can be about, with the names people gave their own kinds of record. */
+const reportObjects = (ctx: Ctx): string[] => [
+  ...REPORT_OBJECTS,
+  ...listObjects(ctx).map((o) => `${OWN}${o.key}`),
+];
+
 export const CHARTS = ['number', 'bar', 'line', 'pie', 'table'] as const;
 
 const definitionSchema = z
   .object({
-    object: z.enum(REPORT_OBJECTS),
+    object: z
+      .string()
+      .refine(
+        (o) =>
+          (REPORT_OBJECTS as readonly string[]).includes(o) ||
+          /^custom:[a-z][a-z0-9_]{0,40}$/.test(o),
+        `use one of: ${REPORT_OBJECTS.join(', ')}`,
+      ),
     measure: z.enum(['count', 'sum', 'average']).optional(),
-    field: z.string().min(1).max(40).optional(),
-    groupBy: z.string().min(1).max(40).optional(),
-    where: z.record(z.string().min(1).max(40), z.string().max(200)).optional(),
+    field: z.string().min(1).max(80).optional(),
+    groupBy: z.string().min(1).max(80).optional(),
+    where: z.record(z.string().min(1).max(80), z.string().max(200)).optional(),
     period: z.enum(PERIODS).optional(),
     from: z.string().optional(),
     to: z.string().optional(),
@@ -209,20 +312,24 @@ export interface ReportRow {
 
 export interface ReportResult {
   title: string;
-  object: ReportObject;
+  object: string;
   measure: 'count' | 'sum' | 'average';
-  unit: 'count' | 'money' | 'hours' | 'days';
+  unit: 'count' | 'money' | 'hours' | 'days' | 'number';
   currency: string | null;
   /** Currencies with no exchange rate, whose records a money report leaves out. */
   missingRates: string[];
   period: Period;
   groupBy: string | null;
+  /** What people call their own field, when it groups by one. */
+  groupLabel?: string;
   chart: (typeof CHARTS)[number];
   rows: ReportRow[];
   total: number;
   totalText: string;
   /** The period before as a whole, when comparing. */
   before?: { period: Period; total: number; totalText: string; change: number | null };
+  /** On a dashboard: why this one could not be made, in plain words. */
+  problem?: string;
 }
 
 /** Percentage change to one decimal, or null when there was nothing before. */
@@ -245,12 +352,13 @@ function bad(message: string): SamError {
   return new SamError('VALIDATION', `Invalid report: ${message}`);
 }
 
-function describe(d: z.output<typeof definitionSchema>): string {
+function describe(d: z.output<typeof definitionSchema>, spec: FullSpec): string {
+  const label = (key: string) => spec.labels[key] ?? key;
   const what =
     d.measure === undefined || d.measure === 'count'
-      ? `Number of ${d.object}`
-      : `${d.measure === 'sum' ? 'Total' : 'Average'} ${d.field ?? ''} of ${d.object}`;
-  return d.groupBy === undefined ? what : `${what} by ${d.groupBy}`;
+      ? `Number of ${spec.name}`
+      : `${d.measure === 'sum' ? 'Total' : 'Average'} ${label(d.field ?? '')} of ${spec.name}`;
+  return d.groupBy === undefined ? what : `${what} by ${label(d.groupBy)}`;
 }
 
 /** A report on how one detail changed over time, in the same shape as any other. */
@@ -289,7 +397,7 @@ function runHistoryReport(
 export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string): ReportResult {
   const d = parseInput(definitionSchema, definition, 'report');
   if (d.history !== undefined) return runHistoryReport(ctx, d, d.history, title);
-  const spec = SPECS[d.object];
+  const spec = specOf(ctx, d.object);
   const measure = d.measure ?? 'count';
   const names = (o: Record<string, unknown>) => Object.keys(o).join(', ') || 'none';
   let valueSql = 'COUNT(*)';
@@ -328,7 +436,7 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
     where.push(`${sql} = ?`);
     params.push(value);
   }
-  if (unit === 'hours') {
+  if (unit === 'hours' || unit === 'number') {
     where.push(`${(spec.values[d.field ?? ''] ?? [''])[0]} IS NOT NULL`);
   }
   let group = '';
@@ -353,12 +461,15 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
       ? formatMoney(Math.round(n), currency ?? '')
       : unit === 'hours'
         ? `${(Math.round(n * 10) / 10).toString()} hours`
-        : n.toString();
+        : unit === 'number'
+          ? n.toLocaleString('en-GB', { maximumFractionDigits: 2 })
+          : n.toString();
   const value = (n: number | null) => {
     const raw = n ?? 0;
+    if (unit === 'number') return Math.round(raw * 100) / 100;
     return unit === 'hours' ? Math.round(raw * 10) / 10 : Math.round(raw);
   };
-  const byTime = d.groupBy === 'month' || d.groupBy === 'day' || d.groupBy === 'closeMonth';
+  const byTime = ['month', 'day', 'closeMonth', ...spec.months].includes(d.groupBy ?? '');
   const limit = d.limit ?? (byTime ? 100 : 20);
   const totalOf = (p: Period) =>
     value(
@@ -411,7 +522,7 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
     }
   }
   return {
-    title: title ?? describe(d),
+    title: title ?? describe(d, spec),
     object: d.object,
     measure,
     unit,
@@ -419,6 +530,9 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
     missingRates: unit === 'money' ? missingRates(ctx) : [],
     period,
     groupBy: d.groupBy ?? null,
+    ...(d.groupBy === undefined || spec.labels[d.groupBy] === undefined
+      ? {}
+      : { groupLabel: spec.labels[d.groupBy] }),
     chart:
       d.chart ??
       (group === '' ? 'number' : d.groupBy === 'month' || d.groupBy === 'day' ? 'line' : 'bar'),
@@ -430,13 +544,47 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
 }
 
 /** What each kind of record can be grouped, filtered and added up by (for the report builder). */
-export function reportFields(): Record<ReportObject, { groupBy: string[]; sumFields: string[] }> {
+export interface ReportChoices {
+  /** For the business's own kinds of record, their name; for the others the key. */
+  name: string;
+  groupBy: string[];
+  sumFields: string[];
+  /** What people call their own fields: key → name. */
+  labels: Record<string, string>;
+}
+
+export function reportFields(ctx: Ctx): Record<string, ReportChoices> {
   return Object.fromEntries(
-    REPORT_OBJECTS.map((o) => [
-      o,
-      { groupBy: Object.keys(SPECS[o].dims), sumFields: Object.keys(SPECS[o].values) },
-    ]),
-  ) as Record<ReportObject, { groupBy: string[]; sumFields: string[] }>;
+    reportObjects(ctx).map((o) => {
+      const spec = specOf(ctx, o);
+      return [
+        o,
+        {
+          name: spec.name,
+          groupBy: Object.keys(spec.dims),
+          sumFields: Object.keys(spec.values),
+          labels: spec.labels,
+        },
+      ];
+    }),
+  );
+}
+
+/** The values a field has now, to choose which records a report is about. */
+export function reportValues(ctx: Ctx, object: string, field: string): string[] {
+  const o = parseInput(definitionSchema.shape.object, object, 'kind of record');
+  const spec = specOf(ctx, o);
+  const sql = spec.dims[field];
+  if (sql === undefined) throw bad(`there is no "${field}" to choose by`);
+  const credit = o === 'deals' && field === 'owner' ? CREDIT_JOIN : '';
+  return ctx.db
+    .prepare(
+      `SELECT DISTINCT CAST(${sql} AS TEXT) AS v FROM ${spec.from}${credit}
+       ${spec.where === undefined ? '' : `WHERE ${spec.where}`} ORDER BY v LIMIT 200`,
+    )
+    .pluck()
+    .all()
+    .filter((v): v is string => typeof v === 'string' && v !== '' && v.length <= 200);
 }
 
 // ---- Saved reports and dashboards ----------------------------------------------------------
@@ -655,13 +803,33 @@ export function runDashboard(
     dashboard,
     reports: dashboard.reportIds.map((r) => {
       const saved = getReport(ctx, r);
-      return runReport(
-        ctx,
-        currency === undefined || saved.definition.history !== undefined
-          ? saved.definition
-          : { ...saved.definition, currency },
-        saved.name,
-      );
+      try {
+        return runReport(
+          ctx,
+          currency === undefined || saved.definition.history !== undefined
+            ? saved.definition
+            : { ...saved.definition, currency },
+          saved.name,
+        );
+      } catch (error) {
+        if (!isSamError(error)) throw error;
+        // A field or kind of record it used is gone, or hidden from this person.
+        return {
+          title: saved.name,
+          object: saved.definition.object,
+          measure: 'count',
+          unit: 'count',
+          currency: null,
+          missingRates: [],
+          period: resolvePeriod(ctx, {}, 'all_time'),
+          groupBy: null,
+          chart: 'number',
+          rows: [],
+          total: 0,
+          totalText: '0',
+          problem: 'This report uses something that was deleted, or that you may not see.',
+        };
+      }
     }),
   };
 }

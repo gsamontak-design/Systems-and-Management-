@@ -7,8 +7,11 @@ import { notFound, parseInput } from '../crm/validation.js';
 import type { SamEvent } from '../events/events.js';
 import { receiveFormSubmission } from '../inbound/inbound.js';
 import { getRelayConnection } from '../relay/relay.js';
+import { formPay } from '../revenue/expectPayment.js';
+import { noteRelayCan } from '../relay/relayCan.js';
 import { zonedTime } from '../service/calendar.js';
 import { getSettings } from '../settings/settings.js';
+import { answerWithFiles, decideFormFiles, expectFormFiles, sentFiles } from './formFiles.js';
 import { findForm, listForms, type Form } from './forms.js';
 import { isBlockedAddress } from './isBlockedAddress.js';
 
@@ -83,8 +86,20 @@ export async function publishFormStates(
   if (conn === null) throw new SamError('VALIDATION', 'The relay is not connected yet');
   const forms = listForms(ctx, { includeArchived: true }).flatMap((form) => {
     const s = formState(ctx, form);
-    if (!s.closed && s.left === null && s.closesAt === null) return [];
-    return [{ id: form.id, left: s.closed ? 0 : s.left, closesAt: s.closesAt, message: s.message }];
+    const files = s.closed ? [] : form.fields.filter((f) => f.type === 'file').map((f) => f.key);
+    const pay = s.closed ? null : formPay(ctx, form.id);
+    if (!s.closed && s.left === null && s.closesAt === null && files.length === 0 && pay === null)
+      return [];
+    return [
+      {
+        id: form.id,
+        left: s.closed ? 0 : s.left,
+        closesAt: s.closesAt,
+        message: s.message,
+        ...(files.length === 0 ? {} : { files }),
+        ...(pay === null ? {} : { pay }),
+      },
+    ];
   });
   const res = await fetchImpl(`${conn.url}/v1/sites/${conn.siteId}/forms`, {
     method: 'PUT',
@@ -94,6 +109,7 @@ export async function publishFormStates(
   if (!res.ok && res.status !== 404) {
     throw new SamError('CONFLICT', `The relay did not take the forms: ${String(res.status)}`);
   }
+  noteRelayCan(ctx, res.ok ? await res.json().catch(() => null) : null);
   return { forms: forms.length };
 }
 
@@ -163,6 +179,8 @@ interface FormEntry {
   fields: Record<string, string>;
   at: Date;
   key: string;
+  /** Files that came with it, as the relay named them. */
+  files?: unknown;
 }
 
 /** Every email address among the answers. */
@@ -211,23 +229,30 @@ function hold(ctx: Ctx, entry: FormEntry, reason: HeldReason, detail: string | n
  * A form entry from the website: saved like any other, or held for a person when something is
  * wrong with it (then the answer is null). Safe to repeat with the same key.
  */
-export function receiveFormEntry(ctx: Ctx, entry: FormEntry): SamEvent | null {
+export function receiveFormEntry(ctx: Ctx, sent: FormEntry): SamEvent | null {
   return ctx.db.transaction(() => {
+    const files = sentFiles(sent.files);
+    const form = findForm(ctx, sent.formId);
+    const entry = { ...sent, fields: answerWithFiles(form, sent.fields, files) };
     const saved = ctx.db
       .prepare('SELECT 1 FROM events WHERE idempotency_key = ?')
       .get(`form:${entry.key}`);
     if (saved === undefined) {
-      const reason = reasonToHold(ctx, findForm(ctx, entry.formId), entry);
+      const reason = reasonToHold(ctx, form, entry);
       if (reason !== null) {
         hold(ctx, entry, reason, null);
+        expectFormFiles(ctx, entry, files, null);
         return null;
       }
     }
     try {
-      return ctx.db.transaction(() => receiveFormSubmission(ctx, entry))();
+      const event = ctx.db.transaction(() => receiveFormSubmission(ctx, entry))();
+      expectFormFiles(ctx, entry, files, event.contactId);
+      return event;
     } catch (error) {
       if (!isSamError(error, 'VALIDATION')) throw error;
       hold(ctx, entry, 'incomplete', error.message);
+      expectFormFiles(ctx, entry, files, null);
       return null;
     }
   })();
@@ -276,6 +301,7 @@ export function listHeldEntries(ctx: Ctx): HeldEntry[] {
 export function decideHeldEntry(ctx: Ctx, id: string, add: boolean): void {
   ctx.db.transaction(() => {
     const row = getHeld(ctx, id);
+    let contactId: string | null = null;
     if (add) {
       if (row.email === null) {
         throw new SamError(
@@ -283,14 +309,16 @@ export function decideHeldEntry(ctx: Ctx, id: string, add: boolean): void {
           'This entry has no email address, so SAM cannot make a contact from it. Copy what you need, then throw it away.',
         );
       }
-      receiveFormSubmission(ctx, {
+      const event = receiveFormSubmission(ctx, {
         formId: row.form_id,
         fields: JSON.parse(row.fields) as Record<string, string>,
         at: new Date(row.received_at),
         key: row.source_key,
         accept: true,
       });
+      contactId = event.contactId;
     }
+    decideFormFiles(ctx, row.source_key, contactId);
     ctx.db
       .prepare(
         `UPDATE held_entries SET decision = ?, decided_at = ?, fields = '{}', email = NULL, detail = NULL
@@ -308,5 +336,9 @@ export function heldEntriesOf(ctx: Ctx, emails: readonly string[]): Record<strin
 
 /** Forgets a person's held entries when they are erased. */
 export function eraseHeldEntries(ctx: Ctx, emails: readonly string[]): void {
-  for (const e of emails) ctx.db.prepare('DELETE FROM held_entries WHERE email = ?').run(e);
+  const of = ctx.db.prepare('SELECT source_key FROM held_entries WHERE email = ?').pluck();
+  for (const e of emails) {
+    for (const key of of.all(e) as string[]) decideFormFiles(ctx, key, null);
+    ctx.db.prepare('DELETE FROM held_entries WHERE email = ?').run(e);
+  }
 }

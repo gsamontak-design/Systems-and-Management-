@@ -1,7 +1,10 @@
+import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
+import { notFound } from '../crm/validation.js';
 import { convertCents } from './currency.js';
 import { near } from './money.js';
 import { changeStock, getStock, insertMovement } from './stock.js';
+import { getStockPlace, MAIN_PLACE, usablePlace, type StockPlace } from './stockPlaces.js';
 
 /**
  * What an invoice does to stock and to product profit. Issuing it takes its counted products out
@@ -66,17 +69,55 @@ const whole = (quantity: number) => Math.ceil(near(quantity));
 export interface StockShortage {
   productId: string;
   name: string;
+  /** How many are in the place the invoice takes from. */
   onHand: number;
   needed: number;
+  /** How many more there are in other places, when there are any. */
+  elsewhere?: number;
+}
+
+/** The place an invoice takes its products from: the one chosen on it, or the first one. */
+export function invoiceStockPlace(ctx: Ctx, invoiceId: string): StockPlace {
+  const row = ctx.db
+    .prepare('SELECT stock_place_id AS id FROM invoices WHERE id = ?')
+    .get(invoiceId) as { id: string | null } | undefined;
+  if (row === undefined) throw notFound('Invoice', invoiceId);
+  return getStockPlace(ctx, row.id ?? MAIN_PLACE);
+}
+
+/** Chooses the place a draft will take its products from when it is issued. */
+export function setInvoiceStockPlace(ctx: Ctx, invoiceId: string, placeId: string): StockPlace {
+  const place = usablePlace(ctx, placeId);
+  const status = ctx.db
+    .prepare('SELECT status FROM invoices WHERE id = ?')
+    .pluck()
+    .get(invoiceId) as string | undefined;
+  if (status === undefined) throw notFound('Invoice', invoiceId);
+  if (status !== 'draft') {
+    throw new SamError('CONFLICT', 'This invoice was issued, so its stock was already taken');
+  }
+  ctx.db.prepare('UPDATE invoices SET stock_place_id = ? WHERE id = ?').run(place.id, invoiceId);
+  return place;
 }
 
 /** What a draft would take below zero when it is issued. A warning only; nothing is blocked. */
 export function stockShortages(ctx: Ctx, invoiceId: string): StockShortage[] {
+  const place = invoiceStockPlace(ctx, invoiceId).id;
   return soldOn(ctx, invoiceId).flatMap((s) => {
     const stock = getStock(ctx, s.productId);
     const needed = whole(s.quantity);
-    return stock.tracked && stock.onHand < needed
-      ? [{ productId: s.productId, name: stock.name, onHand: stock.onHand, needed }]
+    const onHand = stock.places[place] ?? 0;
+    const elsewhere = stock.onHand - onHand;
+    return stock.tracked && onHand < needed
+      ? [
+          {
+            productId: s.productId,
+            name: stock.name,
+            onHand,
+            needed,
+            ...(elsewhere > 0 ? { elsewhere } : {}),
+          },
+        ]
       : [];
   });
 }
@@ -86,6 +127,7 @@ export function takeSold(ctx: Ctx, invoiceId: string, currency: string): void {
   const cost = ctx.db.prepare(
     'INSERT INTO invoice_costs (invoice_id, product_id, unit_cost_cents) VALUES (?, ?, ?)',
   );
+  const placeId = invoiceStockPlace(ctx, invoiceId).id;
   for (const s of soldOn(ctx, invoiceId)) {
     if (getStock(ctx, s.productId).tracked) {
       changeStock(ctx, s.productId, () => {
@@ -94,6 +136,7 @@ export function takeSold(ctx: Ctx, invoiceId: string, currency: string): void {
           quantity: -whole(s.quantity),
           reason: 'sold',
           invoiceId,
+          placeId,
         });
       });
     }
@@ -103,16 +146,16 @@ export function takeSold(ctx: Ctx, invoiceId: string, currency: string): void {
 }
 
 /**
- * Puts back what an invoice took, except `kept` of each product that stays sold. It never puts
+ * Puts back what an invoice took, where it took it from, except `kept` of each product that stays sold. It never puts
  * back more than the invoice took, and never takes more.
  */
 export function returnSold(ctx: Ctx, invoiceId: string, kept = new Map<string, number>()): void {
   const taken = ctx.db
     .prepare(
-      `SELECT product_id, -sum(quantity) AS out FROM stock_movements WHERE invoice_id = ?
-       GROUP BY product_id HAVING sum(quantity) < 0`,
+      `SELECT product_id, place_id, -sum(quantity) AS out FROM stock_movements WHERE invoice_id = ?
+       GROUP BY product_id, place_id HAVING sum(quantity) < 0`,
     )
-    .all(invoiceId) as { product_id: string; out: number }[];
+    .all(invoiceId) as { product_id: string; place_id: string; out: number }[];
   for (const t of taken) {
     const back = t.out - Math.max(0, whole(kept.get(t.product_id) ?? 0));
     if (back <= 0) continue;
@@ -122,6 +165,7 @@ export function returnSold(ctx: Ctx, invoiceId: string, kept = new Map<string, n
         quantity: back,
         reason: 'returned',
         invoiceId,
+        placeId: t.place_id,
       });
     });
   }

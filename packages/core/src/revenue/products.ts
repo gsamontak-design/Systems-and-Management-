@@ -15,6 +15,8 @@ import {
 export interface Product {
   id: string;
   sku: string | null;
+  /** The number under the stripes on its packet, for scanning. */
+  barcode: string | null;
   name: string;
   description: string | null;
   unitPriceCents: number;
@@ -31,6 +33,7 @@ export interface Product {
 interface ProductRow {
   id: string;
   sku: string | null;
+  barcode: string | null;
   name: string;
   description: string | null;
   unit_price_cents: number;
@@ -45,6 +48,7 @@ interface ProductRow {
 const fromRow = (r: ProductRow): Product => ({
   id: r.id,
   sku: r.sku,
+  barcode: r.barcode,
   name: r.name,
   description: r.description,
   unitPriceCents: r.unit_price_cents,
@@ -60,6 +64,12 @@ const productSchema = z
   .object({
     name: z.string().trim().min(1).max(200),
     sku: z.string().trim().min(1).max(64).nullable().optional(),
+    barcode: z
+      .string()
+      .trim()
+      .regex(/^[\x21-\x7e]{1,64}$/, 'is only letters, digits and signs, without spaces')
+      .nullable()
+      .optional(),
     description: z.string().trim().min(1).max(2000).nullable().optional(),
     unitPrice: moneyInput,
     currency: currencyInput.optional(),
@@ -87,19 +97,52 @@ function checkSku(ctx: Ctx, sku: string | null | undefined, selfId: string | nul
   }
 }
 
+/** The ways one barcode is written: a 12-digit American one is also a 13-digit one with a 0. */
+const sameCode = (code: string): string[] =>
+  /^\d{12}$/.test(code)
+    ? [code, `0${code}`]
+    : /^0\d{12}$/.test(code)
+      ? [code, code.slice(1)]
+      : [code];
+
+/** The product with this barcode, or else with this code, or null. */
+export function productByCode(ctx: Ctx, raw: string): Product | null {
+  const [code = '', other = ''] = sameCode(raw.trim());
+  const row = ctx.db
+    .prepare(
+      `SELECT * FROM products WHERE barcode IN (@code, @other) OR sku = @code COLLATE NOCASE
+       ORDER BY barcode IN (@code, @other) DESC LIMIT 1`,
+    )
+    .get({ code, other }) as ProductRow | undefined;
+  return row === undefined || code === '' ? null : fromRow(row);
+}
+
+function checkBarcode(ctx: Ctx, barcode: string | null | undefined, selfId: string | null): void {
+  if (barcode == null) return;
+  const [code = '', other = ''] = sameCode(barcode);
+  const row = ctx.db
+    .prepare('SELECT id, name FROM products WHERE barcode IN (?, ?)')
+    .get(code, other) as { id: string; name: string } | undefined;
+  if (row !== undefined && row.id !== selfId) {
+    throw new SamError('CONFLICT', `${row.name} already has the barcode ${barcode}`);
+  }
+}
+
 export function createProduct(ctx: Ctx, input: ProductInput): Product {
   const v = parseInput(productSchema, input, 'product');
   checkSku(ctx, v.sku, null);
+  checkBarcode(ctx, v.barcode, null);
   const id = ctx.newId();
   const now = timestamp(ctx);
   ctx.db
     .prepare(
-      `INSERT INTO products (id, sku, name, description, unit_price_cents, currency, tax_rate_bp, cost_cents, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO products (id, sku, barcode, name, description, unit_price_cents, currency, tax_rate_bp, cost_cents, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
       v.sku ?? null,
+      v.barcode ?? null,
       v.name,
       v.description ?? null,
       toCents(v.unitPrice),
@@ -125,13 +168,15 @@ export function updateProduct(
   const v = parseInput(productSchema.partial(), rest, 'product change');
   const p = getProduct(ctx, id);
   checkSku(ctx, v.sku, p.id);
+  checkBarcode(ctx, v.barcode, p.id);
   ctx.db
     .prepare(
-      `UPDATE products SET sku = ?, name = ?, description = ?, unit_price_cents = ?, currency = ?,
+      `UPDATE products SET sku = ?, barcode = ?, name = ?, description = ?, unit_price_cents = ?, currency = ?,
          tax_rate_bp = ?, cost_cents = ?, active = ?, updated_at = ? WHERE id = ?`,
     )
     .run(
       v.sku === undefined ? p.sku : v.sku,
+      v.barcode === undefined ? p.barcode : v.barcode,
       v.name ?? p.name,
       v.description === undefined ? p.description : v.description,
       v.unitPrice === undefined ? p.unitPriceCents : toCents(v.unitPrice),
@@ -154,7 +199,7 @@ export function listProducts(
     ctx.db
       .prepare(
         `SELECT * FROM products WHERE (? = 1 OR active = 1)
-           AND (? = '' OR name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\')
+           AND (? = '' OR name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR barcode = ?)
          ORDER BY name`,
       )
       .all(
@@ -162,6 +207,7 @@ export function listProducts(
         search,
         likePattern(search),
         likePattern(search),
+        search,
       ) as ProductRow[]
   ).map(fromRow);
 }

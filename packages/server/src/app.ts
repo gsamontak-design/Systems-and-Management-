@@ -198,6 +198,7 @@ export async function startApp(
       ...(options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch }),
       ...(options.deps?.dns === undefined ? {} : { dns: options.deps.dns }),
       ...(options.deps?.readers === undefined ? {} : { readers: options.deps.readers }),
+      ...(options.deps?.readBarcode === undefined ? {} : { readBarcode: options.deps.readBarcode }),
       ...(listener === undefined ? {} : { listener }),
     },
     ...(options.webDir === undefined ? {} : { webDir: options.webDir }),

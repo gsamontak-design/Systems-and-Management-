@@ -11,12 +11,14 @@ import { recordEvent } from '../events/events.js';
 import { contactForEmail } from '../inbound/inbound.js';
 import { getRelayConnection } from '../relay/relay.js';
 import { readSecret, saveSecret } from '../security/secretBox.js';
+import { endPayments, expectPayment, payPage } from '../revenue/expectPayment.js';
 import { signTrackingToken, verifyTrackingToken } from '../security/tracking.js';
 import { getSettings } from '../settings/settings.js';
 import { whoCovers } from '../team/away.js';
 import { listUsers } from '../team/users.js';
 import { openPublic } from '../workflows/webRequest.js';
 import { busyTimes, invitation, wallTime, zonedTime, type BusyBlock } from './calendar.js';
+import { pageResources, resourceRoom } from './bookingResources.js';
 import { closedDates, type BusinessHours } from './hours.js';
 import { slugify } from './knowledge.js';
 
@@ -448,7 +450,7 @@ export interface Slot {
 const minutesOf = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 
 /** A busy time; a booking also says which page and time it has a place in. */
-type Busy = BusyBlock & { place?: string };
+type Busy = BusyBlock & { place?: string; pageId?: string | null; hostId?: string | null };
 const placeOf = (pageId: string | null, start: string) => `${pageId ?? ''} ${start}`;
 
 function busyBetween(ctx: Ctx, from: Date, to: Date, exceptBookingId: string | null): Busy[] {
@@ -458,7 +460,7 @@ function busyBetween(ctx: Ctx, from: Date, to: Date, exceptBookingId: string | n
   // Bookings keep their own buffer free too.
   const booked = ctx.db
     .prepare(
-      `SELECT page_id, starts_at, ends_at, buffer_minutes FROM bookings
+      `SELECT page_id, host_id, starts_at, ends_at, buffer_minutes FROM bookings
        WHERE status = 'confirmed' AND id != ? AND starts_at < ? AND ends_at > ?`,
     )
     .all(
@@ -467,6 +469,7 @@ function busyBetween(ctx: Ctx, from: Date, to: Date, exceptBookingId: string | n
       new Date(from.getTime() - 240 * 60_000).toISOString(),
     ) as {
     page_id: string | null;
+    host_id: string | null;
     starts_at: string;
     ends_at: string;
     buffer_minutes: number;
@@ -477,6 +480,8 @@ function busyBetween(ctx: Ctx, from: Date, to: Date, exceptBookingId: string | n
       start: new Date(Date.parse(r.starts_at) - r.buffer_minutes * 60_000),
       end: new Date(Date.parse(r.ends_at) + r.buffer_minutes * 60_000),
       place: placeOf(r.page_id, r.starts_at),
+      pageId: r.page_id,
+      hostId: r.host_id,
     })),
   ];
 }
@@ -530,6 +535,16 @@ export function availableSlots(
     page.dailyLimit === null
       ? null
       : bookedPerDay(ctx, page.id, zone, options.ignoreBookingId ?? null);
+  const things = pageResources(ctx);
+  const mine = things.get(page.id) ?? [];
+  // Pages that both name their rooms and equipment only get in each other's way over those, or
+  // over a person. Anything else keeps the whole business busy.
+  // shortcut: a stand-in for someone away is not counted as shared, add it if that bites.
+  const inTheWay = (b: Busy) =>
+    mine.length === 0 ||
+    b.pageId === page.id ||
+    !things.has(b.pageId ?? '') ||
+    (b.hostId != null && page.hostIds.includes(b.hostId));
   const slots: Slot[] = [];
   const today = wallTime(earliest, zone);
   for (let i = 0; i <= page.daysAhead + 1; i++) {
@@ -547,14 +562,15 @@ export function availableSlots(
       const back = wallTime(start, zone);
       if (back.h * 60 + back.mi !== m) continue;
       const place = placeOf(page.id, start.toISOString());
-      const left = page.capacity - busy.filter((b) => b.place === place).length;
-      // Others in the same class are not in the way; everything else is.
-      const clash = busy.some(
-        (b) =>
-          b.place !== place &&
-          b.start.getTime() < end.getTime() + pad &&
-          b.end.getTime() > start.getTime() - pad,
+      const near = busy.filter(
+        (b) => b.start.getTime() < end.getTime() + pad && b.end.getTime() > start.getTime() - pad,
       );
+      const left = Math.min(
+        page.capacity - near.filter((b) => b.place === place).length,
+        resourceRoom(mine, things, near, { place, from: start.getTime() - pad }),
+      );
+      // Others in the same class are not in the way.
+      const clash = near.some((b) => b.place !== place && inTheWay(b));
       if (!clash && left > 0) {
         slots.push({
           start: start.toISOString(),
@@ -614,6 +630,8 @@ const bookSchema = z
      * longer fits, keep it and ask the team to sort it out instead of refusing.
      */
     acceptClash: z.boolean().optional(),
+    /** The customer was shown a page to pay the deposit on, with this reference. */
+    payRef: z.string().max(100).optional(),
   })
   .strict();
 export type BookInput = z.input<typeof bookSchema>;
@@ -686,6 +704,16 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
           now,
           now,
         );
+      if (v.payRef !== undefined) {
+        expectPayment(ctx, {
+          target: { pageId: page.id },
+          contactId: contact.id,
+          what: `Deposit for ${page.title}`,
+          bookingId: id,
+          ref: v.payRef,
+          emailAfterMinutes: 10,
+        });
+      }
       // A customer new with this booking (or with no owner yet) becomes the host's to look after.
       if (host !== null && (contact.ownerId === null || contact.createdAt === now)) {
         updateContact(ctx, contact.id, { ownerId: host });
@@ -786,6 +814,7 @@ export function cancelBooking(
         },
       });
     }
+    endPayments(ctx, { bookingId: b.id });
   })();
   return getBooking(ctx, b.id);
 }
@@ -906,9 +935,13 @@ export async function sendBookingEmails(
   const zone = settings.timezone ?? 'UTC';
   const rows = ctx.db
     .prepare(
-      'SELECT * FROM bookings WHERE notified_sequence < sequence ORDER BY created_at LIMIT 100',
+      // One that waits for its deposit is not certain yet. After three hours without word from
+      // Stripe (this computer was offline, say) the customer is told anyway.
+      `SELECT * FROM bookings b WHERE notified_sequence < sequence AND NOT (status = 'confirmed' AND EXISTS (
+         SELECT 1 FROM online_payments p WHERE p.booking_id = b.id AND p.status = 'waiting' AND p.created_at > ?))
+       ORDER BY created_at LIMIT 100`,
     )
-    .all() as BookingRow[];
+    .all(new Date(ctx.now().getTime() - 3 * 3_600_000).toISOString()) as BookingRow[];
   let sent = 0;
   let failed = 0;
   for (const row of rows) {
@@ -1051,6 +1084,7 @@ export async function publishBookingPages(
           };
         });
       total += slots.length;
+      const pay = payPage(ctx, { pageId: p.id });
       const perDay = p.dailyLimit === null ? null : bookedPerDay(ctx, p.id, zone, null);
       return {
         slug: p.slug,
@@ -1059,6 +1093,7 @@ export async function publishBookingPages(
         durationMinutes: p.durationMinutes,
         location: p.location,
         slots,
+        ...(pay === null ? {} : { pay }),
         // How many more bookings each day takes, so the relay closes a day by itself.
         ...(perDay === null
           ? {}
@@ -1129,5 +1164,6 @@ export function receiveRelayBooking(ctx: Ctx, data: unknown, key: string): void 
     ...(typeof o.note === 'string' && o.note.trim() !== '' ? { note: o.note } : {}),
     sourceRef: key,
     acceptClash: true,
+    ...(typeof o.payRef === 'string' ? { payRef: o.payRef } : {}),
   });
 }

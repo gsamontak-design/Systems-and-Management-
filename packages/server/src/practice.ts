@@ -41,7 +41,8 @@ export interface Practice {
 
 /** What makes no sense in a copy: connections, keys, backups and people's sign-ins. */
 export const NOT_IN_PRACTICE = new Set(
-  `saveMailbox addMailbox updateMailbox removeMailbox setNewMailContacts saveTexts saveStripe connectRelay saveApp removeApp testApp
+  `saveMailbox addMailbox updateMailbox removeMailbox setNewMailContacts saveTexts saveStripe connectRelay saveApp removeApp testApp addAppAccount removeAppAccount
+   saveDiscordBot removeDiscordBot addDiscordChannel removeDiscordChannel addLiveLink switchLiveLink removeLiveLink
    createApiKey createInboundWebhook createOutgoingWebhook updateOutgoingWebhook testOutgoingWebhook
    connectApp refreshConnectedApp saveCalendarFeeds aiDownload getSpeechLanguage
    backupNow restoreBackup saveAwayBackup copyAwayNow bringBackCopy saveRetention
@@ -77,6 +78,7 @@ function disconnect(ctx: Ctx, real: Ctx): void {
         `DELETE FROM workspace_meta WHERE key LIKE 'app:%' OR key LIKE 'mailbox_account:%'
            OR key IN ('mailbox_account',
            'sms_account', 'stripe_account', 'relay_connection', 'relay_private_key',
+           'relay_can',
            'calendar_feeds', 'away_backup', 'away_backup_key', 'retention')`,
       )
       .run();
@@ -147,7 +149,7 @@ export function createPractice(options: {
     });
     const timer = setInterval(() => {
       // Only what works on the copy itself: no mailbox, relay, feeds or backups.
-      for (const job of ['automations', 'invoices', 'service', 'scores'] as const) {
+      for (const job of ['automations', 'invoices', 'service', 'scores', 'texts'] as const) {
         void background.runJob(job);
       }
     }, options.tickMs ?? 15_000);

@@ -94,9 +94,22 @@ export function describeCase(c: BranchCase): string {
   return c.op === 'is_empty' || c.op === 'not_empty' ? words : `${words} ${c.compare ?? ''}`.trim();
 }
 
+/** A detail of what happened that has to fit, e.g. its web address. */
+export interface EventRule {
+  field: string;
+  op: BranchOp;
+  compare?: string;
+}
+
 export type Trigger =
   | { type: 'manual' }
-  | { type: 'event'; eventType: string; where?: Record<string, string | number | boolean> }
+  | {
+      type: 'event';
+      eventType: string;
+      where?: Record<string, string | number | boolean>;
+      rules?: EventRule[];
+      atLeast?: { times: number; withinDays: number };
+    }
   | {
       type: 'schedule';
       every: 'hour' | 'day' | 'week' | 'month';
@@ -108,6 +121,19 @@ export type Trigger =
   | { type: 'date'; field: string; daysBefore?: number; yearly?: boolean; at?: string }
   | { type: 'feed'; url: string; segmentId: string };
 
+/** A note stuck on the canvas. It does nothing when the automation runs. */
+export interface Note {
+  id: string;
+  text: string;
+  ui: Position;
+}
+/** Steps shown in one named frame. */
+export interface Group {
+  id: string;
+  name: string;
+  steps: string[];
+}
+
 export interface Definition {
   trigger: Trigger;
   entry: string;
@@ -115,6 +141,8 @@ export interface Definition {
   reenroll?: { after: Duration };
   exitWhen?: unknown;
   exitOn?: string[];
+  notes?: Note[];
+  groups?: Group[];
 }
 
 /** The start box on the canvas: it is the trigger, and its one outlet is the entry step. */
@@ -393,13 +421,59 @@ export function removeStep(def: Definition, id: string): Definition {
     .map((n) =>
       outlets(n).reduce<Step>((s, o) => (o.target === id ? setOutlet(s, o.handle, null) : s), n),
     );
-  return { ...def, nodes, entry: def.entry === id ? (nodes[0]?.id ?? '') : def.entry };
+  const groups = (def.groups ?? [])
+    .map((g) => ({ ...g, steps: g.steps.filter((s) => s !== id) }))
+    .filter((g) => g.steps.length > 0);
+  return {
+    ...def,
+    nodes,
+    entry: def.entry === id ? (nodes[0]?.id ?? '') : def.entry,
+    ...(def.groups === undefined ? {} : { groups }),
+  };
 }
 
 /** Remembers where a step was dropped. */
 export function moveStep(def: Definition, id: string, ui: Position): Definition {
   const rounded = { x: Math.round(ui.x), y: Math.round(ui.y) };
   return mapStep(def, id, (s) => ({ ...s, ui: rounded }));
+}
+
+/** Changes the notes; an empty list is left out. */
+export function setNotes(def: Definition, notes: Note[]): Definition {
+  const { notes: _old, ...rest } = def;
+  return notes.length === 0 ? rest : { ...rest, notes };
+}
+export function setGroups(def: Definition, groups: Group[]): Definition {
+  const { groups: _old, ...rest } = def;
+  return groups.length === 0 ? rest : { ...rest, groups };
+}
+
+/** Moves every step of a group by the same distance. */
+export function moveGroup(def: Definition, id: string, by: Position): Definition {
+  const steps = def.groups?.find((g) => g.id === id)?.steps ?? [];
+  const places = layout(def);
+  return steps.reduce((d, s) => {
+    const at = places.get(s);
+    return at === undefined ? d : moveStep(d, s, { x: at.x + by.x, y: at.y + by.y });
+  }, def);
+}
+
+/** The frame around a group's steps, a little wider than the boxes in it. */
+export function groupFrame(
+  def: Definition,
+  group: Group,
+): { x: number; y: number; width: number; height: number } | null {
+  const places = layout(def);
+  const at = group.steps.flatMap((s) => places.get(s) ?? []);
+  if (at.length === 0) return null;
+  const x = Math.min(...at.map((p) => p.x)) - 20;
+  const y = Math.min(...at.map((p) => p.y)) - 16;
+  return {
+    x,
+    y,
+    width: Math.max(...at.map((p) => p.x)) + 240 - x,
+    height: Math.max(...at.map((p) => p.y)) + 146 - y,
+  };
 }
 
 /** Replaces a step's settings (its id and paths stay). */
@@ -463,7 +537,15 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 
 export function describeTrigger(t: Trigger): string {
   if (t.type === 'manual') return 'Started by hand';
-  if (t.type === 'event') return `When ${t.eventType} happens`;
+  if (t.type === 'event') {
+    const often = t.atLeast;
+    const count =
+      often === undefined
+        ? ''
+        : ` ${String(often.times)} times in ${durationText({ days: often.withinDays })}`;
+    const rules = (t.rules ?? []).map((r) => `${r.field} ${describeCase({ ...r, next: null })}`);
+    return `When ${t.eventType} happens${count}${rules.length === 0 ? '' : `, if ${rules.join(' and ')}`}`;
+  }
   if (t.type === 'feed') return 'When a feed has a new item, for a list';
   const at = t.at ?? '09:00';
   if (t.type === 'date') {
@@ -509,8 +591,19 @@ export function problems(def: Definition): string[] {
       out.push('Choose what “Repeat for each item” should do.');
     }
   }
+  if ((def.notes ?? []).some((n) => n.text.trim() === ''))
+    out.push('Write something in the empty note.');
+  if ((def.groups ?? []).some((g) => g.name.trim() === '')) out.push('Give the group a name.');
   if (def.trigger.type === 'event' && def.trigger.eventType.trim() === '') {
     out.push('Choose what starts the automation.');
+  }
+  if (
+    def.trigger.type === 'event' &&
+    (def.trigger.rules ?? []).some(
+      (r) => r.op !== 'is_empty' && r.op !== 'not_empty' && (r.compare ?? '').trim() === '',
+    )
+  ) {
+    out.push('Fill in what the “Only when” detail should be.');
   }
   if (def.trigger.type === 'schedule' && def.trigger.segmentId === '') {
     out.push('Choose the list the schedule runs for.');

@@ -7,7 +7,7 @@ import type { ActionRegistry } from './actions.js';
 import { eventMatches } from './definition.js';
 import { runForEvent } from './engine.js';
 import { usedActions } from './forEach.js';
-import { listWorkflows } from './store.js';
+import { runningWorkflows } from './store.js';
 import { stepValues } from './values.js';
 
 /**
@@ -112,7 +112,7 @@ export async function webhookReply(
     .pluck()
     .get(event.id, NAME) as string | undefined;
   if (given !== undefined) return JSON.parse(given) as WebhookReply;
-  const replies = listWorkflows(ctx, 'active').some(
+  const replies = runningWorkflows(ctx).some(
     ({ definition: d }) =>
       d.trigger.type === 'event' &&
       eventMatches(d.trigger.eventType, event.type) &&

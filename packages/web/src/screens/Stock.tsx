@@ -7,6 +7,7 @@ import {
   type ProductStock,
   type PurchaseOrder,
   type StockMovement,
+  type StockPlace,
   type Supplier,
 } from '../api.js';
 import { ActionButton, SpecForm, type FieldSpec } from '../kit.js';
@@ -23,6 +24,7 @@ import {
   useLoad,
 } from '../ui.js';
 import { MoneyTabs } from './Money.js';
+import { MoveForm, placeOptions, PlacesCard, ScanCard, WhereItIs } from './StockPlaces.js';
 
 type Can = (op: string) => boolean;
 
@@ -37,6 +39,7 @@ const REASON: Record<StockMovement['reason'], string> = {
   returned: 'Came back',
   counted: 'Counted',
   received: 'Received',
+  moved: 'Moved',
 };
 const REASONS = (['sold', 'used', 'damaged', 'returned', 'counted'] as const).map((value) => ({
   value,
@@ -46,8 +49,10 @@ const REASONS = (['sold', 'used', 'damaged', 'returned', 'counted'] as const).ma
 export function Stock({ can }: { can: Can }) {
   const list = useLoad<ProductStock[]>('stock');
   const products = useLoad<{ id: string; name: string }[]>('products');
+  const places = useLoad<StockPlace[]>('stockPlaces');
   const [open, setOpen] = useState<string | null>(null);
   const action = useAction();
+  const [notCounted, setNotCounted] = useState<string | null>(null);
   const chosen = list.data?.find((p) => p.productId === open);
   const free = (products.data ?? []).filter((p) => !list.data?.some((s) => s.productId === p.id));
   return (
@@ -84,7 +89,24 @@ export function Stock({ can }: { can: Can }) {
         orders add what arrives. Issuing an invoice takes out what it sells, and voiding or
         crediting it puts it back, so don’t write those sales down by hand too.
       </p>
-      <ErrorNote error={action.error ?? list.error} />
+      <ErrorNote error={action.error ?? list.error ?? places.error} />
+      <ScanCard
+        products={products.data ?? []}
+        can={can}
+        found={(productId) => {
+          setNotCounted(
+            list.data?.some((p) => p.productId === productId) === true
+              ? null
+              : (products.data?.find((p) => p.id === productId)?.name ?? null),
+          );
+          setOpen(productId);
+        }}
+      />
+      {notCounted === null || chosen !== undefined ? null : (
+        <p role="status">
+          Stock isn’t counted for {notCounted}. Choose it under “Count a product…” above to start.
+        </p>
+      )}
       {list.data === null ? (
         <Loading what="stock" />
       ) : list.data.length === 0 ? (
@@ -106,7 +128,8 @@ export function Stock({ can }: { can: Can }) {
                 <td>{p.name}</td>
                 <td>{p.sku ?? '—'}</td>
                 <td>
-                  {p.onHand} {p.low ? <Badge tone="bad">Low</Badge> : null}
+                  {p.onHand} {p.low ? <Badge tone="bad">Low</Badge> : null}{' '}
+                  <WhereItIs stock={p} places={places.data} />
                 </td>
                 <td>{p.lowLevel ?? '—'}</td>
                 <td>
@@ -130,6 +153,7 @@ export function Stock({ can }: { can: Can }) {
         <StockCard
           key={chosen.productId}
           stock={chosen}
+          places={places.data ?? []}
           can={can}
           saved={list.reload}
           stopped={() => {
@@ -138,24 +162,33 @@ export function Stock({ can }: { can: Can }) {
           }}
         />
       )}
+      {places.data === null ? null : (
+        <PlacesCard places={places.data} can={can} saved={places.reload} />
+      )}
     </>
   );
 }
 
 function StockCard({
   stock: p,
+  places,
   can,
   saved,
   stopped,
 }: {
   stock: ProductStock;
+  places: StockPlace[];
   can: Can;
   saved: () => void;
   stopped: () => void;
 }) {
-  const moves = useLoad<StockMovement[]>('stockMovements', { productId: p.productId }, [p.onHand]);
+  const moves = useLoad<StockMovement[]>('stockMovements', { productId: p.productId }, [
+    p.onHand,
+    p.places,
+  ]);
   // A new form after each save, so the last amount isn't sent twice by accident.
   const [round, setRound] = useState(0);
+  const several = placeOptions(places);
   return (
     <Card title={`${p.name}: ${String(p.onHand)} in stock`}>
       {can('recordStockMovement') ? (
@@ -164,9 +197,20 @@ function StockCard({
           specs={[
             { key: 'reason', label: 'Reason', type: 'select', required: true, options: REASONS },
             { key: 'quantity', label: 'Quantity', type: 'number', required: true },
+            ...(several.length < 2
+              ? []
+              : [
+                  {
+                    key: 'placeId',
+                    label: 'Which place',
+                    type: 'select' as const,
+                    required: true,
+                    options: several,
+                  },
+                ]),
             { key: 'note', label: 'Note' },
           ]}
-          initial={{ reason: 'sold' }}
+          initial={{ reason: 'sold', placeId: several[0]?.value ?? '' }}
           submit="Save stock change"
           onSubmit={async (v) => {
             await call('recordStockMovement', { movement: { ...v, productId: p.productId } });
@@ -175,6 +219,7 @@ function StockCard({
           }}
         />
       ) : null}
+      {can('moveStock') ? <MoveForm stock={p} places={places} saved={saved} /> : null}
       {can('saveStockSettings') ? (
         <>
           <SpecForm
@@ -208,6 +253,7 @@ function StockCard({
               {Math.abs(m.quantity)}
             </strong>{' '}
             {REASON[m.reason]}{' '}
+            {places.length < 2 ? null : `${m.quantity > 0 ? 'into' : 'from'} ${m.placeName}`}{' '}
             {m.orderId === null ? null : (
               <a href={`#/purchase-orders/${m.orderId}`}>order {m.orderNumber}</a>
             )}{' '}
@@ -458,6 +504,7 @@ function OrderForm({
 }) {
   const suppliers = useLoad<Supplier[]>('suppliers');
   const products = useLoad<{ id: string; name: string }[]>('products');
+  const places = placeOptions(useLoad<StockPlace[]>('stockPlaces').data);
   const [lines, setLines] = useState<DraftLine[]>(
     order?.lines.map((l) => ({
       productId: l.productId ?? '',
@@ -480,12 +527,24 @@ function OrderForm({
         },
         { key: 'expectedOn', label: 'Expected on', type: 'date' },
         { key: 'currency', label: 'Currency (empty: your own)' },
+        ...(places.length < 2
+          ? []
+          : [
+              {
+                key: 'placeId',
+                label: 'Goods go to',
+                type: 'select' as const,
+                required: true,
+                options: places,
+              },
+            ]),
         { key: 'notes', label: 'Notes', type: 'textarea', wide: true },
       ]}
       initial={{
         supplierId: order?.supplierId ?? '',
         expectedOn: order?.expectedOn ?? '',
         currency: order?.currency ?? '',
+        placeId: order?.placeId ?? 'main',
         notes: order?.notes ?? '',
       }}
       submit="Save order"
@@ -659,7 +718,8 @@ export function PurchaseOrderPage({ id, can }: { id: string; can: Can }) {
       ) : (
         <Card title={o.supplierName}>
           <p className="muted">
-            {o.expectedOn === null ? 'No expected date' : `Expected ${day(o.expectedOn)}`}
+            {o.expectedOn === null ? 'No expected date' : `Expected ${day(o.expectedOn)}`} · goes to{' '}
+            {o.placeName}
           </p>
           {o.notes === null ? null : <p className="pre">{o.notes}</p>}
           <table className="table">

@@ -1,4 +1,5 @@
 import { randomToken, safeEqual } from './crypto.js';
+import { MAX_UPLOAD_FORM_BYTES } from './formUpload.js';
 import { handleSite, json, type Scope } from './site.js';
 import { SiteStore, type SqlLike } from './store.js';
 
@@ -9,7 +10,7 @@ import { SiteStore, type SqlLike } from './store.js';
  * what arrived and keeps it on the client's own computer; the relay then forgets it.
  *
  *   /s/<site>/...                     public (see site.ts)
- *   /v1/sites/<site>/inbox|ack|config|chat|help|booking|pages|popups|forms|portal|quotes|status  the client's app, with its pull key
+ *   /v1/sites/<site>/inbox|ack|config|chat|help|booking|pages|popups|surveys|forms|portal|quotes|status  the client's app, with its pull key
  *   /v1/sites/<site>/documents[/<id>]  the same, for files shared by private link
  *   /v1/sites/<site>/signing[/<id>]    the same, for documents to sign
  *   /v1/sites/<site>/portal/files[/<id>], /portal/uploads/<id>  files in the customer portal
@@ -37,20 +38,33 @@ const MAX_CHAT_FILE_BODY = 5 * 1024 * 1024 + 4096;
 const SCOPE_HEADER = 'x-sam-relay-scope';
 const URL_HEADER = 'x-sam-relay-url';
 
+const isUpload = (r: Request) =>
+  (r.headers.get('content-type') ?? '').includes('multipart/form-data');
+
 async function forward(env: Env, siteId: string, scope: Scope, path: string, request: Request) {
   const declared = Number(request.headers.get('content-length') ?? '0');
   // Only the app's page and file uploads may be big; the site checks again.
   const max =
     scope === 'owner' &&
-    ['/help', '/booking', '/pages', '/popups', '/forms', '/portal', '/quotes', '/status'].includes(
-      path,
-    )
+    [
+      '/help',
+      '/booking',
+      '/pages',
+      '/popups',
+      '/surveys',
+      '/forms',
+      '/portal',
+      '/quotes',
+      '/status',
+    ].includes(path)
       ? MAX_HELP_BODY
       : scope === 'owner' && (path.startsWith('/documents/') || path.startsWith('/portal/files/'))
         ? MAX_DOCUMENT_BODY
         : path.startsWith('/chat/files/') || /^\/(?:chat|portal)\/[^/]+\/file$/.test(path)
           ? MAX_CHAT_FILE_BODY
-          : MAX_BODY;
+          : path.startsWith('/f/') && isUpload(request)
+            ? MAX_UPLOAD_FORM_BYTES
+            : MAX_BODY;
   if (declared > max) return json(413, { error: { message: 'Too big' } });
   const headers = new Headers(request.headers);
   headers.set(SCOPE_HEADER, scope); // set here, so callers can never choose their own scope
@@ -69,7 +83,7 @@ async function forward(env: Env, siteId: string, scope: Scope, path: string, req
 const SITE = '([A-Za-z0-9_-]{16,64})';
 const PUBLIC = new RegExp(`^/s/${SITE}(/.*)$`);
 const OWNER = new RegExp(
-  `^/v1/sites/${SITE}(/(?:inbox|ack|config|live|chat(?:/files/[A-Za-z0-9_-]{1,64})?|help|booking|pages|popups|forms|portal(?:/files(?:/[0-9a-f]{64})?|/uploads/[A-Za-z0-9_-]{1,64})?|quotes|status|(?:documents|signing)(?:/[0-9a-f]{64})?))$`,
+  `^/v1/sites/${SITE}(/(?:inbox|ack|config|live|chat(?:/files/[A-Za-z0-9_-]{1,64})?|help|booking|pages|popups|surveys|forms|portal(?:/files(?:/[0-9a-f]{64})?|/uploads/[A-Za-z0-9_-]{1,64})?|quotes|status|(?:documents|signing)(?:/[0-9a-f]{64})?))$`,
 );
 
 export async function handleRequest(request: Request, env: Env): Promise<Response> {

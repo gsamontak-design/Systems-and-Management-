@@ -112,6 +112,8 @@ function requirePerson(ctx: Ctx, user: User): void {
 
 /** Stripe's id for the money itself, found through the checkout that was paid. */
 async function paymentIntent(ctx: Ctx, p: CardPayment, fetchImpl: typeof fetch): Promise<string> {
+  // A saved card's payment is recorded with Stripe's id for the money itself.
+  if (p.reference?.startsWith('pi_') === true) return p.reference;
   const session = await stripeCall(
     ctx,
     fetchImpl,

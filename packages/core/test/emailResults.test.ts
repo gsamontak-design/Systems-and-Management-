@@ -74,6 +74,7 @@ describe('results for one email', () => {
         ctx,
         signTrackingToken(ctx, { kind: 'click', contactId: x.p.id, messageId: x.m.id, url }),
       );
+    ctx.advance(60_000);
     // Ann opens twice (a minute apart) and clicks both links; Bo clicks the shop.
     hit('open', a, new Date('2026-12-01T10:00:00Z'));
     hit('open', a, new Date('2026-12-01T10:05:00Z'));

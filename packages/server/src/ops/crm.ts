@@ -131,13 +131,13 @@ import {
 } from '../opkit.js';
 import { pushNow } from '../portalPush.js';
 
-const channel = z.enum(['email', 'sms']);
+const channel = z.enum(['email', 'sms', 'whatsapp']);
 const objectType = z.enum(OBJECT_TYPES);
 const csvInput = z.string().min(1).max(5_000_000);
 
 function consentFor(c: Ctx, contactId: string) {
   const contact = getContact(c, contactId);
-  return (['email', 'sms'] as const).map((ch) => {
+  return (['email', 'sms', 'whatsapp'] as const).map((ch) => {
     const address = ch === 'email' ? marketingEmail(c, contact) : contact.phone;
     return {
       channel: ch,
@@ -187,7 +187,7 @@ export const crmOps: Record<string, Operation> = {
   savedViews: {
     permission: 'read',
     reads: true,
-    run: (c, _a, { user }) => listSavedViews(c, 'deals', user),
+    run: (c, a, { user }) => listSavedViews(c, a.screen === 'tickets' ? 'tickets' : 'deals', user),
   },
   saveView: { permission: 'write', run: (c, a, { user }) => saveView(c, as(obj(a, 'view')), user) },
   deleteSavedView: {

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  askForCard,
   cancelRecurringInvoice,
   currencySetup,
   fetchExchangeRates,
@@ -21,12 +22,15 @@ import {
   getQuote,
   getRecurringInvoice,
   invoiceFromQuote,
+  invoiceLabel,
   issueInvoice,
   listInvoices,
   listOrders,
   listPayments,
   listProducts,
   listQuotes,
+  listCardAgreements,
+  listCardCharges,
   listRecurringInvoices,
   pauseRecurringInvoice,
   quoteLink,
@@ -35,7 +39,11 @@ import {
   recurringRevenue,
   requestQuoteApproval,
   saveApprovalRule,
+  relayCan,
   resumeRecurringInvoice,
+  retryCardCharge,
+  stopCardAgreement,
+  stripeStatus,
   SamError,
   sendInvoice,
   sendPaymentReminder,
@@ -46,7 +54,13 @@ import {
   updateRecurringInvoice,
   voidInvoice,
   hasChoices,
+  onlinePayView,
+  preparePayLinks,
+  publishBookingPages,
+  publishFormStates,
   publishQuotePages,
+  sendPayRequest,
+  setOnlinePrice,
   type EmailTransport,
 } from '@sam/core';
 import type { AppOptions } from '../api.js';
@@ -271,6 +285,58 @@ export const moneyOps: Record<string, Operation> = {
         ),
       };
     },
+  },
+  // ---- Paying on the website: a form, an event, a deposit for a booking ----
+  onlinePay: { permission: 'read', reads: true, run: (c, a) => onlinePayView(c, a.target) },
+  setOnlinePrice: {
+    permission: 'write',
+    run: async (c, a, { options }) => {
+      setOnlinePrice(c, a.target, a.price);
+      const fetchImpl = options.fetch ?? globalThis.fetch;
+      await preparePayLinks(c, fetchImpl);
+      await goLive(c, async (x) => {
+        await publishFormStates(x, fetchImpl);
+        await publishBookingPages(x, fetchImpl);
+      });
+      return onlinePayView(c, a.target);
+    },
+  },
+  sendPayRequest: {
+    permission: 'write',
+    run: (c, a, { options }) => sendPayRequest(c, mailbox(options), str(a, 'id')),
+  },
+  /** Automatic card payments for one repeat invoice. */
+  cardPayments: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const sub = getRecurringInvoice(c, str(a, 'recurringId'));
+      const numbers = new Map(
+        listInvoices(c, { contactId: sub.contactId }).map((i) => [i.id, invoiceLabel(i)]),
+      );
+      return {
+        ready: stripeStatus(c).connected && relayCan(c, 'cards'),
+        agreements: listCardAgreements(c, sub.id).slice(0, 10),
+        charges: listCardCharges(c, sub.id).map((x) => ({
+          ...x,
+          number: numbers.get(x.invoiceId) ?? null,
+        })),
+      };
+    },
+  },
+  askForCard: {
+    permission: 'write',
+    run: (c, a, { options }) =>
+      askForCard(c, mailbox(options), as(obj(a, 'ask')), options.fetch ?? globalThis.fetch),
+  },
+  stopCardPayments: {
+    permission: 'write',
+    run: (c, a) => stopCardAgreement(c, str(a, 'id')),
+  },
+  retryCardCharge: {
+    permission: 'write',
+    run: (c, a, { options }) =>
+      retryCardCharge(c, str(a, 'invoiceId'), options.fetch ?? globalThis.fetch),
   },
   createRecurringInvoice: {
     permission: 'write',

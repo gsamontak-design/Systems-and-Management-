@@ -7,6 +7,7 @@ import {
   checkSignature,
   createCompany,
   createContact,
+  updateContact,
   createContract,
   createDeal,
   createQuote,
@@ -379,6 +380,23 @@ describe('sending to sign, on this computer', () => {
       ],
       [[5, 6]],
     ]);
+  });
+
+  it('never sends a code to another address than the one on the certificate', async () => {
+    const { ctx, ann } = setup();
+    const w = createWrittenContract(ctx, { title: 'Care', contactId: ann.id, sections: [WORK] });
+    const net = online(ctx);
+    await requestSignature(ctx, net.transport, { writtenContractId: w.id }, net.fetchImpl);
+    receiveSignature(ctx, { action: 'code', token: net.token() }, ctx.now());
+    updateContact(ctx, ann.id, { email: 'new@mail.example' });
+    expect((await sendSignatureMail(ctx, net.transport, net.fetchImpl)).codes).toBe(0);
+    expect(
+      ctx.db
+        .prepare("SELECT properties FROM events WHERE type = 'signature.refused'")
+        .pluck()
+        .all()
+        .join(),
+    ).toContain('no longer');
   });
 
   it('goes with the customer: in their copy, when merged and when erased', async () => {

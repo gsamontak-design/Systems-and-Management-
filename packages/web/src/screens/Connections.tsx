@@ -2,6 +2,8 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { call, when, type OutgoingWebhook, type WebhookDelivery } from '../api.js';
 import { ActionButton, CopyBox } from '../kit.js';
 import { Badge, Card, ErrorNote, Field, useAction, useLoad } from '../ui.js';
+import { MoreAccounts } from './AppAccounts.js';
+import { DiscordInboxCard, LiveLinksCard } from './LiveStarts.js';
 import { MailboxesCard, type Mailbox } from './Mailboxes.js';
 
 interface Job {
@@ -451,6 +453,8 @@ export function Connections() {
         addForm={(done) => <MailboxForm add onSaved={done} />}
       />
       <AppsCard />
+      <DiscordInboxCard />
+      <LiveLinksCard />
       <OutgoingWebhooksCard />
       <Card title="Background work">
         <table className="table">
@@ -762,6 +766,7 @@ function AppsCard() {
               ) : null}
             </div>
           )}
+          {a.connected ? <MoreAccounts app={a} /> : null}
         </div>
       ))}
       {note === null ? null : <p role="status">{note}</p>}

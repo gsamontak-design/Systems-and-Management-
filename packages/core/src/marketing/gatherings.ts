@@ -4,6 +4,7 @@ import { getContact } from '../crm/contacts.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { recordEvent } from '../events/events.js';
+import { endPayments, expectPayment, renewRef } from '../revenue/expectPayment.js';
 
 /**
  * Events people sign up for: an open day, a class, a webinar. (In the code they are
@@ -266,6 +267,7 @@ export function cancelGathering(ctx: Ctx, id: string): Gathering {
     for (const guest of listGuests(ctx, id)) {
       if (guest.status === 'coming' || guest.status === 'waiting')
         tell(ctx, g, guest.contactId, 'event.cancelled');
+      endPayments(ctx, { gatheringId: id, contactId: guest.contactId });
     }
   })();
   return getGathering(ctx, id);
@@ -302,6 +304,16 @@ export function freePlaces(g: Pick<Gathering, 'places' | 'counts'>): number {
     : Math.max(0, g.places - g.counts.coming - g.counts.came - g.counts.missed);
 }
 
+/** For an event with a price (revenue/expectPayment.ts). */
+const askToPay = (
+  ctx: Ctx,
+  g: Gathering,
+  contactId: string,
+  how: { ref?: string; emailAfterMinutes: number | null },
+) => {
+  expectPayment(ctx, { target: { gatheringId: g.id }, contactId, what: g.name, ...how });
+};
+
 /** Gives free places to those waiting longest, until the event starts. */
 function fillPlaces(ctx: Ctx, id: string): void {
   const g = getGathering(ctx, id);
@@ -310,21 +322,40 @@ function fillPlaces(ctx: Ctx, id: string): void {
   const next = listGuests(ctx, id).filter((x) => x.status === 'waiting');
   for (const guest of next.slice(0, free)) {
     setStatus(ctx, g, guest.contactId, 'coming', { fromWaitingList: true });
+    askToPay(ctx, g, guest.contactId, { emailAfterMinutes: 0 });
   }
 }
 
 const isPlaced = (s: GuestStatus | null) => s === 'coming' || s === 'came' || s === 'missed';
 
-/** Gives someone a place, or puts them on the waiting list when it is full. */
-export function signUpGuest(ctx: Ctx, id: string, contactId: string): GuestStatus {
+/**
+ * Gives someone a place, or puts them on the waiting list when it is full. `online` is set for
+ * someone who signed up on the website, with the reference of the pay page they were shown.
+ */
+export function signUpGuest(
+  ctx: Ctx,
+  id: string,
+  contactId: string,
+  online?: { payRef: string | undefined },
+): GuestStatus {
   return ctx.db.transaction(() => {
     const g = getGathering(ctx, id);
     getContact(ctx, contactId);
     if (g.cancelledAt !== null) throw new SamError('CONFLICT', `“${g.name}” was cancelled`);
     const now = statusOf(ctx, id, contactId);
-    if (now === 'coming' || now === 'came' || now === 'waiting') return now;
+    if (now === 'coming' || now === 'came' || now === 'waiting') {
+      if (online?.payRef !== undefined) renewRef(ctx, id, contactId, online.payRef);
+      return now;
+    }
     const status = isPlaced(now) || freePlaces(g) > 0 ? 'coming' : 'waiting';
     setStatus(ctx, g, contactId, status);
+    if (status === 'coming' && now !== 'missed') {
+      if (online === undefined) askToPay(ctx, g, contactId, { emailAfterMinutes: null });
+      // An older relay showed no pay page, so nothing was asked.
+      else if (online.payRef !== undefined) {
+        askToPay(ctx, g, contactId, { ref: online.payRef, emailAfterMinutes: 10 });
+      }
+    }
     return status;
   })();
 }
@@ -373,19 +404,26 @@ export function removeGuest(ctx: Ctx, id: string, contactId: string): void {
       .prepare('DELETE FROM gathering_guests WHERE gathering_id = ? AND contact_id = ?')
       .run(id, contactId);
     tell(ctx, g, contactId, 'event.left');
+    endPayments(ctx, { gatheringId: id, contactId });
     fillPlaces(ctx, id);
   })();
 }
 
 /** Someone answered a form `at` this time: signs them up if the form belongs to an open event. */
-export function signUpFromForm(ctx: Ctx, formId: string, contactId: string, at: Date): void {
+export function signUpFromForm(
+  ctx: Ctx,
+  formId: string,
+  contactId: string,
+  at: Date,
+  payRef?: string,
+): void {
   const open = ctx.db
     .prepare(
       `SELECT id FROM gatherings WHERE form_id = ? AND cancelled_at IS NULL
          AND coalesce(ends_at, starts_at) > ?`,
     )
     .all(formId, at.toISOString()) as { id: string }[];
-  for (const g of open) signUpGuest(ctx, g.id, contactId);
+  for (const g of open) signUpGuest(ctx, g.id, contactId, { payRef });
 }
 
 /**

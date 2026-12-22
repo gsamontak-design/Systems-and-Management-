@@ -35,6 +35,7 @@ import {
   type CustomField,
 } from '../recordFields.js';
 import { EntryRulesCard } from './EntryRules.js';
+import { PersonalDetailsCard } from './EmailTools.js';
 import { FieldEditor } from './FieldTools.js';
 import { DuplicateGroups } from './MergeMany.js';
 import { FilesCard, HistoryCard, OwnFields } from './RecordCards.js';
@@ -1548,6 +1549,9 @@ export function Fields({ can }: { can: Can }) {
           ? 'Add your own fields, like "Favourite flower" or "Contract end". They show on each record, in lists, imports, reports and automations.'
           : 'Add your own fields, like "Room" or "Order reference". They show on each record, for your team only.'}
       </p>
+      {objectType === 'contact' && can('personalDetails') ? (
+        <PersonalDetailsCard can={can} onAdded={fields.reload} />
+      ) : null}
       <Card title="New field">
         <SpecForm
           key={objectType}
@@ -1773,8 +1777,12 @@ function FormulaBox({
 
 // ---------------------------------------------------------------- On a contact's page
 
+const CHANNEL = { email: 'Email', sms: 'Texts', whatsapp: 'WhatsApp' } as const;
+const channelWord = (c: keyof typeof CHANNEL) =>
+  c === 'whatsapp' ? 'WhatsApp' : CHANNEL[c].toLowerCase();
+
 interface ConsentRow {
-  channel: 'email' | 'sms';
+  channel: keyof typeof CHANNEL;
   address: string | null;
   subscription: {
     status: 'subscribed' | 'unsubscribed';
@@ -1798,7 +1806,7 @@ export function ConsentCard({ contactId, can }: { contactId: string; can: Can })
         <tbody>
           {consent.data.map((r) => (
             <tr key={r.channel}>
-              <td>{r.channel === 'email' ? 'Email' : 'Texts'}</td>
+              <td>{CHANNEL[r.channel]}</td>
               <td>
                 {r.address === null ? (
                   <span className="muted">No {r.channel === 'email' ? 'email' : 'phone'}</span>
@@ -1832,7 +1840,7 @@ export function ConsentCard({ contactId, can }: { contactId: string; can: Can })
                       });
                     }}
                   >
-                    Unsubscribe {r.channel === 'email' ? 'email' : 'texts'}
+                    Unsubscribe {channelWord(r.channel)}
                   </button>
                 ) : r.suppressed === null ? (
                   <button
@@ -1847,7 +1855,7 @@ export function ConsentCard({ contactId, can }: { contactId: string; can: Can })
                       });
                     }}
                   >
-                    Mark {r.channel === 'email' ? 'email' : 'texts'} subscribed
+                    Mark {channelWord(r.channel)} subscribed
                   </button>
                 ) : can('unsuppress') ? (
                   <button

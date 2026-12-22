@@ -18,6 +18,7 @@ export function AutomationTabs({ current, can }: { current: string; can: Can }) 
         { path: 'ai-apps', label: 'Connected apps', show: can('connectedApps') },
         { path: 'tables', label: 'Tables', show: can('lookupTables') },
         { path: 'shared', label: 'Shared values', show: can('sharedValues') },
+        { path: 'pdf-layouts', label: 'PDF layouts', show: can('pdfLayouts') },
       ]}
     />
   );

@@ -17,6 +17,7 @@ export const ANSWER_NAMES: Record<string, string> = {
   select: 'Pick one',
   choices: 'Pick several',
   checkbox: 'One tick box',
+  file: 'A picture or PDF',
 };
 
 /** The options of a question, typed with commas between them. */
@@ -216,6 +217,23 @@ const HELD_WHY: Record<HeldEntry['reason'], string> = {
   too_fast: 'It was filled in faster than a person can type, so it may be spam',
   incomplete: 'Something in it is missing or not right',
 };
+
+/** What happens to files people send, or why nobody is asked for one yet. */
+export function FormFilesNote({ takesFiles }: { takesFiles: boolean }) {
+  return takesFiles ? (
+    <p className="muted">
+      Files (pictures and PDF, 5 MB at most) are saved on the person who sent them within a few
+      minutes. An automation that starts with “form.file” can read the document. The website keeps a
+      file for 30 days at most, so check waiting entries before then.
+    </p>
+  ) : (
+    <p>
+      <Badge tone="warn">not shown yet</Badge> The question for a file is left out on your website:
+      the online relay is not connected, or is an older version that can’t take files. The other
+      questions work.
+    </p>
+  );
+}
 
 /** Entries that did not go straight in. Nothing is thrown away until a person says so. */
 export function HeldEntriesCard({ can }: { can: Can }) {

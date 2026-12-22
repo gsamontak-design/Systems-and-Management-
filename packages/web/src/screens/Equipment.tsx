@@ -194,6 +194,18 @@ export function EquipmentPage({ id, can }: { id: string; can: Can }) {
     <>
       <Header title={a.name}>
         <Badge tone={a.status === 'active' ? 'good' : 'plain'}>{STATUS[a.status]}</Badge>
+        {can('createTicket') ? (
+          <ActionButton
+            label="Open a ticket"
+            primary
+            run={async () => {
+              const t = await call<Ticket>('createTicket', {
+                ticket: { subject: `Problem with ${a.name}`, assetId: id, channel: 'manual' },
+              });
+              go(`/tickets/${t.id}`);
+            }}
+          />
+        ) : null}
         {can('updateAsset') ? (
           <button
             type="button"

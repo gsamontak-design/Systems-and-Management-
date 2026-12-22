@@ -6,6 +6,7 @@ import { listCustomFields } from '../crm/customFields.js';
 import { parseInput } from '../crm/validation.js';
 import type { ActionRegistry } from './actions.js';
 import { dateTrigger, scheduleTrigger, waitUntilSettings } from './schedule.js';
+import { eventCount, eventRules } from './eventRules.js';
 import { feedTrigger } from './feedItems.js';
 import { missingShared } from './sharedValues.js';
 import { BRANCH_OPS } from './branch.js';
@@ -203,6 +204,10 @@ const triggerSchema = z.union([
       eventType: eventPattern,
       /** Only events whose properties equal these values. */
       where: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+      /** Only when these details of it fit, e.g. the page's address contains "/prices". */
+      rules: eventRules.optional(),
+      /** Only once it has happened this often to the same person. */
+      atLeast: eventCount.optional(),
     })
     .strict(),
   z.object({ type: z.literal('manual') }).strict(),
@@ -225,6 +230,31 @@ export const definitionSchema = z
      * a sequence that stops when the person replies ("email.replied", "sms.received").
      */
     exitOn: z.array(eventPattern).min(1).max(20).optional(),
+    /** For people reading the canvas: notes, and named frames around steps. Neither runs. */
+    notes: z
+      .array(
+        z
+          .object({
+            id: nodeId,
+            text: z.string().trim().min(1).max(1000),
+            ui: z.object({ x: z.number(), y: z.number() }).strict(),
+          })
+          .strict(),
+      )
+      .max(50)
+      .optional(),
+    groups: z
+      .array(
+        z
+          .object({
+            id: nodeId,
+            name: z.string().trim().min(1).max(60),
+            steps: z.array(nodeId).min(1).max(MAX_NODES),
+          })
+          .strict(),
+      )
+      .max(30)
+      .optional(),
   })
   .strict();
 
@@ -269,6 +299,12 @@ export function validateDefinition(
   for (const node of def.nodes) {
     if (byId.has(node.id)) problems.push(`step id "${node.id}" is used twice`);
     byId.set(node.id, node);
+  }
+  const grouped = new Set<string>();
+  for (const s of (def.groups ?? []).flatMap((g) => g.steps)) {
+    if (!byId.has(s)) problems.push(`a group holds a step that no longer exists ("${s}")`);
+    if (grouped.has(s)) problems.push(`step "${s}" is in two groups`);
+    grouped.add(s);
   }
   if (!byId.has(def.entry)) problems.push(`the first step "${def.entry}" doesn't exist`);
   for (const node of def.nodes) {

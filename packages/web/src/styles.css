@@ -731,6 +731,7 @@ span.error {
 .bulk-labels {
   margin-top: 0.6rem;
 }
+.sideways + .card,
 .table + .card {
   margin-top: 1rem;
 }
@@ -1464,6 +1465,9 @@ ol.list {
   gap: 8px;
   align-items: flex-start;
   grid-column: 1 / -1;
+}
+.check input {
+  flex: none;
 }
 .form-grid > .muted,
 .form-grid > .error,
@@ -2701,6 +2705,8 @@ button.send {
   }
 }
 .designer-tools {
+  /* Its height changes with the block chosen; the page must not jump under a click. */
+  overflow-anchor: none;
   display: grid;
   gap: 0.75rem;
 }
@@ -3081,4 +3087,205 @@ label.check.inline {
   .receipt img {
     max-height: 14rem;
   }
+}
+
+/* ---------- Barcode scanning ---------- */
+.scan-video {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  border-radius: 8px;
+}
+/* Notes and named frames on the automation canvas, and comparing two versions of one. */
+.flow-note {
+  width: 200px;
+  padding: 0.6rem 0.7rem;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+  background: var(--warn-soft);
+  color: var(--ink);
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.flow-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border: 2px dashed var(--line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+/* Under the steps, where no box above can cover it. */
+.flow-frame span {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  padding: 0.4rem 0.8rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+.flow-note.selected,
+.flow-frame.selected {
+  border-color: var(--accent);
+}
+.table-scroll {
+  overflow-x: auto;
+}
+.flow-changes {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+.flow-changes th,
+.flow-changes td {
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  min-width: 5rem;
+}
+
+/* Projects and tasks as bars by date (Timeline.tsx). */
+.gantt {
+  --names: 11rem;
+}
+.gantt-row {
+  display: flex;
+  height: 2.25rem;
+  border-bottom: 1px solid var(--line);
+}
+.gantt-name {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  flex: 0 0 var(--names);
+  overflow: hidden;
+  padding: 0.5rem 0.5rem 0 0;
+  background: var(--panel);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gantt-track {
+  position: relative;
+  flex: 1;
+}
+.gantt-mark {
+  position: absolute;
+  bottom: 0.25rem;
+  padding-left: 0.25rem;
+  border-left: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+.gantt-today {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 2px solid var(--bad);
+}
+.gantt-bar,
+.gantt-bar:hover {
+  position: absolute;
+  top: 0.4rem;
+  min-height: 0;
+  height: 1.4rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.35rem;
+  background: var(--blue);
+}
+.gantt-bar.project {
+  background: var(--muted);
+}
+.gantt-bar.done {
+  background: var(--good);
+}
+.gantt-none {
+  position: absolute;
+  top: 0.4rem;
+  white-space: nowrap;
+}
+
+/* A visit's photos and the customer's signature (Visits.tsx). */
+.visit-photo {
+  max-width: min(100%, 20rem);
+  border-radius: var(--radius-sm);
+}
+.sign-pad {
+  display: block;
+  width: 100%;
+  max-width: 37.5rem;
+  margin: 0.5rem 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  touch-action: none;
+}
+.sign-pad polyline {
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@container page (max-width: 640px) {
+  .gantt {
+    --names: 7rem;
+  }
+}
+.inbox-line {
+  display: flex;
+  gap: 12px;
+  margin: 12px 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line, #ddd);
+  border-radius: 8px;
+  background: #fff;
+  color: #222;
+}
+.inbox-line > strong {
+  flex: none;
+}
+.inbox-line > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inbox-line .snippet {
+  color: #5f6368;
+}
+.inbox-line.phone {
+  display: block;
+  width: 375px;
+  max-width: 100%;
+}
+.inbox-line.phone > * {
+  display: block;
+}
+.inbox-line.dark {
+  background: #1f1f1f;
+  color: #f1f1f1;
+}
+.inbox-line.dark .snippet {
+  color: #b5b8bd;
+}
+
+/* Texts: what someone reads on their phone, and the pictures they send. */
+.text-bubble {
+  max-width: 340px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.text-picture {
+  display: block;
+  max-width: min(100%, 320px);
+  max-height: 320px;
+  border-radius: 8px;
 }

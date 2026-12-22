@@ -30,7 +30,8 @@ const accountSchema = z
   .object({
     /**
      * A secret key, or better a restricted key ("rk_") allowed to write Payment Links and
-     * read Checkout Sessions (and write Refunds, to send money back).
+     * read Checkout Sessions (and write Refunds, to send money back; for saved cards, see
+     * explainStripeError).
      */
     secretKey: z
       .string()
@@ -96,7 +97,7 @@ export function explainStripeError(status: number, message: string | undefined):
   if (status === 401)
     return 'Stripe did not accept the key. Check it in Stripe under Developers > API keys.';
   if (status === 403) {
-    return 'The Stripe key is not allowed to do this. Give it Payment Links (write) and Checkout Sessions (read), and Refunds (write) to send money back.';
+    return 'The Stripe key is not allowed to do this. Give it Payment Links (write) and Checkout Sessions (read), and Refunds (write) to send money back. For automatic card payments it also needs Customers, Checkout Sessions, PaymentIntents and PaymentMethods (write), and SetupIntents (read).';
   }
   if (status === 429) return 'Stripe asked SAM to slow down. Try again in a minute.';
   return `Stripe said: ${message ?? `error ${String(status)}`}`;
@@ -134,9 +135,14 @@ export async function stripeCall(
   }
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    const message = (body.error as { message?: string } | undefined)?.message;
-    throw new SamError('CONFLICT', explainStripeError(res.status, message), {
-      details: { stripeStatus: res.status },
+    const e = body.error as
+      { message?: string; code?: string; payment_intent?: { id?: string } } | undefined;
+    throw new SamError('CONFLICT', explainStripeError(res.status, e?.message), {
+      details: {
+        stripeStatus: res.status,
+        ...(e?.code === undefined ? {} : { stripeCode: e.code }),
+        ...(e?.payment_intent?.id === undefined ? {} : { paymentIntent: e.payment_intent.id }),
+      },
     });
   }
   return body;
@@ -154,6 +160,9 @@ export async function createPaymentLink(
   const before = getInvoice(ctx, invoiceId);
   if (before.status === 'paid' || before.status === 'void') {
     throw new SamError('CONFLICT', `${invoiceLabel(before)} is ${before.status}`);
+  }
+  if (chargingCard(ctx, invoiceId)) {
+    throw new SamError('CONFLICT', 'The saved card is being charged for this. Look again soon.');
   }
   const inv = issueInvoice(ctx, invoiceId);
   const amount = toStripeAmount(inv.balanceCents, inv.currency);
@@ -187,6 +196,37 @@ export async function createPaymentLink(
   setPaymentLink(ctx, inv.id, { id: link.id, url: link.url, cents: inv.balanceCents });
   if (oldId !== null) await deactivate(ctx, fetchImpl, oldId);
   return getInvoice(ctx, inv.id);
+}
+
+/** Whether a saved card is being charged for an invoice right now (see cardCharges.ts). */
+const chargingCard = (ctx: Ctx, invoiceId: string): boolean =>
+  ctx.db
+    .prepare("SELECT 1 FROM card_charges WHERE invoice_id = ? AND status = 'sending'")
+    .get(invoiceId) !== undefined;
+
+/**
+ * Before a saved card is charged: makes sure nobody can still pay the invoice's pay link, and
+ * records what was paid on it. Throws when that is not certain, so nothing is charged then.
+ */
+export async function closePaymentLink(
+  ctx: Ctx,
+  invoiceId: string,
+  fetchImpl: typeof fetch,
+): Promise<void> {
+  const linkId = paymentLinkId(ctx, invoiceId);
+  if (linkId === null) return;
+  await stripeCall(ctx, fetchImpl, 'POST', `/v1/payment_links/${linkId}`, { active: 'false' });
+  // A payment page someone has open would still work.
+  const open = await stripeCall(ctx, fetchImpl, 'GET', '/v1/checkout/sessions', {
+    payment_link: linkId,
+    status: 'open',
+    limit: '100',
+  });
+  for (const s of Array.isArray(open.data) ? (open.data as Session[]) : []) {
+    await stripeCall(ctx, fetchImpl, 'POST', `/v1/checkout/sessions/${s.id}/expire`, {});
+  }
+  await syncInvoice(ctx, fetchImpl, invoiceId, linkId);
+  setPaymentLink(ctx, invoiceId, null);
 }
 
 /** After a credit note: the old pay link asks for too much, so it is switched off at Stripe. */

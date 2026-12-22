@@ -116,6 +116,11 @@ export const GUIDES: Guide[] = [
         title: 'Forms',
         text: 'Forms for your website. Each entry becomes a contact.',
       },
+      {
+        path: 'texts',
+        title: 'Texts',
+        text: 'Texts and WhatsApp messages to a list of people who agreed to them.',
+      },
       { path: 'pages', title: 'Pages', text: 'Simple web pages for an offer, with a form.' },
       { path: 'gatherings', title: 'Events', text: 'Invite people and track who is coming.' },
       { path: 'surveys', title: 'Surveys', text: 'Ask customers how you did.' },
@@ -126,6 +131,11 @@ export const GUIDES: Guide[] = [
         path: 'campaigns',
         title: 'Campaigns',
         text: 'Emails, pages and costs that belong together.',
+      },
+      {
+        path: 'found',
+        title: 'Being found',
+        text: 'Check your website for search and AI answers.',
       },
       { path: 'links', title: 'Tracking links', text: 'Short links that count their clicks.' },
     ],
@@ -258,6 +268,11 @@ export const GUIDES: Guide[] = [
         text: 'What each person earns on won deals or paid invoices, by your own rules.',
       },
       {
+        path: 'rewards',
+        title: 'Rewards',
+        text: 'Points for customers who buy, and rewards for people who bring you customers.',
+      },
+      {
         path: 'money-reports',
         title: 'Tax and profit',
         text: 'Tax you charged, and what each product earns.',
@@ -291,6 +306,11 @@ export const GUIDES: Guide[] = [
         path: 'shared',
         title: 'Shared values',
         text: 'Texts and numbers several automations use.',
+      },
+      {
+        path: 'pdf-layouts',
+        title: 'PDF layouts',
+        text: 'Your own letters, filled in for a customer by the step “Make a PDF”.',
       },
     ],
   },

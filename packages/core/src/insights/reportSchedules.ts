@@ -136,9 +136,13 @@ export async function sendDueReports(
       const report = getReport(ctx, r.report_id);
       for (const u of readers(ctx, r)) {
         // Someone who sees only part of the records gets the report on that part.
-        const t = reportTable(
-          seenByNow(ctx, u, (c) => runReport(c, report.definition, report.name)),
-        );
+        let t: ReturnType<typeof reportTable>;
+        try {
+          t = reportTable(seenByNow(ctx, u, (c) => runReport(c, report.definition, report.name)));
+        } catch (e) {
+          failures.push(e); // A field that is hidden from this person; the others still get theirs.
+          continue;
+        }
         const subject = `${settings.businessName}: ${report.name}`;
         const text = [
           report.name,

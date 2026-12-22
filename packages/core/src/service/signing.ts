@@ -550,6 +550,13 @@ export async function sendSignatureMail(
     // Asked once is sent once, even if sending fails: they can ask again.
     ctx.db.prepare('UPDATE signature_requests SET code_asked_at = NULL WHERE id = ?').run(r.id);
     if (r.codes_sent >= MAX_CODES) continue;
+    // The certificate names the address it was sent to, so the code may go nowhere else.
+    if (getContact(ctx, r.contact_id).email !== r.email) {
+      tell(ctx, r, 'signature.refused', undefined, {
+        reason: `no code was sent, because their email address is no longer ${r.email}. Send it to sign again`,
+      });
+      continue;
+    }
     const code = String(randomInt(1_000_000)).padStart(6, '0');
     ctx.db
       .prepare(

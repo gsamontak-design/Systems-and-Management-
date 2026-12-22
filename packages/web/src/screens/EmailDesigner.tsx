@@ -13,6 +13,13 @@ import {
   type Look,
   type When,
 } from '../emailBlocks.js';
+import {
+  ButtonLink,
+  SavedChoice,
+  SaveForOthers,
+  SuggestedInput,
+  type SavedBlock,
+} from './EmailBlockInputs.js';
 
 type BrandKit = Design & { logo?: string };
 
@@ -45,6 +52,8 @@ const NEW: Record<EmailBlock['type'], () => EmailBlock> = {
     date: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10),
     words: 'until the offer ends',
   }),
+  saved: () => ({ type: 'saved', id: '' }),
+  suggested: () => ({ type: 'suggested', count: 3, label: '', url: '' }),
 };
 
 const KIND: Record<EmailBlock['type'], string> = {
@@ -60,6 +69,8 @@ const KIND: Record<EmailBlock['type'], string> = {
   social: 'Social links',
   video: 'Video',
   countdown: 'Countdown',
+  saved: 'Saved block',
+  suggested: 'Suggested products',
 };
 
 const SOCIAL = [
@@ -367,9 +378,12 @@ export function EmailDesigner({
   body,
   onChange,
   isNew = false,
+  part = false,
 }: {
   body: string;
   onChange: (body: string) => void;
+  /** For one saved block: without what belongs to a whole email. */
+  part?: boolean;
   /** A new email starts in the business's brand. */
   isNew?: boolean;
 }) {
@@ -382,7 +396,8 @@ export function EmailDesigner({
   const fields = useLoad<string[]>('templateFields');
   const saved = useLoad<{ id: string; name: string; body: string }[]>('templates');
   const brand = useLoad<BrandKit>('brandKit');
-  const lists = useLoad<{ id: string; name: string }[]>('segments');
+  const lists = useLoad<{ id: string; name: string }[]>(part ? null : 'segments');
+  const savedBlocks = useLoad<SavedBlock[]>(part ? null : 'savedBlocks');
   const [html, setHtml] = useState('');
   const source = writeEmail(blocks, design);
   const [fallback, setFallback] = useState('');
@@ -649,23 +664,25 @@ export function EmailDesigner({
           <div className="designer-tools">
             <p className="small muted">Drag onto your email, or click to add</p>
             <div className="palette">
-              {(Object.keys(NEW) as EmailBlock['type'][]).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  className="small tile"
-                  draggable
-                  onDragStart={(e: DragEvent) => {
-                    e.dataTransfer.effectAllowed = 'copy';
-                    e.dataTransfer.setData('application/sam-block', t);
-                  }}
-                  onClick={() => {
-                    add(t);
-                  }}
-                >
-                  + {KIND[t]}
-                </button>
-              ))}
+              {(Object.keys(NEW) as EmailBlock['type'][])
+                .filter((t) => !part || t !== 'saved')
+                .map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className="small tile"
+                    draggable
+                    onDragStart={(e: DragEvent) => {
+                      e.dataTransfer.effectAllowed = 'copy';
+                      e.dataTransfer.setData('application/sam-block', t);
+                    }}
+                    onClick={() => {
+                      add(t);
+                    }}
+                  >
+                    + {KIND[t]}
+                  </button>
+                ))}
             </div>
             {fields.data === null ? null : (
               <input
@@ -695,6 +712,7 @@ export function EmailDesigner({
             )}
             {focused === undefined ||
             focused.type === 'divider' ||
+            focused.type === 'saved' ||
             focused.type === 'spacer' ? null : (
               <div className="look-bar">
                 <strong className="small">Block {focus + 1}</strong>
@@ -785,6 +803,19 @@ export function EmailDesigner({
                 />
               </div>
             )}
+            {part || focused === undefined || focused.type === 'saved' ? null : (
+              <SaveForOthers
+                key={focus}
+                number={focus + 1}
+                body={writeEmail([focused]).replace(/^%\? .*\n/, '')}
+                onSaved={(id) => {
+                  const { when } = focused;
+                  const next: EmailBlock = { type: 'saved', id, ...(when && { when }) };
+                  update(blocks.map((b, k) => (k === focus ? next : b)));
+                  savedBlocks.reload();
+                }}
+              />
+            )}
             {focused === undefined ||
             (focused.when === undefined && (lists.data ?? []).length === 0) ? null : (
               <div className="look-bar">
@@ -825,90 +856,95 @@ export function EmailDesigner({
                 </label>
               </div>
             )}
-            <div className="look-bar">
-              <strong className="small">Whole email</strong>
-              <Swatches
-                label="Page colour"
-                value={design.bg}
-                allowNone
-                onPick={(bg) => {
-                  setDesignKey({ bg });
-                }}
-              />
-              <Swatches
-                label="Buttons"
-                value={design.accent}
-                allowNone
-                onPick={(accent) => {
-                  setDesignKey({ accent });
-                }}
-              />
-              <Swatches
-                label="Words"
-                value={design.text}
-                allowNone
-                onPick={(text) => {
-                  setDesignKey({ text });
-                }}
-              />
-              <select
-                aria-label="Font"
-                value={design.font ?? ''}
-                onChange={(e) => {
-                  setDesignKey({
-                    font: e.target.value === '' ? undefined : (e.target.value as Design['font']),
-                  });
-                }}
-              >
-                <option value="">Font: plain</option>
-                <option value="sans">Font: clean</option>
-                <option value="serif">Font: classic</option>
-                <option value="rounded">Font: friendly</option>
-                <option value="modern">Font: modern</option>
-                <option value="elegant">Font: elegant</option>
-              </select>
-            </div>
-            <div className="look-bar">
-              <strong className="small">My brand</strong>
-              <PictureInput
-                label="Logo"
-                src={brandLogo}
-                alt="Logo"
-                onChange={(p) => {
-                  if (p.src !== undefined) setLogo(p.src);
-                }}
-              />
-              <div className="row">
-                <button
-                  type="button"
-                  className="small"
-                  onClick={() => {
-                    const brandKit = {
-                      ...design,
-                      ...(/^(sam:|https:\/\/)\S+/.test(brandLogo) ? { logo: brandLogo } : {}),
-                    };
-                    void call<BrandKit>('saveBrandKit', { brand: brandKit })
-                      .then(() => {
-                        brand.reload();
-                        setNote('Saved as your brand. New emails start with it.');
-                      })
-                      .catch((err: unknown) => {
-                        setNote(err instanceof Error ? err.message : 'Not saved');
+            {part ? null : (
+              <>
+                <div className="look-bar">
+                  <strong className="small">Whole email</strong>
+                  <Swatches
+                    label="Page colour"
+                    value={design.bg}
+                    allowNone
+                    onPick={(bg) => {
+                      setDesignKey({ bg });
+                    }}
+                  />
+                  <Swatches
+                    label="Buttons"
+                    value={design.accent}
+                    allowNone
+                    onPick={(accent) => {
+                      setDesignKey({ accent });
+                    }}
+                  />
+                  <Swatches
+                    label="Words"
+                    value={design.text}
+                    allowNone
+                    onPick={(text) => {
+                      setDesignKey({ text });
+                    }}
+                  />
+                  <select
+                    aria-label="Font"
+                    value={design.font ?? ''}
+                    onChange={(e) => {
+                      setDesignKey({
+                        font:
+                          e.target.value === '' ? undefined : (e.target.value as Design['font']),
                       });
-                  }}
-                >
-                  Save as my brand
-                </button>
-                <button
-                  type="button"
-                  className="small"
-                  disabled={brand.data === null || Object.keys(brand.data).length === 0}
-                  onClick={useBrand}
-                >
-                  Use my brand
-                </button>
-              </div>
-            </div>
+                    }}
+                  >
+                    <option value="">Font: plain</option>
+                    <option value="sans">Font: clean</option>
+                    <option value="serif">Font: classic</option>
+                    <option value="rounded">Font: friendly</option>
+                    <option value="modern">Font: modern</option>
+                    <option value="elegant">Font: elegant</option>
+                  </select>
+                </div>
+                <div className="look-bar">
+                  <strong className="small">My brand</strong>
+                  <PictureInput
+                    label="Logo"
+                    src={brandLogo}
+                    alt="Logo"
+                    onChange={(p) => {
+                      if (p.src !== undefined) setLogo(p.src);
+                    }}
+                  />
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="small"
+                      onClick={() => {
+                        const brandKit = {
+                          ...design,
+                          ...(/^(sam:|https:\/\/)\S+/.test(brandLogo) ? { logo: brandLogo } : {}),
+                        };
+                        void call<BrandKit>('saveBrandKit', { brand: brandKit })
+                          .then(() => {
+                            brand.reload();
+                            setNote('Saved as your brand. New emails start with it.');
+                          })
+                          .catch((err: unknown) => {
+                            setNote(err instanceof Error ? err.message : 'Not saved');
+                          });
+                      }}
+                    >
+                      Save as my brand
+                    </button>
+                    <button
+                      type="button"
+                      className="small"
+                      disabled={brand.data === null || Object.keys(brand.data).length === 0}
+                      onClick={useBrand}
+                    >
+                      Use my brand
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         )}
         <div>
@@ -1093,12 +1129,11 @@ export function EmailDesigner({
                             set(i, { label: e.target.value });
                           }}
                         />
-                        <input
-                          aria-label={`Block ${n} button link`}
-                          type="url"
-                          value={b.url}
-                          onChange={(e) => {
-                            set(i, { url: e.target.value });
+                        <ButtonLink
+                          label={`Block ${n} button link`}
+                          url={b.url}
+                          onChange={(url) => {
+                            set(i, { url });
                           }}
                         />
                       </div>
@@ -1266,6 +1301,25 @@ export function EmailDesigner({
                           ))}
                         </div>
                       </div>
+                    ) : b.type === 'saved' ? (
+                      <SavedChoice
+                        label={`Block ${n} saved block`}
+                        blocks={savedBlocks.data}
+                        value={b.id}
+                        onChange={(id) => {
+                          set(i, { id });
+                        }}
+                      />
+                    ) : b.type === 'suggested' ? (
+                      <SuggestedInput
+                        label={`Block ${n} suggestions`}
+                        count={b.count}
+                        button={b.label}
+                        url={b.url}
+                        onChange={(p) => {
+                          set(i, p);
+                        }}
+                      />
                     ) : (
                       <hr />
                     )}

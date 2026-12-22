@@ -34,13 +34,18 @@ export function getCustomField(ctx: Ctx, id: string): CustomFieldDef {
   return def;
 }
 
+const EMAILS: [kind: string, sql: string][] = [
+  ['Email', "SELECT name, subject || ' ' || body AS text FROM email_templates"],
+  ['Saved email block', 'SELECT name, body AS text FROM email_saved_blocks'],
+];
+
 /** Places whose stored text names a field as custom.<key>, per kind of record. */
 const PLACES: Record<ObjectType, [kind: string, sql: string][]> = {
   contact: [
     ['List', 'SELECT name, filter AS text FROM segments'],
     ['Lead score rule', 'SELECT name, filter AS text FROM score_rules WHERE filter IS NOT NULL'],
     ['Form', 'SELECT name, definition AS text FROM forms WHERE archived_at IS NULL'],
-    ['Email', "SELECT name, subject || ' ' || body AS text FROM email_templates"],
+    ...EMAILS,
     ['Snippet', 'SELECT shortcut AS name, body AS text FROM snippets'],
     ['Call script', 'SELECT name, questions AS text FROM playbooks'],
     [
@@ -57,6 +62,7 @@ const PLACES: Record<ObjectType, [kind: string, sql: string][]> = {
     ],
   ],
   deal: [
+    ...EMAILS,
     ['Form', 'SELECT name, definition AS text FROM forms WHERE archived_at IS NULL'],
     [
       'Required details',
@@ -68,7 +74,11 @@ const PLACES: Record<ObjectType, [kind: string, sql: string][]> = {
   ],
   task: [],
   activity: [],
-  ticket: [],
+  ticket: [
+    ...EMAILS,
+    ['Kind of ticket', 'SELECT name, fields AS text FROM ticket_types'],
+    ['Plan rule', 'SELECT name, conditions AS text FROM ticket_plan_rules'],
+  ],
   quote: [],
   invoice: [],
 };
@@ -76,11 +86,12 @@ const PLACES: Record<ObjectType, [kind: string, sql: string][]> = {
 /** Everything that uses a field, in plain words, and how many records have it filled in. */
 export function customFieldUses(ctx: Ctx, id: string): FieldUses {
   const def = getCustomField(ctx, id);
-  // In a form "custom.x" is the contact's field and "deal.custom.x" the deal's.
+  // In a form or email "custom.x" is the contact's field and "deal.custom.x" the deal's.
+  const named = new Set(['Form', ...EMAILS.map(([kind]) => kind)]);
   const inText = (kind: string) =>
     new RegExp(
-      def.objectType === 'deal' && kind === 'Form'
-        ? `\\bdeal\\.custom\\.${def.key}\\b`
+      def.objectType !== 'contact' && named.has(kind)
+        ? `\\b${def.objectType}\\.custom\\.${def.key}\\b`
         : `(?<![\\w.])custom\\.${def.key}\\b`,
     );
   const uses: FieldUse[] = PLACES[def.objectType].flatMap(([kind, sql]) =>

@@ -12,7 +12,7 @@ import {
   type WorkflowDefinition,
   type WorkflowNode,
 } from './definition.js';
-import { getWorkflow, getWorkflowVersion } from './store.js';
+import { getWorkflow, getWorkflowVersion, runningWorkflow } from './store.js';
 import { runValues } from './values.js';
 import { describeCase, pickCase } from './branch.js';
 import { fillFields } from '../channels/templates.js';
@@ -21,6 +21,7 @@ import { dateCheckSchedule, dueDateKeys, nextRun, waitUntilMoment } from './sche
 import { segmentMembers } from '../crm/segments.js';
 import { getSettings } from '../settings/settings.js';
 import { audit } from '../team/audit.js';
+import { oftenEnough, rulesFit } from './eventRules.js';
 import { getErrorAutomation } from './errorCatcher.js';
 import { fillAsIs, filledFirst } from './forEach.js';
 import { AI_TEXT, carriesAiText, reviewFor, type Review } from './aiReview.js';
@@ -260,7 +261,7 @@ export function enrollSegment(
   workflowId: string,
   segmentId: string,
 ): { enrolled: number; skipped: number } {
-  const wf = getWorkflow(ctx, workflowId);
+  const wf = runningWorkflow(ctx, workflowId);
   if (wf.status !== 'active') {
     throw new SamError('VALIDATION', `Workflow "${wf.name}" is not turned on`);
   }
@@ -337,7 +338,7 @@ const scheduleKey = (workflowId: string) => `schedule:${workflowId}`;
 
 /** When a scheduled automation runs next, or null if it isn't a schedule. */
 export function nextScheduledRun(ctx: Ctx, workflowId: string): string | null {
-  const wf = getWorkflow(ctx, workflowId);
+  const wf = runningWorkflow(ctx, workflowId);
   const t = wf.definition.trigger;
   if (t.type !== 'schedule' && t.type !== 'date') return null;
   const schedule = t.type === 'schedule' ? t : dateCheckSchedule(t);
@@ -355,7 +356,9 @@ export function nextScheduledRun(ctx: Ctx, workflowId: string): string | null {
 /** Starts the scheduled automations whose time has come, and sets their next time. */
 function runSchedules(ctx: Ctx): number {
   const workflows = ctx.db
-    .prepare("SELECT id, current_version FROM workflows WHERE status = 'active'")
+    .prepare(
+      "SELECT id, coalesce(live_version, current_version) AS current_version FROM workflows WHERE status = 'active'",
+    )
     .all() as { id: string; current_version: number }[];
   const timeZone = getSettings(ctx)?.timezone;
   const now = ctx.now();
@@ -419,7 +422,7 @@ const FEED_PATIENCE_MS = 86_400_000;
 function startFeedItems(ctx: Ctx): number {
   const due = ctx.db
     .prepare(
-      `SELECT i.id, i.item, i.workflow_id, w.current_version FROM feed_items i
+      `SELECT i.id, i.item, i.workflow_id, coalesce(w.live_version, w.current_version) AS current_version FROM feed_items i
        JOIN workflows w ON w.id = i.workflow_id
        WHERE i.due = 1 AND w.status = 'active'
          AND i.id = (SELECT MIN(id) FROM feed_items WHERE workflow_id = i.workflow_id AND due = 1)
@@ -484,7 +487,7 @@ export function enrollContact(
   options: StartOptions = {},
 ): Enrollment {
   const { sendAs = null, cc = [] } = parseInput(startSchema, options, 'start');
-  const wf = getWorkflow(ctx, workflowId);
+  const wf = runningWorkflow(ctx, workflowId);
   if (wf.status !== 'active') {
     throw new SamError('VALIDATION', `Workflow "${wf.name}" is not turned on`);
   }
@@ -583,7 +586,9 @@ function startErrorAutomation(ctx: Ctx, failed: Row, eventId: string): void {
   const catcherId = getErrorAutomation(ctx);
   if (catcherId === null || catcherId === failed.workflow_id) return;
   const wf = ctx.db
-    .prepare("SELECT current_version FROM workflows WHERE id = ? AND status = 'active'")
+    .prepare(
+      "SELECT coalesce(live_version, current_version) AS current_version FROM workflows WHERE id = ? AND status = 'active'",
+    )
     .get(catcherId) as { current_version: number } | undefined;
   if (wf === undefined) return;
   const contact = ctx.db
@@ -947,10 +952,14 @@ async function advanceSteps(
   })();
 }
 
-function triggerMatches(def: WorkflowDefinition, event: SamEvent): boolean {
+function triggerMatches(ctx: Ctx, def: WorkflowDefinition, event: SamEvent): boolean {
   const t = def.trigger;
-  if (t.type !== 'event' || !eventMatches(t.eventType, event.type)) return false;
-  return Object.entries(t.where ?? {}).every(([k, v]) => event.properties[k] === v);
+  if (t.type !== 'event') return false;
+  const fits = (e: Pick<SamEvent, 'type' | 'properties'>) =>
+    eventMatches(t.eventType, e.type) &&
+    Object.entries(t.where ?? {}).every(([k, v]) => e.properties[k] === v) &&
+    rulesFit(t.rules, e.properties);
+  return fits(event) && oftenEnough(ctx, t.atLeast, event, fits);
 }
 
 function handleEvent(
@@ -979,7 +988,7 @@ function handleEvent(
   // 2. Start workflows this event triggers. A workflow never triggers itself.
   let enrolled = 0;
   for (const wf of active) {
-    if (event.properties.workflowId === wf.id || !triggerMatches(wf.def, event)) continue;
+    if (event.properties.workflowId === wf.id || !triggerMatches(ctx, wf.def, event)) continue;
     if (enrollBlocker(ctx, wf.id, wf.def, contactId) !== null) continue;
     insertEnrollment(ctx, wf.id, wf.version, wf.def, contactId, event.id);
     enrolled++;
@@ -1007,7 +1016,11 @@ export async function tick(
   const events = eventsAfter(ctx, cursorRow?.value ?? null, options.maxEvents ?? 500);
   if (events.length > 0) {
     const active = (
-      ctx.db.prepare("SELECT id, current_version FROM workflows WHERE status = 'active'").all() as {
+      ctx.db
+        .prepare(
+          "SELECT id, coalesce(live_version, current_version) AS current_version FROM workflows WHERE status = 'active'",
+        )
+        .all() as {
         id: string;
         current_version: number;
       }[]

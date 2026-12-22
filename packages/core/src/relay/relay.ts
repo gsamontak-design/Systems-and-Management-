@@ -17,12 +17,15 @@ import { workspaceSecret } from '../security/secrets.js';
 import { receiveWebhook, recordTrackingHit } from '../inbound/inbound.js';
 import { receiveFormEntry } from '../forms/heldEntries.js';
 import { receiveVisit } from '../marketing/websiteVisits.js';
+import { receiveTopicChoices } from '../channels/topics.js';
 import { receiveTwilioSms } from '../channels/smsAccount.js';
 import { receiveFromVisitor } from '../channels/chatAnswers.js';
 import { recordSurveyAnswer } from '../service/surveys.js';
 import { recordArticleFeedback } from '../service/knowledge.js';
 import { receiveRelayBooking } from '../service/booking.js';
 import { answerQuote, recordQuoteOpened } from '../revenue/quotes.js';
+import { receiveOwnSurvey } from '../service/ownSurveys.js';
+import { stopCardByToken } from '../revenue/cardAgreements.js';
 import { confirmOptIn } from '../forms/optIn.js';
 import { recordPageView } from '../forms/pages.js';
 import { receivePortalMessage } from '../service/portal.js';
@@ -169,8 +172,13 @@ export interface RelayItem {
     | 'confirm'
     | 'document'
     | 'visit'
-    | 'sign';
+    | 'sign'
+    | 'card'
+    | 'ask'
+    | 'topics';
   data: string;
+  /** What the program that opened or clicked calls itself; sent for robots only. */
+  agent?: string;
 }
 
 /** Saves one item from the relay. Safe to repeat: each item is saved once. */
@@ -184,16 +192,17 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
     case 'open':
     case 'click':
     case 'unsubscribe':
-      if (recordTrackingHit(ctx, item.data, at) === null) {
+      if (recordTrackingHit(ctx, item.data, at, item.agent) === null) {
         throw new SamError('VALIDATION', 'The tracking code is not genuine');
       }
       return;
     case 'form': {
-      const { formId, fields } = parseJson(openSealed(ctx, parseJson(item.data))) as {
+      const { formId, fields, files } = parseJson(openSealed(ctx, parseJson(item.data))) as {
         formId: string;
         fields: Record<string, string>;
+        files?: unknown;
       };
-      receiveFormEntry(ctx, { formId, fields, at, key });
+      receiveFormEntry(ctx, { formId, fields, at, key, files });
       return;
     }
     case 'hook': {
@@ -235,6 +244,9 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
       recordSurveyAnswer(ctx, answer.token, { score: answer.score, comment: answer.comment, at });
       return;
     }
+    case 'ask':
+      receiveOwnSurvey(ctx, parseJson(openSealed(ctx, parseJson(item.data))), { key, at });
+      return;
     case 'kb': {
       const vote = parseJson(item.data) as { slug?: unknown; helpful?: unknown };
       if (typeof vote.slug !== 'string' || typeof vote.helpful !== 'boolean') {
@@ -280,6 +292,13 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
     }
     case 'sign':
       receiveSignature(ctx, parseJson(openSealed(ctx, parseJson(item.data))), at);
+      return;
+    case 'topics':
+      receiveTopicChoices(ctx, parseJson(item.data));
+      return;
+    case 'card':
+      // The signed link itself, applied as if pressed here.
+      stopCardByToken(ctx, item.data);
       return;
     case 'quote_open':
       recordQuoteOpened(ctx, item.data, at);

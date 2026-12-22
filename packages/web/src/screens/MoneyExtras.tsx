@@ -13,6 +13,7 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { InvoicePlace } from './StockPlaces.js';
 import { ContactPicker } from './Marketing.js';
 import { MoneyTabs } from './Money.js';
 import { PERIOD_LABELS } from './Home.js';
@@ -879,20 +880,31 @@ export function StatementCard({
 
 /** Before issuing: which counted products would go below zero. Only a warning. */
 export function ShortageNote({ invoiceId, version }: { invoiceId: string; version: string }) {
-  const short = useLoad<{ productId: string; name: string; onHand: number; needed: number }[]>(
-    'stockShortages',
-    { id: invoiceId },
-    [version],
-  );
-  if (short.data === null || short.data.length === 0) return <ErrorNote error={short.error} />;
+  const short = useLoad<
+    { productId: string; name: string; onHand: number; needed: number; elsewhere?: number }[]
+  >('stockShortages', { id: invoiceId }, [version]);
+  if (short.data === null || short.data.length === 0) {
+    return (
+      <>
+        <InvoicePlace invoiceId={invoiceId} changed={short.reload} />
+        <ErrorNote error={short.error} />
+      </>
+    );
+  }
   return (
-    <p className="down" role="status">
-      Not enough in stock:{' '}
-      {short.data
-        .map((s) => `${s.name} (you have ${String(s.onHand)}, this needs ${String(s.needed)})`)
-        .join(', ')}
-      . You can still issue it; your stock will show below zero.
-    </p>
+    <>
+      <InvoicePlace invoiceId={invoiceId} changed={short.reload} />
+      <p className="down" role="status">
+        Not enough in stock:{' '}
+        {short.data
+          .map(
+            (s) =>
+              `${s.name} (you have ${String(s.onHand)}${s.elsewhere === undefined ? '' : ` there and ${String(s.elsewhere)} in other places`}, this needs ${String(s.needed)})`,
+          )
+          .join(', ')}
+        . You can still issue it; your stock will show below zero.
+      </p>
+    </>
   );
 }
 

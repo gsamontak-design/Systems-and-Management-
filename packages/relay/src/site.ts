@@ -1,4 +1,11 @@
 import {
+  MAX_SURVEYS_BYTES,
+  readSurveys,
+  surveyAnswers,
+  surveyForm,
+  type SurveyData,
+} from './ask.js';
+import {
   fromBase64Url,
   hmacSha256Hex,
   openFile,
@@ -10,8 +17,10 @@ import {
   sha256Hex,
 } from './crypto.js';
 import {
+  FORM_FILE,
   MAX_CHAT_MESSAGES,
   type BookingPageData,
+  type PayPage,
   type BookingSlot,
   type FormStateData,
   type HelpArticle,
@@ -22,11 +31,13 @@ import {
   type SiteStore,
   type StatusPageData,
 } from './store.js';
+import { MAX_FORM_FILES, readUploadForm, type UploadedFile } from './formUpload.js';
 import { downloadHeaders, fileKind, fileName, MAX_CHAT_FILE_BYTES, toBase64 } from './chatFiles.js';
 import { ownName, pickLanguage, putRight } from './helpWords.js';
 import { FORM_LOGIC } from './formLogic.js';
 import { choicesHtml, pickedCents, pickedIds, type QuotePage } from './quoteChoices.js';
 import { escapeHtml } from './html.js';
+import { robotAgent } from './robots.js';
 import {
   codeFits,
   finishedHtml,
@@ -381,6 +392,8 @@ const areVersions = (v: unknown): boolean =>
 const MAX_HELP_BYTES = 3 * 1024 * 1024;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
+const BAD_CARD =
+  '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to the invoice email instead.</p>';
 const BAD_SURVEY =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to the email instead.</p>';
 const BAD_CONFIRM =
@@ -444,6 +457,51 @@ function timesHtml(slots: BookingSlot[], picked?: string): string {
 }
 const TIMES_STYLE = `<style>body{margin:6vh auto}h2{font-size:1em;margin:1.2em 0 .3em}.t{display:inline-block;margin:3px;padding:.3em .6em;border:1px solid #ccc;border-radius:6px}`;
 
+/** The survey behind a link: signed for one person, or open to everybody. */
+async function surveyOf(store: SiteStore, config: SiteConfig, link: string) {
+  if (!link.includes('.')) return store.survey(link);
+  const p = await verifyToken(config.trackingKey, link);
+  return p?.kind === 'ask' ? store.survey(p.survey) : null;
+}
+const NO_SURVEY = () =>
+  page(
+    404,
+    'Survey closed',
+    '<h1>This survey is closed</h1><p>Or the link was copied wrongly. Thank you for wanting to help.</p>',
+  );
+const askPage = (
+  status: number,
+  survey: SurveyData,
+  business: string,
+  notice = '',
+  typed: Record<string, string> = {},
+) =>
+  page(
+    status,
+    survey.name,
+    `<p style="color:#666">${escapeHtml(business)}</p><h1>${escapeHtml(survey.name)}</h1>` +
+      (survey.intro === null ? '' : `<p>${escapeHtml(survey.intro)}</p>`) +
+      (notice === '' ? '' : `<p role="alert"><strong>${escapeHtml(notice)}</strong></p>`) +
+      surveyForm(survey, escapeHtml, typed),
+  );
+
+const isPayPage = (v: unknown): v is PayPage => {
+  const x = (v ?? {}) as Record<string, unknown>;
+  return (
+    typeof x.url === 'string' &&
+    x.url.length <= 500 &&
+    /^https:\/\/[^\s?#"<>]+$/.test(x.url) &&
+    typeof x.label === 'string' &&
+    x.label.trim() !== '' &&
+    x.label.length <= 40
+  );
+};
+/** The pay page for one visitor: the reference says afterwards who paid. */
+const payUrl = (pay: PayPage, ref: string) => `${pay.url}?client_reference_id=${ref}`;
+const payButton = (pay: PayPage, ref: string) =>
+  `<p><a href="${escapeHtml(payUrl(pay, ref))}" style="display:inline-block;padding:.6em 1.2em;background:#222;color:#fff;border-radius:6px;text-decoration:none">Pay ${escapeHtml(pay.label)} by card</a></p>` +
+  '<p style="color:#666;font-size:15px">You pay on a page of Stripe, the payment company.</p>';
+
 /** The booking page: free times grouped by day, then name, email and a note. */
 function bookingPage(
   status: number,
@@ -464,6 +522,7 @@ function bookingPage(
   const meta = [
     `${String(p.durationMinutes)} minutes`,
     ...(p.location === null ? [] : [p.location]),
+    ...(p.pay === undefined ? [] : [`${p.pay.label} to pay when you book`]),
     `times in ${timeZone}`,
   ];
   return page(
@@ -552,14 +611,23 @@ function quotePage(
   );
 }
 
+/** An email topic in a person's own preferences link (core's channels/preferenceLink.ts). */
+interface LinkTopic {
+  key: string;
+  name: string;
+  on: boolean;
+}
+
 export type TokenPayload =
   | { kind: 'open'; contactId: string; messageId: string }
   | { kind: 'click'; contactId: string; messageId: string; url: string }
-  | { kind: 'unsubscribe'; contactId: string; messageId: string }
+  | { kind: 'unsubscribe'; contactId: string; messageId: string; topics?: LinkTopic[] }
   | { kind: 'survey'; contactId: string; messageId: string; survey: 'csat' | 'nps' }
   | { kind: 'booking'; contactId: string; messageId: string; page?: string }
   | { kind: 'quote'; contactId: string; messageId: string; label: string }
-  | { kind: 'confirm'; contactId: string; messageId: string; expiresAt: string };
+  | { kind: 'confirm'; contactId: string; messageId: string; expiresAt: string }
+  | { kind: 'card'; contactId: string; messageId: string }
+  | { kind: 'ask'; contactId: string; messageId: string; survey: string };
 
 const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 
@@ -587,7 +655,15 @@ export async function verifyToken(
   if (o.kind === 'quote') {
     return { kind: 'quote', ...base, label: typeof o.label === 'string' ? o.label : '' };
   }
-  if (o.kind === 'open' || o.kind === 'unsubscribe') return { kind: o.kind, ...base };
+  if (o.kind === 'unsubscribe' && Array.isArray(o.topics)) {
+    const topics = (o.topics as (Record<string, unknown> | null)[]).flatMap((t) =>
+      isText(t?.key) && isText(t.name) ? [{ key: t.key, name: t.name, on: t.on === true }] : [],
+    );
+    return { kind: 'unsubscribe', ...base, topics };
+  }
+  if (o.kind === 'open' || o.kind === 'unsubscribe' || o.kind === 'card')
+    return { kind: o.kind, ...base };
+  if (o.kind === 'ask' && isText(o.survey)) return { kind: 'ask', ...base, survey: o.survey };
   if (o.kind === 'booking')
     return { kind: 'booking', ...base, ...(isText(o.page) ? { page: o.page } : {}) };
   if (o.kind === 'confirm' && isText(o.expiresAt))
@@ -630,6 +706,11 @@ function parseFormFields(contentType: string, raw: string): Record<string, strin
   } else {
     return null;
   }
+  return checkedFields(entries);
+}
+
+/** Plain text answers of a sensible number and size, or null. */
+function checkedFields(entries: [string, unknown][]): Record<string, string> | null {
   if (entries.length > 50) return null;
   const fields: Record<string, string> = {};
   for (const [k, v] of entries) {
@@ -669,15 +750,21 @@ async function tookSince(config: SiteConfig, shown: string, now: Date): Promise<
 /** Quicker than this and a program filled it in. */
 const TOO_FAST_MS = 2000;
 
+/** The name a robot gives, to send along with its open or click; undefined for anyone else. */
+const robotName = (r: Request): string | undefined => {
+  const agent = r.headers.get('user-agent');
+  return robotAgent(agent) === null ? undefined : agent?.slice(0, 200);
+};
+
 type Route = (req: SiteRequest, config: SiteConfig, param: string) => Promise<Response>;
 
 const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
   {
     method: 'GET',
     pattern: /^\/t\/o\/([A-Za-z0-9_.-]+)$/,
-    run: async ({ store, now }, config, token) => {
+    run: async ({ request, store, now }, config, token) => {
       if ((await verifyToken(config.trackingKey, token))?.kind === 'open') {
-        store.push('open', token, now().toISOString());
+        store.push('open', token, now().toISOString(), robotName(request));
       }
       // Always the pixel, so a bad code reveals nothing.
       return new Response(PIXEL, {
@@ -689,11 +776,11 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
   {
     method: 'GET',
     pattern: /^\/t\/c\/([A-Za-z0-9_.-]+)$/,
-    run: async ({ store, now }, config, token) => {
+    run: async ({ request, store, now }, config, token) => {
       const payload = await verifyToken(config.trackingKey, token);
       if (payload?.kind !== 'click')
         return page(400, 'Link not valid', '<h1>This link doesn’t work</h1>');
-      store.push('click', token, now().toISOString());
+      store.push('click', token, now().toISOString(), robotName(request));
       return new Response(null, {
         status: 302,
         headers: { ...BASE_HEADERS, Location: payload.url },
@@ -705,8 +792,25 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
     method: 'GET',
     pattern: /^\/u\/([A-Za-z0-9_.-]+)$/,
     run: async (_req, config, token) => {
-      if ((await verifyToken(config.trackingKey, token))?.kind !== 'unsubscribe') {
-        return page(400, 'Link not valid', BAD_LINK);
+      const p = await verifyToken(config.trackingKey, token);
+      if (p?.kind !== 'unsubscribe') return page(400, 'Link not valid', BAD_LINK);
+      const name = escapeHtml(config.businessName);
+      if (p.topics !== undefined && p.topics.length > 0) {
+        // Twin of the app's own page (server/src/server.ts), with what the link itself carries.
+        return page(
+          200,
+          'Email preferences',
+          `<h1>Your email preferences</h1><p>Choose which emails you get from ${name}. The ticks show your choices when this link was made.</p>` +
+            `<form method="post"><input type="hidden" name="choice" value="topics">` +
+            p.topics
+              .map(
+                (t) =>
+                  `<p><label><input type="checkbox" name="topic" value="${escapeHtml(t.key)}"${t.on ? ' checked' : ''}> <strong>${escapeHtml(t.name)}</strong></label></p>`,
+              )
+              .join('') +
+            `<p><button type="submit">Save my choices</button></p></form>` +
+            `<form method="post"><p>Or stop all marketing emails from ${name}: <button type="submit">Unsubscribe from all</button></p></form>`,
+        );
       }
       return page(
         200,
@@ -720,9 +824,23 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
     // The button above, and one-click unsubscribe from the inbox (RFC 8058).
     method: 'POST',
     pattern: /^\/u\/([A-Za-z0-9_.-]+)$/,
-    run: async ({ store, now }, config, token) => {
-      if ((await verifyToken(config.trackingKey, token))?.kind !== 'unsubscribe') {
-        return page(400, 'Link not valid', BAD_LINK);
+    run: async ({ request, store, now }, config, token) => {
+      const p = await verifyToken(config.trackingKey, token);
+      if (p?.kind !== 'unsubscribe') return page(400, 'Link not valid', BAD_LINK);
+      // Anything but the topics form stops every marketing email, as the inbox's button must.
+      const form = new URLSearchParams((await readLimited(request, 32 * 1024)) ?? '');
+      if (p.topics !== undefined && form.get('choice') === 'topics') {
+        const ticked = new Set(form.getAll('topic'));
+        const keys = (on: boolean) =>
+          (p.topics ?? []).filter((t) => ticked.has(t.key) === on).map((t) => t.key);
+        const data = JSON.stringify({ token, on: keys(true), off: keys(false) });
+        return store.push('topics', data, now().toISOString())
+          ? page(
+              200,
+              'Preferences saved',
+              '<h1>Thanks, your choices are saved</h1><p>You can change them again from the same link.</p>',
+            )
+          : page(503, 'Try again', '<h1>Please try again later</h1>');
       }
       if (!store.push('unsubscribe', token, now().toISOString())) {
         return page(
@@ -789,9 +907,23 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         wantsJson(request)
           ? fail(status, message, CORS)
           : page(status, title, `<h1>${title}</h1><p>${escapeHtml(message)}</p>`);
-      const raw = await readLimited(request, MAX_FORM_BYTES);
-      if (raw === null) return fail(413, 'The form is too big', CORS);
-      const fields = parseFormFields(request.headers.get('content-type') ?? '', raw);
+      const type = request.headers.get('content-type') ?? '';
+      let fields: Record<string, string> | null;
+      let files: UploadedFile[] = [];
+      if (type.includes('multipart/form-data')) {
+        // Before a big body is read, the same limits as below.
+        const closed = store.formClosed(formId, now());
+        if (closed !== null) return say(410, 'This form is closed', closed);
+        if (!(await allowed(req, 'file'))) return say(429, 'Please wait a little', TOO_MANY);
+        const got = await readUploadForm(request, store.formState(formId)?.files ?? []);
+        if ('status' in got) return say(got.status, got.title, got.message);
+        fields = checkedFields(got.entries);
+        files = got.files;
+      } else {
+        const raw = await readLimited(request, MAX_FORM_BYTES);
+        if (raw === null) return fail(413, 'The form is too big', CORS);
+        fields = parseFormFields(type, raw);
+      }
       if (fields === null) return fail(400, 'The form could not be read', CORS);
       // A hidden field real people never fill in; bots do. Pretend it worked.
       const trap = fields._hp;
@@ -801,20 +933,52 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         fields._took = String(await tookSince(config, fields._at, now()));
         delete fields._at;
       }
+      // Only the relay gives out a pay page's reference.
+      delete fields._pay;
+      const pay = store.formState(formId)?.pay;
+      const ref = randomToken(18);
+      if (pay !== undefined) fields._pay = ref;
       if (trap === undefined || trap === '') {
         if (!(await allowed(req, 'form'))) return say(429, 'Please wait a little', TOO_MANY);
-        const sealed = await seal(config.publicKey, JSON.stringify({ formId, fields }));
+        // Each file is sealed on its own; the entry says which ones belong to it.
+        const kept = files.map((f) => ({ ...f, id: `${FORM_FILE}${randomToken(18)}` }));
+        const boxes: ArrayBuffer[] = [];
+        for (const f of kept) {
+          const inside = JSON.stringify({ name: f.name, data: toBase64(f.bytes) });
+          const box = JSON.stringify(await seal(config.publicKey, inside));
+          boxes.push(new TextEncoder().encode(box).buffer);
+        }
+        const came = kept.map(({ key, id, name, bytes }) => ({
+          key,
+          id,
+          name,
+          size: bytes.length,
+        }));
+        const sealed = await seal(
+          config.publicKey,
+          JSON.stringify({ formId, fields, ...(came.length === 0 ? {} : { files: came }) }),
+        );
         // Looked up after the last wait, so the last place can't go twice.
         const closed = store.formClosed(formId, now());
         if (closed !== null) return say(410, 'This form is closed', closed);
-        if (!store.push('form', JSON.stringify(sealed), now().toISOString())) {
-          return fail(503, 'Please try again later', CORS);
+        const saved = boxes.every((box, i) => store.addPortalUpload(kept[i]?.id ?? '', box, now()));
+        if (!saved || !store.push('form', JSON.stringify(sealed), now().toISOString())) {
+          for (const f of kept) store.dropPortalUpload(f.id);
+          return saved
+            ? fail(503, 'Please try again later', CORS)
+            : say(503, 'Please try again later', 'Too many files are waiting.');
         }
         store.countEntry(formId);
       }
       return wantsJson(request)
-        ? json(202, { ok: true }, CORS)
-        : page(200, 'Thank you', '<h1>Thank you!</h1><p>We got your details.</p>');
+        ? json(202, { ok: true, ...(pay === undefined ? {} : { pay: payUrl(pay, ref) }) }, CORS)
+        : page(
+            200,
+            'Thank you',
+            pay === undefined
+              ? '<h1>Thank you!</h1><p>We got your details.</p>'
+              : `<h1>Thank you!</h1><p>We got your details. One step is left:</p>${payButton(pay, ref)}`,
+          );
     },
   },
   {
@@ -1237,9 +1401,18 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         return again('That was very quick. Please check your details and press Book again.');
       }
       if (!(await allowed(req, 'booking'))) return again(TOO_MANY);
+      const pay = found.page.pay;
+      const ref = randomToken(18);
       const sealed = await seal(
         config.publicKey,
-        JSON.stringify({ slug, start: slot.start, name, email, note }),
+        JSON.stringify({
+          slug,
+          start: slot.start,
+          name,
+          email,
+          note,
+          ...(pay === undefined ? {} : { payRef: ref }),
+        }),
       );
       // Taken only now, after the last wait, so two people can't both get the time.
       if (!store.takeSlot(slug, slot.start)) {
@@ -1247,6 +1420,15 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       }
       if (!store.push('booking', JSON.stringify(sealed), now().toISOString())) {
         return page(503, 'Try again', '<h1>Please try again later</h1>');
+      }
+      if (pay !== undefined) {
+        return page(
+          200,
+          'Pay to keep your time',
+          `<h1>Pay to keep your time</h1><p>${escapeHtml(found.page.title)} with ${escapeHtml(config.businessName)}<br>` +
+            `<strong>${escapeHtml(slot.day)}, ${escapeHtml(slot.time)}</strong> (${escapeHtml(found.timeZone)})</p>` +
+            `<p>We keep it for you for 60 minutes. After you paid, we email the invitation to ${escapeHtml(email)}.</p>${payButton(pay, ref)}`,
+        );
       }
       return page(
         200,
@@ -1305,6 +1487,90 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         200,
         'Cancelled',
         `<h1>Your booking is cancelled</h1><p>You’ll get an email to confirm it. ${escapeHtml(config.businessName)}</p>`,
+      );
+    },
+  },
+  {
+    // A business's own survey: someone's signed link, or the open link with the survey's id.
+    method: 'GET',
+    pattern: /^\/ask\/([A-Za-z0-9_.-]+)$/,
+    run: async ({ store }, config, link) => {
+      const survey = await surveyOf(store, config, link);
+      return survey === null ? NO_SURVEY() : askPage(200, survey, config.businessName);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/ask\/([A-Za-z0-9_.-]+)$/,
+    run: async (req, config, link) => {
+      const { request, store, now } = req;
+      const survey = await surveyOf(store, config, link);
+      if (survey === null) return NO_SURVEY();
+      const raw = await readLimited(request, MAX_FORM_BYTES);
+      const fields =
+        raw === null ? null : parseFormFields(request.headers.get('content-type') ?? '', raw);
+      if (fields === null) return askPage(400, survey, config.businessName, 'Please try again.');
+      const { answers, missing } = surveyAnswers(survey, fields);
+      if (missing !== null) {
+        const please = `Please answer “${missing}”.`;
+        return askPage(400, survey, config.businessName, please, answers);
+      }
+      if (!(await allowed(req, 'form'))) {
+        return askPage(429, survey, config.businessName, TOO_MANY, answers);
+      }
+      const who = link.includes('.') ? { token: link } : {};
+      const sealed = await seal(
+        config.publicKey,
+        JSON.stringify({ survey: survey.id, ...who, answers }),
+      );
+      if (!store.push('ask', JSON.stringify(sealed), now().toISOString())) {
+        return askPage(503, survey, config.businessName, 'Please try again later.', answers);
+      }
+      return page(200, 'Thank you', `<h1>Thank you!</h1><p>${escapeHtml(survey.thankYou)}</p>`);
+    },
+  },
+  {
+    // Where Stripe sends a customer after they saved a card.
+    method: 'GET',
+    pattern: /^\/card\/saved$/,
+    run: (_req, config) =>
+      Promise.resolve(
+        page(
+          200,
+          'Card saved',
+          `<h1>Thank you, your card is saved</h1><p>Nothing was charged now. ${escapeHtml(config.businessName)} emails you each invoice before it is paid from your card. Every such email has a link to stop.</p>`,
+        ),
+      ),
+  },
+  {
+    // The stop link in those emails. Nothing happens until the button is pressed.
+    method: 'GET',
+    pattern: /^\/card\/([A-Za-z0-9_.-]+)$/,
+    run: async (_req, config, token) => {
+      const p = await verifyToken(config.trackingKey, token);
+      return p?.kind === 'card'
+        ? page(
+            200,
+            'Stop automatic payments',
+            `<h1>Stop automatic card payments?</h1><p>${escapeHtml(config.businessName)} will no longer charge your saved card. Invoices that are still open stay open, to be paid another way.</p>` +
+              '<form method="post"><button type="submit">Yes, stop them</button></form>',
+          )
+        : page(400, 'Link not valid', BAD_CARD);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/card\/([A-Za-z0-9_.-]+)$/,
+    run: async ({ store, now }, config, token) => {
+      const p = await verifyToken(config.trackingKey, token);
+      if (p?.kind !== 'card') return page(400, 'Link not valid', BAD_CARD);
+      if (!store.push('card', token, now().toISOString())) {
+        return page(503, 'Try again', '<h1>Please try again later</h1>');
+      }
+      return page(
+        200,
+        'Stopped',
+        `<h1>We got it</h1><p>${escapeHtml(config.businessName)} stops charging your card as soon as this message reaches them, usually within a few minutes. A payment that is due today may already be on its way.</p>`,
       );
     },
   },
@@ -1720,6 +1986,24 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
           ...BASE_HEADERS,
           ...downloadHeaders(file.name),
         },
+      });
+    },
+  },
+  {
+    // A picture in a text: the text provider fetches it from here. Only ever a picture, by its
+    // contents, so nothing else can be shown as a page.
+    method: 'GET',
+    pattern: /^\/m\/([A-Za-z0-9_-]{43})$/,
+    run: async ({ store, now }, _config, token) => {
+      const id = await liveDocument(store, token, now());
+      const file = id === null ? null : await openFile(token, store.documentBytes(id));
+      const type = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif' }[
+        String(file === null ? null : fileKind(file.bytes))
+      ];
+      if (file === null || type === undefined) return fail(404, 'Not found');
+      return new Response(file.bytes, {
+        status: 200,
+        headers: { ...BASE_HEADERS, 'Content-Type': type },
       });
     },
   },
@@ -2142,6 +2426,20 @@ async function ownerRoute(
     store.replacePages(clean);
     return json(200, { ok: true, pages: clean.length });
   }
+  if (request.method === 'PUT' && path === '/surveys') {
+    const raw = await readLimited(request, MAX_SURVEYS_BYTES);
+    if (raw === null) return fail(413, 'The surveys are too big (1 MB at most)');
+    const surveys = (() => {
+      try {
+        return readSurveys(JSON.parse(raw));
+      } catch {
+        return null;
+      }
+    })();
+    if (surveys === null) return fail(400, 'Needs up to 200 surveys, each with questions');
+    store.replaceSurveys(surveys);
+    return json(200, { ok: true, surveys: surveys.length });
+  }
   if (request.method === 'PUT' && path === '/popups') {
     const raw = await readLimited(request, MAX_HELP_BYTES);
     if (raw === null) return fail(413, 'The pop-ups are too big (3 MB at most)');
@@ -2174,7 +2472,12 @@ async function ownerRoute(
             (typeof x.closesAt === 'string' && !Number.isNaN(Date.parse(x.closesAt)))) &&
           typeof x.message === 'string' &&
           x.message.trim() !== '' &&
-          x.message.length <= 500
+          x.message.length <= 500 &&
+          (x.files === undefined ||
+            (Array.isArray(x.files) &&
+              x.files.length <= MAX_FORM_FILES &&
+              x.files.every((k) => typeof k === 'string' && /^[a-z][a-z0-9_]{0,39}$/.test(k)))) &&
+          (x.pay === undefined || isPayPage(x.pay))
         );
       });
     if (!valid)
@@ -2185,9 +2488,16 @@ async function ownerRoute(
         left: f.left,
         closesAt: f.closesAt === null ? null : new Date(f.closesAt).toISOString(),
         message: f.message,
+        ...(f.files === undefined ? {} : { files: f.files }),
+        ...(f.pay === undefined ? {} : { pay: { url: f.pay.url, label: f.pay.label } }),
       })),
     );
-    return json(200, { ok: true, forms: forms.length });
+    // Tells the app what this relay can do (core/relay/relayCan.ts).
+    return json(200, {
+      ok: true,
+      forms: forms.length,
+      can: ['files', 'pays', 'cards', 'surveys', 'topics'],
+    });
   }
   if (request.method === 'PUT' && path === '/booking') {
     const raw = await readLimited(request, MAX_BOOKING_BYTES);
@@ -2233,7 +2543,8 @@ async function ownerRoute(
           (x.dayLeft === undefined ||
             (typeof x.dayLeft === 'object' &&
               x.dayLeft !== null &&
-              Object.values(x.dayLeft).every((n) => Number.isInteger(n) && Number(n) > 0)))
+              Object.values(x.dayLeft).every((n) => Number.isInteger(n) && Number(n) > 0))) &&
+          (x.pay === undefined || isPayPage(x.pay))
         );
       });
     if (!valid) return fail(400, 'Needs a timeZone and up to 50 pages of up to 1000 times');
@@ -2250,6 +2561,7 @@ async function ownerRoute(
         ...(t.left === undefined ? {} : { left: t.left }),
       })),
       ...(p.dayLeft === undefined ? {} : { dayLeft: p.dayLeft }),
+      ...(p.pay === undefined ? {} : { pay: { url: p.pay.url, label: p.pay.label } }),
     }));
     store.replaceBooking(String(zone), clean);
     return json(200, { ok: true, pages: clean.length });

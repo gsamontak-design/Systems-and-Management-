@@ -17,7 +17,12 @@ import {
   billRecurringInvoices,
   openRecurringTickets,
   builtInActions,
+  checkDiscord,
   checkFeeds,
+  createLiveLinks,
+  listLiveLinks,
+  type openLiveSocket,
+  readsDiscord,
   hasFeeds,
   checkOverdueInvoices,
   checkServiceTargets,
@@ -60,14 +65,22 @@ import {
   parseInput,
   pullModel,
   pullRelay,
+  takeTextsIn,
+  sendDueTexts,
+  campaignTemplates,
+  checkTextDeliveries,
+  collectTextFiles,
+  expirePoints,
   pushChatReplies,
   aiStopped,
   answerChats,
   collectChatFiles,
+  collectFormFiles,
   collectPortalUploads,
   latestPortalNews,
   registerReadDocument,
   type Listener,
+  type BarcodeReader,
   type Readers,
   getAiAnswers,
   publishChatAi,
@@ -81,10 +94,13 @@ import {
   awayBackupStatus,
   copyAwayIfDue,
   retentionIfDue,
+  checkNumbers,
   checkStuckDeals,
   sendDigest,
   sendDueReports,
   takeDueReminders,
+  readNextTicketMood,
+  ticketMoodOn,
   registerEmailActions,
   registerAiActions,
   registerAgentAction,
@@ -98,12 +114,17 @@ import {
   lookUpNextPlace,
   type ChatModel,
   type Dns,
+  registerMakePdf,
   registerSmsActions,
   registerWebRequestAction,
   saveSecret,
   saveSmsAccount,
   saveStripeAccount,
   SamError,
+  runCardPayments,
+  preparePayLinks,
+  publishOwnSurveys,
+  syncOnlinePayments,
   stripeStatus,
   syncStripePayments,
   tick,
@@ -298,10 +319,14 @@ export interface ConnectionDeps {
   ollama?: { baseUrl?: string; fetch?: typeof fetch };
   /** How Stripe, the relay and web requests are reached (tests). */
   fetch?: typeof fetch;
+  /** How live links are opened (tests). */
+  openLive?: typeof openLiveSocket;
   /** How domain records are looked up (tests). */
   dns?: Dns;
   /** How PDFs, photos and scans are read (tests). */
   readers?: Readers;
+  /** How a barcode in a photo is read (tests). */
+  readBarcode?: BarcodeReader;
   listener?: Listener;
 }
 
@@ -342,10 +367,14 @@ const JOBS = {
   webhooks: { label: 'Outgoing webhooks', everyMs: 15_000 },
   rates: { label: 'Daily exchange rates', everyMs: 3_600_000 },
   feeds: { label: 'Feeds that start automations', everyMs: 60_000 },
+  discord: { label: 'Discord messages that start automations', everyMs: 60_000 },
+  live: { label: 'Live links', everyMs: 5_000 },
   details: { label: 'New details and deals from emails', everyMs: 60_000 },
   agents: { label: 'AI agents with a schedule', everyMs: 60_000 },
   places: { label: 'Finding customers’ places from postcodes', everyMs: LOOKUP_EVERY_MS },
   answers: { label: 'AI answers, files and translations in website chat', everyMs: 15_000 },
+  texts: { label: 'Texts to a list, and pictures people text you', everyMs: 15_000 },
+  moods: { label: 'The AI’s guess at how customers feel in tickets', everyMs: 30_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -415,6 +444,10 @@ export function createBackground(
       return open.transport.send(fromBox(box.about, outgoing));
     },
   };
+  const connectedSms = () => {
+    const account = getSmsAccount(ctx);
+    return account === null ? null : makeSms(account);
+  };
   const sms: SmsTransport = {
     send: async (outgoing) => {
       const account = getSmsAccount(ctx);
@@ -423,6 +456,15 @@ export function createBackground(
       }
       return makeSms(account).send(outgoing);
     },
+    delivery: (id) => connectedSms()?.delivery?.(id) ?? Promise.resolve(null),
+    templates: () => {
+      const account = connectedSms();
+      if (account === null) {
+        throw new SamError('CONFLICT', 'Connect Twilio in Settings > Connections first');
+      }
+      return campaignTemplates(account);
+    },
+    media: (url) => connectedSms()?.media?.(url) ?? Promise.resolve(null),
   };
 
   const registry = builtInActions();
@@ -438,6 +480,7 @@ export function createBackground(
   registerAiActions(registry, () => chatModel);
   if (options.workspace !== undefined) {
     const readers = deps.readers ?? readersOf({ workspace: options.workspace });
+    registerMakePdf(registry, options.workspace);
     registerReadDocument(registry, () => chatModel, options.workspace, readers);
   }
   const mcp = deps.fetch === undefined ? {} : { fetch: deps.fetch };
@@ -469,6 +512,11 @@ export function createBackground(
     ]),
   );
 
+  const liveLinks = createLiveLinks(
+    ctx,
+    deps.openLive === undefined ? {} : { open: deps.openLive },
+  );
+
   const active: Record<JobName, () => boolean> = {
     automations: () => true,
     mailbox: () => listMailboxes(ctx).some((m) => readMailbox(ctx, m.id)?.imap != null),
@@ -487,10 +535,14 @@ export function createBackground(
     webhooks: () => true,
     rates: () => ratesAutoUpdate(ctx),
     feeds: () => hasFeeds(ctx),
+    discord: () => readsDiscord(ctx),
+    live: () => liveLinks.busy() || listLiveLinks(ctx).some((l) => l.active),
     places: () => addressLookupOn(ctx),
     details: () => true,
     agents: () => hasScheduledAgents(ctx),
     answers: () => getRelayConnection(ctx) !== null,
+    texts: () => getSmsAccount(ctx) !== null,
+    moods: () => chatModel !== null && ticketMoodOn(ctx) && aiStopped(ctx) === null,
   };
 
   // Two jobs send chat replies; one after the other, so none goes out twice.
@@ -547,7 +599,10 @@ export function createBackground(
     },
     relay: async () => {
       const before = latestPortalNews(ctx);
+      // Before too: the first time, it tells texts from before the inbox had them from new ones.
+      takeTextsIn(ctx);
       await pullRelay(ctx, fetchImpl);
+      takeTextsIn(ctx);
       // What customers just did shows on their own page at once.
       if (latestPortalNews(ctx) !== before) void runJob('publish');
       await sendReplies();
@@ -559,7 +614,15 @@ export function createBackground(
         await sendSignatureMail(ctx, email, fetchImpl);
       }
     },
-    stripe: () => syncStripePayments(ctx, fetchImpl),
+    stripe: async () => {
+      const done = await syncStripePayments(ctx, fetchImpl);
+      const mail = sendingBox(ctx) === null ? null : email;
+      const cards = await runCardPayments(ctx, mail, fetchImpl);
+      const online = await syncOnlinePayments(ctx, mail, fetchImpl);
+      const problems = [...cards.problems, ...online.problems];
+      if (problems.length > 0) throw new SamError('CONFLICT', problems.join(' '));
+      return done;
+    },
     invoices: async () => {
       await billRecurringInvoices(ctx, sendingBox(ctx) === null ? null : email);
       checkOverdueInvoices(ctx);
@@ -587,7 +650,13 @@ export function createBackground(
     publish: async () => {
       await publishLandingPages(ctx, fetchImpl);
       await publishPopups(ctx, fetchImpl);
+      // Pages without a pay link still go out; what went wrong is said at the end.
+      const payLinks = await preparePayLinks(ctx, fetchImpl).then(
+        () => null,
+        (error: unknown) => error,
+      );
       await publishFormStates(ctx, fetchImpl);
+      await publishOwnSurveys(ctx, fetchImpl);
       await publishHelpCentre(ctx, fetchImpl);
       await publishChatAi(ctx, fetchImpl);
       await publishBookingPages(ctx, fetchImpl);
@@ -599,13 +668,16 @@ export function createBackground(
       await publishSignatures(ctx, fetchImpl);
       // Last: an older relay refuses files and plans, which must not hold up the rest.
       await portal();
+      if (payLinks !== null) throw payLinks as Error;
     },
     scores: () => {
       recomputeScores(ctx);
       checkStuckDeals(ctx);
       checkAssetRenewals(ctx);
       checkContracts(ctx);
+      checkNumbers(ctx);
       makeRenewalDeals(ctx);
+      expirePoints(ctx);
       return Promise.resolve();
     },
     digest: async () => {
@@ -628,6 +700,8 @@ export function createBackground(
     },
     webhooks: () => runOutgoingWebhooks(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     rates: () => refreshRatesIfDue(ctx, fetchImpl),
+    discord: () => checkDiscord(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    live: () => liveLinks.sync(),
     feeds: () => checkFeeds(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     places: () => lookUpNextPlace(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     details: async () => {
@@ -642,10 +716,19 @@ export function createBackground(
         await collectChatFiles(ctx, options.workspace, fetchImpl);
         const { saved, refused } = await collectPortalUploads(ctx, options.workspace, fetchImpl);
         if (saved + refused > 0) await portal();
+        await collectFormFiles(ctx, options.workspace, fetchImpl);
       }
       if (chatModel !== null && getAiAnswers(ctx).translate && aiStopped(ctx) === null) {
         await translateChats(ctx, chatModel);
       }
+    },
+    texts: async () => {
+      await sendDueTexts(ctx, sms);
+      await checkTextDeliveries(ctx, sms);
+      if (options.workspace !== undefined) await collectTextFiles(ctx, options.workspace, sms);
+    },
+    moods: async () => {
+      if (chatModel !== null) await readNextTicketMood(ctx, chatModel);
     },
   };
 
@@ -885,6 +968,7 @@ export function createBackground(
       for (const t of timers) clearTimeout(t);
       timers.length = 0;
       for (const id of [...smtp.keys()]) hangUp(id);
+      liveLinks.stop();
     },
   };
 }

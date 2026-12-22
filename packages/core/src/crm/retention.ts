@@ -85,11 +85,14 @@ export function saveRetention(ctx: Ctx, input: RetentionRules): Stored {
 const TRACES = new Set([
   'contact_emails',
   'contact_scores',
+  'e_invoice_buyers',
   'enrollments',
   'events',
+  'form_files',
   'identities',
   'messages',
   'opt_in_requests',
+  'own_survey_answers',
   'portal_links',
   'portal_shares',
   'portal_uploads',
@@ -115,7 +118,8 @@ function heldBy(ctx: Ctx): string {
 const PICK: Record<RetentionKind, (ctx: Ctx) => string> = {
   visits: () => "SELECT id FROM events WHERE type = 'page.viewed' AND occurred_at < @before",
   emails: () =>
-    "SELECT id FROM events WHERE type IN ('email.opened', 'email.clicked') AND occurred_at < @before",
+    `SELECT id FROM events WHERE type IN ('email.opened', 'email.clicked', 'robot.email_opened',
+       'robot.email_clicked') AND occurred_at < @before`,
   runs: () => "SELECT id FROM enrollments WHERE status <> 'active' AND finished_at < @before",
   chats: () => "SELECT id FROM chats WHERE status = 'closed' AND last_message_at < @before",
   // Time worked on a ticket may be billed, so those stay, and so do ones with files.

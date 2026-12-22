@@ -9,7 +9,16 @@ import { withReview } from './aiReview.js';
 import { definitionSchema, type WorkflowDefinition } from './definition.js';
 import { tablesUsed } from './lookupTables.js';
 import { missingShared, sharedTags } from './sharedValues.js';
-import { createWorkflow, getWorkflow, type Workflow } from './store.js';
+import { audit } from '../team/audit.js';
+import {
+  createWorkflow,
+  getWorkflow,
+  getWorkflowVersion,
+  listWorkflows,
+  listWorkflowVersions,
+  updateWorkflow,
+  type Workflow,
+} from './store.js';
 
 /**
  * Copying an automation, and moving one to another SAM as a file. The file holds the
@@ -30,12 +39,24 @@ const KINDS = {
   'team member': 'SELECT id, name FROM users',
   automation: 'SELECT id, name FROM workflows',
   'AI agent': 'SELECT id, name FROM ai_agents',
+  'connected account': "SELECT id, app || ': ' || name AS name FROM app_accounts",
+  'PDF layout': 'SELECT id, name FROM pdf_layouts',
   // These two are used by name, so they are found in the steps themselves (see exportWorkflow).
   table: 'SELECT id, name FROM lookup_tables',
   'shared value': 'SELECT name AS id, name FROM shared_values',
 } as const;
 type Kind = keyof typeof KINDS;
 const KIND_NAMES = Object.keys(KINDS) as [Kind, ...Kind[]];
+
+/** What a step can point at, by name and id, a few of each kind. */
+export function nameList(ctx: Ctx): Record<string, { id: string; name: string }[]> {
+  return Object.fromEntries(
+    KIND_NAMES.filter((k) => k !== 'team member').map((kind) => [
+      kind,
+      ctx.db.prepare(`${KINDS[kind]} LIMIT 15`).all() as { id: string; name: string }[],
+    ]),
+  );
+}
 
 const fileSchema = z.object({
   format: z.literal(FORMAT),
@@ -116,7 +137,7 @@ function plainUrl(url: string): string {
 const WEB_ACTIONS = new Set(['web_request', 'read_web_page']);
 
 /** An action's settings with anything secret blanked, telling `note` what was. */
-function plainParams(
+export function plainParams(
   action: string,
   params: Record<string, unknown>,
   note: (what: string) => void,
@@ -148,23 +169,8 @@ function plainParams(
   );
 }
 
-/** An automation as a file to keep or to bring into another SAM. */
-export function exportWorkflow(ctx: Ctx, registry: ActionRegistry, id: string): AutomationFile {
-  const wf = getWorkflow(ctx, id);
-  const blanked: string[] = [];
-  const definition: WorkflowDefinition = {
-    ...wf.definition,
-    nodes: wf.definition.nodes.map((node) => {
-      if (node.type !== 'action' || node.params === undefined) return node;
-      const step = node.label ?? registry.get(node.action)?.label ?? node.action;
-      return {
-        ...node,
-        params: plainParams(node.action, node.params, (what) => {
-          blanked.push(`${what.slice(0, 120)} in the step “${step}”`);
-        }),
-      };
-    }),
-  };
+/** What an automation points at, with the names to find it by elsewhere. */
+function usesOf(ctx: Ctx, definition: WorkflowDefinition): AutomationFile['uses'] {
   const texts = new Set<string>();
   mapTexts(definition, (text) => {
     texts.add(text);
@@ -182,6 +188,27 @@ export function exportWorkflow(ctx: Ctx, registry: ActionRegistry, id: string): 
         .map((r) => ({ id: r.id, kind, name: r.name })),
     );
   }
+  return uses;
+}
+
+/** An automation as a file to keep or to bring into another SAM. */
+export function exportWorkflow(ctx: Ctx, registry: ActionRegistry, id: string): AutomationFile {
+  const wf = getWorkflow(ctx, id);
+  const blanked: string[] = [];
+  const definition: WorkflowDefinition = {
+    ...wf.definition,
+    nodes: wf.definition.nodes.map((node) => {
+      if (node.type !== 'action' || node.params === undefined) return node;
+      const step = node.label ?? registry.get(node.action)?.label ?? node.action;
+      return {
+        ...node,
+        params: plainParams(node.action, node.params, (what) => {
+          blanked.push(`${what.slice(0, 120)} in the step “${step}”`);
+        }),
+      };
+    }),
+  };
+  const uses = usesOf(ctx, definition);
   return { format: FORMAT, version: FORMAT_VERSION, name: wf.name, definition, uses, blanked };
 }
 
@@ -204,6 +231,47 @@ export function customFieldsUsed(def: WorkflowDefinition): Set<string> {
     if (action === 'update_contact') for (const k of Object.keys(params?.custom ?? {})) used.add(k);
   }
   return used;
+}
+
+/**
+ * Points an automation from elsewhere at this workspace's own lists, emails and so on: the
+ * same one, or one of the same name. Says what isn't here.
+ */
+function joinUp(
+  ctx: Ctx,
+  from: WorkflowDefinition,
+  uses: AutomationFile['uses'],
+): { definition: WorkflowDefinition; missing: string[] } {
+  const missing: string[] = [];
+  const here = new Map<string, string>();
+  for (const use of uses) {
+    const rows = ctx.db.prepare(KINDS[use.kind]).all() as { id: string; name: string }[];
+    const match =
+      rows.find((r) => r.id === use.id) ??
+      rows.find((r) => r.name.toLowerCase() === use.name.toLowerCase());
+    if (match === undefined) missing.push(`there is no ${use.kind} called “${use.name}”`);
+    else here.set(use.id, match.id);
+  }
+  const definition = mapTexts(from, (t, key) => {
+    const id = here.get(t) ?? t;
+    if (
+      key === 'templateId' &&
+      !uses.some((u) => u.id === t) &&
+      ctx.db.prepare('SELECT 1 FROM email_templates WHERE id = ?').get(id) === undefined
+    ) {
+      missing.push('a step sends an email template that is not here');
+    }
+    return id;
+  }) as WorkflowDefinition;
+  const fields = new Set(listCustomFields(ctx, 'contact').map((f) => f.key));
+  for (const key of customFieldsUsed(definition)) {
+    if (!fields.has(key)) missing.push(`contacts have no field called “${key}”`);
+  }
+  // Asked of the steps too, so a changed file can't leave a shared value out.
+  for (const name of missingShared(ctx, definition)) {
+    missing.push(`there is no shared value called “${name}”`);
+  }
+  return { definition, missing: [...new Set(missing)] };
 }
 
 export interface ImportedWorkflow {
@@ -235,39 +303,11 @@ export function importWorkflow(ctx: Ctx, registry: ActionRegistry, text: string)
   }
   const file = parseInput(fileSchema, data, 'automation file');
 
-  const missing: string[] = [];
-  const here = new Map<string, string>();
-  for (const use of file.uses) {
-    const rows = ctx.db.prepare(KINDS[use.kind]).all() as { id: string; name: string }[];
-    const match =
-      rows.find((r) => r.id === use.id) ??
-      rows.find((r) => r.name.toLowerCase() === use.name.toLowerCase());
-    if (match === undefined) missing.push(`there is no ${use.kind} called “${use.name}”`);
-    else here.set(use.id, match.id);
-  }
-  const definition = mapTexts(file.definition, (t, key) => {
-    const id = here.get(t) ?? t;
-    if (
-      key === 'templateId' &&
-      !file.uses.some((u) => u.id === t) &&
-      ctx.db.prepare('SELECT 1 FROM email_templates WHERE id = ?').get(id) === undefined
-    ) {
-      missing.push('a step sends an email template that is not here');
-    }
-    return id;
-  }) as WorkflowDefinition;
-  const fields = new Set(listCustomFields(ctx, 'contact').map((f) => f.key));
-  for (const key of customFieldsUsed(definition)) {
-    if (!fields.has(key)) missing.push(`contacts have no field called “${key}”`);
-  }
-  // Asked of the steps too, so a changed file can't leave a shared value out.
-  for (const name of missingShared(ctx, definition)) {
-    missing.push(`there is no shared value called “${name}”`);
-  }
+  const { definition, missing } = joinUp(ctx, file.definition, file.uses);
   if (missing.length > 0) {
     throw new SamError(
       'VALIDATION',
-      `This automation needs things this workspace doesn't have yet: ${[...new Set(missing)].join('; ')}. Add them, then import the file again.`,
+      `This automation needs things this workspace doesn't have yet: ${missing.join('; ')}. Add them, then import the file again.`,
     );
   }
   const workflow = createWorkflow(ctx, registry, {
@@ -278,4 +318,82 @@ export function importWorkflow(ctx: Ctx, registry: ActionRegistry, text: string)
     workflow,
     notes: file.blanked.map((b) => `Fill in ${b}: it was left out of the file to keep it private.`),
   };
+}
+
+export interface Move {
+  id: string;
+  name: string;
+  /** "new": not in the real SAM yet. "same": nothing to move. */
+  state: 'new' | 'different' | 'same';
+  /** Someone changed it in the real SAM since the practice copy was made. */
+  changedThere: boolean;
+  /** What the real SAM doesn't have yet. */
+  missing: string[];
+  before: WorkflowDefinition | null;
+  after: WorkflowDefinition;
+}
+
+/** How an automation in the practice copy differs from the one in the real SAM. */
+export function compareWithReal(practice: Ctx, real: Ctx, id: string): Move {
+  const wf = getWorkflow(practice, id);
+  const join = (def: WorkflowDefinition) => joinUp(real, def, usesOf(practice, def));
+  const { definition: after, missing } = join(wf.definition);
+  const there = listWorkflows(real).find((w) => w.id === id);
+  const text = JSON.stringify(there?.definition);
+  // Before it was copied or last moved, the real one was one of the copy's own versions.
+  const known = listWorkflowVersions(practice, id).some(
+    (v) => JSON.stringify(join(getWorkflowVersion(practice, id, v.version)).definition) === text,
+  );
+  return {
+    id,
+    name: wf.name,
+    state: there === undefined ? 'new' : text === JSON.stringify(after) ? 'same' : 'different',
+    changedThere: there !== undefined && !known,
+    missing,
+    before: there?.definition ?? null,
+    after,
+  };
+}
+
+/**
+ * Brings an automation from the practice copy into the real SAM. A new one arrives switched
+ * off; a changed one becomes the newest version there, and waits for a colleague's look when
+ * the business asks for one.
+ */
+export function moveToReal(
+  practice: Ctx,
+  real: Ctx,
+  registry: ActionRegistry,
+  id: string,
+  options: { evenIfChanged?: boolean } = {},
+): Workflow {
+  const move = compareWithReal(practice, real, id);
+  if (move.missing.length > 0) {
+    throw new SamError(
+      'VALIDATION',
+      `The real SAM needs this first: ${move.missing.join('; ')}. Add it there, then move the automation again.`,
+    );
+  }
+  if (move.state === 'same') throw new SamError('CONFLICT', 'The real one is the same already');
+  if (move.changedThere && options.evenIfChanged !== true) {
+    throw new SamError(
+      'CONFLICT',
+      'Someone changed this automation in the real SAM since the practice copy was made. Look at the differences, then say if yours should take its place.',
+    );
+  }
+  const wf =
+    move.state === 'new'
+      ? // The same id in both, so the next move finds it again.
+        createWorkflow({ ...real, newId: () => id }, registry, {
+          name: freeName(real, move.name),
+          definition: move.after,
+        })
+      : updateWorkflow(real, registry, id, { definition: move.after });
+  audit(real, {
+    action: 'automation.moved',
+    objectType: 'workflow',
+    objectId: id,
+    summary: `Moved “${wf.name}” over from the practice copy`,
+  });
+  return wf;
 }

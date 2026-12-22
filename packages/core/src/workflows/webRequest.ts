@@ -29,11 +29,11 @@ const MAX_PAGE_TEXT = 20_000;
 const MAX_HOPS = 3;
 
 /** The start of an answer, at most `max` bytes; the rest is never downloaded. */
-async function readBytes(res: Response, max: number): Promise<Buffer> {
+export async function readBytes(res: Response, max: number): Promise<Buffer> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   // Leaving the loop early closes the connection.
-  for await (const chunk of (res.body ?? []) as AsyncIterable<Uint8Array>) {
+  for await (const chunk of (res.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
     chunks.push(chunk);
     size += chunk.length;
     if (size >= max) break;

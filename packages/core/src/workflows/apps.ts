@@ -4,7 +4,15 @@ import { parseInput } from '../crm/validation.js';
 import { fillFields } from '../channels/templates.js';
 import { SamError } from '../errors.js';
 import { readSecret, saveSecret } from '../security/secretBox.js';
-import type { ActionRegistry } from './actions.js';
+import type { ActionContext, ActionRegistry } from './actions.js';
+import {
+  accountKey,
+  chooseAccount,
+  loginProblem,
+  loginRule,
+  MAIN_ACCOUNT,
+  type LoginRule,
+} from './loginRule.js';
 import { stepValues } from './values.js';
 
 /**
@@ -171,8 +179,8 @@ export const APPS: Record<AppName, AppInfo> = {
 const appName = z.enum(APP_NAMES);
 const key = (app: AppName) => `app:${app}`;
 
-function readApp(ctx: Ctx, app: AppName): Record<string, string> | null {
-  const saved = readSecret(ctx, key(app));
+function readApp(ctx: Ctx, app: AppName, account = MAIN_ACCOUNT): Record<string, string> | null {
+  const saved = readSecret(ctx, accountKey(app, account));
   return saved === null ? null : (JSON.parse(saved) as Record<string, string>);
 }
 
@@ -216,8 +224,13 @@ export function appConnections(ctx: Ctx): AppStatus[] {
   });
 }
 
-function connection(ctx: Ctx, app: AppName): Record<string, string> {
-  const saved = readApp(ctx, app);
+function connection(ctx: Ctx, app: AppName, account = MAIN_ACCOUNT): Record<string, string> {
+  const saved = readApp(ctx, app, account);
+  if (saved === null && account !== MAIN_ACCOUNT) {
+    throw new Error(
+      `The ${APPS[app].label} account chosen for this person can't be used now. Connect it again in Settings > Connections`,
+    );
+  }
   if (saved === null) {
     // An ordinary error, so the step is tried again (someone may be connecting it now).
     throw new Error(`Connect ${APPS[app].label} in Settings > Connections first`);
@@ -281,9 +294,10 @@ export async function sendAppMessage(
   app: AppName,
   text: string,
   deps: AppDeps = {},
+  account = MAIN_ACCOUNT,
 ): Promise<void> {
   const doFetch = deps.fetch ?? fetch;
-  const c = connection(ctx, app);
+  const c = connection(ctx, app, account);
   const url = c.webhookUrl ?? '';
   if (app === 'slack') await send(doFetch, app, url, { text });
   else if (app === 'discord') await send(doFetch, app, url, { content: text.slice(0, 2000) });
@@ -308,6 +322,14 @@ export async function sendAppMessage(
   }
 }
 
+/** The account for this contact, by the step's own rule. */
+const chosen = (ac: ActionContext, app: AppName, login: LoginRule): string =>
+  chooseAccount(ac.ctx, app, login, (t) => fillFields(t, stepValues(ac)));
+const checkLogin =
+  (app: AppName) =>
+  (ctx: Ctx, p: { login?: LoginRule }): string | null =>
+    loginProblem(ctx, app, p.login);
+
 export function registerAppActions(registry: ActionRegistry, deps: AppDeps = {}): ActionRegistry {
   const doFetch = deps.fetch ?? fetch;
   const chat = (app: 'slack' | 'teams' | 'discord') =>
@@ -315,9 +337,16 @@ export function registerAppActions(registry: ActionRegistry, deps: AppDeps = {})
       name: `${app}_message`,
       label: `${APPS[app].label}: post a message`,
       description: `Post a message to your ${APPS[app].label} channel. Use {{tags}} for the contact and what earlier steps made.`,
-      params: z.object({ message }).strict(),
+      params: z.object({ message, login: loginRule }).strict(),
+      check: checkLogin(app),
       run: async (ac, p) => {
-        await sendAppMessage(ac.ctx, app, fillFields(p.message, stepValues(ac)), deps);
+        await sendAppMessage(
+          ac.ctx,
+          app,
+          fillFields(p.message, stepValues(ac)),
+          deps,
+          chosen(ac, app, p.login),
+        );
         return { posted: true };
       },
     });
@@ -330,10 +359,11 @@ export function registerAppActions(registry: ActionRegistry, deps: AppDeps = {})
       label: 'Google Sheets: add a row',
       description:
         'Add a row to your Google Sheet: one value per line, left to right, e.g. {{fullName}} then {{email}}.',
-      params: z.object({ values: lines }).strict(),
+      params: z.object({ values: lines, login: loginRule }).strict(),
+      check: checkLogin('sheets'),
       run: async (ac, p) => {
         const values = stepValues(ac);
-        const c = connection(ac.ctx, 'sheets');
+        const c = connection(ac.ctx, 'sheets', chosen(ac, 'sheets', p.login));
         const row = p.values.map((v) => fillFields(v, values));
         await send(doFetch, 'sheets', c.webAppUrl ?? '', { values: row });
         return { row: row.join(' | ').slice(0, 500) };
@@ -348,11 +378,13 @@ export function registerAppActions(registry: ActionRegistry, deps: AppDeps = {})
         .object({
           title: z.string().trim().min(1).max(200),
           text: z.string().trim().max(2000).optional(),
+          login: loginRule,
         })
         .strict(),
+      check: checkLogin('notion'),
       run: async (ac, p) => {
         const values = stepValues(ac);
-        const c = connection(ac.ctx, 'notion');
+        const c = connection(ac.ctx, 'notion', chosen(ac, 'notion', p.login));
         const title = fillFields(p.title, values).slice(0, 200) || p.title;
         const text = p.text === undefined ? '' : fillFields(p.text, values).slice(0, 2000);
         const answer = await send(
@@ -387,10 +419,11 @@ export function registerAppActions(registry: ActionRegistry, deps: AppDeps = {})
       label: 'Airtable: add a record',
       description:
         'Add a record to your Airtable table: one "Column: value" per line, e.g. "Name: {{fullName}}".',
-      params: z.object({ fields: lines }).strict(),
+      params: z.object({ fields: lines, login: loginRule }).strict(),
+      check: checkLogin('airtable'),
       run: async (ac, p) => {
         const values = stepValues(ac);
-        const c = connection(ac.ctx, 'airtable');
+        const c = connection(ac.ctx, 'airtable', chosen(ac, 'airtable', p.login));
         const fields = linesToFields(p.fields.map((l) => fillFields(l, values)));
         if (Object.keys(fields).length === 0) {
           throw new SamError('VALIDATION', 'Write each field as "Column: value"');
@@ -419,5 +452,8 @@ export function registerAppActions(registry: ActionRegistry, deps: AppDeps = {})
 
 function appNeed(app: AppName): (ctx: Ctx) => string | null {
   return (ctx) =>
-    readApp(ctx, app) === null ? `Connect ${APPS[app].label} in Settings > Connections` : null;
+    readApp(ctx, app) === null &&
+    ctx.db.prepare('SELECT 1 FROM app_accounts WHERE app = ?').get(app) === undefined
+      ? `Connect ${APPS[app].label} in Settings > Connections`
+      : null;
 }

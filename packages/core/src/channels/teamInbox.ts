@@ -237,8 +237,8 @@ export function saveMail(
   })();
 }
 
-/** New mail from a customer: it waits for an answer, in the inbox or on its ticket. */
-function arrived(ctx: Ctx, id: string, key: string, text: string, at: string): void {
+/** New mail (or a text) from a customer: it waits for an answer, in the inbox or on its ticket. */
+export function arrived(ctx: Ctx, id: string, key: string, text: string, at: string): void {
   // A support mailbox has just made a ticket of it, or added it to one.
   const made = ctx.db
     .prepare('SELECT ticket_id FROM ticket_messages WHERE external_id = ?')
@@ -276,10 +276,11 @@ function findConversation(ctx: Ctx, contactId: string, refs: string[]): string |
   return found ?? null;
 }
 
-function startConversation(
+export function startConversation(
   ctx: Ctx,
   c: {
     contactId: string;
+    channel?: MailConversation['channel'];
     subject: string;
     mailboxId: string | null;
     assigneeId: string | null;
@@ -289,14 +290,14 @@ function startConversation(
   const id = ctx.newId();
   ctx.db
     .prepare(
-      `INSERT INTO mail_conversations (id, contact_id, mailbox_id, subject, assignee_id, status, created_at, last_message_at)
-       VALUES (?, ?, ?, ?, ?, 'done', ?, ?)`,
+      `INSERT INTO mail_conversations (id, contact_id, mailbox_id, subject, assignee_id, status, created_at, last_message_at, channel)
+       VALUES (?, ?, ?, ?, ?, 'done', ?, ?, ?)`,
     )
-    .run(id, c.contactId, c.mailboxId, c.subject, c.assigneeId, c.at, c.at);
+    .run(id, c.contactId, c.mailboxId, c.subject, c.assigneeId, c.at, c.at, c.channel ?? 'email');
   return id;
 }
 
-function insertMessage(
+export function insertMessage(
   ctx: Ctx,
   m: {
     id: string;
@@ -340,6 +341,8 @@ export interface MailConversation {
   /** Null when the contact is hidden from whoever is looking. */
   contactId: string | null;
   contactName: string;
+  /** Emails, texts or WhatsApp messages. */
+  channel: 'email' | 'sms' | 'whatsapp';
   mailboxId: string | null;
   mailboxName: string | null;
   subject: string;
@@ -366,9 +369,10 @@ export interface MailMessage {
   createdAt: string;
 }
 
-interface ConversationRow {
+export interface ConversationRow {
   id: string;
   contact_id: string | null;
+  channel: MailConversation['channel'];
   mailbox_id: string | null;
   subject: string;
   assignee_id: string | null;
@@ -379,21 +383,28 @@ interface ConversationRow {
   mailbox_name: string | null;
   contact_name: string | null;
   contact_email: string | null;
+  contact_phone: string | null;
   preview: string | null;
 }
 
-const SELECT = `SELECT c.id, c.contact_id, c.mailbox_id, c.subject, c.assignee_id, c.status, c.unread,
+const SELECT = `SELECT c.id, c.contact_id, c.channel, c.mailbox_id, c.subject, c.assignee_id, c.status, c.unread,
     c.ticket_id, c.last_message_at, b.name AS mailbox_name, p.email AS contact_email,
+    p.phone AS contact_phone,
     trim(coalesce(p.first_name, '') || ' ' || coalesce(p.last_name, '')) AS contact_name,
     (SELECT substr(m.body, 1, 200) FROM mail_messages m WHERE m.conversation_id = c.id
        AND m.kind <> 'note' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS preview
   FROM mail_conversations c LEFT JOIN contacts p ON p.id = c.contact_id
   LEFT JOIN mailboxes b ON b.id = c.mailbox_id`;
 
-const fromRow = (r: ConversationRow): MailConversation => ({
+export const mailFromRow = (r: ConversationRow): MailConversation => ({
   id: r.id,
   contactId: r.contact_id,
-  contactName: (r.contact_name === '' ? null : r.contact_name) ?? r.contact_email ?? 'A customer',
+  contactName:
+    (r.contact_name === '' ? null : r.contact_name) ??
+    r.contact_email ??
+    r.contact_phone ??
+    'A customer',
+  channel: r.channel,
   mailboxId: r.mailbox_id,
   mailboxName: r.mailbox_name,
   subject: r.subject,
@@ -405,7 +416,7 @@ const fromRow = (r: ConversationRow): MailConversation => ({
   preview: (r.preview ?? '').replace(/\s+/g, ' ').trim(),
 });
 
-function conversationRow(ctx: Ctx, id: string): ConversationRow {
+export function conversationRow(ctx: Ctx, id: string): ConversationRow {
   const row = ctx.db.prepare(`${SELECT} WHERE c.id = ?`).get(id) as ConversationRow | undefined;
   if (row === undefined) throw new SamError('NOT_FOUND', 'That conversation was not found');
   return row;
@@ -417,6 +428,7 @@ const listSchema = z
     /** Someone's id, or "none" for the ones nobody looks after yet. */
     assignee: z.string().min(1).optional(),
     contactId: z.string().min(1).optional(),
+    channel: z.enum(['email', 'sms', 'whatsapp']).optional(),
     search: z.string().trim().max(200).optional(),
     limit: z.number().int().min(1).max(1000).optional(),
   })
@@ -435,9 +447,10 @@ export function listMail(
     where.push(v.assignee === 'none' ? 'c.assignee_id IS NULL' : 'c.assignee_id = @assignee');
   }
   if (v.contactId !== undefined) where.push('c.contact_id = @contactId');
+  if (v.channel !== undefined) where.push('c.channel = @channel');
   if (v.search !== undefined && v.search !== '') {
     where.push(`(instr(lower(c.subject), lower(@search)) > 0
-      OR instr(lower(coalesce(p.first_name, '') || ' ' || coalesce(p.last_name, '') || ' ' || coalesce(p.email, '')), lower(@search)) > 0
+      OR instr(lower(coalesce(p.first_name, '') || ' ' || coalesce(p.last_name, '') || ' ' || coalesce(p.email, '') || ' ' || coalesce(p.phone, '')), lower(@search)) > 0
       OR EXISTS (SELECT 1 FROM mail_messages m WHERE m.conversation_id = c.id
                  AND instr(lower(m.body), lower(@search)) > 0))`);
   }
@@ -445,9 +458,17 @@ export function listMail(
     .prepare(
       `${SELECT} WHERE ${where.join(' AND ')} ORDER BY c.last_message_at DESC, c.id LIMIT @limit`,
     )
-    .all({ status: null, assignee: null, contactId: null, search: null, ...v, limit: limit + 1 });
+    .all({
+      status: null,
+      assignee: null,
+      contactId: null,
+      channel: null,
+      search: null,
+      ...v,
+      limit: limit + 1,
+    });
   return {
-    items: (rows as ConversationRow[]).slice(0, limit).map(fromRow),
+    items: (rows as ConversationRow[]).slice(0, limit).map(mailFromRow),
     more: rows.length > limit,
   };
 }
@@ -483,14 +504,19 @@ export function getMail(
   replyTo: string | null;
   others: string[];
 } {
-  const conversation = fromRow(conversationRow(ctx, id));
+  const conversation = mailFromRow(conversationRow(ctx, id));
   const rows = messageRows(ctx, id);
   const mails = rows.filter((m) => m.kind !== 'note' && m.problem === null);
-  const replyTo = answerAddress(ctx, conversation.contactId, mails);
+  const replyTo =
+    conversation.channel === 'email'
+      ? answerAddress(ctx, conversation.contactId, mails)
+      : conversation.contactId === null
+        ? null
+        : getContact(ctx, conversation.contactId).phone;
   const last = mails.at(-1);
   const own = ownAddresses(ctx);
   const others =
-    last === undefined
+    last === undefined || conversation.channel !== 'email'
       ? []
       : clean([...list(last.to_addresses), ...list(last.cc)]).filter(
           (a) => a !== replyTo && !own.has(a) && a !== last.from_address,
@@ -551,6 +577,7 @@ export async function replyToMail(
 ): Promise<MailConversation> {
   const v = parseInput(replySchema, input, 'answer');
   const c = conversationRow(ctx, id);
+  if (c.channel !== 'email') throw new SamError('CONFLICT', 'They wrote by text. Answer by text.');
   if (c.ticket_id !== null) {
     throw new SamError('CONFLICT', 'This is a ticket now. Answer it there.');
   }
@@ -649,7 +676,7 @@ export async function replyToMail(
     ctx.db.prepare('UPDATE mail_messages SET problem = ? WHERE id = ?').run(reason, emailId);
     throw new SamError('CONFLICT', `The answer could not be sent: ${reason}`, { cause: error });
   }
-  return fromRow(conversationRow(ctx, id));
+  return mailFromRow(conversationRow(ctx, id));
 }
 
 /** Something only the team sees. "@Kim" tells Kim, like in other notes. */
@@ -681,13 +708,13 @@ export function addMailNote(ctx: Ctx, id: string, text: string): MailConversatio
       });
     }
   })();
-  return fromRow(conversationRow(ctx, id));
+  return mailFromRow(conversationRow(ctx, id));
 }
 
 /** Gives a conversation to someone (or to nobody), and tells them. */
 export function assignMail(ctx: Ctx, id: string, userId: string | null): MailConversation {
   const before = conversationRow(ctx, id).assignee_id;
-  if (userId === before) return fromRow(conversationRow(ctx, id));
+  if (userId === before) return mailFromRow(conversationRow(ctx, id));
   if (userId !== null && !listUsers(ctx).some((u) => u.id === userId && u.disabledAt === null)) {
     throw new SamError('NOT_FOUND', 'That person is not on the team');
   }
@@ -703,7 +730,7 @@ export function assignMail(ctx: Ctx, id: string, userId: string | null): MailCon
       });
     }
   })();
-  return fromRow(conversationRow(ctx, id));
+  return mailFromRow(conversationRow(ctx, id));
 }
 
 export function setMailStatus(ctx: Ctx, id: string, status: 'open' | 'done'): MailConversation {
@@ -713,13 +740,13 @@ export function setMailStatus(ctx: Ctx, id: string, status: 'open' | 'done'): Ma
       "UPDATE mail_conversations SET status = @status, unread = CASE @status WHEN 'done' THEN 0 ELSE unread END WHERE id = @id",
     )
     .run({ status: parseInput(z.enum(['open', 'done']), status, 'state'), id });
-  return fromRow(conversationRow(ctx, id));
+  return mailFromRow(conversationRow(ctx, id));
 }
 
 export function markMail(ctx: Ctx, id: string, read: boolean): MailConversation {
   conversationRow(ctx, id);
   ctx.db.prepare('UPDATE mail_conversations SET unread = ? WHERE id = ?').run(read ? 0 : 1, id);
-  return fromRow(conversationRow(ctx, id));
+  return mailFromRow(conversationRow(ctx, id));
 }
 
 /** Turns a conversation into a ticket with its emails so far. From then on it goes on there. */
@@ -729,7 +756,7 @@ export function ticketFromMail(ctx: Ctx, id: string, input: { assignee?: string 
   return ctx.db.transaction(() => {
     const ticket = createTicket(ctx, {
       subject: c.subject,
-      channel: 'email',
+      channel: c.channel === 'email' ? 'email' : 'sms',
       sourceRef: `conversation:${id}`,
       ...(c.contact_id === null ? {} : { contactId: c.contact_id }),
       ...(input.assignee === undefined ? {} : { assignee: input.assignee }),
@@ -746,8 +773,12 @@ export function ticketFromMail(ctx: Ctx, id: string, input: { assignee?: string 
         ticket.id,
         kinds[m.kind],
         m.author,
-        (m.kind === 'in' ? replyText(m.body) : m.body) || '(no text)',
-        m.message_id === null ? null : `mail:${m.message_id}`,
+        (m.kind === 'in' && c.channel === 'email' ? replyText(m.body) : m.body) || '(no text)',
+        m.message_id === null
+          ? null
+          : c.channel === 'email'
+            ? `mail:${m.message_id}`
+            : m.message_id,
         m.created_at,
       );
     }

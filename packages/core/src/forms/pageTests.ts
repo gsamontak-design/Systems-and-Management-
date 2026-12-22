@@ -45,6 +45,8 @@ export const MIN_TEST_SIGN_UPS = 10;
 export function pageTestVerdict(
   a: { views: number; signUps: number },
   b: { views: number; signUps: number },
+  /** How far apart they must be; higher when more than two versions are compared. */
+  bar = 1.96,
 ): PageTestVerdict {
   const signUps = a.signUps + b.signUps;
   if (Math.min(a.views, b.views) < MIN_TEST_VISITS || signUps < MIN_TEST_SIGN_UPS) {
@@ -53,7 +55,7 @@ export function pageTestVerdict(
   const all = Math.min(1, signUps / (a.views + b.views));
   const spread = Math.sqrt(all * (1 - all) * (1 / a.views + 1 / b.views));
   const difference = b.signUps / b.views - a.signUps / a.views;
-  if (Math.abs(difference) <= 1.96 * spread) return 'even';
+  if (Math.abs(difference) <= bar * spread) return 'even';
   return difference > 0 ? 'b' : 'a';
 }
 

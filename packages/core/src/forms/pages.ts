@@ -10,10 +10,12 @@ import {
   marketingApprovalOn,
 } from '../marketing/contentApprovals.js';
 import { getRelayConnection, relayPublicBaseUrl } from '../relay/relay.js';
+import { relayCan } from '../relay/relayCan.js';
 import { slugify } from '../service/knowledge.js';
 import { getSettings } from '../settings/settings.js';
 import { formEmbedHtml, getForm } from './forms.js';
 import { formState } from './heldEntries.js';
+import { renderRichBlock, RICH_BLOCKS } from './pageBlocks.js';
 
 /**
  * Landing pages: a page made of simple blocks (a heading, some text, a picture, a button,
@@ -67,6 +69,7 @@ export const pageBlock = z.discriminatedUnion('type', [
     })
     .strict(),
   z.object({ type: z.literal('divider') }).strict(),
+  ...RICH_BLOCKS,
 ]);
 export type PageBlock = z.infer<typeof pageBlock>;
 
@@ -305,7 +308,10 @@ export function renderLandingPage(
           const form = getForm(ctx, b.formId);
           const state = formState(ctx, form);
           if (state.closed) return `<div class="f"><p>${escapeHtml(state.message)}</p></div>`;
-          const html = formEmbedHtml(form, base, { script: false });
+          const html = formEmbedHtml(form, base, {
+            script: false,
+            files: relayCan(ctx, 'files'),
+          });
           return `<div class="f">${html.replace(
             '</form>',
             `<input type="hidden" name="_page" value="${escapeHtml(page.slug)}">${
@@ -319,6 +325,8 @@ export function renderLandingPage(
           return `<p><a class="b" href="${escapeHtml(`${base}/book/${b.slug}`)}">${escapeHtml(b.label ?? 'Book a time')}</a></p>`;
         case 'divider':
           return '<hr>';
+        default:
+          return renderRichBlock(b);
       }
     })
     .join('\n');

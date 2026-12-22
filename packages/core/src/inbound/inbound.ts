@@ -7,6 +7,7 @@ import { unsubscribe } from '../channels/consent.js';
 import { recordEvent, type SamEvent } from '../events/events.js';
 import { findForm, submitForm } from '../forms/forms.js';
 import { linkVisitor } from '../marketing/websiteVisits.js';
+import { hitKey, recordRobot, robotReason } from './robots.js';
 import { verifyInboundWebhook } from '../security/inboundWebhooks.js';
 import { verifyTrackingToken, type TrackingPayload } from '../security/tracking.js';
 
@@ -42,8 +43,6 @@ export function contactForEmail(
   })();
 }
 
-const minute = (d: Date) => d.toISOString().slice(0, 16);
-
 /**
  * The first open or first click of a one-to-one email (one a person sent, not a campaign
  * or automation, which send with a "wf:" key) is recorded once more as
@@ -74,10 +73,16 @@ function firstReaction(
 
 /**
  * Records an open, click or unsubscribe from a signed tracking code. Opens and clicks in
- * the same minute count once. Codes for contacts that were deleted are ignored.
+ * the same minute count once. Codes for contacts that were deleted are ignored. `agent` is
+ * what the program asking calls itself, to keep robots apart (see robots.ts).
  * Returns the checked payload, or null if the code is not genuine.
  */
-export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingPayload | null {
+export function recordTrackingHit(
+  ctx: Ctx,
+  token: string,
+  at?: Date,
+  agent?: string | null,
+): TrackingPayload | null {
   const payload = verifyTrackingToken(ctx, token);
   // Survey, booking, quote and confirm links have their own pages and never count as a hit.
   if (
@@ -85,20 +90,25 @@ export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingP
     payload.kind === 'survey' ||
     payload.kind === 'booking' ||
     payload.kind === 'quote' ||
-    payload.kind === 'confirm'
+    payload.kind === 'confirm' ||
+    payload.kind === 'card' ||
+    payload.kind === 'ask'
   ) {
     return null;
   }
   const when = at ?? ctx.now();
   try {
-    if (payload.kind === 'open') {
+    const robot = payload.kind === 'unsubscribe' ? null : robotReason(ctx, payload, when, agent);
+    if (payload.kind !== 'unsubscribe' && robot !== null) {
+      recordRobot(ctx, payload, when, robot);
+    } else if (payload.kind === 'open') {
       recordEvent(ctx, {
         type: 'email.opened',
         contactId: payload.contactId,
         source: 'tracking',
         occurredAt: when.toISOString(),
         properties: { messageId: payload.messageId },
-        idempotencyKey: `open:${payload.messageId}:${payload.contactId}:${minute(when)}`,
+        idempotencyKey: hitKey(payload, when),
       });
       firstReaction(ctx, payload, 'opened', when);
     } else if (payload.kind === 'click') {
@@ -108,7 +118,7 @@ export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingP
         source: 'tracking',
         occurredAt: when.toISOString(),
         properties: { messageId: payload.messageId, url: payload.url },
-        idempotencyKey: `click:${payload.messageId}:${payload.contactId}:${payload.url}:${minute(when)}`,
+        idempotencyKey: hitKey(payload, when),
       });
       firstReaction(ctx, payload, 'clicked', when);
     } else {

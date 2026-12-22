@@ -5,6 +5,7 @@ import { PeriodPicker } from './Home.js';
 import { MissingRates } from '../currency.js';
 import { SalesGoals, WhatChanged } from './SalesGoals.js';
 import { FunnelCard } from './Funnel.js';
+import { AskForReport, OnlyThese, UnusualNumbers, type ReportChoices } from './ReportExtras.js';
 import { HistoryReport, type HistoryDefinition } from './HistoryReport.js';
 import {
   ActivityGoals,
@@ -20,11 +21,13 @@ interface SavedReport {
   name: string;
   definition: Definition;
 }
-interface Definition {
+export interface Definition {
   object: string;
   measure?: 'count' | 'sum' | 'average';
   field?: string;
   groupBy?: string;
+  /** Only records with these values. */
+  where?: Record<string, string>;
   period?: string;
   /** Puts the period before next to it. */
   compare?: boolean;
@@ -33,7 +36,7 @@ interface Definition {
 }
 interface DashboardRun {
   dashboard: { id: string; name: string };
-  reports: (ReportResult & { id?: string })[];
+  reports: (ReportResult & { id?: string; problem?: string })[];
 }
 
 const OBJECTS: Record<string, string> = {
@@ -51,7 +54,17 @@ const words = (s: string) => s.replaceAll('_', ' ').replaceAll('.', ' ');
 /** A simple bar chart from report rows. */
 export function Bars({ result }: { result: ReportResult }) {
   const max = Math.max(1, ...result.rows.map((r) => r.value));
-  if (result.rows.length === 0) return <Empty>No data in this period.</Empty>;
+  if (result.rows.length === 0) {
+    // Not grouped by anything: the answer is one number.
+    return result.total === 0 ? (
+      <Empty>No data in this period.</Empty>
+    ) : (
+      <div>
+        <strong className="kpi-value">{result.totalText}</strong>
+        <MissingRates codes={result.missingRates} />
+      </div>
+    );
+  }
   return (
     <div className="bars" role="table" aria-label={result.title}>
       {result.rows.map((r) => (
@@ -77,8 +90,7 @@ export function Bars({ result }: { result: ReportResult }) {
 }
 
 export function Reports({ can }: { can: (op: string) => boolean }) {
-  const fields =
-    useLoad<Record<string, { groupBy: string[]; sumFields: string[] }>>('reportFields');
+  const fields = useLoad<Record<string, ReportChoices>>('reportFields');
   const saved = useLoad<SavedReport[]>('reports');
   const dashboards = useLoad<{ id: string; name: string; reportIds: string[] }[]>('dashboards');
   const [def, setDef] = useState<Definition>({
@@ -93,6 +105,8 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
   const [board, setBoard] = useState<DashboardRun | null>(null);
   const action = useAction();
   const f = fields.data?.[def.object];
+  // The business's own fields go by the name it gave them.
+  const named = (s: string) => f?.labels[s] ?? words(s);
 
   const runIt = (d: Definition) => {
     if (d.history === undefined) setDef(d);
@@ -107,6 +121,7 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
       <Header title="Reports" />
       <div className="grid2">
         <Card title="Build a report">
+          <AskForReport onReport={runIt} />
           <div className="form-grid">
             <Field label="Count">
               <select
@@ -119,9 +134,9 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
                   });
                 }}
               >
-                {Object.entries(OBJECTS).map(([k, v]) => (
+                {Object.entries(fields.data ?? {}).map(([k, v]) => (
                   <option key={k} value={k}>
-                    {v}
+                    {OBJECTS[k] ?? v.name}
                   </option>
                 ))}
               </select>
@@ -146,10 +161,10 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
                 <option value="count">How many</option>
                 {f?.sumFields.flatMap((s) => [
                   <option key={`sum:${s}`} value={`sum:${s}`}>
-                    Total {words(s)}
+                    Total {named(s)}
                   </option>,
                   <option key={`average:${s}`} value={`average:${s}`}>
-                    Average {words(s)}
+                    Average {named(s)}
                   </option>,
                 ])}
               </select>
@@ -165,7 +180,7 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
                 <option value="">Nothing (one number)</option>
                 {f?.groupBy.map((g) => (
                   <option key={g} value={g}>
-                    {words(g)}
+                    {named(g)}
                   </option>
                 ))}
               </select>
@@ -192,6 +207,19 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
                 />
                 Compare with the period before
               </label>
+            )}
+            {f === undefined ? null : (
+              <OnlyThese
+                key={def.object}
+                object={def.object}
+                choices={f}
+                words={named}
+                value={def.where ?? {}}
+                onChange={(where) => {
+                  const { where: _w, ...rest } = def;
+                  setDef(Object.keys(where).length === 0 ? rest : { ...rest, where });
+                }}
+              />
             )}
           </div>
           <div className="row">
@@ -322,6 +350,7 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
           ) : null}
         </Card>
       </div>
+      <UnusualNumbers can={can} />
       <HistoryReport
         busy={action.busy}
         run={(d) => {
@@ -337,8 +366,14 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
             {board.reports.map((r, i) => (
               <div key={i}>
                 <h3>{r.title}</h3>
-                <Bars result={r} />
-                <SideBySide result={r} />
+                {r.problem === undefined ? (
+                  <>
+                    <Bars result={r} />
+                    <SideBySide result={r} />
+                  </>
+                ) : (
+                  <p className="warn">{r.problem}</p>
+                )}
               </div>
             ))}
           </div>

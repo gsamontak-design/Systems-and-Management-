@@ -12,6 +12,9 @@ import { recordEvent } from '../events/events.js';
 import { contactForEmail } from '../inbound/inbound.js';
 import { getSettings } from '../settings/settings.js';
 import { addWorkingMinutes, closedDates, workingMinutesBetween } from './hours.js';
+import { applyCustomValues } from '../crm/customFields.js';
+import { adaptTicketPlan } from './ticketPlans.js';
+import { fieldsForType, getTicketType } from './ticketTypes.js';
 
 /**
  * Tickets: customer questions and problems, from any channel, worked until solved. Each has
@@ -51,6 +54,8 @@ export interface Ticket {
   assetId: string | null;
   /** The main ticket for the same problem, when this one is a report of it. */
   problemId: string | null;
+  /** The kind of ticket, which decides the details it asks for (see ticketTypes.ts). */
+  typeId: string | null;
   /** Which AI made it (and who approved that), or null when people did. */
   madeByAi: string | null;
   createdAt: string;
@@ -90,6 +95,7 @@ interface TicketRow {
   merged_into: string | null;
   asset_id: string | null;
   problem_id: string | null;
+  type_id: string | null;
   made_by_ai: string | null;
   created_at: string;
   updated_at: string;
@@ -127,6 +133,7 @@ const fromRow = (r: TicketRow): Ticket => ({
   mergedInto: r.merged_into,
   assetId: r.asset_id,
   problemId: r.problem_id,
+  typeId: r.type_id,
   madeByAi: r.made_by_ai,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -292,6 +299,11 @@ const createSchema = z
     tags: tags.optional(),
     /** Where it came from (e.g. "chat:abc"); a second ticket from the same place is refused. */
     sourceRef: z.string().min(1).max(300).optional(),
+    typeId: z.string().min(1).nullish(),
+    /** Own fields. */
+    custom: z.record(z.string(), z.unknown()).optional(),
+    /** The equipment it is about; without a customer given, it is for whose equipment it is. */
+    assetId: z.string().min(1).nullish(),
   })
   .strict();
 export type CreateTicketInput = z.input<typeof createSchema>;
@@ -330,6 +342,13 @@ function ticketEvent(ctx: Ctx, t: Ticket, type: string, extra: Record<string, un
   });
 }
 
+function assetOwner(ctx: Ctx, id: string) {
+  const row = ctx.db.prepare('SELECT contact_id, company_id FROM assets WHERE id = ?').get(id) as
+    { contact_id: string | null; company_id: string | null } | undefined;
+  if (row === undefined) throw notFound('Equipment', id);
+  return row;
+}
+
 export function createTicket(ctx: Ctx, input: CreateTicketInput): Ticket {
   const v = parseInput(createSchema, input, 'ticket');
   return ctx.db.transaction(() => {
@@ -341,10 +360,17 @@ export function createTicket(ctx: Ctx, input: CreateTicketInput): Ticket {
         });
       }
     }
-    let contactId = v.contactId ?? null;
+    const typeId = v.typeId == null ? null : getTicketType(ctx, v.typeId).id;
+    const custom =
+      v.custom === undefined
+        ? {}
+        : applyCustomValues(ctx, 'ticket', {}, v.custom, null, fieldsForType(ctx, typeId));
+    const asset = v.assetId == null ? null : assetOwner(ctx, v.assetId);
+    const forAsset = v.contactId === undefined && v.email === undefined ? asset : null;
+    let contactId = v.contactId ?? forAsset?.contact_id ?? null;
     if (contactId !== null) getContact(ctx, contactId);
     else if (v.email !== undefined) contactId = contactForEmail(ctx, v.email, {}, 'ticket').id;
-    let companyId = v.companyId ?? null;
+    let companyId = v.companyId ?? forAsset?.company_id ?? null;
     if (companyId !== null) getCompany(ctx, companyId);
     else if (contactId !== null) companyId = getContact(ctx, contactId).companyId;
     const now = ctx.now();
@@ -365,8 +391,8 @@ export function createTicket(ctx: Ctx, input: CreateTicketInput): Ticket {
     ctx.db
       .prepare(
         `INSERT INTO tickets (id, number, subject, status, priority, channel, contact_id, company_id, assignee, tags,
-           source_ref, first_response_due_at, resolution_due_at, made_by_ai, created_at, updated_at)
-         VALUES (?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           source_ref, first_response_due_at, resolution_due_at, made_by_ai, type_id, custom, asset_id, created_at, updated_at)
+         VALUES (?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -382,6 +408,9 @@ export function createTicket(ctx: Ctx, input: CreateTicketInput): Ticket {
         due.firstResponse,
         due.resolution,
         madeByAi(ctx),
+        typeId,
+        JSON.stringify(custom),
+        v.assetId ?? null,
         at,
         at,
       );
@@ -389,6 +418,7 @@ export function createTicket(ctx: Ctx, input: CreateTicketInput): Ticket {
       const kind = v.bodyFrom === 'team' ? 'reply' : 'customer';
       insertMessage(ctx, id, kind, null, v.body, null, at);
     }
+    adaptTicketPlan(ctx, id);
     const t = getTicket(ctx, id);
     ticketEvent(ctx, t, 'ticket.created', { channel: t.channel });
     if (routed !== null)
@@ -405,6 +435,7 @@ const updateSchema = z
     assignee: z.string().trim().min(1).max(200).nullable().optional(),
     tags: tags.optional(),
     companyId: z.string().min(1).nullable().optional(),
+    typeId: z.string().min(1).nullable().optional(),
   })
   .strict();
 export type UpdateTicketInput = z.input<typeof updateSchema>;
@@ -418,6 +449,7 @@ export function updateTicket(ctx: Ctx, id: string, patch: UpdateTicketInput): Ti
   return ctx.db.transaction(() => {
     const before = getTicket(ctx, id);
     if (v.companyId != null) getCompany(ctx, v.companyId);
+    if (v.typeId != null) getTicketType(ctx, v.typeId);
     const now = ctx.now();
     const at = now.toISOString();
     const next = { ...before };
@@ -425,6 +457,7 @@ export function updateTicket(ctx: Ctx, id: string, patch: UpdateTicketInput): Ti
     if (v.assignee !== undefined) next.assignee = v.assignee;
     if (v.tags !== undefined) next.tags = v.tags;
     if (v.companyId !== undefined) next.companyId = v.companyId;
+    if (v.typeId !== undefined) next.typeId = v.typeId;
     if (v.priority !== undefined && v.priority !== before.priority) {
       next.priority = v.priority;
       const due = dueTimes(ctx, v.priority, new Date(before.createdAt));
@@ -441,7 +474,7 @@ export function updateTicket(ctx: Ctx, id: string, patch: UpdateTicketInput): Ti
       .prepare(
         `UPDATE tickets SET subject = ?, status = ?, priority = ?, assignee = ?, tags = ?, company_id = ?,
            first_response_due_at = ?, resolution_due_at = ?, pending_since = ?, solved_at = ?, closed_at = ?,
-           updated_at = ? WHERE id = ?`,
+           updated_at = ?, type_id = ? WHERE id = ?`,
       )
       .run(
         next.subject,
@@ -456,8 +489,10 @@ export function updateTicket(ctx: Ctx, id: string, patch: UpdateTicketInput): Ti
         next.solvedAt,
         next.closedAt,
         at,
+        next.typeId,
         id,
       );
+    adaptTicketPlan(ctx, id);
     const after = getTicket(ctx, id);
     if (after.status !== before.status) {
       ticketEvent(ctx, after, `ticket.${after.status}`, { from: before.status });
@@ -643,6 +678,15 @@ export function mergeTickets(
       )
       .run({ to: primary.id, from: dup.id });
     moveLinks(ctx, primary, dup);
+    ctx.db
+      .prepare('UPDATE field_jobs SET ticket_id = ? WHERE ticket_id = ?')
+      .run(primary.id, dup.id);
+    ctx.db
+      .prepare('UPDATE caller_checks SET ticket_id = ? WHERE ticket_id = ?')
+      .run(primary.id, dup.id);
+    ctx.db
+      .prepare('UPDATE OR IGNORE major_problems SET ticket_id = ? WHERE ticket_id = ?')
+      .run(primary.id, dup.id);
     // Change requests about the duplicate are about the primary now (once, if about both).
     ctx.db
       .prepare('UPDATE OR IGNORE change_request_tickets SET ticket_id = ? WHERE ticket_id = ?')
@@ -702,6 +746,10 @@ const listSchema = z
     assetId: z.string().min(1).optional(),
     /** Reports linked to this main ticket. */
     problemId: z.string().min(1).optional(),
+    typeId: z.string().min(1).optional(),
+    tag: z.string().min(1).optional(),
+    /** Only those whose customer the AI thinks is upset or angry (ticketMood.ts). */
+    upset: z.boolean().optional(),
     limit: z.number().int().min(1).max(500).optional(),
     after: z.string().min(1).optional(),
   })
@@ -736,6 +784,19 @@ export function listTickets(ctx: Ctx, query: z.input<typeof listSchema> = {}): P
   if (q.problemId !== undefined) {
     where.push('problem_id = ?');
     params.push(q.problemId);
+  }
+  if (q.typeId !== undefined) {
+    where.push('type_id = ?');
+    params.push(q.typeId);
+  }
+  if (q.tag !== undefined) {
+    where.push('EXISTS (SELECT 1 FROM json_each(tags) WHERE lower(value) = lower(?))');
+    params.push(q.tag);
+  }
+  if (q.upset === true) {
+    where.push(
+      "id IN (SELECT ticket_id FROM ticket_hints WHERE mood IN ('upset', 'angry') AND dismissed = 0)",
+    );
   }
   const sortKey = "coalesce(resolution_due_at, '9999') || '|' || id";
   if (q.after !== undefined) {

@@ -41,6 +41,7 @@ import {
   call,
   day,
   personName,
+  practising,
   saveFile,
   when,
   type ActionInfo,
@@ -60,6 +61,10 @@ import {
   durationText,
   emptyDefinition,
   freshId,
+  groupFrame,
+  layout,
+  moveGroup,
+  setNotes,
   moveStep,
   newStep,
   outlets,
@@ -98,6 +103,24 @@ import { ActionButton } from '../kit.js';
 import { CodeEditor, SettingsForm } from './SettingsForm.js';
 import { FilterRules, isSimpleFilter } from './ContactTools.js';
 import { AgentPicker } from './Agents.js';
+import { AppStepFields } from './AppAccounts.js';
+import { PdfStepFields } from './PdfLayouts.js';
+import { CheckCard, PracticeMoves } from './AutomationChecks.js';
+import { FixWithAi } from './FixWithAi.js';
+import { CompareVersions } from './FlowChanges.js';
+import {
+  addNote,
+  groupOf,
+  ItemEditor,
+  NOTE_TYPES,
+  noteItems,
+  noteOf,
+  removeItem,
+  StepGroup,
+  type FrameItem,
+  type NoteItem,
+} from './FlowNotes.js';
+import { StartRules } from './AutomationStart.js';
 import { AutomationTabs, LookupFields } from './AutomationData.js';
 import { DocumentFactsFields } from './DocumentFacts.js';
 
@@ -143,6 +166,7 @@ export function Automations({ can }: { can: Can }) {
         Draw what should happen, step by step. Nothing runs until you switch an automation on.
       </p>
       {can('importWorkflow') ? <ImportFile done={list.reload} /> : null}
+      {practising && can('practiceMoves') ? <PracticeMoves can={can} /> : null}
       <ErrorNote error={list.error ?? rates.error} />
       {list.data === null ? (
         list.error === null ? (
@@ -283,6 +307,7 @@ interface BoxData extends Record<string, unknown> {
   ran?: RunMark | undefined;
 }
 type Box = Node<BoxData, 'box'>;
+type CanvasItem = Box | NoteItem | FrameItem;
 
 const KIND_NAMES: Record<string, string> = {
   action: 'Do',
@@ -346,13 +371,13 @@ function StepBox({ data, selected }: NodeProps<Box>) {
     </div>
   );
 }
-const NODE_TYPES = { box: StepBox };
+const NODE_TYPES = { box: StepBox, ...NOTE_TYPES };
 
 function boxes(
   def: Definition,
   labels: Record<string, string>,
   startAt: XY,
-  prev: Box[],
+  prev: CanvasItem[],
   ran?: Map<string, RunMark>,
   review?: ReviewedStep[],
 ): Box[] {
@@ -427,15 +452,18 @@ function Canvas({
   ran,
   review,
 }: CanvasProps) {
-  const [nodes, setNodes, onNodesChange] = useNodesState<Box>([]);
+  const [nodes, setNodes, onNodesChange] = useNodesState<CanvasItem>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const flow = useReactFlow();
   useEffect(() => {
-    setNodes((prev) => boxes(def, labels, startAt, prev, ran, review));
+    setNodes((prev) => [
+      ...noteItems(def, prev),
+      ...boxes(def, labels, startAt, prev, ran, review),
+    ]);
     setEdges((prev) => arrows(def, prev));
   }, [def, labels, startAt, ran, review, setNodes, setEdges]);
   // Keep every step in view as steps are added or drawn, so none hide under the map.
-  const count = def.nodes.length;
+  const count = def.nodes.length + (def.notes?.length ?? 0);
   useEffect(() => {
     const t = setTimeout(() => {
       void flow.fitView({ padding: 0.3, maxZoom: 1 });
@@ -470,12 +498,13 @@ function Canvas({
         e.preventDefault();
       }}
     >
-      <ReactFlow<Box, Edge>
+      <ReactFlow<CanvasItem, Edge>
         nodes={nodes}
         edges={edges}
         nodeTypes={NODE_TYPES}
         onNodesChange={(changes) => {
-          for (const r of changes.getByType('remove')) change((d) => removeStep(d, r.id));
+          for (const r of changes.getByType('remove'))
+            change((d) => (r.id.includes(':') ? removeItem(d, r.id) : removeStep(d, r.id)));
           for (const s of changes.getByType('select')) if (s.selected) onSelect?.(s.id);
           onNodesChange(changes);
         }}
@@ -489,9 +518,46 @@ function Canvas({
         onConnect={(c) => {
           change((d) => connect(d, c.source, c.sourceHandle ?? 'next', c.target));
         }}
+        onNodeDrag={(_e, node) => {
+          // The steps in a frame move along with it.
+          const group = node.type === 'frame' ? groupOf(node.id, def) : undefined;
+          const from = group === undefined ? null : groupFrame(def, group);
+          if (group === undefined || from === null) return;
+          const places = layout(def);
+          setNodes((prev) =>
+            prev.map((n) => {
+              const at = group.steps.includes(n.id) ? places.get(n.id) : undefined;
+              return at === undefined
+                ? n
+                : {
+                    ...n,
+                    position: {
+                      x: at.x + node.position.x - from.x,
+                      y: at.y + node.position.y - from.y,
+                    },
+                  };
+            }),
+          );
+        }}
         onNodeDragStop={(_e, node) => {
+          const { x, y } = node.position;
           if (node.id === START) onStartMoved?.(node.position);
-          else change((d) => moveStep(d, node.id, node.position));
+          else if (node.type === 'frame') {
+            const group = groupOf(node.id, def);
+            const from = group === undefined ? null : groupFrame(def, group);
+            if (group === undefined || from === null) return;
+            change((d) => moveGroup(d, group.id, { x: x - from.x, y: y - from.y }));
+          } else if (node.type === 'note') {
+            const note = noteOf(node.id, def);
+            change((d) =>
+              setNotes(
+                d,
+                (d.notes ?? []).map((n) =>
+                  n.id === note?.id ? { ...n, ui: { x: Math.round(x), y: Math.round(y) } } : n,
+                ),
+              ),
+            );
+          } else change((d) => moveStep(d, node.id, node.position));
         }}
         onPaneClick={() => onSelect?.(null)}
         nodesDraggable={editable}
@@ -865,6 +931,19 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
                 {k.label}
               </button>
             ))}
+            <h3>For people</h3>
+            <button
+              type="button"
+              className="tool"
+              title="A note on the canvas for whoever reads this next"
+              onClick={() => {
+                const added = addNote(def);
+                edit(() => added.def);
+                setSelected(added.key);
+              }}
+            >
+              Sticky note
+            </button>
             <p className="muted small">
               Click or drag a step onto the canvas, then drag from a dot to join steps.
             </p>
@@ -932,7 +1011,18 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
           />
         </ReactFlowProvider>
         <aside className="inspector" aria-label="Settings">
-          {step === null ? (
+          {selected !== null &&
+          (noteOf(selected, def) !== undefined || groupOf(selected, def) !== undefined) ? (
+            <ItemEditor
+              item={selected}
+              def={def}
+              disabled={!editable}
+              edit={edit}
+              onClose={() => {
+                setSelected(null);
+              }}
+            />
+          ) : step === null ? (
             <>
               <h3>Automation</h3>
               <Field label="Name">
@@ -999,6 +1089,9 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
               {loaded.data === null ? null : (
                 <RunHistory
                   runs={loaded.data.enrollments}
+                  onFix={(nodeId, params) => {
+                    edit((d) => updateStep(d, nodeId, { params }));
+                  }}
                   reload={loaded.reload}
                   can={can}
                   stepName={(nodeId) => {
@@ -1020,6 +1113,16 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
                 />
               )}
               {workflow === undefined ? null : (
+                <CheckCard
+                  id={id}
+                  version={workflow.version}
+                  definition={workflow.definition as Definition}
+                  dirty={dirty}
+                  can={can}
+                  done={loaded.reload}
+                />
+              )}
+              {workflow === undefined ? null : (
                 <Versions
                   id={id}
                   version={workflow.version}
@@ -1037,25 +1140,28 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
               ) : null}
             </>
           ) : (
-            <StepEditor
-              key={step.id}
-              review={review.data?.find((r) => r.nodeId === step.id)}
-              owner={can('createUser')}
-              step={step}
-              actions={actions.data ?? []}
-              events={events.data ?? []}
-              disabled={!editable}
-              onChange={(patch) => {
-                edit((d) => updateStep(d, step.id, patch));
-              }}
-              onRemove={() => {
-                edit((d) => removeStep(d, step.id));
-                setSelected(null);
-              }}
-              onClose={() => {
-                setSelected(null);
-              }}
-            />
+            <>
+              <StepEditor
+                key={step.id}
+                review={review.data?.find((r) => r.nodeId === step.id)}
+                owner={can('createUser')}
+                step={step}
+                actions={actions.data ?? []}
+                events={events.data ?? []}
+                disabled={!editable}
+                onChange={(patch) => {
+                  edit((d) => updateStep(d, step.id, patch));
+                }}
+                onRemove={() => {
+                  edit((d) => removeStep(d, step.id));
+                  setSelected(null);
+                }}
+                onClose={() => {
+                  setSelected(null);
+                }}
+              />
+              <StepGroup step={step} def={def} disabled={!editable} edit={edit} />
+            </>
           )}
         </aside>
       </div>
@@ -1121,6 +1227,9 @@ function TriggerEditor({
           ) : null}
         </select>
       </Field>
+      {trigger.type === 'event' ? (
+        <StartRules trigger={trigger} disabled={disabled} onChange={onChange} />
+      ) : null}
       {trigger.type === 'date' ? (
         <DateTriggerFields trigger={trigger} disabled={disabled} onChange={onChange} />
       ) : null}
@@ -1507,6 +1616,26 @@ function StepEditor({
                 onChange({ params });
               }}
             />
+          ) : step.action === 'make_pdf' ? (
+            <PdfStepFields
+              params={step.params ?? {}}
+              disabled={disabled}
+              onChange={(params) => {
+                onChange({ params });
+              }}
+            />
+          ) : actions.find((a) => a.name === step.action)?.settings.properties?.login !==
+            undefined ? (
+            <AppStepFields
+              key={step.action}
+              action={step.action}
+              schema={actions.find((a) => a.name === step.action)?.settings ?? {}}
+              params={step.params ?? {}}
+              disabled={disabled}
+              onChange={(params) => {
+                onChange({ params });
+              }}
+            />
           ) : (
             <SettingsForm
               schema={actions.find((a) => a.name === step.action)?.settings ?? {}}
@@ -1842,6 +1971,25 @@ function RepeatFields({
             />
           ) : inner.name === 'ai_agent' ? (
             <AgentStepFields
+              schema={inner.settings}
+              params={(params.params ?? {}) as Record<string, unknown>}
+              disabled={disabled}
+              onChange={(p) => {
+                onChange({ ...params, params: p });
+              }}
+            />
+          ) : inner.name === 'make_pdf' ? (
+            <PdfStepFields
+              params={(params.params ?? {}) as Record<string, unknown>}
+              disabled={disabled}
+              onChange={(p) => {
+                onChange({ ...params, params: p });
+              }}
+            />
+          ) : inner.settings.properties?.login !== undefined ? (
+            <AppStepFields
+              key={inner.name}
+              action={inner.name}
               schema={inner.settings}
               params={(params.params ?? {}) as Record<string, unknown>}
               disabled={disabled}
@@ -2356,6 +2504,7 @@ function Results({
 /** Who went through this automation, what happened at each step, and a retry for failures. */
 function RunHistory({
   runs,
+  onFix,
   reload,
   can,
   stepName,
@@ -2364,6 +2513,7 @@ function RunHistory({
   reload: () => void;
   can: Can;
   stepName: (nodeId: string) => string;
+  onFix: (nodeId: string, params: Record<string, unknown>) => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const steps = useLoad<{ steps: RunStep[] }>(open === null ? null : 'enrollment', { id: open });
@@ -2450,6 +2600,9 @@ function RunHistory({
                           >
                             Try again from here
                           </button>
+                        ) : null}
+                        {lastFailure && s.nodeId !== null && can('proposeFix') ? (
+                          <FixWithAi runId={r.id} onUse={onFix} />
                         ) : null}
                       </li>
                     );
@@ -2580,6 +2733,13 @@ function Versions({
           </li>
         ))}
       </ul>
+      {list.data === null ? null : (
+        <CompareVersions
+          key={list.data.length}
+          id={id}
+          versions={list.data.map((v) => v.version)}
+        />
+      )}
       <ErrorNote error={action.error ?? list.error} />
     </Card>
   );

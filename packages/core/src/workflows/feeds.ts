@@ -1,7 +1,7 @@
 import { timestamp, type Ctx } from '../crm/context.js';
 import { sha256 } from '../security/secrets.js';
 import { parseFeed, type FeedTrigger } from './feedItems.js';
-import { listWorkflows } from './store.js';
+import { runningWorkflows } from './store.js';
 import { fetchFeed, type WebRequestDeps } from './webRequest.js';
 
 /**
@@ -57,7 +57,7 @@ async function checkFeed(
   }
   ctx.db.transaction(() => {
     // It may have been deleted, switched off or given another feed while the feed was read.
-    const now = listWorkflows(ctx, 'active').find((w) => w.id === workflowId)?.definition.trigger;
+    const now = runningWorkflows(ctx).find((w) => w.id === workflowId)?.definition.trigger;
     if (now?.type !== 'feed' || now.url !== trigger.url) return;
     if (checkRow(ctx, workflowId)?.url !== trigger.url) {
       ctx.db.prepare('DELETE FROM feed_checks WHERE workflow_id = ?').run(workflowId);
@@ -85,7 +85,7 @@ async function checkFeed(
 /** Whether there is a feed to check, or one switched off that must be forgotten. */
 export function hasFeeds(ctx: Ctx): boolean {
   return (
-    listWorkflows(ctx, 'active').some((w) => w.definition.trigger.type === 'feed') ||
+    runningWorkflows(ctx).some((w) => w.definition.trigger.type === 'feed') ||
     ctx.db.prepare('SELECT 1 FROM feed_checks').get() !== undefined
   );
 }
@@ -99,7 +99,7 @@ export async function checkFeeds(ctx: Ctx, deps: WebRequestDeps = {}): Promise<v
     )
     .run();
   const before = new Date(ctx.now().getTime() - EVERY_MS).toISOString();
-  for (const wf of listWorkflows(ctx, 'active')) {
+  for (const wf of runningWorkflows(ctx)) {
     const t = wf.definition.trigger;
     if (t.type !== 'feed') continue;
     const last = checkRow(ctx, wf.id);

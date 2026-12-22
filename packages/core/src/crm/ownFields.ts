@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { adaptTicketPlan } from '../service/ticketPlans.js';
+import { ticketFields } from '../service/ticketTypes.js';
 import { timestamp, type Ctx } from './context.js';
 import { applyCustomValues, OBJECT_TABLES, type CustomValues } from './customFields.js';
 import { notFound, parseInput } from './validation.js';
@@ -26,9 +28,12 @@ export function saveOwnFields(
   id: string,
   changes: Record<string, unknown>,
 ): CustomValues {
-  const next = applyCustomValues(ctx, type, getOwnFields(ctx, type, id), changes);
+  const before = getOwnFields(ctx, type, id);
+  const asked = type === 'ticket' ? ticketFields(ctx, id).fields : null;
+  const next = applyCustomValues(ctx, type, before, changes, null, asked);
   ctx.db
     .prepare(`UPDATE ${OBJECT_TABLES[type]} SET custom = ?, updated_at = ? WHERE id = ?`)
     .run(JSON.stringify(next), timestamp(ctx), id);
+  if (type === 'ticket') adaptTicketPlan(ctx, id);
   return next;
 }

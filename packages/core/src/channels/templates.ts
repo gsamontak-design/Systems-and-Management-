@@ -7,6 +7,8 @@ import { listCustomFields } from '../crm/customFields.js';
 import { getSegment, isInSegment } from '../crm/segments.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { sharedFieldValues } from '../workflows/sharedValues.js';
+import { recordFieldNames } from './recordFields.js';
+import { expandSaved, savedIn } from './savedBlockText.js';
 import { clearContentApproval } from '../marketing/contentApprovals.js';
 
 /**
@@ -63,12 +65,13 @@ const BUILT_IN_FIELDS = [
   'business.name',
 ];
 
-/** Fields a template may use, including this workspace's custom contact fields. */
+/** Fields a template may use, this workspace's custom ones and a deal's or ticket's included. */
 export function templateFields(ctx: Ctx): string[] {
   return [
     ...BUILT_IN_FIELDS,
     ...listCustomFields(ctx, 'contact').map((d) => `custom.${d.key}`),
     ...Object.keys(sharedFieldValues(ctx)),
+    ...recordFieldNames(ctx),
   ];
 }
 
@@ -100,7 +103,7 @@ const templateInput = z
   .strict();
 export type TemplateInput = z.input<typeof templateInput>;
 
-function checkTags(ctx: Ctx, subject: string, body: string): void {
+export function assertKnownTags(ctx: Ctx, subject: string, body: string): void {
   const bad = unknownTags(ctx, subject, body);
   if (bad.length > 0) {
     throw new SamError(
@@ -109,6 +112,16 @@ function checkTags(ctx: Ctx, subject: string, body: string): void {
       {
         details: { issues: bad.map((b) => ({ path: 'body', message: `unknown field ${b}` })) },
       },
+    );
+  }
+}
+
+function checkSaved(ctx: Ctx, body: string): void {
+  const there = ctx.db.prepare('SELECT 1 FROM email_saved_blocks WHERE id = ?');
+  if (savedIn(body).some((id) => there.get(id) === undefined)) {
+    throw new SamError(
+      'VALIDATION',
+      'A saved block in this email is gone. Take it out and save again',
     );
   }
 }
@@ -132,7 +145,8 @@ function assertNameFree(ctx: Ctx, name: string, selfId?: string): void {
 
 export function createTemplate(ctx: Ctx, input: TemplateInput): EmailTemplate {
   const v = parseInput(templateInput, input, 'email template');
-  checkTags(ctx, v.subject, v.body);
+  assertKnownTags(ctx, v.subject, v.body);
+  checkSaved(ctx, v.body);
   checkTopic(ctx, v.topic);
   assertNameFree(ctx, v.name);
   const at = timestamp(ctx);
@@ -181,7 +195,8 @@ export function updateTemplate(ctx: Ctx, id: string, patch: Partial<TemplateInpu
     },
     'email template',
   );
-  checkTags(ctx, v.subject, v.body);
+  assertKnownTags(ctx, v.subject, v.body);
+  checkSaved(ctx, v.body);
   checkTopic(ctx, v.topic);
   assertNameFree(ctx, v.name, id);
   ctx.db
@@ -308,11 +323,12 @@ const splitBlocks = (source: string): string[] =>
     .filter((b) => b !== '');
 
 /**
- * The email body for one contact, without the blocks meant for other people. A block whose
+ * The email body for one contact, with saved blocks in place and without the blocks meant for
+ * other people. A block whose
  * list is gone (or whose rules no longer work) is left out. Empty when nothing is left.
  */
 export function bodyFor(ctx: Ctx, body: string, contactId: string): string {
-  const kept = splitBlocks(body).flatMap((whole) => {
+  const kept = splitBlocks(expandSaved(ctx, body)).flatMap((whole) => {
     const { condition, block } = splitCondition(whole);
     if (condition === null) return [block];
     try {

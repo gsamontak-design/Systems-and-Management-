@@ -262,6 +262,8 @@ export interface Ticket {
   mergedInto: string | null;
   assetId: string | null;
   problemId: string | null;
+  typeId: string | null;
+  tags: string[];
   createdAt: string;
   resolutionDueAt: string | null;
   /** Which AI made it, and who approved it; null when a person did. */
@@ -273,6 +275,8 @@ export interface TicketStep {
   text: string;
   doneAt: string | null;
   doneBy: string | null;
+  /** The plan rule that added it. */
+  because: string | null;
 }
 export interface TicketTemplate {
   id: string;
@@ -637,12 +641,8 @@ export function saveFile(filename: string, text: string | Blob, type: string): v
   }, 1000);
 }
 
-/** Saves the file an operation sends back to the browser's downloads. */
-export async function downloadFrom(
-  op: string,
-  args: Record<string, unknown>,
-  filename: string,
-): Promise<void> {
+/** The file an operation sends back. */
+export async function fileFrom(op: string, args: Record<string, unknown>): Promise<Blob> {
   const res = await fetch(`${API}/${op}`, {
     method: 'POST',
     credentials: 'same-origin',
@@ -653,7 +653,16 @@ export async function downloadFrom(
     const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
     throw new ApiError(res.status, body.error?.message ?? 'The file could not be downloaded');
   }
-  saveFile(filename, await res.blob(), 'application/octet-stream');
+  return res.blob();
+}
+
+/** Saves the file an operation sends back to the browser's downloads. */
+export async function downloadFrom(
+  op: string,
+  args: Record<string, unknown>,
+  filename: string,
+): Promise<void> {
+  saveFile(filename, await fileFrom(op, args), 'application/octet-stream');
 }
 
 /** Downloads contacts, companies or deals as a CSV file (opens in Excel or Google Sheets). */
@@ -748,12 +757,24 @@ export interface ProductStock {
   onHand: number;
   lowLevel: number | null;
   low: boolean;
+  /** How many are in each place, by place. */
+  places: Record<string, number>;
+}
+
+/** Where stock is kept: the shop, a van. */
+export interface StockPlace {
+  id: string;
+  name: string;
+  main: boolean;
+  archivedAt: string | null;
 }
 
 export interface StockMovement {
   id: string;
   quantity: number;
-  reason: 'sold' | 'used' | 'damaged' | 'returned' | 'counted' | 'received';
+  reason: 'sold' | 'used' | 'damaged' | 'returned' | 'counted' | 'received' | 'moved';
+  placeId: string;
+  placeName: string;
   note: string | null;
   orderId: string | null;
   orderNumber: number | null;
@@ -772,6 +793,8 @@ export interface PurchaseOrder {
   currency: string;
   expectedOn: string | null;
   notes: string | null;
+  placeId: string;
+  placeName: string;
   totalCents: number;
   lines: {
     id: string;
@@ -839,6 +862,15 @@ export interface Expense {
   receiptName: string | null;
   shop: string | null;
   taxCents: number | null;
+  /** The journey it pays for, when it is a mileage claim. */
+  mileage?: {
+    distance: number;
+    unit: 'mile' | 'km';
+    rate: number;
+    from: string;
+    to: string;
+    by: string | null;
+  } | null;
 }
 
 /** What SAM read on a receipt, each with the words it came from; null when not found. */

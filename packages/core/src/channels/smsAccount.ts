@@ -88,11 +88,15 @@ export function receiveTwilioSms(
   const sid = params.MessageSid ?? params.SmsSid;
   if (sid === undefined || sid === '') throw new SamError('VALIDATION', 'The text has no id');
   const whatsapp = from.startsWith('whatsapp:');
+  const media = Array.from({ length: Math.min(Number(params.NumMedia ?? 0) || 0, 10) }, (_, i) =>
+    (params[`MediaUrl${String(i)}`] ?? '').slice(0, 500),
+  ).filter((url) => url !== '');
   return receiveSms(ctx, {
     from: whatsapp ? from.slice('whatsapp:'.length) : from,
     text: params.Body ?? '',
     via: whatsapp ? 'whatsapp' : 'sms',
     key: sid,
+    ...(media.length === 0 ? {} : { media }),
     ...(input.at === undefined ? {} : { at: input.at }),
   });
 }

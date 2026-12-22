@@ -10,6 +10,7 @@ import { stripThinking, type ChatModel } from '../ai/model.js';
 import { fillFields } from '../channels/templates.js';
 import { updateContact } from '../crm/contacts.js';
 import { listCustomFields } from '../crm/customFields.js';
+import { isPersonalDetail } from '../crm/personalDetails.js';
 import { getSettings } from '../settings/settings.js';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
@@ -143,6 +144,12 @@ export function saveToField(
   value: string,
 ): void {
   if (field === undefined) return;
+  if (isPersonalDetail(field)) {
+    throw new SamError(
+      'VALIDATION',
+      'The AI can’t fill in a birthday, age or gender. Ask the person, and only if you need it.',
+    );
+  }
   const known = listCustomFields(ctx, 'contact').some((f) => f.key === field);
   if (!known) {
     throw new SamError('VALIDATION', `There is no contact field "${field}" to save to`);

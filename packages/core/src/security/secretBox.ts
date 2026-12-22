@@ -34,7 +34,7 @@ const SECRETS: Record<string, string> = {
 };
 const nameOf = (key: string) =>
   key.startsWith('app:')
-    ? `${key.slice(4, 5).toUpperCase()}${key.slice(5)}`
+    ? `${key.slice(4, 5).toUpperCase()}${key.slice(5).replace(/:.*$/, '').replaceAll('-', ' ')}`
     : (SECRETS[key] ?? 'Another mailbox');
 
 const PREFIX = 'enc:v1:';

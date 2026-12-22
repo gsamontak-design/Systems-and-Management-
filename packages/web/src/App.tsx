@@ -78,11 +78,15 @@ import { Equipment, EquipmentPage } from './screens/Equipment.js';
 import { Expenses } from './screens/Expenses.js';
 import { Health } from './screens/Health.js';
 import { StatusPage } from './screens/StatusPage.js';
+import { TextCampaignPage, TextCampaigns } from './screens/Texts.js';
+import { Rewards } from './screens/Rewards.js';
 import { PurchaseOrderPage, PurchaseOrders, Stock, Suppliers } from './screens/Stock.js';
 import { ProjectPage, Projects } from './screens/Projects.js';
 import { Tasks } from './screens/Tasks.js';
 import { TicketTemplates } from './screens/TicketTemplates.js';
 import { Tickets, TicketPage } from './screens/Tickets.js';
+import { TicketKinds } from './screens/TicketKinds.js';
+import { VisitPage, Visits } from './screens/Visits.js';
 import { Time } from './screens/Time.js';
 import {
   InvoicePage,
@@ -97,12 +101,15 @@ import { Reports } from './screens/Reports.js';
 import { AgentPage, Agents } from './screens/Agents.js';
 import { AiRules, AiSkills, ConnectedApps } from './screens/AgentTools.js';
 import { Automations, AutomationEditor } from './screens/Automations.js';
+import { PdfLayouts } from './screens/PdfLayouts.js';
 import { LookupTablePage, LookupTables, SharedValues } from './screens/AutomationData.js';
 import { AiControl, AiStoppedNote } from './screens/AiControl.js';
 import { DataQuality } from './screens/DataQuality.js';
 import { CallNotePage, CallNotes } from './screens/CallNotes.js';
 import { Approvals } from './screens/Approvals.js';
+import { FindOnline } from './screens/FindOnline.js';
 import { GatheringPage, Gatherings } from './screens/Gatherings.js';
+import { OwnSurveyPage } from './screens/OwnSurveys.js';
 import { Records } from './screens/Records.js';
 import { CustomerMap } from './screens/CustomerMap.js';
 import { Restore } from './screens/Restore.js';
@@ -225,6 +232,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'contacts',
   },
   { path: 'emails', label: 'Marketing', needs: 'templates' },
+  { path: 'texts', label: 'Texts', needs: 'textCampaigns', hidden: true, group: 'emails' },
   { path: 'forms', label: 'Forms', needs: 'forms', hidden: true, group: 'emails' },
   { path: 'pages', label: 'Pages', needs: 'landingPages', hidden: true, group: 'emails' },
   { path: 'gatherings', label: 'Events', needs: 'gatherings', hidden: true, group: 'emails' },
@@ -245,6 +253,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     hidden: true,
     group: 'emails',
   },
+  { path: 'found', label: 'Being found', needs: 'siteChecks', hidden: true, group: 'emails' },
   {
     path: 'links',
     label: 'Tracking links',
@@ -262,7 +271,15 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'help', label: 'Help centre', needs: 'articles', hidden: true, group: 'tickets' },
   { path: 'ai-answers', label: 'AI answers', needs: 'aiAnswers', hidden: true, group: 'tickets' },
   { path: 'bookings', label: 'Bookings', needs: 'bookingPages', hidden: true, group: 'tickets' },
+  { path: 'visits', label: 'Visits', needs: 'fieldJobs', hidden: true, group: 'tickets' },
   { path: 'targets', label: 'Targets', needs: 'servicePolicy', hidden: true, group: 'tickets' },
+  {
+    path: 'ticket-kinds',
+    label: 'Kinds of ticket',
+    needs: 'ticketTypes',
+    hidden: true,
+    group: 'tickets',
+  },
   {
     path: 'ticket-templates',
     label: 'Ticket templates',
@@ -286,6 +303,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'money',
   },
   { path: 'commission', label: 'Commission', needs: 'commission', hidden: true, group: 'money' },
+  { path: 'rewards', label: 'Rewards', needs: 'loyalty', hidden: true, group: 'money' },
   {
     path: 'sales-orders',
     label: 'Sales orders',
@@ -343,6 +361,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'automations',
   },
   { path: 'tables', label: 'Tables', needs: 'lookupTables', hidden: true, group: 'automations' },
+  {
+    path: 'pdf-layouts',
+    label: 'PDF layouts',
+    needs: 'pdfLayouts',
+    hidden: true,
+    group: 'automations',
+  },
   {
     path: 'shared',
     label: 'Shared values',
@@ -526,6 +551,10 @@ export function App() {
     case 'emails':
       page = id === undefined ? <Emails can={can} /> : <EmailPage id={id} can={can} />;
       break;
+    case 'texts':
+      page =
+        id === undefined ? <TextCampaigns can={can} /> : <TextCampaignPage id={id} can={can} />;
+      break;
     case 'forms':
       page = id === undefined ? <Forms can={can} /> : <FormPage id={id} can={can} />;
       break;
@@ -533,7 +562,7 @@ export function App() {
       page = id === undefined ? <LandingPages can={can} /> : <LandingPageView id={id} can={can} />;
       break;
     case 'surveys':
-      page = <Surveys can={can} />;
+      page = id === undefined ? <Surveys can={can} /> : <OwnSurveyPage id={id} can={can} />;
       break;
     case 'reviews':
       page = <Reviews can={can} />;
@@ -546,6 +575,9 @@ export function App() {
       break;
     case 'gatherings':
       page = id === undefined ? <Gatherings can={can} /> : <GatheringPage id={id} can={can} />;
+      break;
+    case 'found':
+      page = <FindOnline can={can} />;
       break;
     case 'links':
       page = <TrackingLinks can={can} />;
@@ -561,6 +593,12 @@ export function App() {
       break;
     case 'projects':
       page = id === undefined ? <Projects can={can} /> : <ProjectPage id={id} can={can} />;
+      break;
+    case 'visits':
+      page = id === undefined ? <Visits can={can} /> : <VisitPage id={id} can={can} />;
+      break;
+    case 'ticket-kinds':
+      page = <TicketKinds can={can} />;
       break;
     case 'ticket-templates':
       page = <TicketTemplates can={can} />;
@@ -603,6 +641,9 @@ export function App() {
           <WrittenContractPage key={id} id={id} can={can} />
         );
       break;
+    case 'rewards':
+      page = <Rewards can={can} partnerId={id} />;
+      break;
     case 'commission':
       page = <Commission can={can} />;
       break;
@@ -632,6 +673,9 @@ export function App() {
       break;
     case 'ai-apps':
       page = <ConnectedApps can={can} />;
+      break;
+    case 'pdf-layouts':
+      page = <PdfLayouts can={can} />;
       break;
     case 'tables':
       page = id === undefined ? <LookupTables can={can} /> : <LookupTablePage id={id} can={can} />;

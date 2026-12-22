@@ -91,6 +91,13 @@ export async function answerTicket(
       contactId: ticket.contactId,
       text: message.body,
       kind: 'transactional',
+      // A ticket made from a WhatsApp conversation is answered on WhatsApp.
+      via:
+        ctx.db
+          .prepare("SELECT 1 FROM mail_conversations WHERE ticket_id = ? AND channel = 'whatsapp'")
+          .get(ticketId) === undefined
+          ? 'sms'
+          : 'whatsapp',
       idempotencyKey: `ticket:${message.id}`,
     });
     return { message, sentBy: 'sms' };

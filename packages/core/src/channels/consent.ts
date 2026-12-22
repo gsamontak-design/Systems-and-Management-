@@ -13,7 +13,7 @@ import { isSampleContact } from '../start/sampleContact.js';
  *  - a suppression list by address (unsubscribes, hard bounces, spam complaints), which
  *    always wins, even if the contact is deleted and imported again.
  */
-export const CHANNELS = ['email', 'sms'] as const;
+export const CHANNELS = ['email', 'sms', 'whatsapp'] as const;
 export type Channel = (typeof CHANNELS)[number];
 export const BASES = ['consent', 'legitimate_interest', 'contract', 'withdrawn'] as const;
 export type LegalBasis = (typeof BASES)[number];
@@ -274,13 +274,17 @@ export function sendBlocker(
   const suppressed =
     channel === 'email' && kind === 'marketing'
       ? marketingSuppression(ctx, contact)
-      : suppressionReason(ctx, channel, address);
+      : (suppressionReason(ctx, channel, address) ??
+        // It is the same phone: STOP to a text, or being erased, counts for WhatsApp too.
+        (channel === 'whatsapp' ? suppressionReason(ctx, 'sms', address) : null));
   if (suppressed !== null && (kind === 'marketing' || suppressed !== 'unsubscribed')) {
     return `the address is on the do-not-send list (${suppressed.replace('_', ' ')})`;
   }
   if (kind === 'marketing') {
     const sub = getSubscription(ctx, contactId, channel);
-    if (sub?.status !== 'subscribed') return `the contact hasn't agreed to ${channel} marketing`;
+    if (sub?.status !== 'subscribed') {
+      return `the contact hasn't agreed to ${channel === 'whatsapp' ? 'WhatsApp' : channel} marketing`;
+    }
   }
   return null;
 }

@@ -28,7 +28,10 @@ const CHANGES = new Set(
    createDeal updateDeal moveDeal archiveDeal addDealContact setDealContactRole removeDealContact
    createTask updateTask setTaskDone deleteTask addNote updateNote deleteNote logActivity
    createTicket updateTicket replyToTicket ticketFromTemplate addTicketStep setTicketStepDone
-   removeTicketStep linkTicketAsset createProject updateProject createAsset updateAsset
+   removeTicketStep saveTicketFields linkTicketAsset setCallerQuestion sendCallerCode
+   askCallerQuestion answerCallerCheck readTicketMood dismissTicketHint createFieldJob
+   fieldJobFromBooking updateFieldJob setVisitOrder planVisitOrder addJobPhoto finishFieldJob
+   reopenFieldJob setTaskDates createProject updateProject createAsset updateAsset
    attachFile deleteFile sharePortalFile savePlanStep deletePlanStep tickPlanStep setPlanSharing
    createPlanLink stopPlanLink addContactEmail setMainEmail setMarketingEmail labelContactEmail
    removeContactEmail saveContactTopics subscribe unsubscribe
@@ -40,7 +43,8 @@ const CHANGES = new Set(
    applyChanges decideChange
    linkContacts unlinkContacts setPlace
    addCallNote updateCallNote deleteCallNote readCallNote deleteCallSound
-   replyToMail addMailNote setMailOwner setMailStatus markMail ticketFromMail
+   replyToMail replyToText recordAge removeAgeCheck adjustPoints spendPoints
+   addMailNote setMailOwner setMailStatus markMail ticketFromMail
    changePassword startTwoStep confirmTwoStep turnOffTwoStep seenNotifications setAway
    setTimeZone saveSignature startPasskey addPasskey removePasskey connectAiApp
    stopAiConnection createWrittenContract updateWrittenContract deleteWrittenContract
@@ -60,6 +64,7 @@ const UPDATES: Record<string, string> = {
   updateQuote: 'quotes',
   updateInvoice: 'invoices',
   updateTimeEntry: 'time_entries',
+  updateFieldJob: 'field_jobs',
   updateWrittenContract: 'written_contracts',
 };
 
@@ -95,10 +100,12 @@ const about = (name: string) => ({
 /** What reaches customers. SAM's own Staff role sends as it always has. */
 const SENDS = new Set(
   `sendEmail sendText sendCampaign sendAgain sendTestEmail sendQuote sendInvoice
-   sendPaymentReminder sendStatement sendSurvey sendPortalLink sharePortalFile setPlanSharing
-   createPlanLink sendToSign replyToTicket replyToChat replyToMail
+   askForCard retryCardCharge sendPayRequest
+   sendPaymentReminder sendStatement sendSurvey sendOwnSurvey sendPortalLink sharePortalFile setPlanSharing
+   createPlanLink sendToSign replyToTicket replyToChat replyToMail replyToText startTextCampaign
    sendChatFile sendAiSuggestion
-   solveLinkedTickets inviteGuests enroll enrollList runWorkflow decideHeldEntry`.split(/\s+/),
+   solveLinkedTickets updateMajorProblem sendCallerCode inviteGuests enroll enrollList
+   runWorkflow decideHeldEntry`.split(/\s+/),
 );
 
 /** Whether someone's role lets them do this. */

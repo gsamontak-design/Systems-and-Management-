@@ -16,6 +16,7 @@ import {
 } from '../ui.js';
 import { useCustomerFields } from './Equipment.js';
 import { ProjectExpenses } from './Expenses.js';
+import { TimelineCard } from './Timeline.js';
 import { SaveAsTemplate, TaskMore, TemplatesCard, type ProjectTemplate } from './Work.js';
 
 type Can = (op: string) => boolean;
@@ -174,6 +175,9 @@ export function Projects({ can }: { can: Can }) {
           </tbody>
         </table>
       )}
+      {list.data === null || list.data.length === 0 ? null : (
+        <TimelineCard can={can} changed={list.reload} />
+      )}
       <ErrorNote error={templates.error} />
       {templates.data === null ? null : (
         <TemplatesCard templates={templates.data} can={can} saved={templates.reload} />
@@ -308,6 +312,12 @@ export function ProjectPage({ id, can }: { id: string; can: Can }) {
           {p.details === null ? null : <p className="pre">{p.details}</p>}
         </Card>
       )}
+      <TimelineCard
+        projectId={id}
+        can={can}
+        changed={data.reload}
+        version={[p.startsOn, p.dueOn, tasks]}
+      />
       <ProjectTasks project={p} tasks={tasks} can={can} saved={data.reload} />
       {can('templateFromProject') && tasks.length > 0 ? <SaveAsTemplate project={p} /> : null}
       <ProjectExpenses projectId={id} can={can} />

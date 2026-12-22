@@ -117,6 +117,7 @@ describe('opens and clicks of one-to-one emails', () => {
       recordTrackingHit(ctx, token);
       ctx.advance(120_000);
     };
+    ctx.advance(60_000);
     hit('open', 'm1');
     hit('open', 'm1');
     hit('click', 'm1');

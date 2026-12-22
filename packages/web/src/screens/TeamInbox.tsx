@@ -16,6 +16,7 @@ import {
 } from '../ui.js';
 import { SupportTabs } from './Service.js';
 import { SnippetPicker } from './Snippets.js';
+import { HeldTexts, TextAnswer, type TextDetails, TextPictures } from './Texts.js';
 
 type Can = (op: string) => boolean;
 
@@ -23,6 +24,7 @@ interface Conversation {
   id: string;
   contactId: string | null;
   contactName: string;
+  channel: 'email' | 'sms' | 'whatsapp';
   mailboxName: string | null;
   subject: string;
   assigneeId: string | null;
@@ -59,11 +61,12 @@ interface Held {
 
 const STEP = 50;
 
-/** All email with customers in one place: whose it is, what is new and what is done. */
+/** All email and texts with customers in one place: whose it is, what is new and what is done. */
 export function TeamInbox({ can }: { can: Can }) {
   const team = useTeam();
   const [status, setStatus] = useState('open');
   const [owner, setOwner] = useState('');
+  const [channel, setChannel] = useState('');
   const [typed, setTyped] = useState('');
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(STEP);
@@ -72,6 +75,7 @@ export function TeamInbox({ can }: { can: Can }) {
       limit,
       ...(status === '' ? {} : { status }),
       ...(owner === '' ? {} : { assignee: owner }),
+      ...(channel === '' ? {} : { channel }),
       ...(search === '' ? {} : { search }),
     },
   });
@@ -90,6 +94,19 @@ export function TeamInbox({ can }: { can: Can }) {
           <option value="done">Done</option>
           <option value="">All</option>
         </select>
+        <select
+          aria-label="Written by"
+          value={channel}
+          onChange={(e) => {
+            setChannel(e.target.value);
+            setLimit(STEP);
+          }}
+        >
+          <option value="">Email and texts</option>
+          <option value="email">Email</option>
+          <option value="sms">Texts</option>
+          <option value="whatsapp">WhatsApp</option>
+        </select>
         <OwnerFilter
           team={team}
           value={owner}
@@ -101,6 +118,7 @@ export function TeamInbox({ can }: { can: Can }) {
       </Header>
       <SupportTabs current="inbox" can={can} />
       <HeldMail can={can} />
+      <HeldTexts can={can} changed={list.reload} />
       <form
         className="row mail-search"
         role="search"
@@ -128,7 +146,7 @@ export function TeamInbox({ can }: { can: Can }) {
         ) : null
       ) : list.data.items.length === 0 ? (
         <Empty>
-          {search !== '' || owner !== '' || status !== 'open' ? (
+          {search !== '' || owner !== '' || channel !== '' || status !== 'open' ? (
             'No conversations match.'
           ) : (
             <>
@@ -140,7 +158,7 @@ export function TeamInbox({ can }: { can: Can }) {
                   in <a href="#/settings">Settings</a>
                 </>
               ) : null}
-              .
+              . So do texts, once Twilio is connected.
             </>
           )}
         </Empty>
@@ -254,6 +272,8 @@ export function MailPage({ id, can }: { id: string; can: Can }) {
     replyTo: string | null;
     others: string[];
   }>('mailConversation', { id });
+  const isText = data.data !== null && data.data.conversation.channel !== 'email';
+  const texts = useLoad<TextDetails>(isText ? 'textDetails' : null, { id }, [data.data]);
   const action = useAction();
   const unread = (data.data?.conversation.unread ?? 0) > 0 && can('markMail');
   /** Opening it reads it, once: "mark as unread" must not undo itself. */
@@ -324,7 +344,7 @@ export function MailPage({ id, can }: { id: string; can: Can }) {
       </div>
       <ErrorNote error={action.error} />
       <Card>
-        <ol className="chat" aria-label="Emails and notes">
+        <ol className="chat" aria-label={isText ? 'Texts and notes' : 'Emails and notes'}>
           {messages.map((m) => (
             <li key={m.id} className={m.kind}>
               <span className="muted small">
@@ -336,7 +356,8 @@ export function MailPage({ id, can }: { id: string; can: Can }) {
                 {' · '}
                 {when(m.createdAt)}
               </span>
-              <MailText text={m.body} />
+              {isText && m.body === '' ? null : <MailText text={m.body} />}
+              <TextPictures files={(texts.data?.files ?? []).filter((f) => f.messageId === m.id)} />
               {m.attachments.length === 0 ? null : (
                 <p className="muted small">
                   Files (open them in your mailbox): {m.attachments.join(', ')}
@@ -346,7 +367,21 @@ export function MailPage({ id, can }: { id: string; can: Can }) {
             </li>
           ))}
         </ol>
-        {c.ticketId === null ? (
+        {c.ticketId === null && c.channel !== 'email' ? (
+          texts.data === null ? (
+            <ErrorNote error={texts.error} />
+          ) : (
+            <TextAnswer
+              id={id}
+              via={c.channel}
+              can={can}
+              contactId={c.contactId}
+              phone={replyTo}
+              openUntil={texts.data.whatsappOpenUntil}
+              reload={data.reload}
+            />
+          )
+        ) : c.ticketId === null ? (
           <Answer
             id={id}
             can={can}

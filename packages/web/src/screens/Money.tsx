@@ -1,3 +1,5 @@
+import { InvoicePoints } from './Rewards.js';
+import { EInvoiceCard } from './EInvoice.js';
 import { useState } from 'react';
 import { call, day, money, ownMoney, toShown, when, type Invoice, type Quote } from '../api.js';
 import { ActionButton, CopyBox, SpecForm, Tabs, type FieldSpec } from '../kit.js';
@@ -25,6 +27,7 @@ import {
   StagesCard,
 } from './MoneyExtras.js';
 import { QuoteFromWords } from './QuoteFromWords.js';
+import { CardPayments } from './CardPayments.js';
 import { CreditNotesCard, LinePrice, PdfButton, PriceListsCard } from './SalesDocs.js';
 import { SignatureCard } from './Signing.js';
 import { RecordFieldsCard } from './Work.js';
@@ -48,6 +51,7 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
         { path: 'purchase-orders', label: 'Purchase orders', show: can('purchaseOrders') },
         { path: 'expenses', label: 'Expenses', show: can('expenses') },
         { path: 'commission', label: 'Commission', show: can('commission') },
+        { path: 'rewards', label: 'Rewards', show: can('loyalty') },
         { path: 'money-reports', label: 'Tax and profit', show: can('taxReport') },
       ]}
     />
@@ -113,6 +117,7 @@ const APPROVAL_WORDS = {
 interface Product {
   id: string;
   sku: string | null;
+  barcode: string | null;
   name: string;
   description: string | null;
   unitPriceCents: number;
@@ -138,6 +143,7 @@ interface Repeat {
   currency: string;
   nextDate: string | null;
   description: string;
+  amountCents: number;
   autoSend: boolean;
 }
 
@@ -813,6 +819,12 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
       {inv.status === 'draft' && can('stockShortages') ? (
         <ShortageNote invoiceId={id} version={JSON.stringify(inv.lines)} />
       ) : null}
+      <InvoicePoints
+        key={JSON.stringify(inv)}
+        invoiceId={id}
+        can={can}
+        done={reload('Points used.')}
+      />
       {paying ? (
         <RecordPayment
           invoice={inv}
@@ -894,6 +906,9 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
       {can('lateFees') ? <LateFeesCard invoiceId={id} currency={inv.currency} /> : null}
       {inv.status === 'open' || inv.status === 'paid' ? (
         <CreditNotesCard key={inv.creditedCents} invoice={inv} can={can} done={one.reload} />
+      ) : null}
+      {inv.status !== 'draft' && can('eInvoiceView') ? (
+        <EInvoiceCard id={id} name={label} can={can} />
       ) : null}
     </>
   );
@@ -1357,6 +1372,7 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
 const PRODUCT_FIELDS: FieldSpec[] = [
   { key: 'name', label: 'Name', required: true },
   { key: 'sku', label: 'Code (SKU)' },
+  { key: 'barcode', label: 'Barcode (the number under the stripes)' },
   { key: 'unitPrice', label: 'Price', type: 'number', required: true },
   { key: 'cost', label: 'What it costs you to buy (only you see this)', type: 'number' },
   { key: 'taxPercent', label: 'Tax %', type: 'number' },
@@ -1419,6 +1435,7 @@ export function Products({ can }: { can: Can }) {
             initial={{
               name: editing.name,
               sku: editing.sku ?? '',
+              barcode: editing.barcode ?? '',
               unitPrice: (editing.unitPriceCents / 100).toFixed(2),
               cost: editing.costCents === null ? '' : (editing.costCents / 100).toFixed(2),
               taxPercent: String(editing.taxRateBp / 100),
@@ -1430,7 +1447,10 @@ export function Products({ can }: { can: Can }) {
               setEditing(null);
             }}
             onSubmit={async (patch) => {
-              await call('updateProduct', { id: editing.id, patch: { cost: null, ...patch } });
+              await call('updateProduct', {
+                id: editing.id,
+                patch: { cost: null, barcode: null, ...patch },
+              });
               setEditing(null);
               list.reload();
             }}
@@ -1507,6 +1527,7 @@ export function RepeatInvoices({ can }: { can: Can }) {
     revenue: { currency: string; monthlyCents: number; count: number }[];
   }>('recurringInvoices');
   const [adding, setAdding] = useState(false);
+  const [cardFor, setCardFor] = useState<Repeat | null>(null);
   return (
     <>
       <Header title="Repeat invoices">
@@ -1545,6 +1566,16 @@ export function RepeatInvoices({ can }: { can: Can }) {
           />
         </Card>
       ) : null}
+      {cardFor === null ? null : (
+        <CardPayments
+          key={cardFor.id}
+          repeat={cardFor}
+          can={can}
+          onClose={() => {
+            setCardFor(null);
+          }}
+        />
+      )}
       <ErrorNote error={list.error} />
       {list.data === null ? (
         <Loading what="repeat invoices" />
@@ -1573,6 +1604,16 @@ export function RepeatInvoices({ can }: { can: Can }) {
                   <Badge tone={tone(r.status)}>{r.status}</Badge>
                 </td>
                 <td className="row">
+                  {can('cardPayments') ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCardFor(r);
+                      }}
+                    >
+                      Card payments
+                    </button>
+                  ) : null}
                   {r.status === 'active' && can('pauseRecurringInvoice') ? (
                     <ActionButton
                       label="Pause"

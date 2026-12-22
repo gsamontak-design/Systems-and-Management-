@@ -58,6 +58,21 @@ export * from './crm/projectTemplates.js';
 export * from './crm/nextStep.js';
 export * from './crm/competitors.js';
 export * from './crm/ownFields.js';
+export * from './service/ticketTypes.js';
+export * from './service/ticketTogether.js';
+export * from './service/callerChecks.js';
+export * from './service/majorProblems.js';
+export * from './service/fieldJobs.js';
+export * from './ai/ticketMood.js';
+export * from './ai/ticketGroups.js';
+export * from './revenue/mileage.js';
+export * from './crm/timeline.js';
+export {
+  deletePlanRule,
+  listPlanRules,
+  savePlanRule,
+  type PlanRule,
+} from './service/ticketPlans.js';
 export * from './crm/stageRules.js';
 export * from './crm/entryRules.js';
 export * from './crm/territories.js';
@@ -76,6 +91,7 @@ export * from './events/events.js';
 export * from './security/secrets.js';
 export * from './security/secretBox.js';
 export * from './security/publicFetch.js';
+export { openLiveSocket } from './security/liveSocket.js';
 export * from './security/apiKeys.js';
 export * from './security/aiAppSetup.js';
 export * from './security/aiConnections.js';
@@ -108,6 +124,13 @@ export * from './workflows/share.js';
 export * from './workflows/lookupTables.js';
 export * from './workflows/sharedValues.js';
 export * from './workflows/feedItems.js';
+export * from './ai/fixAutomation.js';
+export * from './workflows/appAccounts.js';
+export * from './workflows/checks.js';
+export * from './workflows/discordInbox.js';
+export * from './workflows/liveLinks.js';
+export * from './workflows/pdfLayouts.js';
+export { eventDetails } from './workflows/eventRules.js';
 export * from './workflows/feeds.js';
 export * from './workflows/webhookReply.js';
 export * from './team/notifications.js';
@@ -138,12 +161,17 @@ export * from './channels/addressCheck.js';
 export type { Dns } from './util/dns.js';
 export * from './channels/emailPictures.js';
 export * from './channels/brandKit.js';
+export * from './channels/ageCheck.js';
 export * from './channels/sms.js';
+export * from './util/textParts.js';
 export * from './channels/smsAccount.js';
 export * from './channels/chat.js';
 export * from './channels/replies.js';
 export * from './channels/mailboxes.js';
 export * from './channels/teamInbox.js';
+export * from './channels/textCampaigns.js';
+export * from './channels/textInbox.js';
+export { fileKind } from './util/fileKind.js';
 export * from './channels/mailLog.js';
 export * from './service/hours.js';
 export * from './service/tickets.js';
@@ -163,6 +191,10 @@ export * from './service/contracts.js';
 export * from './service/writtenContracts.js';
 export * from './service/signing.js';
 export * from './ai/quoteFromWords.js';
+export * from './ai/askReport.js';
+export * from './ai/planCampaign.js';
+export { pageFromWords } from './ai/pageFromWords.js';
+export * from './ai/explainCampaign.js';
 export * from './service/changeRequests.js';
 export * from './service/statusPage.js';
 export * from './revenue/money.js';
@@ -170,6 +202,8 @@ export * from './revenue/currency.js';
 export * from './revenue/products.js';
 export * from './revenue/suppliers.js';
 export * from './revenue/stock.js';
+export * from './revenue/stockPlaces.js';
+export * from './revenue/barcodes.js';
 export * from './revenue/customerValue.js';
 export * from './revenue/purchaseOrders.js';
 export * from './revenue/expenses.js';
@@ -197,6 +231,9 @@ export * from './revenue/lateFees.js';
 export * from './revenue/renewals.js';
 export * from './revenue/refunds.js';
 export * from './revenue/commission.js';
+export * from './revenue/rewards.js';
+export * from './revenue/loyalty.js';
+export * from './revenue/referrals.js';
 export * from './channels/actions.js';
 export * from './forms/forms.js';
 export * from './forms/optIn.js';
@@ -204,6 +241,55 @@ export * from './forms/pages.js';
 export * from './forms/pageTests.js';
 export * from './forms/popups.js';
 export * from './forms/heldEntries.js';
+export * from './forms/collectFormFiles.js';
+export { noteRelayCan, relayCan } from './relay/relayCan.js';
+export * from './service/ownSurveys.js';
+export {
+  eInvoice,
+  eInvoiceView,
+  saveEInvoiceBuyer,
+  saveEInvoiceSeller,
+  type EInvoiceView,
+} from './revenue/eInvoice.js';
+export { NO_VAT, type NoVat } from './revenue/eInvoiceXml.js';
+export {
+  deleteBookingResource,
+  listBookingResources,
+  pageResources,
+  saveBookingResource,
+  setPageResources,
+  type BookingResource,
+  type ResourceUse,
+} from './service/bookingResources.js';
+export { checkSite, listSiteChecks, MAX_SITE_PAGES } from './marketing/siteCheck.js';
+export type {
+  SavedSiteCheck,
+  SiteCheckDeps,
+  SiteFinding,
+  SiteReport,
+} from './marketing/siteCheck.js';
+export * from './marketing/aiSearch.js';
+export { HOLD_MINUTES, type PriceTarget } from './revenue/expectPayment.js';
+export {
+  onlinePayView,
+  preparePayLinks,
+  sendPayRequest,
+  setOnlinePrice,
+  syncOnlinePayments,
+  type OnlinePayment,
+} from './revenue/onlinePay.js';
+export {
+  askForCard,
+  listCardAgreements,
+  stopCardAgreement,
+  type CardAgreement,
+} from './revenue/cardAgreements.js';
+export {
+  listCardCharges,
+  retryCardCharge,
+  runCardPayments,
+  type CardCharge,
+} from './revenue/cardCharges.js';
 export * from './marketing/websiteVisits.js';
 export * from './marketing/liveVisitors.js';
 export * from './service/bookingReminders.js';
@@ -240,6 +326,7 @@ export * from './insights/funnel.js';
 export * from './insights/goals.js';
 export * from './insights/dealChanges.js';
 export * from './insights/reports.js';
+export * from './insights/unusualNumbers.js';
 export * from './insights/emailResults.js';
 export * from './insights/emailHealth.js';
 export * from './insights/unopened.js';
@@ -281,3 +368,16 @@ export * from './calls/suggestions.js';
 export * from './calls/keepCurrent.js';
 export * from './calls/qualityFixes.js';
 export * from './calls/dealProgress.js';
+export * from './inbound/robots.js';
+export * from './insights/subjectTest.js';
+export * from './channels/bestTime.js';
+export * from './channels/savedBlockText.js';
+export * from './channels/savedBlocks.js';
+export * from './channels/personalLinks.js';
+export * from './channels/recordFields.js';
+export * from './channels/suggestProducts.js';
+export * from './channels/emailContent.js';
+export * from './channels/emailCheck.js';
+export * from './channels/preferenceLink.js';
+export * from './marketing/folders.js';
+export * from './crm/personalDetails.js';
