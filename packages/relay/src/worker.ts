@@ -11,6 +11,8 @@ import { SiteStore, type SqlLike } from './store.js';
  *   /s/<site>/...                     public (see site.ts)
  *   /v1/sites/<site>/inbox|ack|config|chat|help|booking|pages|popups|forms|portal|quotes|status  the client's app, with its pull key
  *   /v1/sites/<site>/documents[/<id>]  the same, for files shared by private link
+ *   /v1/sites/<site>/signing[/<id>]    the same, for documents to sign
+ *   /v1/sites/<site>/portal/files[/<id>], /portal/uploads/<id>  files in the customer portal
  *   /v1/sites/<site>/live, /chat/files/<id>  who is on the website now, and files in chat
  *   POST /v1/sites                    Sam only, with the admin token: add a client
  */
@@ -44,9 +46,9 @@ async function forward(env: Env, siteId: string, scope: Scope, path: string, req
       path,
     )
       ? MAX_HELP_BODY
-      : scope === 'owner' && path.startsWith('/documents/')
+      : scope === 'owner' && (path.startsWith('/documents/') || path.startsWith('/portal/files/'))
         ? MAX_DOCUMENT_BODY
-        : path.startsWith('/chat/files/') || /^\/chat\/[^/]+\/file$/.test(path)
+        : path.startsWith('/chat/files/') || /^\/(?:chat|portal)\/[^/]+\/file$/.test(path)
           ? MAX_CHAT_FILE_BODY
           : MAX_BODY;
   if (declared > max) return json(413, { error: { message: 'Too big' } });
@@ -67,7 +69,7 @@ async function forward(env: Env, siteId: string, scope: Scope, path: string, req
 const SITE = '([A-Za-z0-9_-]{16,64})';
 const PUBLIC = new RegExp(`^/s/${SITE}(/.*)$`);
 const OWNER = new RegExp(
-  `^/v1/sites/${SITE}(/(?:inbox|ack|config|live|chat(?:/files/[A-Za-z0-9_-]{1,64})?|help|booking|pages|popups|forms|portal|quotes|status|documents(?:/[0-9a-f]{64})?))$`,
+  `^/v1/sites/${SITE}(/(?:inbox|ack|config|live|chat(?:/files/[A-Za-z0-9_-]{1,64})?|help|booking|pages|popups|forms|portal(?:/files(?:/[0-9a-f]{64})?|/uploads/[A-Za-z0-9_-]{1,64})?|quotes|status|(?:documents|signing)(?:/[0-9a-f]{64})?))$`,
 );
 
 export async function handleRequest(request: Request, env: Env): Promise<Response> {

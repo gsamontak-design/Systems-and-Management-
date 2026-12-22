@@ -278,7 +278,8 @@ describe('tracked documents', () => {
         .map((r) => Buffer.from(r.bytes as unknown as ArrayBuffer)),
     );
     expect(kept.includes('Quote for Ann')).toBe(false);
-    expect(kept.includes('pdf')).toBe(false);
+    // Long enough not to turn up by chance in 2.5 MB of sealed bytes, as "pdf" did.
+    expect(kept.includes("Ann's quote (1)")).toBe(false);
     expect(JSON.stringify(sql.exec('SELECT * FROM documents').toArray())).not.toContain(token);
 
     // Looking at the page (as link previews do) is not an open; pressing the button is.

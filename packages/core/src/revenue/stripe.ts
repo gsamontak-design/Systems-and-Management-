@@ -11,6 +11,7 @@ import {
   listInvoices,
   paymentLinkId,
   recordPayment,
+  rightPaymentLink,
   setPaymentLink,
   type Invoice,
 } from './invoices.js';
@@ -161,7 +162,11 @@ export async function createPaymentLink(
     const old = await stripeCall(ctx, fetchImpl, 'GET', `/v1/payment_links/${oldId}`, {});
     if (old.active === true && old.metadata !== null && typeof old.metadata === 'object') {
       const meta = old.metadata as Record<string, unknown>;
-      if (meta.sam_amount === String(amount)) return inv;
+      if (meta.sam_amount === String(amount)) {
+        const same = { id: oldId, url: inv.paymentLinkUrl, cents: inv.balanceCents };
+        if (rightPaymentLink(ctx, inv) === null) setPaymentLink(ctx, inv.id, same);
+        return getInvoice(ctx, inv.id);
+      }
     }
   }
   const business = getSettings(ctx)?.businessName ?? 'Invoice';
@@ -179,7 +184,7 @@ export async function createPaymentLink(
   }
   // Payments made on the old link still count: they are checked before it is replaced.
   if (oldId !== null) await syncInvoice(ctx, fetchImpl, inv.id, oldId);
-  setPaymentLink(ctx, inv.id, { id: link.id, url: link.url });
+  setPaymentLink(ctx, inv.id, { id: link.id, url: link.url, cents: inv.balanceCents });
   if (oldId !== null) await deactivate(ctx, fetchImpl, oldId);
   return getInvoice(ctx, inv.id);
 }

@@ -43,6 +43,7 @@ export const ITEM_KINDS = [
   'confirm',
   'document',
   'visit',
+  'sign',
 ] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
@@ -120,6 +121,7 @@ export const VISITOR_LIMITS = {
   visit: 300,
   file: 20,
   live: 600,
+  sign: 30,
 } as const;
 
 export interface LandingPageData {
@@ -141,6 +143,14 @@ export interface PortalEntry {
   expiresAt: string;
   iv: string;
   ct: string;
+}
+
+/** A document to sign, encrypted the same way. */
+export interface SignEntry extends PortalEntry {
+  /** Wrong codes typed since the app last sent it. */
+  tries: number;
+  /** What the customer did, until the app has seen it. */
+  done: 'signed' | 'declined' | null;
 }
 
 export const SERVICE_STATES = ['working', 'slow', 'down', 'maintenance'] as const;
@@ -176,6 +186,12 @@ export interface ChatReply {
 
 /** Files waiting: from visitors until the app collects them, to visitors until the chat ends. */
 export const MAX_CHAT_FILES = 40;
+/** Files customers sent from their portal, until the app collects them or a month is over. */
+export const MAX_PORTAL_UPLOADS = 60;
+const UPLOAD_DAYS = 30;
+/** Where shared files are listed; the bytes of each are in document_parts, under this prefix. */
+const FILE_PARTS = { documents: '', portal_files: 'portal:' } as const;
+type FileTable = keyof typeof FILE_PARTS;
 /** How long someone counts as being on the website after their browser last said so. */
 export const LIVE_MS = 150_000;
 const MAX_LIVE = 500;
@@ -202,6 +218,10 @@ export class SiteStore {
     sql.exec(
       `CREATE TABLE IF NOT EXISTS quotes (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, iv TEXT NOT NULL, ct TEXT NOT NULL)`,
     );
+    // Documents to sign, encrypted the same way.
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS signing (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, iv TEXT NOT NULL, ct TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, done TEXT)`,
+    );
     // Shared files, encrypted with a key made from the link's secret; id is that secret's sha256.
     sql.exec(
       `CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0)`,
@@ -219,6 +239,11 @@ export class SiteStore {
     sql.exec(
       `CREATE TABLE IF NOT EXISTS chat_files (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, reply_id INTEGER, name TEXT, size INTEGER)`,
     );
+    // Files in the customer portal, kept like documents; and ones customers sent, sealed to the app.
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS portal_files (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0)`,
+    );
+    sql.exec(`CREATE TABLE IF NOT EXISTS portal_uploads (id TEXT PRIMARY KEY, at TEXT NOT NULL)`);
     sql.exec(
       `CREATE TABLE IF NOT EXISTS help_versions (slug TEXT NOT NULL, language TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (slug, language))`,
     );
@@ -289,6 +314,36 @@ export class SiteStore {
   dropChatFile(id: string): void {
     this.sql.exec('DELETE FROM document_parts WHERE id = ?', `chat:${id}`);
     this.sql.exec('DELETE FROM chat_files WHERE id = ?', id);
+  }
+
+  /** Keeps a file a customer sent (already sealed). False when too many are waiting. */
+  addPortalUpload(id: string, bytes: ArrayBuffer, now: Date): boolean {
+    this.forgetOldUploads(now);
+    const n = Number(this.sql.exec('SELECT count(*) AS n FROM portal_uploads').toArray()[0]?.n);
+    if (n >= MAX_PORTAL_UPLOADS) return false;
+    this.sql.exec('INSERT INTO portal_uploads (id, at) VALUES (?, ?)', id, now.toISOString());
+    this.saveParts(`upload:${id}`, bytes);
+    return true;
+  }
+
+  portalUpload(id: string): Uint8Array<ArrayBuffer> | null {
+    return this.sql.exec('SELECT id FROM portal_uploads WHERE id = ?', id).toArray().length === 0
+      ? null
+      : this.documentBytes(`upload:${id}`);
+  }
+
+  dropPortalUpload(id: string): void {
+    this.sql.exec('DELETE FROM document_parts WHERE id = ?', `upload:${id}`);
+    this.sql.exec('DELETE FROM portal_uploads WHERE id = ?', id);
+  }
+
+  forgetOldUploads(now: Date): void {
+    const before = new Date(now.getTime() - UPLOAD_DAYS * 86_400_000).toISOString();
+    for (const { id } of this.sql
+      .exec('SELECT id FROM portal_uploads WHERE at < ?', before)
+      .toArray()) {
+      this.dropPortalUpload(String(id));
+    }
   }
 
   /**
@@ -389,11 +444,16 @@ export class SiteStore {
   }
 
   /** Replaces every customer portal page (or quote page) with what the app published. */
-  replacePortal(entries: PortalEntry[], table: 'portal' | 'quotes' = 'portal'): void {
-    this.sql.exec(`DELETE FROM ${table}`);
+  replacePortal(
+    entries: PortalEntry[],
+    table: 'portal' | 'quotes' = 'portal',
+    /** More pages next to the ones there, when they didn't fit in one go. */
+    add = false,
+  ): void {
+    if (!add) this.sql.exec(`DELETE FROM ${table}`);
     for (const e of entries) {
       this.sql.exec(
-        `INSERT INTO ${table} (id, expires_at, iv, ct) VALUES (?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO ${table} (id, expires_at, iv, ct) VALUES (?, ?, ?, ?)`,
         e.id,
         e.expiresAt,
         e.iv,
@@ -411,6 +471,50 @@ export class SiteStore {
       : { id: String(r.id), expiresAt: String(r.expires_at), iv: String(r.iv), ct: String(r.ct) };
   }
 
+  /** Forgets every document to sign but these. Returns the ones that were never sent. */
+  keepSigning(ids: string[]): string[] {
+    const wanted = new Set(ids);
+    for (const { id } of this.sql.exec('SELECT id FROM signing').toArray()) {
+      if (!wanted.delete(String(id))) {
+        this.sql.exec('DELETE FROM signing WHERE id = ?', String(id));
+      }
+    }
+    return [...wanted];
+  }
+
+  saveSigning(e: PortalEntry): void {
+    this.sql.exec(
+      `INSERT INTO signing (id, expires_at, iv, ct) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE
+       SET expires_at = excluded.expires_at, iv = excluded.iv, ct = excluded.ct, tries = 0, done = NULL`,
+      e.id,
+      e.expiresAt,
+      e.iv,
+      e.ct,
+    );
+  }
+
+  signEntry(id: string): SignEntry | null {
+    const r = this.sql.exec('SELECT * FROM signing WHERE id = ?', id).toArray()[0];
+    return r === undefined
+      ? null
+      : {
+          id: String(r.id),
+          expiresAt: String(r.expires_at),
+          iv: String(r.iv),
+          ct: String(r.ct),
+          tries: Number(r.tries),
+          done: r.done as SignEntry['done'],
+        };
+  }
+
+  wrongCode(id: string): void {
+    this.sql.exec('UPDATE signing SET tries = tries + 1 WHERE id = ?', id);
+  }
+
+  signingDone(id: string, done: 'signed' | 'declined'): void {
+    this.sql.exec('UPDATE signing SET done = ? WHERE id = ?', done, id);
+  }
+
   /** Replaces the status page; null takes it down. */
   replaceStatus(page: StatusPageData | null): void {
     this.sql.exec("DELETE FROM config WHERE k = 'status_page'");
@@ -425,31 +529,34 @@ export class SiteStore {
   }
 
   /** Keeps only these shared files. Returns the ids whose contents are still needed. */
-  keepDocuments(links: { id: string; expiresAt: string }[]): string[] {
+  keepDocuments(
+    links: { id: string; expiresAt: string }[],
+    table: FileTable = 'documents',
+  ): string[] {
     const wanted = new Set(links.map((l) => l.id));
-    for (const { id } of this.sql.exec('SELECT id FROM documents').toArray()) {
+    for (const { id } of this.sql.exec(`SELECT id FROM ${table}`).toArray()) {
       if (wanted.has(String(id))) continue;
-      this.sql.exec('DELETE FROM document_parts WHERE id = ?', String(id));
-      this.sql.exec('DELETE FROM documents WHERE id = ?', String(id));
+      this.sql.exec('DELETE FROM document_parts WHERE id = ?', FILE_PARTS[table] + String(id));
+      this.sql.exec(`DELETE FROM ${table} WHERE id = ?`, String(id));
     }
     for (const l of links) {
       this.sql.exec(
-        'INSERT INTO documents (id, expires_at) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET expires_at = excluded.expires_at',
+        `INSERT INTO ${table} (id, expires_at) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET expires_at = excluded.expires_at`,
         l.id,
         l.expiresAt,
       );
     }
     return this.sql
-      .exec('SELECT id FROM documents WHERE ready = 0 ORDER BY id')
+      .exec(`SELECT id FROM ${table} WHERE ready = 0 ORDER BY id`)
       .toArray()
       .map((r) => String(r.id));
   }
 
   /** Saves a shared file's (encrypted) contents. False if its link isn't on. */
-  saveDocument(id: string, bytes: ArrayBuffer): boolean {
-    if (this.document(id) === null) return false;
-    this.saveParts(id, bytes);
-    this.sql.exec('UPDATE documents SET ready = 1 WHERE id = ?', id);
+  saveDocument(id: string, bytes: ArrayBuffer, table: FileTable = 'documents'): boolean {
+    if (this.document(id, table) === null) return false;
+    this.saveParts(FILE_PARTS[table] + id, bytes);
+    this.sql.exec(`UPDATE ${table} SET ready = 1 WHERE id = ?`, id);
     return true;
   }
 
@@ -462,13 +569,24 @@ export class SiteStore {
     }
   }
 
-  document(id: string): { expiresAt: string; ready: boolean } | null {
+  document(
+    id: string,
+    table: FileTable = 'documents',
+  ): { expiresAt: string; ready: boolean } | null {
     const row = this.sql
-      .exec('SELECT expires_at, ready FROM documents WHERE id = ?', id)
+      .exec(`SELECT expires_at, ready FROM ${table} WHERE id = ?`, id)
       .toArray()[0];
     return row === undefined
       ? null
       : { expiresAt: String(row.expires_at), ready: Number(row.ready) === 1 };
+  }
+
+  /** A file in the portal that is ready and still valid. */
+  portalFile(id: string, now: Date): Uint8Array<ArrayBuffer> | null {
+    const f = this.document(id, 'portal_files');
+    return f?.ready === true && f.expiresAt > now.toISOString()
+      ? this.documentBytes(FILE_PARTS.portal_files + id)
+      : null;
   }
 
   documentBytes(id: string): Uint8Array<ArrayBuffer> {

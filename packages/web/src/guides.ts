@@ -67,6 +67,21 @@ export const GUIDES: Guide[] = [
         text: 'Finds the same person twice and joins the two, keeping both histories.',
       },
       {
+        path: 'call-notes',
+        title: 'Call notes',
+        text: 'Record or type what was said in a call, a meeting or on a visit. This computer writes it down and suggests a summary, tasks and changes for you to approve.',
+      },
+      {
+        path: 'map',
+        title: 'Map of customers',
+        text: 'Shows who is where and who is near someone, from a latitude and longitude. Nothing is sent out unless you turn on finding places from postcodes.',
+      },
+      {
+        path: 'restore',
+        title: 'Bring records back',
+        text: 'Puts records back to how they were at a past date, for example before a bad import. You see every change first.',
+      },
+      {
         path: 'quality',
         title: 'Data quality',
         text: 'Shows records with something missing or out of date.',
@@ -158,6 +173,11 @@ export const GUIDES: Guide[] = [
       'Close it when it is solved.',
     ],
     also: [
+      {
+        path: 'inbox',
+        title: 'Team inbox',
+        text: 'Email with your customers in one place: who answers, what is new and what is done.',
+      },
       { path: 'chats', title: 'Chat', text: 'Talk to people on your website.' },
       {
         path: 'help',
@@ -228,6 +248,16 @@ export const GUIDES: Guide[] = [
       },
       { path: 'expenses', title: 'Expenses', text: 'What you spent, and what to bill on.' },
       {
+        path: 'contracts-to-sign',
+        title: 'Contracts to sign',
+        text: 'Contracts you write from templates and send to be signed online, with a certificate.',
+      },
+      {
+        path: 'commission',
+        title: 'Commission',
+        text: 'What each person earns on won deals or paid invoices, by your own rules.',
+      },
+      {
         path: 'money-reports',
         title: 'Tax and profit',
         text: 'Tax you charged, and what each product earns.',
@@ -242,6 +272,7 @@ export const GUIDES: Guide[] = [
       'Pick what to count and how to split it, then save the report.',
       'Put the reports you look at most together on a dashboard.',
       'Have one emailed to you every week or month.',
+      'Use “How a detail changed over time” to see, month by month, how many had each value.',
     ],
   },
   {
@@ -280,6 +311,7 @@ export const GUIDES: Guide[] = [
     steps: [
       'Give the new kind a name and its fields.',
       'Then add records and link them to people.',
+      'Add a link field to connect two kinds, such as a visit and the pet it was for.',
     ],
   },
   {

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Workspace } from '../config/workspace.js';
 import { SamError } from '../errors.js';
 import { recordEvent } from '../events/events.js';
-import { getRelayConnection, relayPublicBaseUrl } from '../relay/relay.js';
+import { getRelayConnection, oldRelay, relayPublicBaseUrl } from '../relay/relay.js';
 import { randomToken, sha256 } from '../security/secrets.js';
 import { getTicket } from '../service/tickets.js';
 import { timestamp, type Ctx } from './context.js';
@@ -164,25 +164,32 @@ export function sealFile(token: string, name: string, bytes: Buffer): Buffer {
   ]);
 }
 
-const PUBLISHED = 'file_links_published';
 const missingSchema = z.object({ missing: z.array(z.string()) });
 
+/** A file the relay should hold, encrypted with its token. */
+export interface FileToPublish {
+  fileId: string;
+  token: string;
+  expiresAt: string;
+}
+
 /**
- * Tells the relay which links are live: it forgets every other file, and is then sent the
- * ones it doesn't have yet. Does nothing until a file has been shared.
+ * Tells the relay which files to hold in one of its two places: it forgets every other one
+ * there, and is then sent the ones it doesn't have yet. Nothing is sent until there was one.
  */
-export async function publishFileLinks(
+export async function publishFiles(
   ctx: Ctx,
   workspace: Workspace,
-  fetchImpl: typeof fetch = fetch,
-): Promise<{ links: number }> {
+  where: { path: '/documents' | '/portal/files'; meta: string },
+  files: FileToPublish[],
+  fetchImpl: typeof fetch,
+): Promise<void> {
   const conn = getRelayConnection(ctx);
   if (conn === null) throw new SamError('VALIDATION', 'The relay is not connected yet');
-  const rows = liveRows(ctx);
-  const was = ctx.db.prepare('SELECT 1 FROM workspace_meta WHERE key = ?').get(PUBLISHED);
-  if (rows.length === 0 && was === undefined) return { links: 0 };
+  const was = ctx.db.prepare('SELECT 1 FROM workspace_meta WHERE key = ?').get(where.meta);
+  if (files.length === 0 && was === undefined) return;
   const send = async (path: string, type: string, body: string | Uint8Array<ArrayBuffer>) => {
-    const res = await fetchImpl(`${conn.url}/v1/sites/${conn.siteId}/documents${path}`, {
+    const res = await fetchImpl(`${conn.url}/v1/sites/${conn.siteId}${where.path}${path}`, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${conn.pullKey}`, 'Content-Type': type },
       body,
@@ -190,6 +197,7 @@ export async function publishFileLinks(
     const answer = (await res.json().catch(() => null)) as {
       error?: { message?: string };
     } | null;
+    if (res.status === 404 && where.path === '/portal/files') throw oldRelay('files');
     if (!res.ok) {
       throw new SamError(
         'CONFLICT',
@@ -201,32 +209,47 @@ export async function publishFileLinks(
   const answer = await send(
     '',
     'application/json',
-    JSON.stringify({ links: rows.map((r) => ({ id: r.token_hash, expiresAt: r.expires_at })) }),
+    JSON.stringify({ links: files.map((f) => ({ id: sha256(f.token), expiresAt: f.expiresAt })) }),
   );
   // From here on the relay may hold files, so an empty list must be sent one day too.
   ctx.db
     .prepare(
-      rows.length === 0
+      files.length === 0
         ? 'DELETE FROM workspace_meta WHERE key = ?'
         : "INSERT INTO workspace_meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO NOTHING",
     )
-    .run(PUBLISHED);
+    .run(where.meta);
   const { missing } = parseInput(missingSchema, answer, 'answer from the relay');
   let problem: Error | undefined;
-  for (const r of rows.filter((x) => missing.includes(x.token_hash))) {
+  for (const f of files.filter((x) => missing.includes(sha256(x.token)))) {
     try {
-      const { file, bytes } = readRecordFile(ctx, workspace, r.file_id);
+      const { file, bytes } = readRecordFile(ctx, workspace, f.fileId);
       await send(
-        `/${r.token_hash}`,
+        `/${sha256(f.token)}`,
         'application/octet-stream',
-        new Uint8Array(sealFile(r.token, file.name, bytes)),
+        new Uint8Array(sealFile(f.token, file.name, bytes)),
       );
     } catch (error) {
       problem ??= error instanceof Error ? error : new Error(String(error)); // One bad file must not hold up the others.
     }
   }
   if (problem !== undefined) throw problem;
-  return { links: rows.length };
+}
+
+/** Sends the relay the files with a live link (see publishFiles). */
+export async function publishFileLinks(
+  ctx: Ctx,
+  workspace: Workspace,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ links: number }> {
+  const files = liveRows(ctx).map((r) => ({
+    fileId: r.file_id,
+    token: r.token,
+    expiresAt: r.expires_at,
+  }));
+  const where = { path: '/documents', meta: 'file_links_published' } as const;
+  await publishFiles(ctx, workspace, where, files, fetchImpl);
+  return { links: files.length };
 }
 
 const openSchema = z.object({ id: z.string().regex(/^[0-9a-f]{64}$/) }).strict();

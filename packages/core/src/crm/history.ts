@@ -168,9 +168,11 @@ const FIELD_LABELS: Record<string, string> = {
   reason: 'Reason',
   competitor: 'Competitor',
   labels: 'Labels',
+  place: 'Place on the map',
 };
 
-const BY: Record<string, string> = {
+/** Who a change is put down to when no person made it. */
+export const BY: Record<string, string> = {
   ai: 'AI',
   automation: 'Automation',
   import: 'Import',
@@ -223,7 +225,7 @@ export function fieldReader(
     if (value === null || value === undefined || value === '') return null;
     if (field === 'amountCents' && typeof value === 'number') return formatMoney(value, currency);
     if (field === 'lifecycleStage' && typeof value === 'string') return value.replace(/_/g, ' ');
-    const sql = LOOKUPS[field];
+    const sql = field.startsWith('link:') ? LOOKUPS.contactId : LOOKUPS[field];
     if (sql !== undefined && typeof value === 'string') {
       const row = ctx.db.prepare(sql).get(value) as { name: string | null } | undefined;
       return row?.name ?? '(removed)';
@@ -235,7 +237,10 @@ export function fieldReader(
   const label = (field: string) =>
     field.startsWith('custom.')
       ? (customs.get(field.slice(7)) ?? field.slice(7))
-      : (FIELD_LABELS[field] ?? field);
+      : // A link to someone else, by the name it had (see contactLinks.ts).
+        field.startsWith('link:')
+        ? field.slice(5)
+        : (FIELD_LABELS[field] ?? field);
   return { label, show };
 }
 

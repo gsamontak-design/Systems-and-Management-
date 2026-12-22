@@ -245,7 +245,7 @@ function copyFiles(from: string, to: string, key: LockKey | null): void {
   }
 }
 
-const FILE_TABLES = ['files', 'template_files', 'chat_files'];
+const FILE_TABLES = ['files', 'template_files', 'chat_files', 'expense_receipts', 'call_sounds'];
 
 /** Every attached file the database knows, that SAM still has, must be in the copy, whole. */
 function checkFiles(ctx: Ctx, workspace: Workspace, to: string, locked: boolean): void {

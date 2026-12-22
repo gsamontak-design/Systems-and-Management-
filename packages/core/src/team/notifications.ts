@@ -38,6 +38,7 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
   'form.submitted': (who, p) =>
     `${who} filled in ${typeof p.formName === 'string' ? `“${p.formName}”` : 'a form'}`,
   'email.replied': (who) => `${who} replied to an email`,
+  'mail.assigned': (_who, p) => `${text(p.by, 'Someone')} gave you an email conversation to answer`,
   'chat.received': (who) => `${who} sent a chat message`,
   'sms.received': (who) => `${who} sent a text`,
   'booking.created': (who) => `${who} booked an appointment`,
@@ -45,6 +46,10 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
   'quote.opened': (who, p) => `${who} opened quote ${text(p.number, '')}: ${text(p.title, '')}`,
   'quote.accepted': (who) => `${who} accepted a quote`,
   'quote.declined': (who) => `${who} declined a quote`,
+  'signature.signed': (who, p) => `${who} signed ${text(p.label, 'a document')}`,
+  'signature.declined': (who, p) => `${who} declined to sign ${text(p.label, 'a document')}`,
+  'signature.refused': (who, p) =>
+    `${who} tried to sign ${text(p.label, 'a document')}, but it was not saved: ${text(p.reason, '')}`,
   'quote.approval_requested': (who, p) =>
     `${typeof p.by === 'string' ? p.by : 'Someone'} asks you to approve quote ${
       typeof p.number === 'string' ? p.number : ''
@@ -103,6 +108,11 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `The change “${text(p.title, '')}” was ${
       p.decision === 'approved' ? 'approved' : 'rejected'
     } by ${text(p.by, 'an admin')}${typeof p.note === 'string' ? `: ${p.note}` : ''}`,
+  'portal.file': (who, p) => `${who} sent the file “${text(p.name, '')}” from their page`,
+  'plan.step': (who, p) =>
+    `${who === 'Someone' ? 'The buyer' : who} marked “${text(p.step, 'a step')}” as ${
+      p.done === true ? 'done' : 'not done'
+    } in the plan for “${text(p.deal, 'a deal')}”`,
   'document.opened': (who, p) => `${who} opened the document “${text(p.name, '')}”`,
   'email.first_opened': (who, p) =>
     `${who} opened your email${typeof p.subject === 'string' ? ` “${p.subject}”` : ''}`,
@@ -145,7 +155,7 @@ export function listNotifications(
         WHERE u.id = @me AND (u.role IN ('owner', 'admin') OR r.permissions LIKE '%"configure"%'))
       WHEN e.type IN ('quote.approval_decided', 'marketing.approval_decided', 'change.approval_decided')
       THEN json_extract(e.properties, '$.requestedBy') IS @me
-      WHEN e.type = 'task.reminder' AND json_extract(e.properties, '$.userId') IS NOT NULL
+      WHEN e.type IN ('task.reminder', 'plan.step', 'mail.assigned') AND json_extract(e.properties, '$.userId') IS NOT NULL
       THEN json_extract(e.properties, '$.userId') = @me
       ELSE (c.id IS NULL OR c.owner_id IS NULL OR c.owner_id = @me) END)`;
   const rows = ctx.db

@@ -26,6 +26,10 @@ export interface Expense {
   billable: boolean;
   invoiceId: string | null;
   invoiceNumber: number | null;
+  /** What came with the photo or PDF it was read from (see receipts.ts). */
+  receiptName: string | null;
+  shop: string | null;
+  taxCents: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -46,6 +50,9 @@ interface ExpenseRow {
   billable: number;
   live_invoice_id: string | null;
   invoice_number: number | null;
+  receipt_name: string | null;
+  shop: string | null;
+  tax_cents: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -66,15 +73,20 @@ const fromRow = (r: ExpenseRow): Expense => ({
   billable: r.billable === 1,
   invoiceId: r.live_invoice_id,
   invoiceNumber: r.invoice_number,
+  receiptName: r.receipt_name,
+  shop: r.shop,
+  taxCents: r.tax_cents,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
 
 const SELECT = `SELECT e.*, s.name AS supplier_name, p.name AS project_name, co.name AS company_name,
-    i.id AS live_invoice_id, i.number AS invoice_number
+    i.id AS live_invoice_id, i.number AS invoice_number,
+    r.name AS receipt_name, r.shop, r.tax_cents
   FROM expenses e LEFT JOIN suppliers s ON s.id = e.supplier_id
   LEFT JOIN projects p ON p.id = e.project_id LEFT JOIN companies co ON co.id = e.company_id
-  LEFT JOIN invoices i ON i.id = e.invoice_id AND i.status <> 'void'`;
+  LEFT JOIN invoices i ON i.id = e.invoice_id AND i.status <> 'void'
+  LEFT JOIN expense_receipts r ON r.expense_id = e.id`;
 
 const date = z.iso.date();
 const updateSchema = z

@@ -836,6 +836,40 @@ export interface Expense {
   billable: boolean;
   invoiceId: string | null;
   invoiceNumber: number | null;
+  receiptName: string | null;
+  shop: string | null;
+  taxCents: number | null;
+}
+
+/** What SAM read on a receipt, each with the words it came from; null when not found. */
+interface Seen<T> {
+  value: T;
+  written: string;
+}
+export interface ReadReceipt {
+  readable: boolean;
+  shop: Seen<string> | null;
+  date: Seen<string> | null;
+  totalCents: Seen<number> | null;
+  taxCents: Seen<number> | null;
+  currency: Seen<string> | null;
+  supplierId: string | null;
+}
+
+/** core's DealPlan: steps shared with the buyer of a deal. */
+export interface PlanStep {
+  id: string;
+  title: string;
+  dueOn: string | null;
+  who: 'us' | 'buyer';
+  doneAt: string | null;
+  doneBy: string | null;
+}
+export interface DealPlan {
+  title: string;
+  inPortal: boolean;
+  link: { url: string | null; expiresAt: string } | null;
+  steps: PlanStep[];
 }
 
 interface ExpenseSum {

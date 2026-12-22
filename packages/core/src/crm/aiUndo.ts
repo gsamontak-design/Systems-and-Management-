@@ -72,21 +72,22 @@ interface Change {
   changed_at: string;
 }
 
-interface Step {
+export interface Step {
   item: UndoItem;
   field: string;
   /** The value to put back. */
   target: unknown;
 }
 
-const NAMES: Record<HistoryRecord, string> = {
+/** SQL for the name to show for a record, by its id. */
+export const NAMES: Record<HistoryRecord, string> = {
   contact: `SELECT coalesce(nullif(trim(coalesce(first_name, '') || ' ' || coalesce(last_name, '')), ''),
     email, phone) FROM contacts WHERE id = ?`,
   company: 'SELECT name FROM companies WHERE id = ?',
   deal: 'SELECT name FROM deals WHERE id = ?',
 };
 
-const read: Record<HistoryRecord, (ctx: Ctx, id: string) => object> = {
+export const read: Record<HistoryRecord, (ctx: Ctx, id: string) => object> = {
   contact: getContact,
   company: getCompany,
   deal: getDeal,
@@ -230,7 +231,8 @@ export function previewAiUndo(ctx: Ctx, input: AiChangesWanted): AiUndoPlan {
   return { items: steps.map((s) => s.item), made: madeIn(ctx, input), more };
 }
 
-function putBack(ctx: Ctx, { item, field, target }: Step): void {
+/** Puts one value back by an ordinary change. `reason` is a deal's, when its stage goes back. */
+export function putBack(ctx: Ctx, { item, field, target }: Step, was?: { reason: unknown }): void {
   const { recordType: type, recordId: id } = item;
   if (field === 'labels') {
     setLabels(ctx, type, id, (target ?? []) as string[]);
@@ -246,13 +248,17 @@ function putBack(ctx: Ctx, { item, field, target }: Step): void {
     return;
   }
   if (field === 'stageId') {
-    const reason = ctx.db
-      .prepare(
-        `SELECT json_extract(old_value, '$') FROM record_changes
-         WHERE record_type = 'deal' AND record_id = ? AND field = 'reason' ORDER BY id DESC LIMIT 1`,
-      )
-      .pluck()
-      .get(id) as string | null | undefined;
+    const reason = (
+      was === undefined
+        ? ctx.db
+            .prepare(
+              `SELECT json_extract(old_value, '$') FROM record_changes
+               WHERE record_type = 'deal' AND record_id = ? AND field = 'reason' ORDER BY id DESC LIMIT 1`,
+            )
+            .pluck()
+            .get(id)
+        : was.reason
+    ) as string | null | undefined;
     moveDeal(ctx, id, target as string, reason ?? undefined);
     return;
   }

@@ -13,6 +13,7 @@ import {
   useLoad,
 } from '../ui.js';
 import { FilterBuilder } from './ContactTools.js';
+import { ProgressRules } from './Suggestions.js';
 
 type Can = (op: string) => boolean;
 
@@ -487,6 +488,7 @@ export function Pipelines({ can }: { can: Can }) {
   const rules = useLoad<Record<string, string[]>>('stageRules');
   const [adding, setAdding] = useState(false);
   const [needs, setNeeds] = useState<string | null>(null);
+  const [moving, setMoving] = useState<string | null>(null);
   return (
     <>
       <Header title="Pipelines">
@@ -557,7 +559,25 @@ export function Pipelines({ can }: { can: Can }) {
                   What each stage needs: {p.name}
                 </button>
               ) : null}
+              {can('saveDealProgressRule') ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoving(moving === p.id ? null : p.id);
+                  }}
+                >
+                  When deals move forward: {p.name}
+                </button>
+              ) : null}
             </div>
+            {moving === p.id ? (
+              <ProgressRules
+                stages={p.stages}
+                done={() => {
+                  setMoving(null);
+                }}
+              />
+            ) : null}
             {needs === p.id && rules.data !== null ? (
               <StageNeeds
                 pipeline={p}

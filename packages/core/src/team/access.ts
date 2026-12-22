@@ -30,6 +30,7 @@ const OWNED: Record<string, (group: { ids: string; names: string }) => string> =
   projects: (g) => `t.owner_id IN (${g.ids})`,
   // Tickets keep the name of who handles them.
   tickets: (g) => `lower(t.assignee) IN (${g.names})`,
+  mail_conversations: (g) => `t.assignee_id IN (${g.ids})`,
   time_entries: (g) => `t.user_id IN (${g.ids})`,
   bookings: (g) => `t.host_id IN (${g.ids})`,
   sales_goals: (g) => `t.user_id IN (${g.ids})`,
@@ -37,11 +38,15 @@ const OWNED: Record<string, (group: { ids: string; names: string }) => string> =
 };
 const OWNER_COLUMN: Record<string, string> = {
   tickets: 'assignee',
+  mail_conversations: 'assignee_id',
   time_entries: 'user_id',
   bookings: 'host_id',
   sales_goals: 'user_id',
   activity_goals: 'user_id',
 };
+
+/** Shown to whoever made them, too, whatever they are linked to. */
+const MADE_BY: Record<string, string> = { call_notes: 'created_by' };
 
 /** Shown even when linked to no record at all: the business's own things. */
 const SHOWN_UNLINKED = new Set(['assets', 'custom_records', 'stock_movements']);
@@ -71,18 +76,28 @@ function special(me: string, hidden: readonly string[]): Record<string, string> 
       hidden.filter((h) => h.includes('.custom.')),
     )})`,
     suppressions: `lower(t.address) IN (${known})`,
-    pending_changes: `t.user_id = ${me}`,
+    pending_changes: `t.user_id = ${me} AND ${noDetails(hidden)}`,
     // Form entries held back, before anyone has looked at whose they are; what the AI's own
     // helpers wrote after reading every record; and the test answers.
     held_entries: '0',
+    // Email sent in to be logged, before anyone has said whose it is.
+    mail_held: '0',
     ai_agent_runs: '0',
     ai_tests: '0',
     ai_memories: '0',
     ai_questions: `t.user_id = ${me}`,
     sample_records: '0',
     webhook_deliveries: '0',
+    // Postcodes of people they may not see.
+    address_lookups: '0',
   };
 }
+
+/** Without the new values SAM proposes for details: they could be of a hidden field. */
+const noDetails = (hidden: readonly string[]) =>
+  hidden.length === 0
+    ? '1'
+    : `t.id NOT IN (SELECT change_id FROM main.ai_suggestions WHERE field NOT IN ('task', 'stage'))`;
 
 const quote = (text: string) => `'${text.replaceAll("'", "''")}'`;
 const list = (values: string[]) => (values.length === 0 ? "''" : values.map(quote).join(', '));
@@ -163,7 +178,11 @@ function cover(db: Db, user: User): void {
   );
   const all = special(quote(user.id), hidden);
   const rules: Record<string, string> = everything
-    ? { record_changes: all.record_changes ?? '0', custom_field_defs: all.custom_field_defs ?? '0' }
+    ? {
+        record_changes: all.record_changes ?? '0',
+        custom_field_defs: all.custom_field_defs ?? '0',
+        pending_changes: noDetails(hidden),
+      }
     : all;
 
   // Which tables hang, directly or not, from records with an owner.
@@ -205,6 +224,8 @@ function cover(db: Db, user: User): void {
         OR json_extract(t.properties, '$.requestedBy') = ${me}
         OR EXISTS (SELECT 1 FROM json_each(t.properties, '$.userIds') WHERE value = ${me}))`;
       where = `${linked.join(' AND ')} AND (${any.join(' OR ')} OR ${forMe})`;
+    } else if (MADE_BY[table] !== undefined) {
+      where = `(t.${MADE_BY[table]} = ${quote(user.id)} OR ${hangs})`;
     } else if (owned === undefined) where = hangs;
     else {
       where = `(${owned(group)} OR (t.${OWNER_COLUMN[table] ?? 'owner_id'} IS NULL AND ${hangs}))`;
@@ -267,6 +288,7 @@ function cover(db: Db, user: User): void {
         ...plain,
         'events',
         'notes',
+        'call_notes',
         'contact_merges',
         'enrollment_steps',
         ...Object.keys(rules),
@@ -283,7 +305,8 @@ function cover(db: Db, user: User): void {
   }
   for (const table of order) {
     const rule =
-      copies.includes(table) || (table === 'notes' && hidden.includes('notes'))
+      copies.includes(table) ||
+      (['notes', 'call_notes'].includes(table) && hidden.includes('notes'))
         ? '0'
         : (rules[table] ?? (everything ? '1' : `t.rowid IN (SELECT row FROM temp.seen_${table})`));
     view(table, rule, masked(table));

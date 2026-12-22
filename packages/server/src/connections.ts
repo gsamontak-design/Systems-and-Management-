@@ -8,6 +8,7 @@ import {
   type ImapConfig,
   type SmtpConfig,
   type SmtpPreset,
+  type SmtpTransport,
 } from '@sam/channels';
 import {
   ratesAutoUpdate,
@@ -22,15 +23,17 @@ import {
   checkServiceTargets,
   expireQuotes,
   chargeLateFees,
+  keepDetailsCurrent,
+  progressFromEmails,
   makeRenewalDeals,
   publishQuotePages,
+  publishSignatures,
   getCalendarFeeds,
   publishBookingPages,
   publishHelpCentre,
   publishLandingPages,
   publishPopups,
   remindGuests,
-  publishPortal,
   publishStatusPage,
   publishFileLinks,
   sendBookingEmails,
@@ -38,9 +41,21 @@ import {
   sendReviewRequests,
   publishFormStates,
   sendOptInEmails,
+  sendSignatureMail,
   syncBusyTimes,
   getRelayConnection,
   getSmsAccount,
+  forgetMailbox,
+  getSettings,
+  listMailboxes,
+  logAddress,
+  MAIN_MAILBOX,
+  mailboxKey,
+  normalizeEmail,
+  updateMailbox,
+  type MailboxAbout,
+  type MailboxInfo,
+  type OutgoingEmail,
   ollamaStatus,
   parseInput,
   pullModel,
@@ -49,6 +64,11 @@ import {
   aiStopped,
   answerChats,
   collectChatFiles,
+  collectPortalUploads,
+  latestPortalNews,
+  registerReadDocument,
+  type Listener,
+  type Readers,
   getAiAnswers,
   publishChatAi,
   translateChats,
@@ -73,6 +93,9 @@ import {
   runDueAgents,
   registerAppActions,
   createOllamaModel,
+  addressLookupOn,
+  LOOKUP_EVERY_MS,
+  lookUpNextPlace,
   type ChatModel,
   type Dns,
   registerSmsActions,
@@ -95,14 +118,14 @@ import {
   type StripeAccount,
   type Workspace,
 } from '@sam/core';
+import { pushPortal } from './portalPush.js';
+import { readersOf } from './readers.js';
 
 /**
  * The business's own accounts (mailbox, Twilio, Stripe), the local AI's setup, and the work
  * SAM does in the background while it is open. Passwords and keys are kept encrypted in the
  * workspace database (see core/src/security/secretBox.ts) and never sent back to the screens.
  */
-
-const MAILBOX_KEY = 'mailbox_account';
 
 const PRESETS = Object.keys(SMTP_PRESETS) as [SmtpPreset, ...SmtpPreset[]];
 
@@ -168,18 +191,25 @@ export function mailboxFromInput(input: MailboxInput): StoredMailbox {
   return { smtp, imap, newMailTickets: m.newMailTickets === true };
 }
 
-function readMailbox(ctx: Ctx): StoredMailbox | null {
-  const saved = readSecret(ctx, MAILBOX_KEY);
+function readMailbox(ctx: Ctx, id = MAIN_MAILBOX): StoredMailbox | null {
+  const saved = readSecret(ctx, mailboxKey(id));
   return saved === null ? null : (JSON.parse(saved) as StoredMailbox);
 }
 
-function writeMailbox(ctx: Ctx, value: StoredMailbox | null): void {
-  if (value === null) {
-    ctx.db.prepare('DELETE FROM workspace_meta WHERE key = ?').run(MAILBOX_KEY);
-    return;
-  }
-  saveSecret(ctx, MAILBOX_KEY, JSON.stringify(value));
+const writeMailbox = (ctx: Ctx, id: string, value: StoredMailbox) => {
+  saveSecret(ctx, mailboxKey(id), JSON.stringify(value));
+};
+
+/** The mailbox an email leaves from: the one asked for, else the default one. */
+function sendingBox(ctx: Ctx, id?: string): { about: MailboxInfo; account: StoredMailbox } | null {
+  const boxes = listMailboxes(ctx).filter((m) => m.email !== null);
+  const about = boxes.find((m) => m.id === id) ?? boxes.find((m) => m.isDefault) ?? boxes[0];
+  const account = about === undefined ? null : readMailbox(ctx, about.id);
+  return about === undefined || account === null ? null : { about, account };
 }
+
+const serverName = ({ smtp }: StoredMailbox) =>
+  smtp.host ?? (smtp.preset === undefined ? '' : SMTP_PRESETS[smtp.preset].label);
 
 export interface JobState {
   name: string;
@@ -207,6 +237,17 @@ export interface AiState extends OllamaStatus {
   ollamaDownloadUrl: string;
 }
 
+export interface MailboxStatus extends MailboxInfo {
+  server: string;
+  readsReplies: boolean;
+  newMailTickets: boolean;
+  newMailContacts: boolean;
+  /** Where the team sends email to be logged. */
+  logAddress: string | null;
+  /** Why it could not be read last time, or null. */
+  problem: string | null;
+}
+
 export interface ConnectionStatus {
   mailbox:
     | { connected: false }
@@ -218,6 +259,8 @@ export interface ConnectionStatus {
         newMailTickets: boolean;
         newMailContacts: boolean;
       };
+  /** Every connected mailbox, the first one on top. */
+  mailboxes: MailboxStatus[];
   texts: { connected: false } | { connected: true; from: string; whatsapp: boolean };
   stripe: { connected: false } | { connected: true; live: boolean };
   relay: { connected: boolean };
@@ -227,10 +270,17 @@ export interface ConnectionStatus {
 /** What the app API needs from the running app to set up accounts and the AI. */
 export interface Connections {
   status: (ctx: Ctx) => ConnectionStatus;
-  saveMailbox: (ctx: Ctx, input: unknown) => Promise<{ email: string }>;
-  removeMailbox: (ctx: Ctx) => void;
+  /** Saves the first mailbox, or the one with this id. */
+  saveMailbox: (ctx: Ctx, input: unknown, id?: string) => Promise<{ email: string }>;
+  /** Connects one more. */
+  addMailbox: (
+    ctx: Ctx,
+    input: unknown,
+    about: MailboxAbout,
+  ) => Promise<{ id: string; email: string }>;
+  removeMailbox: (ctx: Ctx, id?: string) => void;
   /** Turns "new people who email us become contacts" on or off. */
-  setNewMailContacts: (ctx: Ctx, on: boolean) => { on: boolean };
+  setNewMailContacts: (ctx: Ctx, on: boolean, id?: string) => { on: boolean };
   /** The server email is sent through, or "" without a mailbox. */
   mailServer: (ctx: Ctx) => string;
   saveTexts: (ctx: Ctx, input: unknown) => { from: string };
@@ -250,6 +300,9 @@ export interface ConnectionDeps {
   fetch?: typeof fetch;
   /** How domain records are looked up (tests). */
   dns?: Dns;
+  /** How PDFs, photos and scans are read (tests). */
+  readers?: Readers;
+  listener?: Listener;
 }
 
 export interface Background {
@@ -289,13 +342,24 @@ const JOBS = {
   webhooks: { label: 'Outgoing webhooks', everyMs: 15_000 },
   rates: { label: 'Daily exchange rates', everyMs: 3_600_000 },
   feeds: { label: 'Feeds that start automations', everyMs: 60_000 },
+  details: { label: 'New details and deals from emails', everyMs: 60_000 },
   agents: { label: 'AI agents with a schedule', everyMs: 60_000 },
+  places: { label: 'Finding customers’ places from postcodes', everyMs: LOOKUP_EVERY_MS },
   answers: { label: 'AI answers, files and translations in website chat', everyMs: 15_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** A mail server only sends from its own address: any mailbox but the first uses that. */
+function fromBox(box: MailboxInfo, email: OutgoingEmail): OutgoingEmail {
+  if (box.id === MAIN_MAILBOX || box.email === null || email.from.address === box.email) {
+    return email;
+  }
+  const { replyTo: _, ...rest } = email;
+  return { ...rest, from: { name: box.fromName ?? email.from.name, address: box.email } };
 }
 
 /**
@@ -329,19 +393,26 @@ export function createBackground(
       }));
   const fetchImpl = deps.fetch ?? fetch;
 
-  let smtp: { key: string; transport: ReturnType<typeof createSmtpTransport> } | null = null;
+  const smtp = new Map<string, { key: string; transport: SmtpTransport }>();
+  const hangUp = (id: string) => {
+    smtp.get(id)?.transport.close();
+    smtp.delete(id);
+  };
   const email: EmailTransport = {
     send: async (outgoing) => {
-      const mailbox = readMailbox(ctx);
-      if (mailbox === null) {
+      const box = sendingBox(ctx, outgoing.mailbox);
+      if (box === null) {
         throw new Error('Connect your mailbox in Settings > Connections to send email.');
       }
-      const key = JSON.stringify(mailbox.smtp);
-      if (smtp?.key !== key) {
-        smtp?.transport.close();
-        smtp = { key, transport: makeSmtp(mailbox.smtp) };
+      const { id } = box.about;
+      const key = JSON.stringify(box.account.smtp);
+      let open = smtp.get(id);
+      if (open?.key !== key) {
+        hangUp(id);
+        open = { key, transport: makeSmtp(box.account.smtp) };
+        smtp.set(id, open);
       }
-      return smtp.transport.send(outgoing);
+      return open.transport.send(fromBox(box.about, outgoing));
     },
   };
   const sms: SmsTransport = {
@@ -365,6 +436,10 @@ export function createBackground(
         ? null
         : createOllamaModel({ model: options.model });
   registerAiActions(registry, () => chatModel);
+  if (options.workspace !== undefined) {
+    const readers = deps.readers ?? readersOf({ workspace: options.workspace });
+    registerReadDocument(registry, () => chatModel, options.workspace, readers);
+  }
   const mcp = deps.fetch === undefined ? {} : { fetch: deps.fetch };
   registerAgentAction(registry, () => chatModel, mcp);
   closeBrokenRuns(ctx);
@@ -372,11 +447,17 @@ export function createBackground(
   registry
     .addNeed(
       ['send_email', 'send_survey', 'invoice_accepted_quote', 'remind_unpaid_invoices'],
-      (c) => (readMailbox(c) === null ? 'Connect your mailbox in Settings > Connections' : null),
+      (c) => (sendingBox(c) === null ? 'Connect your mailbox in Settings > Connections' : null),
     )
     .addNeed(['send_sms'], (c) =>
       getSmsAccount(c) === null ? 'Connect your Twilio account in Settings > Connections' : null,
     );
+
+  const portal = () =>
+    pushPortal(ctx, {
+      fetch: fetchImpl,
+      ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
+    });
 
   const state = new Map<
     JobName,
@@ -390,22 +471,24 @@ export function createBackground(
 
   const active: Record<JobName, () => boolean> = {
     automations: () => true,
-    mailbox: () => readMailbox(ctx)?.imap != null,
+    mailbox: () => listMailboxes(ctx).some((m) => readMailbox(ctx, m.id)?.imap != null),
     relay: () => getRelayConnection(ctx) !== null,
     stripe: () => stripeStatus(ctx).connected,
     invoices: () => true,
     scores: () => true,
     bookings: () =>
-      readMailbox(ctx) !== null || getCalendarFeeds(ctx).length > 0 || getSmsAccount(ctx) !== null,
+      sendingBox(ctx) !== null || getCalendarFeeds(ctx).length > 0 || getSmsAccount(ctx) !== null,
     service: () => true,
     publish: () => getRelayConnection(ctx) !== null,
-    digest: () => readMailbox(ctx) !== null,
+    digest: () => sendingBox(ctx) !== null,
     backup: () => options.workspace !== undefined,
     safeCopy: () =>
       options.workspace !== undefined && awayBackupStatus(ctx, options.workspace) !== null,
     webhooks: () => true,
     rates: () => ratesAutoUpdate(ctx),
     feeds: () => hasFeeds(ctx),
+    places: () => addressLookupOn(ctx),
+    details: () => true,
     agents: () => hasScheduledAgents(ctx),
     answers: () => getRelayConnection(ctx) !== null,
   };
@@ -419,35 +502,73 @@ export function createBackground(
     return next;
   };
 
+  /** What went wrong with each mailbox last time. */
+  const mailProblems = new Map<string, string | null>();
+
   const work: Record<JobName, () => Promise<unknown>> = {
     automations: () => tick(ctx, registry),
     mailbox: async () => {
-      const mailbox = readMailbox(ctx);
-      if (mailbox?.imap == null) return;
-      await check(ctx, mailbox.imap, {
-        newMailTickets: mailbox.newMailTickets,
-        ...(mailbox.newMailContacts === undefined
-          ? {}
-          : { newMailContacts: mailbox.newMailContacts }),
-      });
+      const wrong: string[] = [];
+      const boxes = listMailboxes(ctx);
+      for (const box of boxes) {
+        const account = readMailbox(ctx, box.id);
+        if (account?.imap == null) continue;
+        try {
+          const result = await check(ctx, account.imap, {
+            newMailTickets: account.newMailTickets,
+            ...(account.newMailContacts === undefined
+              ? {}
+              : { newMailContacts: account.newMailContacts }),
+            ...(boxes.length === 1 ? {} : { mailboxId: box.id }),
+            ...(box.saveFrom === null || box.savingSince === null
+              ? {}
+              : {
+                  save: {
+                    mailboxId: box.id,
+                    ownerId: box.userId,
+                    from: box.saveFrom,
+                    since: box.savingSince,
+                  },
+                }),
+          });
+          mailProblems.set(
+            box.id,
+            result.noSentFolder === true
+              ? 'No folder with sent email was found, so only received email is saved.'
+              : null,
+          );
+        } catch (error) {
+          // One mailbox with a wrong password must not keep the others waiting.
+          mailProblems.set(box.id, message(error));
+          wrong.push(boxes.length === 1 ? message(error) : `${box.name}: ${message(error)}`);
+        }
+      }
+      if (wrong.length > 0) throw new Error(wrong.join(' '));
     },
     relay: async () => {
+      const before = latestPortalNews(ctx);
       await pullRelay(ctx, fetchImpl);
+      // What customers just did shows on their own page at once.
+      if (latestPortalNews(ctx) !== before) void runJob('publish');
       await sendReplies();
       void runJob('answers'); // Visitors who just wrote don't wait for its next turn.
       // Form entries just collected may be waiting for their confirm email (double opt-in).
-      if (readMailbox(ctx) !== null) await sendOptInEmails(ctx, email);
+      if (sendingBox(ctx) !== null) {
+        await sendOptInEmails(ctx, email);
+        // Codes for people who are signing, and copies of what was signed.
+        await sendSignatureMail(ctx, email, fetchImpl);
+      }
     },
     stripe: () => syncStripePayments(ctx, fetchImpl),
     invoices: async () => {
-      await billRecurringInvoices(ctx, readMailbox(ctx) === null ? null : email);
+      await billRecurringInvoices(ctx, sendingBox(ctx) === null ? null : email);
       checkOverdueInvoices(ctx);
       expireQuotes(ctx);
       chargeLateFees(ctx);
     },
     bookings: async () => {
       if (getCalendarFeeds(ctx).length > 0) await syncBusyTimes(ctx, deps.fetch);
-      const mail = readMailbox(ctx) === null ? null : email;
+      const mail = sendingBox(ctx) === null ? null : email;
       if (mail !== null) await sendBookingEmails(ctx, mail);
       await sendBookingReminders(ctx, {
         email: mail,
@@ -470,12 +591,14 @@ export function createBackground(
       await publishHelpCentre(ctx, fetchImpl);
       await publishChatAi(ctx, fetchImpl);
       await publishBookingPages(ctx, fetchImpl);
-      await publishPortal(ctx, fetchImpl);
       await publishStatusPage(ctx, fetchImpl);
       if (options.workspace !== undefined) {
         await publishFileLinks(ctx, options.workspace, fetchImpl);
       }
       await publishQuotePages(ctx, fetchImpl);
+      await publishSignatures(ctx, fetchImpl);
+      // Last: an older relay refuses files and plans, which must not hold up the rest.
+      await portal();
     },
     scores: () => {
       recomputeScores(ctx);
@@ -506,12 +629,19 @@ export function createBackground(
     webhooks: () => runOutgoingWebhooks(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     rates: () => refreshRatesIfDue(ctx, fetchImpl),
     feeds: () => checkFeeds(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    places: () => lookUpNextPlace(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    details: async () => {
+      keepDetailsCurrent(ctx, registry);
+      if (chatModel !== null) await progressFromEmails(ctx, { model: chatModel, registry });
+    },
     agents: () => runDueAgents(ctx, { model: chatModel, registry, mcp }),
     answers: async () => {
       await answerChats(ctx, chatModel);
       await sendReplies();
       if (options.workspace !== undefined) {
         await collectChatFiles(ctx, options.workspace, fetchImpl);
+        const { saved, refused } = await collectPortalUploads(ctx, options.workspace, fetchImpl);
+        if (saved + refused > 0) await portal();
       }
       if (chatModel !== null && getAiAnswers(ctx).translate && aiStopped(ctx) === null) {
         await translateChats(ctx, chatModel);
@@ -581,27 +711,69 @@ export function createBackground(
     };
   }
 
+  async function signIn(c: Ctx, input: unknown, id = MAIN_MAILBOX): Promise<{ email: string }> {
+    const mailbox = mailboxFromInput(input as MailboxInput);
+    const { user } = mailbox.smtp;
+    if (id !== MAIN_MAILBOX) {
+      // It sends from its own address, so the sign-in has to be one.
+      if (normalizeEmail(user) === null) {
+        throw new SamError('VALIDATION', 'Type the whole email address of this mailbox');
+      }
+      const same = listMailboxes(c).find(
+        (m) => m.id !== id && m.email?.toLowerCase() === user.toLowerCase(),
+      );
+      if (same !== undefined) {
+        throw new SamError('CONFLICT', `${user} is already connected as “${same.name}”`);
+      }
+    }
+    // Sign in first, so a wrong password is caught now and not at the first send.
+    const transport = makeSmtp(mailbox.smtp);
+    try {
+      await transport.verify();
+    } catch (error) {
+      throw new SamError('VALIDATION', message(error), { cause: error });
+    } finally {
+      transport.close();
+    }
+    const chosen = readMailbox(c, id)?.newMailContacts;
+    writeMailbox(c, id, {
+      ...mailbox,
+      ...(chosen === undefined ? {} : { newMailContacts: chosen }),
+    });
+    mailProblems.delete(id);
+    return { email: user };
+  }
+
   const connections: Connections = {
     status: (c) => {
-      const mailbox = readMailbox(c);
       const account = getSmsAccount(c);
-      const server =
-        mailbox === null
-          ? ''
-          : (mailbox.smtp.host ??
-            (mailbox.smtp.preset === undefined ? '' : SMTP_PRESETS[mailbox.smtp.preset].label));
+      const mailboxes = listMailboxes(c).map((box): MailboxStatus => {
+        const saved = readMailbox(c, box.id);
+        const address = box.id === MAIN_MAILBOX ? getSettings(c)?.fromEmail : box.email;
+        return {
+          ...box,
+          server: saved === null ? '' : serverName(saved),
+          readsReplies: saved !== null && saved.imap !== null,
+          newMailTickets: saved?.newMailTickets === true,
+          newMailContacts: saved?.newMailContacts ?? saved?.newMailTickets === true,
+          logAddress: saved?.imap == null || address == null ? null : logAddress(address),
+          problem: mailProblems.get(box.id) ?? null,
+        };
+      });
+      const mailbox = mailboxes.find((m) => m.id === MAIN_MAILBOX);
       return {
         mailbox:
-          mailbox === null
+          mailbox?.email == null
             ? { connected: false }
             : {
                 connected: true,
-                email: mailbox.smtp.user,
-                server,
-                readsReplies: mailbox.imap !== null,
+                email: mailbox.email,
+                server: mailbox.server,
+                readsReplies: mailbox.readsReplies,
                 newMailTickets: mailbox.newMailTickets,
-                newMailContacts: mailbox.newMailContacts ?? mailbox.newMailTickets,
+                newMailContacts: mailbox.newMailContacts,
               },
+        mailboxes,
         texts:
           account === null
             ? { connected: false }
@@ -620,37 +792,32 @@ export function createBackground(
         }),
       };
     },
-    saveMailbox: async (c, input) => {
-      const mailbox = mailboxFromInput(input as MailboxInput);
-      // Sign in first, so a wrong password is caught now and not at the first send.
-      const transport = makeSmtp(mailbox.smtp);
+    saveMailbox: signIn,
+    addMailbox: async (c, input, about) => {
+      const first = listMailboxes(c).length === 0;
+      const id = first ? MAIN_MAILBOX : c.newId();
+      const { email: address } = await signIn(c, input, id);
       try {
-        await transport.verify();
+        updateMailbox(c, id, { ...about, name: about.name ?? address });
       } catch (error) {
-        throw new SamError('VALIDATION', message(error), { cause: error });
-      } finally {
-        transport.close();
+        forgetMailbox(c, id);
+        throw error;
       }
-      const chosen = readMailbox(c)?.newMailContacts;
-      writeMailbox(c, {
-        ...mailbox,
-        ...(chosen === undefined ? {} : { newMailContacts: chosen }),
-      });
-      return { email: mailbox.smtp.user };
+      return { id, email: address };
     },
-    removeMailbox: (c) => {
-      writeMailbox(c, null);
-      smtp?.transport.close();
-      smtp = null;
+    removeMailbox: (c, id = MAIN_MAILBOX) => {
+      forgetMailbox(c, id);
+      mailProblems.delete(id);
+      hangUp(id);
     },
-    setNewMailContacts: (c, on) => {
-      const mailbox = readMailbox(c);
+    setNewMailContacts: (c, on, id = MAIN_MAILBOX) => {
+      const mailbox = readMailbox(c, id);
       if (mailbox === null) throw new SamError('CONFLICT', 'Connect your mailbox first');
-      writeMailbox(c, { ...mailbox, newMailContacts: on });
+      writeMailbox(c, id, { ...mailbox, newMailContacts: on });
       return { on };
     },
     mailServer: (c) => {
-      const smtpAccount = readMailbox(c)?.smtp;
+      const smtpAccount = sendingBox(c)?.account.smtp;
       return (
         smtpAccount?.host ??
         (smtpAccount?.preset === undefined ? '' : SMTP_PRESETS[smtpAccount.preset].host)
@@ -717,8 +884,7 @@ export function createBackground(
     stop: () => {
       for (const t of timers) clearTimeout(t);
       timers.length = 0;
-      smtp?.transport.close();
-      smtp = null;
+      for (const id of [...smtp.keys()]) hangUp(id);
     },
   };
 }

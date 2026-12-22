@@ -1,12 +1,20 @@
 import { deflateSync } from 'node:zlib';
 import { SamError } from '../errors.js';
+import {
+  macCanDraw,
+  macDraw,
+  macMeasure,
+  type Drawing,
+  type Measure,
+  type Measured,
+} from './macPdf.js';
 
 /**
  * A small PDF writer: text, lines and pages, in the Helvetica every PDF reader has built in.
  * It covers the alphabets that font has (Western, Central and Northern European, Turkish,
- * Baltic, Romanian) and the rupee sign. Any other character is refused by name, never printed
- * wrong.
- * shortcut: no Greek, Cyrillic, Asian or right-to-left scripts; embedding a font would add them.
+ * Baltic, Romanian) and the rupee sign. Inside `drawPdf`, a file with any other character is
+ * drawn by macOS instead (see macPdf.ts), at the same places. Where that isn't there, such a
+ * character is refused by name, never printed wrong.
  */
 
 // Letter widths in thousandths of the font size, from Adobe's Helvetica metrics.
@@ -162,6 +170,60 @@ const SAME: Record<string, string> = {
 // eslint-disable-next-line no-control-regex
 const UNSEEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u200b\u2060\ufeff]/g;
 
+/** What macOS said about texts the built-in font can't show, while a file is being made. */
+interface MacSession {
+  known: Map<string, Measured>;
+  asked: Map<string, Measure>;
+}
+let mac: MacSession | null = null;
+
+const foreign = (text: string) => Array.from(text).some((c) => c !== '\n' && !GLYPHS.has(c));
+
+/**
+ * Makes a PDF that may hold any script. `build` runs once for European letters; for others it
+ * runs again once macOS has said how wide its texts are, so it must not change anything.
+ */
+export function drawPdf<T>(build: () => T): T {
+  if (mac !== null || !macCanDraw()) return build();
+  const now: MacSession = { known: new Map(), asked: new Map() };
+  mac = now;
+  try {
+    for (;;) {
+      const out = build();
+      if (now.asked.size === 0) return out;
+      const asked = [...now.asked];
+      now.asked.clear();
+      macMeasure(asked.map(([, m]) => m)).forEach((m, i) => {
+        if (m.missing !== '') {
+          throw new SamError(
+            'VALIDATION',
+            `This computer has no letters for "${m.missing.slice(0, 20)}", so the PDF can't show them. Please write that part differently.`,
+          );
+        }
+        now.known.set(asked[i]?.[0] ?? '', m);
+      });
+    }
+  } finally {
+    mac = null;
+  }
+}
+
+/** How macOS lays out a text; a guess the first time, before it has been asked. */
+function measured(text: string, size: number, bold: boolean, width: number | null): Measured {
+  const ask = { text, size, bold, width };
+  const key = JSON.stringify(ask);
+  const known = mac?.known.get(key);
+  if (known !== undefined) return known;
+  mac?.asked.set(key, ask);
+  return { lines: [text], width: 0, missing: '' };
+}
+
+const RTL =
+  /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\u200f]/u;
+/** Whether a text reads from right to left: its first letter decides. */
+export const isRtl = (text: string): boolean =>
+  RTL.test(/[\p{L}\u200e\u200f]/u.exec(text)?.[0] ?? '');
+
 /**
  * Text ready to print. Throws, naming the characters and `where` they are, when the font
  * doesn't have them.
@@ -171,10 +233,10 @@ export function printable(text: string, where: string): string {
     .map((c) => SAME[c] ?? c)
     .join('');
   const missing = [...new Set(Array.from(out).filter((c) => c !== '\n' && !GLYPHS.has(c)))];
-  if (missing.length > 0) {
+  if (missing.length > 0 && mac === null) {
     throw new SamError(
       'VALIDATION',
-      `A PDF can't show "${missing.slice(0, 10).join('')}" in ${where} yet: it only has European letters. ` +
+      `A PDF made on this computer can't show "${missing.slice(0, 10).join('')}" in ${where}: it only has European letters. ` +
         'Send it by email instead, or write that part in European letters.',
     );
   }
@@ -182,6 +244,7 @@ export function printable(text: string, where: string): string {
 }
 
 export function textWidth(text: string, size: number, bold = false): number {
+  if (mac !== null && foreign(text)) return measured(text, size, bold, null).width;
   let w = 0;
   for (const c of text) w += GLYPHS.get(c)?.widths[bold ? 1 : 0] ?? 0;
   return (w * size) / 1000;
@@ -191,6 +254,13 @@ export function textWidth(text: string, size: number, bold = false): number {
 export function wrapText(text: string, width: number, size: number, bold = false): string[] {
   const fits = (s: string) => textWidth(s, size, bold) <= width;
   return text.split('\n').flatMap((part) => {
+    if (mac !== null && foreign(part)) {
+      const rtl = isRtl(part);
+      // A line that starts with the other direction's letters still follows its paragraph.
+      return measured(part, size, bold, width).lines.map((l) =>
+        isRtl(l) === rtl ? l : `${rtl ? '\u200f' : '\u200e'}${l}`,
+      );
+    }
     const lines: string[] = [];
     let line = '';
     for (const word of part.split(' ').filter((w) => w !== '')) {
@@ -221,23 +291,49 @@ export const PAGE = { width: 595.28, height: 841.89 };
 /** Collects pages of text and lines (y counts down from the top) and writes the file. */
 export class PdfWriter {
   private readonly pages: string[][] = [];
+  /** The same pages for macOS, which draws them when one has other letters. */
+  private readonly drawings: Drawing[][] = [];
+  private needsMac = false;
 
   addPage(): void {
     this.pages.push([]);
+    this.drawings.push([]);
   }
 
   get pageCount(): number {
     return this.pages.length;
   }
 
-  /** Writes on the last page, or on page `page` (from 0). The text must be `printable`. */
+  /**
+   * Writes on the last page, or on page `page` (from 0). The text must be `printable`. Text that
+   * reads from right to left starts at the right of its column when `within` gives its width.
+   */
   text(
     text: string,
     x: number,
     y: number,
-    o: { size: number; bold?: boolean; gray?: number; right?: boolean; page?: number },
+    o: {
+      size: number;
+      bold?: boolean;
+      gray?: number;
+      right?: boolean;
+      page?: number;
+      within?: number;
+    },
   ): void {
     const bold = o.bold === true;
+    const rtl = o.within !== undefined && isRtl(text);
+    this.needsMac ||= foreign(text);
+    this.drawings[o.page ?? this.drawings.length - 1]?.push({
+      text,
+      x: rtl ? x + (o.within ?? 0) : x,
+      y,
+      size: o.size,
+      bold,
+      gray: o.gray ?? 0,
+      right: rtl || o.right === true,
+    });
+    if (foreign(text)) return;
     const start = o.right === true ? x - textWidth(text, o.size, bold) : x;
     // Runs of characters from the same encoding become one string.
     const runs: { set: number; codes: string }[] = [];
@@ -261,6 +357,25 @@ export class PdfWriter {
   line(x1: number, x2: number, y: number, gray = 0.8): void {
     const at = n2(PAGE.height - y);
     this.on().push(`${n2(gray)} G 0.7 w ${n2(x1)} ${at} m ${n2(x2)} ${at} l S`);
+    this.drawings.at(-1)?.push({
+      path: [
+        [x1, y],
+        [x2, y],
+      ],
+      gray,
+      thick: 0.7,
+    });
+  }
+
+  /** A line drawn through points, such as a signature. */
+  path(points: [number, number][], thick = 1.5): void {
+    const at = points.map(([x, y]) => `${n2(x)} ${n2(PAGE.height - y)}`);
+    const [first, ...rest] = at;
+    if (first === undefined) return;
+    this.on().push(
+      `0 G ${n2(thick)} w 1 J 1 j ${first} m ${rest.map((p) => `${p} l`).join(' ')} S`,
+    );
+    this.drawings.at(-1)?.push({ path: points, gray: 0, thick });
   }
 
   private on(page = this.pages.length - 1): string[] {
@@ -271,6 +386,11 @@ export class PdfWriter {
 
   /** The finished file. `title` shows in the reader's window. */
   finish(title: string): Buffer {
+    if (this.needsMac) {
+      return mac !== null && mac.asked.size > 0
+        ? Buffer.alloc(0) // Not laid out yet: drawPdf builds it once more.
+        : macDraw(this.drawings, title, PAGE);
+    }
     const objects: Buffer[] = [];
     const add = (body: string | Buffer) => objects.push(Buffer.from(body));
     const stream = (dict: string, data: string) => {

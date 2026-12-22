@@ -17,6 +17,7 @@ import {
 } from '../src/index.js';
 import { PdfWriter, printable, textWidth, wrapText } from '../src/revenue/pdf.js';
 import { makeCtx } from './helpers.js';
+import { withoutMac } from './batch3Signing.helpers.js';
 
 /** Every page's drawing commands, with the plain text strings readable again. */
 function pagesOf(bytes: Buffer): string[] {
@@ -124,7 +125,9 @@ describe('documents as PDF', () => {
     const { ctx } = setup();
     const lines = [{ name: 'ফুল', quantity: 1, unitPrice: 1 }];
     const inv = createInvoice(ctx, { lines });
-    expect(() => invoicePdf(ctx, inv.id)).toThrow(/can't show "ফু?.*" in line 1/);
+    withoutMac(() => {
+      expect(() => invoicePdf(ctx, inv.id)).toThrow(/can't show "ফু?.*" in line 1/);
+    });
     expect(() => printable('花束', 'the title')).toThrow('"花束" in the title');
     const noSettings = makeCtx();
     const other = createInvoice(noSettings, { lines: [{ name: 'A', quantity: 1, unitPrice: 1 }] });

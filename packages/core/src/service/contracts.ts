@@ -9,13 +9,11 @@ import { addDays, businessDate, businessToday } from '../revenue/documents.js';
 import { getProduct } from '../revenue/products.js';
 import { getRecurringInvoice } from '../revenue/recurring.js';
 import {
-  CONTRACT_PERIODS,
   contractPeriod,
   contractsFor,
   countedTickets,
   ticketIncluded,
   usedMinutes,
-  type ContractPeriod,
   type ContractTerms,
   type Span,
 } from './contractUse.js';
@@ -28,6 +26,8 @@ import { redrawFor } from './time.js';
  * count against it, and time it covers is not billed again.
  */
 export const CONTRACT_UNITS = ['hours', 'tickets'] as const;
+export const CONTRACT_PERIODS = ['month', 'quarter', 'year', 'whole'] as const;
+export type ContractPeriod = (typeof CONTRACT_PERIODS)[number];
 /** Days ahead that the end of a contract is warned about. */
 export const CONTRACT_ENDING_DAYS = 30;
 /** Warn once this share of a period's hours or tickets is used. */

@@ -27,6 +27,7 @@ import { confirmOptIn } from '../forms/optIn.js';
 import { recordPageView } from '../forms/pages.js';
 import { receivePortalMessage } from '../service/portal.js';
 import { receiveFileOpen } from '../crm/fileLinks.js';
+import { receiveSignature } from '../service/signing.js';
 
 /**
  * The relay is a small free service on the internet (Cloudflare Workers) that receives email
@@ -132,6 +133,13 @@ export function relayPublicBaseUrl(connection: RelayConnection): string {
   return `${connection.url}/s/${connection.siteId}`;
 }
 
+/** What to say when the relay online was set up before it could do something. */
+export const oldRelay = (what: string): SamError =>
+  new SamError(
+    'CONFLICT',
+    `Your online relay is an older version that can't show ${what} yet. Update the relay, then try again.`,
+  );
+
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -160,7 +168,8 @@ export interface RelayItem {
     | 'portal'
     | 'confirm'
     | 'document'
-    | 'visit';
+    | 'visit'
+    | 'sign';
   data: string;
 }
 
@@ -269,6 +278,9 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
       });
       return;
     }
+    case 'sign':
+      receiveSignature(ctx, parseJson(openSealed(ctx, parseJson(item.data))), at);
+      return;
     case 'quote_open':
       recordQuoteOpened(ctx, item.data, at);
       return;

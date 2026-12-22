@@ -91,6 +91,8 @@ const TRACES = new Set([
   'messages',
   'opt_in_requests',
   'portal_links',
+  'portal_shares',
+  'portal_uploads',
   'segment_members',
   'subscriptions',
   'topic_optouts',

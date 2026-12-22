@@ -13,7 +13,10 @@ import {
   type Quote,
   type Task,
 } from '../api.js';
+import { DealPlanCard } from './DealPlan.js';
+import { CallNotesCard } from './CallNotes.js';
 import { RenewalCard } from './MoneyExtras.js';
+import { WrittenContractsCard } from './WrittenContracts.js';
 import { AiBadge, BulkLabels, LabelChips, LabelFilter, RecordLabels } from '../care.js';
 import { ActionButton } from '../kit.js';
 import { cheer } from '../mobius.js';
@@ -755,6 +758,14 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
         {can('dealScore') ? <DealScoreCard key={d.updatedAt} id={id} /> : null}
         {can('dealSplit') ? <DealCreditCard key={d.ownerId} deal={d} can={can} /> : null}
         <RenewalCard key={`renew ${d.updatedAt}`} of={{ dealId: id }} can={can} />
+        <WrittenContractsCard
+          key={`contracts ${id}`}
+          link={{ dealId: id, ...(d.contactId === null ? {} : { contactId: d.contactId }) }}
+          can={can}
+        />
+        {can('dealPlan') ? (
+          <DealPlanCard dealId={id} hasContact={d.contactId !== null} can={can} />
+        ) : null}
         <DealPeople deal={d} can={can} />
         <NotesCard link={{ dealId: id }} notes={notes} can={can} saved={data.reload} />
         <TasksCard link={{ dealId: id }} tasks={tasks} can={can} saved={data.reload} />
@@ -780,6 +791,7 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
         <FilesCard recordType="deal" recordId={id} can={can} />
         <TimeCard dealId={id} can={can} />
       </div>
+      <CallNotesCard type="deal" id={id} can={can} changed={data.reload} />
       <TimelineCard items={timeline.items} error={null} />
       {can('history') ? (
         <HistoryCard

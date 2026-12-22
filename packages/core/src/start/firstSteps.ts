@@ -25,7 +25,9 @@ function isDone(ctx: Ctx, step: FirstStep): boolean {
     case 'business':
       return getSettings(ctx) !== null;
     case 'mailbox':
-      return some("SELECT 1 FROM workspace_meta WHERE key = 'mailbox_account'");
+      return some(
+        "SELECT 1 FROM workspace_meta WHERE key = 'mailbox_account' OR key LIKE 'mailbox_account:%'",
+      );
     case 'people':
       return some(
         `SELECT 1 FROM contacts WHERE id NOT IN

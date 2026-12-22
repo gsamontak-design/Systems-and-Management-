@@ -14,7 +14,7 @@ import {
   decideChangeRequest,
   deleteChangeRequest,
   deleteContract,
-  deleteExpense,
+  deleteExpenseAndReceipt,
   deletePurchaseOrder,
   deleteStatusIncident,
   deleteStatusService,
@@ -257,8 +257,8 @@ export const officeOps: Record<string, Operation> = {
   },
   deleteExpense: {
     permission: 'delete',
-    run: (c, a) => {
-      deleteExpense(c, str(a, 'id'));
+    run: (c, a, { options }) => {
+      deleteExpenseAndReceipt(c, options.workspace, str(a, 'id'));
     },
   },
   billExpenses: { permission: 'write', run: (c, a) => billExpenses(c, as(a.ids)) },

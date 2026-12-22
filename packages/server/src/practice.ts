@@ -4,6 +4,7 @@ import {
   createCtx,
   DATABASE_FILE,
   getSmsAccount,
+  hasMailbox,
   initWorkspace,
   openWorkspaceDatabase,
   privately,
@@ -40,11 +41,11 @@ export interface Practice {
 
 /** What makes no sense in a copy: connections, keys, backups and people's sign-ins. */
 export const NOT_IN_PRACTICE = new Set(
-  `saveMailbox removeMailbox setNewMailContacts saveTexts saveStripe connectRelay saveApp removeApp testApp
+  `saveMailbox addMailbox updateMailbox removeMailbox setNewMailContacts saveTexts saveStripe connectRelay saveApp removeApp testApp
    createApiKey createInboundWebhook createOutgoingWebhook updateOutgoingWebhook testOutgoingWebhook
-   connectApp refreshConnectedApp saveCalendarFeeds aiDownload
+   connectApp refreshConnectedApp saveCalendarFeeds aiDownload getSpeechLanguage
    backupNow restoreBackup saveAwayBackup copyAwayNow bringBackCopy saveRetention
-   startPractice endPractice
+   startPractice endPractice setAddressLookup
    createUser updateUser disableUser changePassword startTwoStep confirmTwoStep turnOffTwoStep
    resetTwoStep setTwoStepRequired startPasskey addPasskey removePasskey
    connectAiApp stopAiConnection saveRole deleteRole setUserAccess`.split(/\s+/),
@@ -67,15 +68,14 @@ const DEPS: ConnectionDeps = {
 
 /** Takes out every key and address the copy could reach anything with. */
 function disconnect(ctx: Ctx, real: Ctx): void {
-  const hadMailbox =
-    real.db.prepare("SELECT 1 FROM workspace_meta WHERE key = 'mailbox_account'").get() !==
-    undefined;
+  const hadMailbox = hasMailbox(real);
   const texts = getSmsAccount(real);
   ctx.db.pragma('secure_delete = ON');
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
-        `DELETE FROM workspace_meta WHERE key LIKE 'app:%' OR key IN ('mailbox_account',
+        `DELETE FROM workspace_meta WHERE key LIKE 'app:%' OR key LIKE 'mailbox_account:%'
+           OR key IN ('mailbox_account',
            'sms_account', 'stripe_account', 'relay_connection', 'relay_private_key',
            'calendar_feeds', 'away_backup', 'away_backup_key', 'retention')`,
       )
@@ -87,6 +87,7 @@ function disconnect(ctx: Ctx, real: Ctx): void {
       'outgoing_webhooks',
       'connected_apps',
       'ai_connections',
+      'mailboxes',
     ]) {
       ctx.db.prepare(`DELETE FROM ${table}`).run();
     }

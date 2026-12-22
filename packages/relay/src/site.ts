@@ -27,6 +27,16 @@ import { ownName, pickLanguage, putRight } from './helpWords.js';
 import { FORM_LOGIC } from './formLogic.js';
 import { choicesHtml, pickedCents, pickedIds, type QuotePage } from './quoteChoices.js';
 import { escapeHtml } from './html.js';
+import {
+  codeFits,
+  finishedHtml,
+  MAX_CODE_TRIES,
+  openSigning,
+  SIGN_GONE,
+  signDocument,
+  signHtml,
+} from './signing.js';
+import { documentHtml, portalHtml, type PortalView } from './portal.js';
 import { isPopup, popupScript } from './popup.js';
 import { cleanVisit, trackScript } from './track.js';
 import { chatWidgetScript } from './widget.js';
@@ -209,35 +219,23 @@ function pickVersion(
   };
 }
 
-interface PortalView {
-  businessName: string;
-  name: string;
-  updatedAt: string;
-  tickets: {
-    number: number;
-    subject: string;
-    status: string;
-    updatedAt: string;
-    messages: { from: 'you' | 'team'; body: string; at: string }[];
-  }[];
-}
-
-const STATUS_WORDS: Record<string, string> = {
-  new: 'Received',
-  open: 'Being worked on',
-  pending: 'Waiting for you',
-  solved: 'Solved',
-  closed: 'Closed',
-};
-
 const PORTAL_STYLE =
   `<style>body{font:17px/1.55 system-ui,sans-serif;max-width:46rem;margin:5vh auto;padding:0 16px;color:#222}` +
   `section{border:1px solid #e5e7eb;border-radius:12px;padding:.8em 1.1em;margin:1.2em 0}` +
   `.s{display:inline-block;font-size:14px;background:#eef2ff;border-radius:99px;padding:.1em .7em}` +
   `.msg{white-space:pre-wrap;margin:.6em 0;padding:.6em .9em;border-radius:10px;background:#f3f4f6}` +
   `.team{background:#ecfdf5}.m{color:#666;font-size:14px}` +
-  `textarea,input{font:inherit;width:100%;box-sizing:border-box;padding:.5em;border:1px solid #bbb;border-radius:8px}` +
-  `button{font:inherit;padding:.5em 1.2em;margin-top:.4em;border-radius:8px;border:0;background:#222;color:#fff;cursor:pointer}</style>`;
+  `.late{background:#fee2e2}.done{text-decoration:line-through}.note{white-space:pre-wrap}` +
+  `ul{list-style:none;padding:0}li{border-top:1px solid #e5e7eb;padding:.7em 0}li:first-child{border:0}` +
+  `li p{margin:.4em 0 0}.row{display:flex;flex-wrap:wrap;gap:.6em 1.2em;align-items:center}h3{margin:1.2em 0 .3em}` +
+  `.b{display:inline-block;background:#222;color:#fff;text-decoration:none;border-radius:8px;padding:.4em 1.1em}` +
+  `li,h1,h2,td{overflow-wrap:anywhere}label{display:block;margin:.5em 0}.wide{overflow-x:auto}` +
+  `table{width:100%;border-collapse:collapse}td,th{text-align:right;padding:.45em .3em;border-bottom:1px solid #e5e7eb;vertical-align:top}` +
+  `td:first-child,thead th:first-child{text-align:left}dl{display:grid;grid-template-columns:auto 1fr;gap:.2em 1em}dd{margin:0}` +
+  `@media print{.np{display:none}}` +
+  `textarea,input,select{font:inherit;width:100%;box-sizing:border-box;padding:.5em;border:1px solid #bbb;border-radius:8px}` +
+  `button{font:inherit;padding:.5em 1.2em;margin-top:.4em;border-radius:8px;border:0;background:#222;color:#fff;cursor:pointer}` +
+  `.q{background:#fff;color:#222;border:1px solid #888}</style>`;
 
 function portalPage(status: number, title: string, inner: string): Response {
   const html =
@@ -250,13 +248,12 @@ function portalPage(status: number, title: string, inner: string): Response {
       ...BASE_HEADERS,
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Security-Policy':
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; sandbox allow-forms",
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; sandbox allow-forms allow-downloads",
     },
   });
 }
 
-const PORTAL_GONE =
-  '<h1>This link has expired</h1><p>Ask us for a new link to see your requests.</p>';
+const PORTAL_GONE = '<h1>This link has expired</h1><p>Ask us for a new link.</p>';
 
 /** The customer's page, if their link is genuine and still valid. */
 async function openPortalFor(
@@ -275,11 +272,11 @@ async function openPortalFor(
   }
 }
 
-const day = (iso: string) => iso.slice(0, 10);
-
 const DOCUMENT_ID = /^[0-9a-f]{64}$/;
 /** Must match MAX_LIVE_FILE_LINKS in packages/core/src/crm/fileLinks.ts. */
 const MAX_DOCUMENTS = 50;
+/** Must match core/service/portalFiles.ts. */
+const MAX_PORTAL_FILES = 200;
 /** A 10 MB file, encrypted, with its name. */
 const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024 + 4096;
 const DOCUMENT_GONE =
@@ -1397,6 +1394,121 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
     },
   },
   {
+    // The link in a "please sign" email. Nothing happens until a button is pressed.
+    method: 'GET',
+    pattern: /^\/sign\/([A-Za-z0-9_-]{20,100})$/,
+    run: async ({ store, now }, config, token) => {
+      const s = await openSigning(store, token, now());
+      if (s === null) return page(404, 'Link not valid', SIGN_GONE);
+      const nonce = randomToken(16);
+      return page(
+        200,
+        'Read and sign',
+        finishedHtml(s) ?? signHtml(s, { business: config.businessName, token, nonce }),
+        `script-src 'nonce-${nonce}'; `,
+      );
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/sign\/([A-Za-z0-9_-]{20,100})\/document$/,
+    run: async ({ store, now }, _config, token) => {
+      const s = await openSigning(store, token, now());
+      const bytes = s === null || finishedHtml(s) !== null ? null : signDocument(s.view);
+      if (s === null || bytes === null) return page(404, 'Link not valid', SIGN_GONE);
+      return new Response(bytes, {
+        headers: {
+          ...BASE_HEADERS,
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `inline; filename="${s.view.fileName.replace(/[^\w .-]/g, '_')}"`,
+        },
+      });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/sign\/([A-Za-z0-9_-]{20,100})$/,
+    run: async ({ request, store, now }, config, token) => {
+      const s = await openSigning(store, token, now());
+      if (s === null) return page(404, 'Link not valid', SIGN_GONE);
+      const over = finishedHtml(s);
+      if (over !== null) return page(200, 'Read and sign', over);
+      const raw = await readLimited(request, 32 * 1024);
+      const fields =
+        raw === null ? null : parseFormFields(request.headers.get('content-type') ?? '', raw);
+      const name = fields?.name?.trim().slice(0, 200) ?? '';
+      const drawn = fields?.drawn ?? '';
+      const note = fields?.note?.trim().slice(0, 2000) ?? '';
+      const again = (status: number, notice: string) => {
+        const nonce = randomToken(16);
+        const shown = { business: config.businessName, token, nonce, notice, name, drawn, note };
+        return page(status, 'Read and sign', signHtml(s, shown), `script-src 'nonce-${nonce}'; `);
+      };
+      const ip = request.headers.get('cf-connecting-ip');
+      if (!(await store.allowVisitor(ip, 'sign', now()))) {
+        return again(429, 'That was too often. Please try again in an hour.');
+      }
+      const send = async (body: Record<string, unknown>) =>
+        store.push(
+          'sign',
+          JSON.stringify(await seal(config.publicKey, JSON.stringify({ token, ...body }))),
+          now().toISOString(),
+        );
+      const full = 'Please try again later.';
+      if (fields?.do === 'code') {
+        return (await send({ action: 'code' }))
+          ? again(
+              200,
+              `A code is on its way to ${s.view.email}. Leave this page open, and type the code below when it arrives.`,
+            )
+          : again(503, full);
+      }
+      if (fields?.do === 'decline') {
+        if (!(await send({ action: 'decline', note: note === '' ? null : note }))) {
+          return again(503, full);
+        }
+        store.signingDone(s.entry.id, 'declined');
+        return page(
+          200,
+          'Thank you',
+          `<h1>Thanks for letting us know</h1><p>${escapeHtml(config.businessName)} will see that you declined to sign.</p>`,
+        );
+      }
+      const code = (fields?.code ?? '').replace(/\s/g, '');
+      if (fields?.do !== 'sign' || name === '' || fields.agreed !== 'yes' || code === '') {
+        return again(400, 'Type the code and your name, and tick the box, before you sign.');
+      }
+      if (!(await codeFits(s, token, code, now()))) {
+        store.wrongCode(s.entry.id);
+        return again(
+          400,
+          s.view.code === null ||
+            s.entry.tries + 1 >= MAX_CODE_TRIES ||
+            s.view.code.until <= now().toISOString()
+            ? 'That code doesn’t work any more. Press “Email me a code” to get a new one.'
+            : 'That is not the code from the newest email. Please check it.',
+        );
+      }
+      const sent = await send({
+        action: 'sign',
+        name,
+        drawn: drawn === '' ? null : drawn,
+        code,
+        agreed: true,
+        sha256: s.view.sha256,
+        ip,
+        browser: request.headers.get('user-agent')?.slice(0, 500) ?? null,
+      });
+      if (!sent) return again(503, full);
+      store.signingDone(s.entry.id, 'signed');
+      return page(
+        200,
+        'Thank you',
+        `<h1>Thank you, ${escapeHtml(name)}</h1><p>You signed ${escapeHtml(s.view.label)}. ${escapeHtml(config.businessName)} emails you a copy with the certificate of your signature.</p>`,
+      );
+    },
+  },
+  {
     method: 'GET',
     pattern: /^\/p\/([a-z0-9-]{1,80})$/,
     run: async ({ request, store, now }, config, slug) => {
@@ -1438,37 +1550,91 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       const found = await openPortalFor(store, token, now());
       if (found === null) return portalPage(404, 'Link expired', PORTAL_GONE);
       const { view } = found;
-      const tickets = view.tickets
-        .map(
-          (t) =>
-            `<section><h2>${escapeHtml(t.subject)} <span class="m">#${String(t.number)}</span></h2>` +
-            `<p><span class="s">${escapeHtml(STATUS_WORDS[t.status] ?? t.status)}</span> <span class="m">updated ${escapeHtml(day(t.updatedAt))}</span></p>` +
-            t.messages
-              .map(
-                (m) =>
-                  `<div class="msg${m.from === 'team' ? ' team' : ''}"><span class="m">${m.from === 'team' ? escapeHtml(view.businessName) : 'You'}, ${escapeHtml(day(m.at))}</span>\n${escapeHtml(m.body)}</div>`,
-              )
-              .join('') +
-            `<form method="post" action="${escapeHtml(token)}/reply"><input type="hidden" name="ticket" value="${String(t.number)}">` +
-            `<label>Write a reply<textarea name="text" rows="3" maxlength="5000" required></textarea></label><button type="submit">Send reply</button></form></section>`,
-        )
-        .join('');
-      return portalPage(
+      const title =
+        view.kind === 'plan'
+          ? `Your plan with ${view.businessName}`
+          : `Your requests with ${view.businessName}`;
+      return portalPage(200, title, portalHtml(token, view));
+    },
+  },
+  {
+    // A quote or invoice, or a file: only ever one that stands in this link's own page.
+    method: 'GET',
+    pattern: /^\/portal\/([A-Za-z0-9_-]{43}\/(?:doc|file)\/[A-Za-z0-9_-]{1,64})$/,
+    run: async ({ store, now }, _config, param) => {
+      const [token = '', what, id = ''] = param.split('/');
+      const found = await openPortalFor(store, token, now());
+      if (found === null) return portalPage(404, 'Link expired', PORTAL_GONE);
+      const back = `<p><a href="../../${escapeHtml(token)}">Back to your page</a></p>`;
+      const gone = portalPage(404, 'Not here', `<h1>This is not here</h1>${back}`);
+      if (what === 'doc') {
+        const doc = documentHtml(token, found.view, id);
+        return doc === null ? gone : portalPage(200, doc.title, doc.html);
+      }
+      const f = found.view.files?.find((x) => x.id === id);
+      if (f === undefined) return gone;
+      const bytes = store.portalFile(await sha256Hex(f.token), now());
+      const file = bytes === null ? null : await openFile(f.token, bytes);
+      if (file === null) {
+        return portalPage(
+          503,
+          'Not ready yet',
+          `<h1>This file is not ready yet</h1><p>Please try again in a few minutes.</p>${back}`,
+        );
+      }
+      return new Response(file.bytes, {
+        headers: { ...BASE_HEADERS, ...downloadHeaders(file.name) },
+      });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/portal\/([A-Za-z0-9_-]{43})\/file$/,
+    run: async (req, config, token) => {
+      const { request, store, now } = req;
+      const found = await openPortalFor(store, token, now());
+      if (found === null) return portalPage(404, 'Link expired', PORTAL_GONE);
+      const back = `<p><a href="../${escapeHtml(token)}">Back to your page</a></p>`;
+      const say = (status: number, title: string, text = '') =>
+        portalPage(status, title, `<h1>${title}</h1>${text === '' ? '' : `<p>${text}</p>`}${back}`);
+      if (found.view.kind === 'plan') return say(403, 'Files can’t be sent here');
+      if (!(await allowed(req, 'file'))) return say(429, 'Please wait a little', TOO_MANY);
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- the way to read an upload on Cloudflare
+      const form = await request.formData().catch(() => null);
+      const file = form?.get('file');
+      if (file === null || file === undefined || typeof file === 'string' || file.size === 0) {
+        return say(400, 'Please choose a file');
+      }
+      if (file.size > MAX_CHAT_FILE_BYTES) return say(413, 'The file is larger than 5 MB');
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (fileKind(bytes) === null) {
+        return say(415, 'Only pictures and PDF files can be sent', 'JPG, PNG, GIF, WebP or PDF.');
+      }
+      const about = form?.get('ticket');
+      const ticket = found.view.tickets.find((t) => String(t.number) === about)?.number ?? null;
+      const id = randomToken(18);
+      const name = file.name.trim().slice(0, 200) || 'file';
+      const inside = JSON.stringify({ name, data: toBase64(bytes) });
+      const box = JSON.stringify(await seal(config.publicKey, inside));
+      const note = { token, action: 'file', ticket, file: { id, name, size: bytes.length } };
+      const sealed = await seal(config.publicKey, JSON.stringify(note));
+      if (!store.addPortalUpload(id, new TextEncoder().encode(box).buffer, now())) {
+        return say(503, 'Please try again later', 'Too many files are waiting.');
+      }
+      if (!store.push('portal', JSON.stringify(sealed), now().toISOString())) {
+        store.dropPortalUpload(id);
+        return say(503, 'Please try again later');
+      }
+      return say(
         200,
-        `Your requests with ${view.businessName}`,
-        `<h1>Hi${view.name === '' ? '' : ` ${escapeHtml(view.name)}`}, here are your requests</h1>` +
-          `<p class="m">${escapeHtml(view.businessName)}. Last updated ${escapeHtml(day(view.updatedAt))}. New answers appear here within a few minutes.</p>` +
-          (tickets === '' ? '<p>You have no requests yet.</p>' : tickets) +
-          `<section><h2>Ask something new</h2><form method="post" action="${escapeHtml(token)}/new">` +
-          `<label>Subject<input name="subject" maxlength="300" required></label>` +
-          `<label>Your message<textarea name="text" rows="4" maxlength="5000" required></textarea></label>` +
-          `<button type="submit">Send</button></form></section>`,
+        'Thank you, we got your file',
+        'It will show on your page within a few minutes.',
       );
     },
   },
   {
     method: 'POST',
-    pattern: /^\/portal\/([A-Za-z0-9_-]{43}\/(?:reply|new))$/,
+    pattern: /^\/portal\/([A-Za-z0-9_-]{43}\/(?:reply|new|step))$/,
     run: async ({ request, store, now }, config, param) => {
       const [token = '', action = ''] = param.split('/');
       const found = await openPortalFor(store, token, now());
@@ -1477,18 +1643,29 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       const fields =
         raw === null ? null : parseFormFields(request.headers.get('content-type') ?? '', raw);
       const text = fields?.text?.trim().slice(0, 5000) ?? '';
+      const { view } = found;
+      const step = view.plans?.flatMap((p) => p.steps).find((x) => x.id === fields?.step);
+      const done = fields?.done === 'yes';
       const subject = fields?.subject?.trim().slice(0, 300) ?? '';
       const ticket = Number.parseInt(fields?.ticket ?? '', 10);
-      const back = `<p><a href="../${escapeHtml(token)}">Back to your requests</a></p>`;
+      const back = `<p><a href="../${escapeHtml(token)}">Back to your page</a></p>`;
+      // Only what stands on this very page can be answered; the app checks it again.
       const ok =
-        text !== '' &&
-        (action === 'new' ? subject !== '' : found.view.tickets.some((t) => t.number === ticket));
+        action === 'step'
+          ? step?.who === 'buyer'
+          : view.kind !== 'plan' &&
+            text !== '' &&
+            (action === 'new' ? subject !== '' : view.tickets.some((t) => t.number === ticket));
       if (!ok)
         return portalPage(400, 'Missing details', `<h1>Please fill in every box</h1>${back}`);
       const sealed = await seal(
         config.publicKey,
         JSON.stringify(
-          action === 'new' ? { token, action, subject, text } : { token, action, ticket, text },
+          action === 'step'
+            ? { token, action, step: step?.id, done }
+            : action === 'new'
+              ? { token, action, subject, text }
+              : { token, action, ticket, text },
         ),
       );
       if (!store.push('portal', JSON.stringify(sealed), now().toISOString())) {
@@ -1497,7 +1674,7 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       return portalPage(
         200,
         'Thank you',
-        `<h1>Thank you, we got your message</h1><p>It will show on your page within a few minutes.</p>${back}`,
+        `<h1>Thank you, we got ${action === 'step' ? 'that' : 'your message'}</h1><p>It will show on your page within a few minutes.</p>${back}`,
       );
     },
   },
@@ -1791,7 +1968,7 @@ async function ownerRoute(
     if (raw === null) return fail(413, 'The portal is too big (3 MB at most)');
     const body = (() => {
       try {
-        return JSON.parse(raw) as { entries?: unknown };
+        return JSON.parse(raw) as { entries?: unknown; add?: unknown };
       } catch {
         return null;
       }
@@ -1824,8 +2001,48 @@ async function ownerRoute(
         ct: e.ct,
       })),
       path === '/quotes' ? 'quotes' : 'portal',
+      body?.add === true,
     );
-    return json(200, { ok: true, entries: entries.length });
+    store.forgetOldUploads(now());
+    // "adds" tells the app that this relay takes more pages with add: true, and shows plans.
+    return json(200, { ok: true, entries: entries.length, adds: true });
+  }
+  if (request.method === 'PUT' && path === '/signing') {
+    const body = (await request.json().catch(() => null)) as { keep?: unknown } | null;
+    const keep = Array.isArray(body?.keep) ? (body.keep as unknown[]) : null;
+    if (keep === null || keep.length > 2000 || !keep.every((k) => DOCUMENT_ID.test(String(k)))) {
+      return fail(400, 'Needs up to 2000 ids to keep');
+    }
+    return json(200, { missing: store.keepSigning(keep as string[]) });
+  }
+  if (request.method === 'PUT' && path.startsWith('/signing/')) {
+    const raw = await readLimited(request, 1_900_000); // One value holds at most 2 MB.
+    if (raw === null) return fail(413, 'The document is too big');
+    const e = (() => {
+      try {
+        return JSON.parse(raw) as Record<string, unknown> | null;
+      } catch {
+        return null;
+      }
+    })();
+    const text = /^[A-Za-z0-9_-]+$/;
+    if (
+      typeof e?.expiresAt !== 'string' ||
+      Number.isNaN(Date.parse(e.expiresAt)) ||
+      typeof e.iv !== 'string' ||
+      !text.test(e.iv) ||
+      typeof e.ct !== 'string' ||
+      !text.test(e.ct)
+    ) {
+      return fail(400, 'Needs expiresAt, iv and ct');
+    }
+    store.saveSigning({
+      id: path.slice('/signing/'.length),
+      expiresAt: e.expiresAt,
+      iv: e.iv,
+      ct: e.ct,
+    });
+    return json(200, { ok: true });
   }
   if (request.method === 'PUT' && path === '/status') {
     // It is stored as one value, and a Durable Object keeps at most 2 MB in one.
@@ -1836,12 +2053,13 @@ async function ownerRoute(
     store.replaceStatus(p.services.length + p.incidents.length === 0 ? null : p);
     return json(200, { ok: true });
   }
-  if (request.method === 'PUT' && path === '/documents') {
+  if (request.method === 'PUT' && (path === '/documents' || path === '/portal/files')) {
+    const inPortal = path === '/portal/files';
     const body = (await request.json().catch(() => null)) as { links?: unknown } | null;
     const links = Array.isArray(body?.links) ? (body.links as Record<string, unknown>[]) : null;
     const valid =
       links !== null &&
-      links.length <= MAX_DOCUMENTS &&
+      links.length <= (inPortal ? MAX_PORTAL_FILES : MAX_DOCUMENTS) &&
       links.every(
         (l) =>
           typeof l.id === 'string' &&
@@ -1849,20 +2067,35 @@ async function ownerRoute(
           typeof l.expiresAt === 'string' &&
           !Number.isNaN(Date.parse(l.expiresAt)),
       );
-    if (!valid) return fail(400, 'Needs up to 50 links, each with id and expiresAt');
+    if (!valid) return fail(400, 'Needs a list of links, each with id and expiresAt');
     const missing = store.keepDocuments(
       links.map((l) => ({
         id: String(l.id),
         expiresAt: new Date(String(l.expiresAt)).toISOString(),
       })),
+      inPortal ? 'portal_files' : 'documents',
     );
     return json(200, { ok: true, missing });
   }
-  if (request.method === 'PUT' && path.startsWith('/documents/')) {
+  if (path.startsWith('/portal/uploads/')) {
+    const id = path.slice('/portal/uploads/'.length);
+    if (request.method === 'DELETE') {
+      store.dropPortalUpload(id);
+      return json(200, { ok: true });
+    }
+    const bytes = store.portalUpload(id);
+    return bytes === null
+      ? fail(404, 'This file is no longer here')
+      : new Response(bytes, {
+          headers: { ...BASE_HEADERS, 'Content-Type': 'application/json; charset=utf-8' },
+        });
+  }
+  if (request.method === 'PUT' && /^\/(?:documents|portal\/files)\//.test(path)) {
     const bytes = await request.arrayBuffer();
     if (bytes.byteLength > MAX_DOCUMENT_BYTES) return fail(413, 'The file is larger than 10 MB');
     if (bytes.byteLength < 28) return fail(400, 'Not an encrypted file');
-    return store.saveDocument(path.slice('/documents/'.length), bytes)
+    const table = path.startsWith('/portal/') ? 'portal_files' : 'documents';
+    return store.saveDocument(path.slice(path.lastIndexOf('/') + 1), bytes, table)
       ? json(200, { ok: true })
       : fail(404, 'That link is not on');
   }

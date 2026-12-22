@@ -1,3 +1,4 @@
+import { restoreLink } from './Restore.js';
 import { useState } from 'react';
 import { ago, call, day, downloadFrom, when, type RecordChange, type Task } from '../api.js';
 import { show } from '../kit.js';
@@ -204,6 +205,34 @@ export function TimelineCard({ items, error }: { items: SamEvent[]; error: strin
                 {typeof e.properties.notes === 'string' ? `: ${e.properties.notes}` : ''}
               </span>
             ) : null}
+            {e.type === 'email.saved' ? (
+              <span className="muted">
+                {' '}
+                · {e.properties.direction === 'out' ? 'we wrote' : 'they wrote'}{' '}
+                {typeof e.properties.conversationId === 'string' ? (
+                  <a href={`#/inbox/${e.properties.conversationId}`}>
+                    {show(e.properties.subject)}
+                  </a>
+                ) : (
+                  show(e.properties.subject)
+                )}
+                {typeof e.properties.text === 'string'
+                  ? `: ${e.properties.text.slice(0, 200)}`
+                  : ''}
+              </span>
+            ) : null}
+            {typeof e.properties.callNoteId === 'string' ? (
+              <>
+                {' '}
+                <a href={`#/call-notes/${e.properties.callNoteId}`}>What was said</a>
+              </>
+            ) : null}
+            {e.type === 'deal.progress_noticed' ? (
+              <span className="muted">
+                {' '}
+                · moved to {String(e.properties.stage)} because of: “{String(e.properties.reason)}”
+              </span>
+            ) : null}
             {typeof e.properties.custom === 'object' && e.properties.custom !== null ? (
               <dl className="details small">
                 <OwnFields
@@ -266,6 +295,14 @@ export function FilesCard({
 }) {
   const files = useLoad<RecordFile[]>('files', { recordType, recordId });
   const [sharing, setSharing] = useState<string | null>(null);
+  const portal = recordType === 'contact' || recordType === 'ticket';
+  const shares = useLoad<string[]>(
+    portal && can('portalShares') && (files.data ?? []).length > 0 ? 'portalShares' : null,
+    { fileIds: (files.data ?? []).map((f) => f.id) },
+  );
+  /** What was ticked on this screen, which wins over what was loaded. */
+  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const [online, setOnline] = useState<{ live: boolean; problem: string | null } | null>(null);
   const action = useAction();
   return (
     <Card title="Files">
@@ -302,6 +339,11 @@ export function FilesCard({
       ) : null}
       <ErrorNote error={action.error ?? files.error} />
       {files.data?.length === 0 ? <Empty>No files yet.</Empty> : null}
+      {online?.live === false ? (
+        <p className="muted" role="status">
+          {online.problem ?? 'Saved, but not online yet. SAM will try again soon.'}
+        </p>
+      ) : null}
       <ul className="list">
         {(files.data ?? []).map((f) => (
           <li key={f.id}>
@@ -330,6 +372,27 @@ export function FilesCard({
               >
                 Share by link
               </button>
+            ) : null}{' '}
+            {shares.data !== null && can('sharePortalFile') ? (
+              <label className="check inline">
+                <input
+                  type="checkbox"
+                  aria-label={`Show ${f.name} in the customer portal`}
+                  checked={ticked[f.id] ?? shares.data.includes(f.id)}
+                  onChange={(e) => {
+                    const shared = e.target.checked;
+                    setTicked((old) => ({ ...old, [f.id]: shared }));
+                    void action
+                      .run(async () => {
+                        setOnline(await call('sharePortalFile', { fileId: f.id, shared }));
+                      })
+                      .then((ok) => {
+                        if (!ok) setTicked((old) => ({ ...old, [f.id]: !shared }));
+                      });
+                  }}
+                />
+                In their portal
+              </label>
             ) : null}{' '}
             {f.canDelete && can('deleteFile') ? (
               <button
@@ -383,6 +446,11 @@ export function HistoryCard({
     <Card title="History">
       <ErrorNote error={action.error ?? first.error} />
       {first.data?.items.length === 0 ? <Empty>No changes yet.</Empty> : null}
+      {can('restoreRecords') && items.length > 0 ? (
+        <p>
+          <a href={restoreLink(recordType, [recordId])}>Bring this back to a past date</a>
+        </p>
+      ) : null}
       <ul className="list" aria-label="Change history">
         {items.map((c) => (
           <li key={c.id}>

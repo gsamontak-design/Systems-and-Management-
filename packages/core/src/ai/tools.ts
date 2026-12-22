@@ -44,6 +44,7 @@ import {
   listObjects,
   listRecords,
 } from '../crm/customObjects.js';
+import { relatedRecords } from '../crm/recordRelations.js';
 import { attributeRevenue, ATTRIBUTION_MODELS } from '../insights/attribution.js';
 import { forecast } from '../insights/forecast.js';
 import { PERIODS } from '../insights/period.js';
@@ -623,10 +624,20 @@ export function aiTools(): AiTool[] {
         })
         .strict(),
       run: (ctx, p) => {
-        const view = (r: { object: string; name: string; values: Record<string, unknown> }) => ({
+        const view = (r: {
+          id: string;
+          object: string;
+          name: string;
+          values: Record<string, unknown>;
+        }) => ({
           kind: r.object,
           name: r.name,
           ...r.values,
+          ...Object.fromEntries(
+            relatedRecords(ctx, r.id)
+              .filter((x) => x.records.length > 0)
+              .map((x) => [x.label, x.records.map((o) => o.name)]),
+          ),
         });
         if (p.contact !== undefined && p.kind === undefined) {
           return contactRecords(ctx, resolveContact(ctx, p.contact).id).map(view);

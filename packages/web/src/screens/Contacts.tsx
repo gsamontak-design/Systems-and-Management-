@@ -46,9 +46,14 @@ import { ContactPlaybook } from './Playbooks.js';
 import { AiBadge, BulkLabels, LabelChips, LabelFilter, RecordLabels } from '../care.js';
 import { DEAL_ROLES } from './Deals.js';
 import { ContractsCard } from './Contracts.js';
+import { WrittenContractsCard } from './WrittenContracts.js';
 import { StatementCard } from './MoneyExtras.js';
 import { HealthCard } from './Health.js';
 import { ProjectsCard } from './Projects.js';
+import { NearbyCard } from './CustomerMap.js';
+import { PeopleLinksCard } from './PeopleLinks.js';
+import { CallNotesCard } from './CallNotes.js';
+import { restoreLink } from './Restore.js';
 import { LoggedFields } from './Work.js';
 import { CustomerValueCard } from './WorkReports.js';
 import {
@@ -134,6 +139,7 @@ export function Contacts({ can }: { can: Can }) {
       {picked.length > 0 && can('bulkContacts') ? (
         <BulkBar
           ids={picked}
+          canRestore={can('restoreRecords')}
           team={team}
           reload={list.reload}
           done={() => {
@@ -215,11 +221,13 @@ export function Contacts({ can }: { can: Can }) {
 /** Changes the picked contacts at once: owner, labels, stage, an automation, or archive. */
 function BulkBar({
   ids,
+  canRestore,
   team,
   reload,
   done,
 }: {
   ids: string[];
+  canRestore: boolean;
   team: Team;
   /** After a change that leaves the same people picked. */
   reload: () => void;
@@ -337,6 +345,9 @@ function BulkBar({
         >
           Apply
         </button>
+        {canRestore ? (
+          <a href={restoreLink('contact', ids)}>Bring them back to a past date</a>
+        ) : null}
       </div>
       <BulkLabels type="contact" ids={ids} done={reload} />
       <ErrorNote error={error} />
@@ -630,10 +641,13 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
           ) : null}
         </Card>
       </div>
+      <PeopleLinksCard key={id} contactId={id} name={personName(c)} can={can} />
+      <NearbyCard key={`near ${id}`} type="contact" id={id} can={can} />
       <HealthCard type="contact" id={id} can={can} />
       <CustomerValueCard type="contact" id={id} />
       <StatementCard of={{ contactId: id }} people={[c]} can={can} />
       <ContractsCard link={{ contactId: id }} can={can} />
+      <WrittenContractsCard key={`contracts ${id}`} link={{ contactId: id }} can={can} />
       <ProjectsCard link={{ contactId: id }} can={can} />
       <FilesCard key={filesAdded} recordType="contact" recordId={id} can={can} />
       <EmailAddressesCard contactId={id} version={c.updatedAt} can={can} onChange={reload} />
@@ -647,6 +661,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
       />
       <ContactRuns contactId={id} can={can} />
       {can('logActivity') ? <LogActivity contactId={id} saved={reload} /> : null}
+      <CallNotesCard type="contact" id={id} can={can} changed={reload} />
       <ContactPlaybook contactId={id} can={can} saved={reload} />
       {can('portalLinks') ? <PortalCard contactId={id} can={can} /> : null}
       <TimelineCard items={timeline.data?.items ?? []} error={timeline.error} />
@@ -738,6 +753,12 @@ function ContactRuns({ contactId, can }: { contactId: string; can: (op: string) 
     status: 'active',
   });
   const [workflowId, setWorkflowId] = useState('');
+  const senders = useLoad<{ id: string; name: string; address: string }[]>(
+    can('enroll') ? 'mailSenders' : null,
+  );
+  const [sendAs, setSendAs] = useState('');
+  const [cc, setCc] = useState('');
+  const sender = senders.data?.find((s) => s.id === sendAs);
   const action = useAction();
   const busy = new Set(
     (runs.data ?? []).filter((r) => r.status === 'active').map((r) => r.workflowId),
@@ -793,15 +814,62 @@ function ContactRuns({ contactId, can }: { contactId: string; can: (op: string) 
             disabled={workflowId === '' || action.busy}
             onClick={() => {
               void action
-                .run(() => call('enroll', { workflowId, contactId }))
-                .then(() => {
-                  setWorkflowId('');
+                .run(() => {
+                  const copies = cc.split(/[\s,;]+/).filter((x) => x !== '');
+                  return call('enroll', {
+                    workflowId,
+                    contactId,
+                    ...(sendAs === '' ? {} : { sendAs }),
+                    ...(copies.length === 0 ? {} : { cc: copies }),
+                  });
+                })
+                .then((ok) => {
+                  if (ok) {
+                    setWorkflowId('');
+                    setSendAs('');
+                    setCc('');
+                  }
                   runs.reload();
                 });
             }}
           >
             Start
           </button>
+        </div>
+      )}
+      {workflowId === '' ? null : (
+        <div className="form-grid">
+          {senders.data === null || senders.data.length === 0 ? null : (
+            <Field label="Its emails come from">
+              <select
+                value={sendAs}
+                onChange={(e) => {
+                  setSendAs(e.target.value);
+                }}
+              >
+                <option value="">The business, as usual</option>
+                {senders.data.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          <Field label="Copy each email to (optional)">
+            <input
+              value={cc}
+              onChange={(e) => {
+                setCc(e.target.value);
+              }}
+            />
+          </Field>
+          {sender === undefined ? null : (
+            <p className="muted small">
+              Signed by {sender.name} and sent from {sender.address}. Emails still go only to people
+              who agreed to get them.
+            </p>
+          )}
         </div>
       )}
       <ErrorNote error={action.error ?? runs.error} />

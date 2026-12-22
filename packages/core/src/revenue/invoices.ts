@@ -722,13 +722,25 @@ export function receivables(
 export function setPaymentLink(
   ctx: Ctx,
   id: string,
-  link: { id: string; url: string } | null,
+  /** `cents`: what it asks for, so a portal never offers a link for another amount. */
+  link: { id: string; url: string; cents?: number } | null,
 ): void {
   ctx.db
     .prepare(
-      'UPDATE invoices SET payment_link_id = ?, payment_link_url = ?, updated_at = ? WHERE id = ?',
+      'UPDATE invoices SET payment_link_id = ?, payment_link_url = ?, payment_link_cents = ?, updated_at = ? WHERE id = ?',
     )
-    .run(link?.id ?? null, link?.url ?? null, timestamp(ctx), id);
+    .run(link?.id ?? null, link?.url ?? null, link?.cents ?? null, timestamp(ctx), id);
+}
+
+/** The pay link to offer for an invoice: only one that asks for exactly what is owed now. */
+export function rightPaymentLink(ctx: Ctx, inv: Invoice): string | null {
+  const cents = ctx.db
+    .prepare('SELECT payment_link_cents FROM invoices WHERE id = ?')
+    .pluck()
+    .get(inv.id) as number | null;
+  return inv.status === 'open' && inv.balanceCents > 0 && cents === inv.balanceCents
+    ? inv.paymentLinkUrl
+    : null;
 }
 
 /** The Stripe payment link id behind an invoice's pay link, if any. */

@@ -20,7 +20,8 @@ export interface KeyStore {
   add: (key: string) => void;
 }
 
-/** Everything encrypted, with what people call it. "app:" covers every app connection. */
+/** Everything encrypted, with what people call it. "app:" covers every app connection, and
+ * "mailbox_account:" every mailbox after the first. */
 const SECRETS: Record<string, string> = {
   mailbox_account: 'Your mailbox',
   sms_account: 'Twilio (texts)',
@@ -29,11 +30,12 @@ const SECRETS: Record<string, string> = {
   relay_private_key: 'The website relay',
   calendar_feeds: 'Private calendar links',
   away_backup_key: 'The passphrase for copies in another place',
+  signing_key: 'The key that seals signed documents',
 };
 const nameOf = (key: string) =>
   key.startsWith('app:')
     ? `${key.slice(4, 5).toUpperCase()}${key.slice(5)}`
-    : (SECRETS[key] ?? key);
+    : (SECRETS[key] ?? 'Another mailbox');
 
 const PREFIX = 'enc:v1:';
 
@@ -78,7 +80,7 @@ function rows(db: Db): { key: string; value: string }[] {
   return db
     .prepare(
       `SELECT key, value FROM workspace_meta
-       WHERE key LIKE 'app:%' OR key IN (${names.map(() => '?').join(', ')}) ORDER BY key`,
+       WHERE key LIKE 'app:%' OR key LIKE 'mailbox_account:%' OR key IN (${names.map(() => '?').join(', ')}) ORDER BY key`,
     )
     .all(...names) as { key: string; value: string }[];
 }

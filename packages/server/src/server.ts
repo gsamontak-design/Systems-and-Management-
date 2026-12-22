@@ -684,14 +684,15 @@ export function createSamServer(options: SamServerOptions): Server {
             throw new HttpError(403, 'Open SAM at http://127.0.0.1');
           }
           // A file up to 10 MB arrives base64 encoded (a third larger) in attachFile.
-          const limit = [
-            'attachFile',
-            'addTemplateFile',
-            'sendChatFile',
-            'addKnowledgeDocument',
-          ].includes(api[1] ?? '')
-            ? 14 * 1024 * 1024 + 4096
-            : 1024 * 1024;
+          // A recording of a call up to 45 MB (MAX_SOUND_BYTES) comes the same way.
+          const limit =
+            api[1] === 'addCallNote'
+              ? 61 * 1024 * 1024
+              : ['attachFile', 'addTemplateFile', 'sendChatFile', 'addKnowledgeDocument'].includes(
+                    api[1] ?? '',
+                  )
+                ? 14 * 1024 * 1024 + 4096
+                : 1024 * 1024;
           const body = req.method === 'POST' ? await readBody(req, limit) : Buffer.alloc(0);
           const copy = practising ? (options.app?.practice?.open() ?? null) : null;
           if (practising && copy === null) {

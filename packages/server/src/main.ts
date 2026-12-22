@@ -21,6 +21,9 @@ try {
           ...(process.env.SAM_AI_DIR === undefined ? {} : { dir: process.env.SAM_AI_DIR }),
         }
       : undefined;
+  // Beside the engine: the program that writes down recordings, on macOS 26 and newer.
+  const speechHelper =
+    process.env.SAM_SPEECH ?? fileURLToPath(new URL('../SamSpeech', import.meta.url));
   // If another program already uses the port, take one of the next ten.
   // The connector for Claude and Codex: beside this file in SAM.app, else where it is built.
   const bundled = fileURLToPath(new URL('./mcp.mjs', import.meta.url));
@@ -36,6 +39,7 @@ try {
     portTries: 10,
     aiApp,
     ...(localAi === undefined ? {} : { localAi }),
+    ...(existsSync(speechHelper) ? { speechHelper } : {}),
     ...(process.platform === 'darwin'
       ? { keyStore: (id: string) => keychainStore(id), fileVault: readFileVault }
       : {}),

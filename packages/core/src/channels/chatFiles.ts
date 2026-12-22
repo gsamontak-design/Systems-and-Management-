@@ -55,7 +55,7 @@ export function chatFiles(ctx: Ctx, chatId: string): ChatFile[] {
 }
 
 /** Checks a file by its contents, and gives it a safe name with the right ending. */
-function checked(name: string, bytes: Buffer): string {
+export function checkedFile(name: string, bytes: Buffer): string {
   if (bytes.length > MAX_CHAT_FILE_BYTES) {
     throw new SamError('VALIDATION', 'The file is larger than 5 MB. Send a smaller one.');
   }
@@ -63,7 +63,7 @@ function checked(name: string, bytes: Buffer): string {
   if (kind === null) {
     throw new SamError(
       'VALIDATION',
-      'Only pictures (JPG, PNG, GIF, WebP) and PDF files can be sent in chat',
+      'Only pictures (JPG, PNG, GIF, WebP) and PDF files can be sent',
     );
   }
   const safe = safeFileName(name).replace(/\.[^.]*$/, '');
@@ -76,6 +76,44 @@ const incoming = z.object({
   size: z.number().int().min(0),
 });
 
+const inside = z.object({ name: z.string(), data: fileData });
+
+/**
+ * Fetches a file sealed to this app from the relay, hands it over once it is checked, then
+ * makes the relay forget it. False when it has gone, or isn't a picture or PDF; a problem on
+ * the way throws, and it is tried again later.
+ */
+export async function collectSealedFile(
+  ctx: Ctx,
+  path: string,
+  save: (name: string, bytes: Buffer) => void,
+  fetchImpl: typeof fetch,
+): Promise<boolean> {
+  const conn = getRelayConnection(ctx);
+  if (conn === null) throw new SamError('VALIDATION', 'The relay is not connected yet');
+  const url = `${conn.url}/v1/sites/${conn.siteId}${path}`;
+  const headers = { Authorization: `Bearer ${conn.pullKey}` };
+  const res = await fetchImpl(url, { headers });
+  if (!res.ok && res.status !== 404) {
+    throw new SamError('CONFLICT', `The relay answered ${String(res.status)}`);
+  }
+  let good = res.ok;
+  if (good) {
+    try {
+      const box: unknown = await res.json().catch(() => null);
+      const plain: unknown = JSON.parse(openSealed(ctx, box));
+      const v = parseInput(inside, plain, 'file');
+      const bytes = Buffer.from(v.data, 'base64');
+      save(checkedFile(v.name, bytes), bytes);
+    } catch (error) {
+      if (!isSamError(error)) throw error;
+      good = false;
+    }
+  }
+  await fetchImpl(url, { method: 'DELETE', headers });
+  return good;
+}
+
 /** Notes that a visitor's file waits on the relay (see collectChatFiles). */
 export function expectChatFile(ctx: Ctx, messageId: string, raw: unknown): void {
   const f = parseInput(incoming, raw, 'chat file');
@@ -87,8 +125,6 @@ export function expectChatFile(ctx: Ctx, messageId: string, raw: unknown): void 
     .run(ctx.newId(), messageId, f.id, safeFileName(f.name), f.size, timestamp(ctx));
 }
 
-const inside = z.object({ name: z.string(), data: fileData });
-
 /** Collects visitors' files from the relay, which then forgets them. */
 export async function collectChatFiles(
   ctx: Ctx,
@@ -99,37 +135,28 @@ export async function collectChatFiles(
   const waiting = ctx.db
     .prepare(`${SELECT} WHERE f.status = 'waiting' ORDER BY f.created_at, f.id`)
     .all() as FileRow[];
-  const conn = getRelayConnection(ctx);
-  if (conn === null) return result;
+  if (getRelayConnection(ctx) === null) return result;
   for (const f of waiting) {
-    const url = `${conn.url}/v1/sites/${conn.siteId}/chat/files/${f.relayId ?? ''}`;
-    const headers = { Authorization: `Bearer ${conn.pullKey}` };
-    const res = await fetchImpl(url, { headers });
-    if (!res.ok && res.status !== 404) {
-      throw new SamError('CONFLICT', `The relay answered ${String(res.status)}`);
-    }
-    try {
-      if (!res.ok) throw new SamError('NOT_FOUND', 'The file is no longer on the relay');
-      const box: unknown = await res.json().catch(() => null);
-      const plain: unknown = JSON.parse(openSealed(ctx, box));
-      const v = parseInput(inside, plain, 'chat file');
-      const bytes = Buffer.from(v.data, 'base64');
-      const name = checked(v.name, bytes);
-      const storedAs = storeFile(workspace, bytes);
-      const saved = ctx.db
-        .prepare(
-          "UPDATE chat_files SET status = 'ready', stored_as = ?, name = ?, size_bytes = ? WHERE id = ?",
-        )
-        .run(storedAs, name, bytes.length, f.id);
-      // The person was erased while their file was on its way.
-      if (saved.changes === 0) removeStoredFile(workspace, { stored_as: storedAs });
-      result.saved++;
-    } catch (error) {
-      if (!isSamError(error)) throw error;
+    const good = await collectSealedFile(
+      ctx,
+      `/chat/files/${f.relayId ?? ''}`,
+      (name, bytes) => {
+        const storedAs = storeFile(workspace, bytes);
+        const saved = ctx.db
+          .prepare(
+            "UPDATE chat_files SET status = 'ready', stored_as = ?, name = ?, size_bytes = ? WHERE id = ?",
+          )
+          .run(storedAs, name, bytes.length, f.id);
+        // The person was erased while their file was on its way.
+        if (saved.changes === 0) removeStoredFile(workspace, { stored_as: storedAs });
+      },
+      fetchImpl,
+    );
+    if (good) result.saved++;
+    else {
       ctx.db.prepare("UPDATE chat_files SET status = 'refused' WHERE id = ?").run(f.id);
       result.refused++;
     }
-    await fetchImpl(url, { method: 'DELETE', headers });
   }
   return result;
 }
@@ -152,7 +179,7 @@ export function sendChatFile(
     );
   }
   const bytes = Buffer.from(v.data, 'base64');
-  const name = checked(v.name, bytes);
+  const name = checkedFile(v.name, bytes);
   const storedAs = storeFile(workspace, bytes);
   try {
     return ctx.db.transaction(() => {

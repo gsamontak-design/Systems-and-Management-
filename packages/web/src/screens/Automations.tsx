@@ -99,6 +99,7 @@ import { CodeEditor, SettingsForm } from './SettingsForm.js';
 import { FilterRules, isSimpleFilter } from './ContactTools.js';
 import { AgentPicker } from './Agents.js';
 import { AutomationTabs, LookupFields } from './AutomationData.js';
+import { DocumentFactsFields } from './DocumentFacts.js';
 
 type Can = (op: string) => boolean;
 
@@ -1480,6 +1481,16 @@ function StepEditor({
           ) : step.action === 'find_row' || step.action === 'save_row' ? (
             <LookupFields
               action={step.action}
+              params={step.params ?? {}}
+              stepId={step.id}
+              disabled={disabled}
+              onChange={(params) => {
+                onChange({ params });
+              }}
+            />
+          ) : step.action === 'read_document' ? (
+            <DocumentFactsFields
+              key={step.id}
               params={step.params ?? {}}
               stepId={step.id}
               disabled={disabled}

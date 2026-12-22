@@ -114,6 +114,7 @@ import {
   updateSegment,
   updateTask,
   type Ctx,
+  sharedFileIds,
 } from '@sam/core';
 import {
   as,
@@ -128,6 +129,7 @@ import {
   workspaceOf,
   type Operation,
 } from '../opkit.js';
+import { pushNow } from '../portalPush.js';
 
 const channel = z.enum(['email', 'sms']);
 const objectType = z.enum(OBJECT_TYPES);
@@ -207,6 +209,7 @@ export const crmOps: Record<string, Operation> = {
       const done = eraseContact(c, str(a, 'id'), str(a, 'confirmation'), workspace);
       // Files of theirs that were shared by link go from the relay too.
       if (workspace !== undefined) await goLive(c, (x) => publishFileLinks(x, workspace));
+      await pushNow(c, options);
       return done;
     },
   },
@@ -247,8 +250,10 @@ export const crmOps: Record<string, Operation> = {
     permission: 'write',
     run: async (c, a, { user, options }) => {
       const workspace = workspaceOf(options, 'Files can only be deleted');
+      const inPortal = sharedFileIds(c, [str(a, 'id')]).length > 0;
       deleteFile(c, workspace, str(a, 'id'), user);
       await goLive(c, (x) => publishFileLinks(x, workspace));
+      if (inPortal) await pushNow(c, options);
     },
   },
   exportCsv: {

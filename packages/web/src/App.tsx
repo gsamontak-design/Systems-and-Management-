@@ -55,6 +55,7 @@ import {
   HelpCentre,
   Targets,
 } from './screens/Service.js';
+import { MailPage, TeamInbox } from './screens/TeamInbox.js';
 import { AiAnswers } from './screens/Answers.js';
 import {
   CampaignPage,
@@ -99,9 +100,14 @@ import { Automations, AutomationEditor } from './screens/Automations.js';
 import { LookupTablePage, LookupTables, SharedValues } from './screens/AutomationData.js';
 import { AiControl, AiStoppedNote } from './screens/AiControl.js';
 import { DataQuality } from './screens/DataQuality.js';
+import { CallNotePage, CallNotes } from './screens/CallNotes.js';
 import { Approvals } from './screens/Approvals.js';
 import { GatheringPage, Gatherings } from './screens/Gatherings.js';
 import { Records } from './screens/Records.js';
+import { CustomerMap } from './screens/CustomerMap.js';
+import { Restore } from './screens/Restore.js';
+import { Commission } from './screens/Commission.js';
+import { WrittenContractPage, WrittenContracts } from './screens/WrittenContracts.js';
 import { PasskeySignIn } from './screens/Safety.js';
 import { Team, YourSignIn } from './screens/Team.js';
 import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
@@ -203,6 +209,21 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'fields', label: 'Fields', needs: 'defineCustomField', hidden: true, group: 'contacts' },
   { path: 'scripts', label: 'Call scripts', needs: 'playbooks', hidden: true, group: 'contacts' },
   { path: 'health', label: 'Health', needs: 'customersHealth', hidden: true, group: 'contacts' },
+  { path: 'map', label: 'Map', needs: 'customerMap', hidden: true, group: 'contacts' },
+  {
+    path: 'call-notes',
+    label: 'Call notes',
+    needs: 'callNotes',
+    hidden: true,
+    group: 'contacts',
+  },
+  {
+    path: 'restore',
+    label: 'Bring records back',
+    needs: 'restoreRecords',
+    hidden: true,
+    group: 'contacts',
+  },
   { path: 'emails', label: 'Marketing', needs: 'templates' },
   { path: 'forms', label: 'Forms', needs: 'forms', hidden: true, group: 'emails' },
   { path: 'pages', label: 'Pages', needs: 'landingPages', hidden: true, group: 'emails' },
@@ -236,6 +257,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'tasks', label: 'Tasks', needs: 'tasks' },
   { path: 'projects', label: 'Projects', needs: 'projects' },
   { path: 'tickets', label: 'Support', needs: 'tickets' },
+  { path: 'inbox', label: 'Team inbox', needs: 'inbox', hidden: true, group: 'tickets' },
   { path: 'chats', label: 'Chat', needs: 'chats', hidden: true, group: 'tickets' },
   { path: 'help', label: 'Help centre', needs: 'articles', hidden: true, group: 'tickets' },
   { path: 'ai-answers', label: 'AI answers', needs: 'aiAnswers', hidden: true, group: 'tickets' },
@@ -256,6 +278,14 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'status', label: 'Status page', needs: 'statusPage', hidden: true, group: 'tickets' },
   { path: 'money', label: 'Money', needs: 'invoices' },
   { path: 'quotes', label: 'Quotes', needs: 'quotes', hidden: true, group: 'money' },
+  {
+    path: 'contracts-to-sign',
+    label: 'Contracts to sign',
+    needs: 'writtenContracts',
+    hidden: true,
+    group: 'money',
+  },
+  { path: 'commission', label: 'Commission', needs: 'commission', hidden: true, group: 'money' },
   {
     path: 'sales-orders',
     label: 'Sales orders',
@@ -538,6 +568,9 @@ export function App() {
     case 'tickets':
       page = id === undefined ? <Tickets can={can} /> : <TicketPage id={id} can={can} />;
       break;
+    case 'inbox':
+      page = id === undefined ? <TeamInbox can={can} /> : <MailPage id={id} can={can} />;
+      break;
     case 'chats':
       page = id === undefined ? <Chats can={can} /> : <ChatPage id={id} can={can} />;
       break;
@@ -561,6 +594,17 @@ export function App() {
       break;
     case 'quotes':
       page = id === undefined ? <Quotes can={can} /> : <QuotePage id={id} can={can} />;
+      break;
+    case 'contracts-to-sign':
+      page =
+        id === undefined ? (
+          <WrittenContracts can={can} />
+        ) : (
+          <WrittenContractPage key={id} id={id} can={can} />
+        );
+      break;
+    case 'commission':
+      page = <Commission can={can} />;
       break;
     case 'sales-orders':
       page = id === undefined ? <SalesOrders can={can} /> : <SalesOrderPage id={id} can={can} />;
@@ -597,6 +641,20 @@ export function App() {
       break;
     case 'approvals':
       page = <Approvals can={can} />;
+      break;
+    case 'call-notes':
+      page =
+        id === undefined || id.startsWith('new-') ? (
+          <CallNotes key={id} can={can} about={id} />
+        ) : (
+          <CallNotePage key={id} id={id} can={can} />
+        );
+      break;
+    case 'map':
+      page = <CustomerMap can={can} />;
+      break;
+    case 'restore':
+      page = <Restore key={id} can={can} chosen={id} />;
       break;
     case 'records':
       page = <Records can={can} objectKey={id} />;

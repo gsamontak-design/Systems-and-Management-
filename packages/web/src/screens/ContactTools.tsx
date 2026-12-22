@@ -1,3 +1,5 @@
+import { NearbyCard } from './CustomerMap.js';
+import type { LinkKind } from './PeopleLinks.js';
 import { useRef, useState, type ReactNode } from 'react';
 import {
   call,
@@ -44,6 +46,7 @@ import { ProjectsCard } from './Projects.js';
 import { CustomerValueCard } from './WorkReports.js';
 import { SimilarPeopleCard } from './MarketingExtras.js';
 import { ContactPicker } from './Marketing.js';
+import { CallNotesCard } from './CallNotes.js';
 import { STAGES, stageText } from '../stages.js';
 import { OwnerSelect, useTeam } from '../owners.js';
 import { AiBadge, BulkLabels, LabelChips, LabelFilter, RecordLabels } from '../care.js';
@@ -63,8 +66,11 @@ export function ContactTabs({ current, can }: { current: string; can: Can }) {
         { path: 'quality', label: 'Data quality', show: can('dataQuality') },
         { path: 'email-check', label: 'Email check', show: can('checkAddresses') },
         { path: 'fields', label: 'Fields', show: can('defineCustomField') },
+        { path: 'call-notes', label: 'Call notes', show: can('callNotes') },
         { path: 'scripts', label: 'Call scripts', show: can('playbooks') },
         { path: 'health', label: 'Customer health', show: can('customersHealth') },
+        { path: 'map', label: 'Map', show: can('customerMap') },
+        { path: 'restore', label: 'Bring back', show: can('restoreRecords') },
       ]}
     />
   );
@@ -434,6 +440,8 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
       <ContractsCard link={{ companyId: id }} can={can} />
       <ProjectsCard link={{ companyId: id }} can={can} />
       <EquipmentCard companyId={id} can={can} />
+      <NearbyCard type="company" id={id} can={can} />
+      <CallNotesCard type="company" id={id} can={can} changed={data.reload} />
       <FilesCard recordType="company" recordId={id} can={can} />
       {can('history') ? (
         <HistoryCard
@@ -533,7 +541,7 @@ export function isHandPicked(s: Segment): boolean {
   return (s.filter as { inList?: string }).inList === s.id;
 }
 
-type Kind = 'text' | 'enum' | 'number' | 'datetime' | 'boolean' | 'date' | 'label';
+type Kind = 'text' | 'enum' | 'number' | 'datetime' | 'boolean' | 'date' | 'label' | 'link';
 
 const BUILT_IN_FIELDS: { field: string; label: string; kind: Kind; values?: string[] }[] = [
   { field: 'lifecycleStage', label: 'Stage', kind: 'enum', values: STAGES },
@@ -591,6 +599,12 @@ const OPS: Record<Kind, { op: string; label: string; noValue?: boolean }[]> = {
     { op: 'is_empty', label: 'none at all', noValue: true },
     { op: 'is_not_empty', label: 'any at all', noValue: true },
   ],
+  link: [
+    { op: 'eq', label: 'include' },
+    { op: 'neq', label: 'do not include' },
+    { op: 'is_empty', label: 'nobody at all', noValue: true },
+    { op: 'is_not_empty', label: 'anybody at all', noValue: true },
+  ],
 };
 
 /** Kinds that can be compared with each other (as in core's filters); others take a value only. */
@@ -620,8 +634,15 @@ interface FieldInfo {
 
 function useFilterFields(): FieldInfo[] {
   const custom = useLoad<CustomField[]>('customFields', { objectType: 'contact' });
+  const kinds = useLoad<LinkKind[]>('linkKinds');
   return [
     ...BUILT_IN_FIELDS,
+    {
+      field: 'links',
+      label: 'Family and business links',
+      kind: 'link',
+      values: [...new Set((kinds.data ?? []).flatMap((k) => [k.fromLabel, k.toLabel]))],
+    },
     ...(custom.data ?? []).map((f): FieldInfo => ({
       field: `custom.${f.key}`,
       label: f.label,
@@ -1185,6 +1206,13 @@ export function ListPage({ id, can }: { id: string; can: Can }) {
 type ImportKind = 'contacts' | 'companies' | 'deals';
 const SKIP = { value: 'ignore', label: "Don't import" };
 const OWNER = { value: 'owner', label: 'Owner (team member)' };
+const PLACE = [
+  { value: 'country', label: 'Country' },
+  { value: 'region', label: 'Region' },
+  { value: 'postcode', label: 'Postcode' },
+  { value: 'latitude', label: 'Latitude (for the map)' },
+  { value: 'longitude', label: 'Longitude (for the map)' },
+];
 const TARGETS: Record<ImportKind, { value: string; label: string }[]> = {
   contacts: [
     SKIP,
@@ -1196,6 +1224,7 @@ const TARGETS: Record<ImportKind, { value: string; label: string }[]> = {
     { value: 'source', label: 'Source' },
     { value: 'company', label: 'Company name' },
     { value: 'companyDomain', label: 'Company domain' },
+    ...PLACE,
   ],
   companies: [
     SKIP,
@@ -1203,6 +1232,7 @@ const TARGETS: Record<ImportKind, { value: string; label: string }[]> = {
     { value: 'domain', label: 'Website' },
     { value: 'industry', label: 'Industry' },
     { value: 'parent', label: 'Belongs to (company)' },
+    ...PLACE,
     OWNER,
   ],
   deals: [

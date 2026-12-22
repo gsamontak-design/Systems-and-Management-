@@ -80,6 +80,7 @@ import {
   listObjects,
   listPendingApprovals,
   listPendingChanges,
+  withSentences,
   listPipelines,
   listRecords,
   listReports,
@@ -151,6 +152,8 @@ import {
   type Dns,
   type Ctx,
   type PdfReader,
+  type Listener,
+  type Readers,
   type Session,
   type User,
   type Workspace,
@@ -171,18 +174,23 @@ import {
 } from './opkit.js';
 import { mayUse, roleAllows, runFor } from './limited.js';
 import { careOps } from './ops/care.js';
+import { recordOps } from './ops/records.js';
 import { crmOps } from './ops/crm.js';
 import { marketingOps } from './ops/marketing.js';
 import { websiteOps } from './ops/website.js';
 import { adminOps } from './ops/admin.js';
 import { moneyOps } from './ops/money.js';
 import { moneyExtraOps } from './ops/moneyExtras.js';
+import { signingOps } from './ops/signing.js';
 import { salesOps } from './ops/sales.js';
 import { serviceOps } from './ops/service.js';
 import { answerOps } from './ops/answers.js';
 import { officeOps } from './ops/office.js';
+import { portalOps } from './ops/portal.js';
 import { automationDataOps } from './ops/automationData.js';
 import { emailOps } from './ops/email.js';
+import { mailOps } from './ops/mail.js';
+import { callOps } from './ops/calls.js';
 import { workOps } from './ops/work.js';
 import { safetyOps } from './ops/safety.js';
 import { agentOps } from './ops/agents.js';
@@ -224,6 +232,10 @@ export interface AppOptions {
   practiceOf?: Ctx;
   /** How the words in a PDF are read (tests swap it). */
   readPdf?: PdfReader;
+  /** How PDFs, photos and scans are read for receipts (tests swap it). */
+  readers?: Readers;
+  /** Writes down recordings on this Mac (left out: this copy of SAM can't). */
+  listener?: Listener;
 }
 
 const COOKIE = 'sam_session';
@@ -244,6 +256,8 @@ const recordFilter = z
     dealId: id.optional(),
     search: z.string().max(200).optional(),
     where: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+    linkedTo: id.optional(),
+    relationId: id.optional(),
     includeArchived: z.boolean().optional(),
     limit: z.number().int().optional(),
     after: z.string().max(200).optional(),
@@ -303,16 +317,21 @@ function connections(options: AppOptions): Connections {
 export const OPERATIONS: Record<string, Operation> = {
   ...crmOps,
   ...careOps,
+  ...recordOps,
   ...marketingOps,
   ...websiteOps,
   ...serviceOps,
   ...answerOps,
   ...officeOps,
+  ...portalOps,
   ...automationDataOps,
   ...emailOps,
+  ...mailOps,
+  ...callOps,
   ...workOps,
   ...moneyOps,
   ...moneyExtraOps,
+  ...signingOps,
   ...salesOps,
   ...adminOps,
   ...safetyOps,
@@ -679,7 +698,19 @@ export const OPERATIONS: Record<string, Operation> = {
   events: { permission: 'read', reads: true, run: () => KNOWN_EVENTS },
   enroll: {
     permission: 'write',
-    run: (c, a) => enrollContact(c, str(a, 'workflowId'), str(a, 'contactId')),
+    run: (c, a, { user }) => {
+      const sendAs = optStr(a, 'sendAs') ?? null;
+      if (sendAs !== null && sendAs !== user.id && !can(user, 'configure')) {
+        throw new SamError(
+          'FORBIDDEN',
+          'Only people who may change settings can send in someone else’s name',
+        );
+      }
+      return enrollContact(c, str(a, 'workflowId'), str(a, 'contactId'), {
+        sendAs,
+        ...(a.cc === undefined ? {} : { cc: as(a.cc) }),
+      });
+    },
   },
   runWorkflow: {
     permission: 'write',
@@ -814,7 +845,10 @@ export const OPERATIONS: Record<string, Operation> = {
   pendingChanges: {
     permission: 'read',
     reads: true,
-    run: (c, a) => listPendingChanges(c, as(checked(pendingFilter, a, 'filter'))),
+    run: (c, a) => {
+      const page = listPendingChanges(c, as(checked(pendingFilter, a, 'filter')));
+      return { ...page, items: withSentences(c, page.items) };
+    },
   },
 
   // ---- Team ----
@@ -876,17 +910,24 @@ export const OPERATIONS: Record<string, Operation> = {
   },
   saveMailbox: {
     permission: 'configure',
-    run: (c, a, { options }) => connections(options).saveMailbox(c, obj(a, 'mailbox')),
+    run: (c, a, { options }) =>
+      connections(options).saveMailbox(c, obj(a, 'mailbox'), optStr(a, 'id')),
+  },
+  addMailbox: {
+    permission: 'configure',
+    run: (c, a, { options }) =>
+      connections(options).addMailbox(c, obj(a, 'mailbox'), as(obj(a, 'about'))),
   },
   removeMailbox: {
     permission: 'configure',
-    run: (c, _a, { options }) => {
-      connections(options).removeMailbox(c);
+    run: (c, a, { options }) => {
+      connections(options).removeMailbox(c, optStr(a, 'id'));
     },
   },
   setNewMailContacts: {
     permission: 'configure',
-    run: (c, a, { options }) => connections(options).setNewMailContacts(c, bool(a, 'on')),
+    run: (c, a, { options }) =>
+      connections(options).setNewMailContacts(c, bool(a, 'on'), optStr(a, 'id')),
   },
   saveTexts: {
     permission: 'configure',
@@ -983,7 +1024,9 @@ function redact(value: unknown, depth = 0): unknown {
         ? '[hidden]'
         : k === 'data' && typeof v === 'string'
           ? '[file contents]'
-          : redact(v, depth + 1),
+          : k === 'transcript' && typeof v === 'string'
+            ? '[what was said]'
+            : redact(v, depth + 1),
     ]),
   );
 }

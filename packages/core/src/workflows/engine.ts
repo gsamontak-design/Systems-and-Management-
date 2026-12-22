@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { z } from 'zod';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { compileFilter } from '../crm/filters.js';
@@ -19,6 +20,7 @@ import { getContact } from '../crm/contacts.js';
 import { dateCheckSchedule, dueDateKeys, nextRun, waitUntilMoment } from './schedule.js';
 import { segmentMembers } from '../crm/segments.js';
 import { getSettings } from '../settings/settings.js';
+import { audit } from '../team/audit.js';
 import { getErrorAutomation } from './errorCatcher.js';
 import { fillAsIs, filledFirst } from './forEach.js';
 import { AI_TEXT, carriesAiText, reviewFor, type Review } from './aiReview.js';
@@ -461,7 +463,27 @@ function startFeedItems(ctx: Ctx): number {
   return enrolled;
 }
 
-export function enrollContact(ctx: Ctx, workflowId: string, contactId: string): Enrollment {
+const startSchema = z
+  .object({
+    /** Its emails go out in this team member's name, from their mailbox when they have one. */
+    sendAs: z.string().min(1).nullable().optional(),
+    /** Who gets a copy of its emails. */
+    cc: z.array(z.email().max(254)).max(5, 'at most 5 people').optional(),
+  })
+  .strict();
+export type StartOptions = z.input<typeof startSchema>;
+
+/**
+ * Starts one contact in an active workflow. Whoever calls this with someone else's name in
+ * `sendAs` must have checked that the person asking may do that.
+ */
+export function enrollContact(
+  ctx: Ctx,
+  workflowId: string,
+  contactId: string,
+  options: StartOptions = {},
+): Enrollment {
+  const { sendAs = null, cc = [] } = parseInput(startSchema, options, 'start');
   const wf = getWorkflow(ctx, workflowId);
   if (wf.status !== 'active') {
     throw new SamError('VALIDATION', `Workflow "${wf.name}" is not turned on`);
@@ -474,7 +496,28 @@ export function enrollContact(ctx: Ctx, workflowId: string, contactId: string): 
         `Can't enroll: ${blocker}`,
       );
     }
-    return insertEnrollment(ctx, wf.id, wf.version, wf.definition, contactId, null);
+    const run = insertEnrollment(ctx, wf.id, wf.version, wf.definition, contactId, null);
+    if (sendAs !== null || cc.length > 0) {
+      const user = ctx.db
+        .prepare('SELECT name FROM users WHERE id = ? AND disabled_at IS NULL')
+        .get(sendAs) as { name: string } | undefined;
+      if (sendAs !== null && user === undefined) {
+        throw new SamError('NOT_FOUND', 'That person is not on the team');
+      }
+      ctx.db
+        .prepare('UPDATE enrollments SET send_as = ?, cc = ? WHERE id = ?')
+        .run(sendAs, cc.length === 0 ? null : JSON.stringify(cc), run.id);
+      if (user !== undefined && sendAs !== ctx.actor?.id) {
+        audit(ctx, {
+          action: 'sequence.started_as',
+          objectType: 'contact',
+          objectId: contactId,
+          summary: `Started “${wf.name}” in ${user.name}’s name`,
+          details: { workflowId: wf.id, enrollmentId: run.id, userId: sendAs },
+        });
+      }
+    }
+    return run;
   })();
 }
 

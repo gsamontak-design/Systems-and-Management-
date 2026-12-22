@@ -1,4 +1,4 @@
-import { printable, PAGE, PdfWriter, wrapText } from '../revenue/pdf.js';
+import { drawPdf, printable, PAGE, PdfWriter, wrapText } from '../revenue/pdf.js';
 import type { DocumentFile } from '../revenue/documentPdf.js';
 import { csvCell } from '../util/csv.js';
 import type { ReportResult } from './reports.js';
@@ -89,7 +89,10 @@ const LEFT = 48;
 const RIGHT = PAGE.width - 48;
 const BOTTOM = PAGE.height - 64;
 
-export function reportPdf(r: ReportResult, business: string): DocumentFile {
+export const reportPdf = (r: ReportResult, business: string): DocumentFile =>
+  drawPdf(() => layOut(r, business));
+
+function layOut(r: ReportResult, business: string): DocumentFile {
   const t = reportTable(r);
   const pdf = new PdfWriter();
   const show = (s: string) => printable(s, 'the report');

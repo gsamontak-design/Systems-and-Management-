@@ -19,6 +19,7 @@ import {
   type ChatModel,
   type Ctx,
   type KeyStore,
+  macListener,
 } from '@sam/core';
 import { createBackground, type Background, type ConnectionDeps } from './connections.js';
 import type { ReadFileVault } from './diskEncryption.js';
@@ -123,6 +124,8 @@ export async function startApp(
     fileVault?: ReadFileVault;
     /** How an AI app outside SAM starts SAM's connector. */
     aiApp?: { node: string; script: string };
+    /** The program in SAM.app that writes down recordings (packaging/mac/SamSpeech.swift). */
+    speechHelper?: string;
   },
 ): Promise<RunningApp> {
   const workspace = initWorkspace(options.workspace, { name: 'SAM' });
@@ -170,6 +173,9 @@ export async function startApp(
     workspace,
   });
   const registry = options.registry ?? background.registry;
+  const listener =
+    options.deps?.listener ??
+    (options.speechHelper === undefined ? undefined : macListener(options.speechHelper));
   const practice = createPractice({
     ctx,
     workspace,
@@ -191,6 +197,8 @@ export async function startApp(
       ...(options.aiApp === undefined ? {} : { aiApp: options.aiApp }),
       ...(options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch }),
       ...(options.deps?.dns === undefined ? {} : { dns: options.deps.dns }),
+      ...(options.deps?.readers === undefined ? {} : { readers: options.deps.readers }),
+      ...(listener === undefined ? {} : { listener }),
     },
     ...(options.webDir === undefined ? {} : { webDir: options.webDir }),
   });

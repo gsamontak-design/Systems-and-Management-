@@ -6,14 +6,24 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import type { EmailTransport, Message } from '../channels/email.js';
 import { recordEvent } from '../events/events.js';
-import { getRelayConnection, relayPublicBaseUrl } from '../relay/relay.js';
+import { getRelayConnection, oldRelay, relayPublicBaseUrl } from '../relay/relay.js';
 import { sendDocumentEmail } from '../revenue/documents.js';
 import { getSettings } from '../settings/settings.js';
+import { linkedPlans, portalPlans, tickFromBuyer, type PortalPlan } from './dealPlans.js';
+import { portalInvoices, portalQuotes, type PortalDocument } from './portalDocuments.js';
+import {
+  expectPortalUpload,
+  portalFiles,
+  portalUploads,
+  type PortalFile,
+  type PortalUpload,
+} from './portalFiles.js';
 import { addCustomerMessage, createTicket, findTicketByNumber, ticketMessages } from './tickets.js';
 
 /**
  * The customer portal: a private link a customer uses to see their support requests, read
- * the team's answers, reply, and open a new request.
+ * the team's answers, reply, and open a new request; to see, accept and pay their own quotes
+ * and invoices; to get and send files; and to follow a plan shared with them.
  *
  * Privacy: the link's secret never leaves this computer except in the email to the
  * customer. The relay keeps only the secret's hash and the page's contents encrypted with
@@ -118,9 +128,44 @@ export interface PortalView {
     updatedAt: string;
     messages: { from: 'you' | 'team'; body: string; at: string }[];
   }[];
+  /** Relays from before these were added show the tickets only. */
+  quotes: PortalDocument[];
+  invoices: PortalDocument[];
+  files: PortalFile[];
+  uploads: PortalUpload[];
+  plans: PortalPlan[];
+  /** Older things were left out, because the page would be too big. */
+  shortened?: true;
 }
 
-/** What a contact's portal shows: their tickets and the messages, never internal notes. */
+/** A page's contents, before encryption. The relay takes 200,000 characters of base64. */
+const MAX_VIEW_BYTES = 149_000;
+
+/** Leaves out the oldest messages, then the oldest of what takes most room, until it fits. */
+export function fitPortalView(view: PortalView): PortalView {
+  const size = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
+  if (size(view) <= MAX_VIEW_BYTES) return view;
+  const v = {
+    ...view,
+    shortened: true as const,
+    tickets: view.tickets.map((t) => ({ ...t, messages: t.messages.slice(-10) })),
+    quotes: [...view.quotes],
+    invoices: [...view.invoices],
+    files: [...view.files],
+  };
+  while (size(v) > MAX_VIEW_BYTES) {
+    const lists: unknown[][] = [v.tickets, v.quotes, v.invoices, v.files];
+    const biggest = lists.reduce((a, b) => (size(b) > size(a) ? b : a));
+    if (biggest.length === 0) break;
+    biggest.pop();
+  }
+  return v;
+}
+
+/**
+ * What a contact's portal shows: their own tickets (never internal notes), quotes, invoices,
+ * files shared with them and plans. Everything is looked up by this one contact.
+ */
 export function portalView(ctx: Ctx, contactId: string): PortalView {
   const contact = getContact(ctx, contactId);
   const ids = ctx.db
@@ -128,7 +173,7 @@ export function portalView(ctx: Ctx, contactId: string): PortalView {
       'SELECT id FROM tickets WHERE contact_id = ? ORDER BY updated_at DESC, number DESC LIMIT 50',
     )
     .all(contact.id) as { id: string }[];
-  return {
+  return fitPortalView({
     businessName: getSettings(ctx)?.businessName ?? '',
     name: contact.firstName ?? '',
     updatedAt: ctx.now().toISOString(),
@@ -151,8 +196,23 @@ export function portalView(ctx: Ctx, contactId: string): PortalView {
           })),
       };
     }),
-  };
+    quotes: portalQuotes(ctx, contact.id),
+    invoices: portalInvoices(ctx, contact.id),
+    files: portalFiles(ctx, contact.id),
+    uploads: portalUploads(ctx, contact.id),
+    plans: portalPlans(ctx, contact.id),
+  });
 }
+
+/** What a plan's own private link shows: the plan and nothing else. */
+const planView = (ctx: Ctx, plan: PortalPlan) => ({
+  kind: 'plan',
+  businessName: getSettings(ctx)?.businessName ?? '',
+  name: '',
+  updatedAt: ctx.now().toISOString(),
+  tickets: [],
+  plans: [plan],
+});
 
 /** Encrypts a portal page with a key only the link's holder can make. */
 export const sealPortal = (token: string, view: PortalView) =>
@@ -189,15 +249,63 @@ export async function publishPortal(
     ctx.db.prepare('SELECT * FROM portal_links ORDER BY created_at DESC').all() as Row[]
   ).filter((r) => live(ctx, r));
   const views = new Map<string, PortalView>();
-  const entries = rows.slice(0, 2000).map((r) => {
+  const entries: Entry[] = rows.slice(0, 2000).map((r) => {
     const view = views.get(r.contact_id) ?? portalView(ctx, r.contact_id);
     views.set(r.contact_id, view);
     return { id: r.token_hash, expiresAt: r.expires_at, ...sealPortal(r.token, view) };
   });
+  const plans: Entry[] = linkedPlans(ctx)
+    .slice(0, 2000)
+    .map((p) => ({
+      id: hashToken(p.token),
+      expiresAt: p.expiresAt,
+      ...sealForLink(p.token, PORTAL_INFO, planView(ctx, p.plan)),
+    }));
+  const [first = [], ...rest] = inParts(entries);
+  const answer = await putPortal(conn, { entries: first }, fetchImpl);
+  const more = [...rest, ...inParts(plans)].filter((part) => part.length > 0);
+  // An older relay would put these in place of the first ones, and can't show a plan.
+  if (more.length > 0 && answer.adds !== true) {
+    throw oldRelay(rest.length > 0 ? 'this many portal pages' : 'plans by private link');
+  }
+  for (const part of more) await putPortal(conn, { entries: part, add: true }, fetchImpl);
+  return { links: entries.length };
+}
+
+interface Entry {
+  id: string;
+  expiresAt: string;
+  iv: string;
+  ct: string;
+}
+
+/** The relay takes 3 MB at a time. */
+const PART_CHARS = 2_800_000;
+
+function inParts(entries: Entry[]): Entry[][] {
+  const parts: Entry[][] = [[]];
+  let room = PART_CHARS;
+  for (const e of entries) {
+    const size = JSON.stringify(e).length + 1;
+    if (size > room) {
+      parts.push([]);
+      room = PART_CHARS;
+    }
+    parts.at(-1)?.push(e);
+    room -= size;
+  }
+  return parts;
+}
+
+async function putPortal(
+  conn: { url: string; siteId: string; pullKey: string },
+  body: { entries: Entry[]; add?: true },
+  fetchImpl: typeof fetch,
+): Promise<{ adds?: unknown }> {
   const res = await fetchImpl(`${conn.url}/v1/sites/${conn.siteId}/portal`, {
     method: 'PUT',
     headers: { Authorization: `Bearer ${conn.pullKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ entries }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) {
     const detail = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
@@ -206,8 +314,18 @@ export async function publishPortal(
       `The relay did not take the portal: ${detail?.error?.message ?? String(res.status)}`,
     );
   }
-  return { links: entries.length };
+  return ((await res.json().catch(() => null)) as { adds?: unknown } | null) ?? {};
 }
+
+/** The newest thing customers did that changes what portal pages show, to publish it at once. */
+export const latestPortalNews = (ctx: Ctx): string =>
+  (ctx.db
+    .prepare(
+      `SELECT max(recorded_at || id) FROM events WHERE type IN ('portal.request', 'portal.file',
+         'plan.step', 'quote.accepted', 'quote.declined', 'invoice.paid')`,
+    )
+    .pluck()
+    .get() as string | null) ?? '';
 
 /** Emails the contact a new private link to their support requests. */
 export async function sendPortalLink(
@@ -227,7 +345,7 @@ export async function sendPortalLink(
     subject: `Your support requests with ${settings?.businessName ?? 'us'}`,
     intro: [
       `Hi ${contact.firstName ?? 'there'},`,
-      'Use this private link to see your requests, read our answers and write to us. Please keep it to yourself.',
+      'Use this private link to see your requests, quotes, invoices and files, read our answers and write to us. Please keep it to yourself.',
     ],
     table: { text: '', html: '' },
     outro: [
@@ -254,29 +372,63 @@ const answerSchema = z.union([
       text: z.string().trim().min(1).max(5000),
     })
     .strict(),
+  z
+    .object({
+      token: z.string().min(20).max(100),
+      action: z.literal('file'),
+      ticket: z.number().int().positive().nullable(),
+      file: z.unknown(),
+    })
+    .strict(),
+  z
+    .object({
+      token: z.string().min(20).max(100),
+      action: z.literal('step'),
+      step: z.string().min(1).max(100),
+      done: z.boolean(),
+    })
+    .strict(),
 ]);
 
 /**
  * Saves what a customer wrote on their portal (from the relay): a reply to one of their own
- * tickets, or a new request. Safe to repeat with the same key.
+ * tickets, a new request, a file they sent or a step of a plan they ticked. Whose it is comes
+ * from the link alone. Safe to repeat with the same key.
  */
 export function receivePortalMessage(
   ctx: Ctx,
   raw: unknown,
   options: { key: string; at?: Date },
-): { ticketNumber: number } {
+): { ticketNumber: number | null } {
   const v = parseInput(answerSchema, raw, 'portal message');
   const row = ctx.db
     .prepare('SELECT * FROM portal_links WHERE token_hash = ?')
     .get(hashToken(v.token)) as Row | undefined;
+  if (v.action === 'step' && row === undefined) {
+    tickFromBuyer(ctx, { tokenHash: hashToken(v.token) }, v, options);
+    return { ticketNumber: null };
+  }
   if (row === undefined || !live(ctx, row)) {
     throw new SamError('UNAUTHORIZED', 'This portal link has expired or been switched off');
   }
-  if (v.action === 'reply') {
-    const t = findTicketByNumber(ctx, v.ticket);
+  if (v.action === 'step') {
+    tickFromBuyer(ctx, { contactId: row.contact_id }, v, options);
+    return { ticketNumber: null };
+  }
+  const ownTicket = (number: number) => {
+    const t = findTicketByNumber(ctx, number);
     if (t?.contactId !== row.contact_id) {
-      throw new SamError('NOT_FOUND', `No ticket #${String(v.ticket)} for this customer`);
+      throw new SamError('NOT_FOUND', `No ticket #${String(number)} for this customer`);
     }
+    return t;
+  };
+  if (v.action === 'file') {
+    const t = v.ticket === null ? null : ownTicket(v.ticket);
+    expectPortalUpload(ctx, row.contact_id, t?.id ?? null, v.file, options.at);
+    return { ticketNumber: t?.number ?? null };
+  }
+  if (v.action === 'reply') {
+    const t = ownTicket(v.ticket);
     addCustomerMessage(ctx, t.id, {
       body: v.text,
       externalId: `portal:${options.key}`,

@@ -13,6 +13,9 @@ interface Change {
   status: string;
   result: string | null;
   createdAt: string;
+  /** The sentence in a call or email it comes from, or why SAM proposes it. */
+  sentence?: string;
+  noteId?: string;
 }
 interface WorkflowApproval {
   enrollmentId: string;
@@ -50,7 +53,23 @@ export function Approvals({ can }: { can: (op: string) => boolean }) {
                 <span className="muted small">
                   {c.requestedBy} · {when(c.createdAt)}
                 </span>
-                <Proof tool={c.tool} args={c.args} />
+                {c.sentence === undefined ? null : (
+                  <>
+                    <br />
+                    <span className="muted small">Because of: “{c.sentence}”</span>
+                  </>
+                )}
+                {c.noteId === undefined ? null : (
+                  <>
+                    <br />
+                    <a className="small" href={`#/call-notes/${c.noteId}`}>
+                      Open the call notes
+                    </a>
+                  </>
+                )}
+                {c.sentence === undefined && c.noteId === undefined ? (
+                  <Proof tool={c.tool} args={c.args} />
+                ) : null}
               </span>
               {can('decideChange') ? (
                 <span className="row">

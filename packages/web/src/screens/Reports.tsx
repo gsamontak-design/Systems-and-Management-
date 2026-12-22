@@ -5,6 +5,7 @@ import { PeriodPicker } from './Home.js';
 import { MissingRates } from '../currency.js';
 import { SalesGoals, WhatChanged } from './SalesGoals.js';
 import { FunnelCard } from './Funnel.js';
+import { HistoryReport, type HistoryDefinition } from './HistoryReport.js';
 import {
   ActivityGoals,
   CompetitorsCard,
@@ -27,6 +28,8 @@ interface Definition {
   period?: string;
   /** Puts the period before next to it. */
   compare?: boolean;
+  /** How one detail changed over time (built in a card of its own). */
+  history?: HistoryDefinition['history'];
 }
 interface DashboardRun {
   dashboard: { id: string; name: string };
@@ -92,7 +95,7 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
   const f = fields.data?.[def.object];
 
   const runIt = (d: Definition) => {
-    setDef(d);
+    if (d.history === undefined) setDef(d);
     void action.run(async () => {
       setResult(await call<ReportResult>('report', { definition: d }));
       setRan(d);
@@ -220,7 +223,7 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
                   onSubmit={(e) => {
                     e.preventDefault();
                     void action
-                      .run(() => call('saveReport', { name, definition: def }))
+                      .run(() => call('saveReport', { name, definition: ran ?? def }))
                       .then((ok) => {
                         if (ok) setName('');
                         saved.reload();
@@ -319,6 +322,14 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
           ) : null}
         </Card>
       </div>
+      <HistoryReport
+        busy={action.busy}
+        run={(d) => {
+          runIt(d);
+          // The answer shows in the first card.
+          window.scrollTo(0, 0);
+        }}
+      />
       <ReportEmails reports={saved.data ?? []} can={can} />
       {board === null ? null : (
         <Card title={board.dashboard.name}>

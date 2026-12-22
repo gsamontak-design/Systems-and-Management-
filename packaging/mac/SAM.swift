@@ -203,6 +203,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return nil
     }
 
+    // Recording a call or visit: SAM's own screens may use the microphone (never the camera), and
+    // macOS itself asks the person the first time. No other page gets it.
+    func webView(
+        _ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        let own = origin.host == appURL?.host && origin.port == (appURL?.port ?? 0)
+        decisionHandler(own && frame.isMainFrame && type == .microphone ? .grant : .deny)
+    }
+
+    // "Choose a file" in the screens opens the Mac's own file window.
+    func webView(
+        _ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.canChooseDirectories = parameters.allowsDirectories
+        completionHandler(panel.runModal() == .OK ? panel.urls : nil)
+    }
+
     // Lets the screens ask "Are you sure?" with confirm().
     func webView(
         _ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,

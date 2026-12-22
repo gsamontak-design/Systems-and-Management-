@@ -6,7 +6,9 @@ import type { Workspace } from '../config/workspace.js';
 import { eraseHeldEntries, heldEntriesOf } from '../forms/heldEntries.js';
 import { forgetGuest } from '../marketing/gatherings.js';
 import { audit } from '../team/audit.js';
+import { eraseCallNotes, exportCallNotes } from '../calls/callNotes.js';
 import { getCompany } from './companies.js';
+import { contactLinks } from './contactLinks.js';
 import { allEmails, getContact, type Contact } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
 import { eraseFiles, exportPersonFiles } from './files.js';
@@ -64,6 +66,7 @@ export function exportContactData(
   const tickets = of('tickets');
   const quotes = of('quotes');
   const invoices = of('invoices');
+  const conversations = of('mail_conversations');
   const orders = of('sales_orders');
   const emails = JSON.stringify(allEmails(ctx, contact));
   const chats = rows(
@@ -101,6 +104,15 @@ export function exportContactData(
     aiAnswers: children('SELECT * FROM ai_answers WHERE chat_id = ?', chats),
     chatMessages: children('SELECT * FROM chat_messages WHERE chat_id = ?', chats),
     notes: of('notes'),
+    callNotes: exportCallNotes(ctx, id),
+    suggestedChanges: of('ai_suggestions'),
+    emailConversations: conversations,
+    emails: children('SELECT * FROM mail_messages WHERE conversation_id = ?', conversations),
+    emailsWaiting: rows(
+      ctx,
+      'SELECT * FROM mail_held WHERE lower(contact_address) IN (SELECT value FROM json_each(?))',
+      emails,
+    ),
     handPickedLists: rows(
       ctx,
       `SELECT s.name, m.added_at FROM segment_members m JOIN segments s ON s.id = m.segment_id
@@ -117,6 +129,14 @@ export function exportContactData(
     tasks: of('tasks'),
     projects: of('projects'),
     serviceContracts: of('service_contracts'),
+    writtenContracts: of('written_contracts'),
+    // Not the links' secrets: anyone with one could sign.
+    documentsToSign: rows(
+      ctx,
+      `SELECT id, label, email, sha256, status, created_at, finished_at, evidence, document
+       FROM signature_requests WHERE contact_id = ?`,
+      id,
+    ).map((r) => ({ ...r, document: (r.document as Buffer).toString('base64') })),
     consent: {
       subscriptions: of('subscriptions'),
       topicOptOuts: of('topic_optouts'),
@@ -156,6 +176,9 @@ export function exportContactData(
     repeatInvoices: of('recurring_invoices'),
     surveyAnswers: of('survey_responses'),
     customRecords: of('custom_records'),
+    // What others are to them; who those others are is not theirs to have beyond the name.
+    linkedPeople: contactLinks(ctx, id).map(({ label, name }) => ({ label, name })),
+    placeOnMap: of('map_places')[0] ?? null,
     automationRuns: of('enrollments'),
     score: of('contact_scores')[0] ?? null,
     websiteVisitorIds: of('identities'),
@@ -174,6 +197,15 @@ export function exportContactData(
        FROM file_links l JOIN files f ON f.id = l.file_id
        WHERE f.contact_id = ? OR f.ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)`,
       id,
+      id,
+    ),
+    // Nor those of the portal and the shared plans.
+    filesShared: of('portal_shares').map(({ token: _token, ...s }) => s),
+    filesSent: of('portal_uploads'),
+    sharedPlans: rows(
+      ctx,
+      `SELECT s.* FROM deal_plan_steps s JOIN deals d ON d.id = s.deal_id
+       WHERE d.contact_id = ? ORDER BY s.deal_id, s.due_on, s.id`,
       id,
     ),
     tableRows: lookupRowsAbout(ctx, addresses(ctx, contact)),
@@ -230,6 +262,7 @@ export function eraseContact(
       emails,
     ).map((c) => String(c.id));
     const removeChatBytes = eraseChatFiles(ctx, workspace, chatIds);
+    const removeSounds = eraseCallNotes(ctx, workspace, id);
     // Timeline events stay (so counts add up) but lose their details and the person.
     run(
       `UPDATE events SET properties = '{"erased":true}', contact_id = NULL,
@@ -270,6 +303,15 @@ export function eraseContact(
       emails,
     );
     run('UPDATE survey_responses SET contact_id = NULL, comment = NULL WHERE contact_id = ?', id);
+    run(
+      'UPDATE deal_plan_steps SET done_by = NULL WHERE deal_id IN (SELECT id FROM deals WHERE contact_id = ?)',
+      id,
+    );
+    run(
+      `UPDATE deal_plans SET in_portal = 0, token = NULL, token_hash = NULL, expires_at = NULL
+       WHERE deal_id IN (SELECT id FROM deals WHERE contact_id = ?)`,
+      id,
+    );
     run('UPDATE quotes SET decided_by = NULL WHERE contact_id = ?', id);
     run(
       `UPDATE refunds SET reason = NULL WHERE payment_id IN (SELECT p.id FROM payments p
@@ -277,10 +319,25 @@ export function eraseContact(
       id,
     );
     forgetGuest(ctx, id);
+    // Their own conversations go with the contact; here, copies of other people's emails.
+    run(
+      'DELETE FROM mail_held WHERE lower(contact_address) IN (SELECT value FROM json_each(?))',
+      emails,
+    );
+    for (const email of emailList) {
+      run(
+        `UPDATE mail_messages SET to_addresses = replace(to_addresses, @quoted, '"erased"'),
+           cc = replace(cc, @quoted, '"erased"') WHERE instr(to_addresses || cc, @quoted) > 0`,
+        { quoted: JSON.stringify(email) },
+      );
+    }
+    // What they signed, or were asked to sign, is about them in every line.
+    run('DELETE FROM written_contracts WHERE contact_id = ?', id);
     eraseHeldEntries(ctx, allEmails(ctx, contact));
     for (const email of emailList) suppressErased(ctx, 'email', email);
     if (contact.phone !== null) suppressErased(ctx, 'sms', contact.phone);
-    // Notes, tasks, consent, scores, automation runs and visitor ids go with the contact;
+    // Links to other people, their place on the map,
+    // notes, tasks, consent, scores, automation runs and visitor ids go with the contact;
     // deals, quotes, invoices, custom records, equipment,
     // projects and service contracts stay, without the person. Links to their files went with
     // the files.
@@ -322,6 +379,7 @@ export function eraseContact(
     return () => {
       removeBytes();
       removeChatBytes();
+      removeSounds();
     };
   })();
   removeFileBytes();

@@ -69,7 +69,6 @@ import {
   markChatRead,
   publishBookingPages,
   publishHelpCentre,
-  publishPortal,
   relayPublicBaseUrl,
   replyAsTeam,
   getChatBot,
@@ -99,6 +98,7 @@ import {
   str,
   type Operation,
 } from '../opkit.js';
+import { pushNow } from '../portalPush.js';
 
 const chatStatus = z.enum(['open', 'closed']);
 const bookingStatus = z.enum(['confirmed', 'cancelled']);
@@ -471,10 +471,10 @@ export const serviceOps: Record<string, Operation> = {
   },
   createPortalLink: {
     permission: 'write',
-    run: async (c, a) => {
+    run: async (c, a, { options }) => {
       const days = optNum(a, 'days');
       const link = createPortalLink(c, str(a, 'contactId'), days === undefined ? {} : { days });
-      return { link, live: await goLive(c, (x) => publishPortal(x)) };
+      return { link, live: (await pushNow(c, options)).live };
     },
   },
   sendPortalLink: {
@@ -485,15 +485,15 @@ export const serviceOps: Record<string, Operation> = {
         throw new SamError('CONFLICT', 'Connect your mailbox in Settings > Connections first');
       }
       const message = await sendPortalLink(c, email, str(a, 'contactId'));
-      await goLive(c, (x) => publishPortal(x));
+      await pushNow(c, options);
       return message;
     },
   },
   revokePortalLink: {
     permission: 'write',
-    run: async (c, a) => {
+    run: async (c, a, { options }) => {
       const link = revokePortalLink(c, str(a, 'id'));
-      await goLive(c, (x) => publishPortal(x));
+      await pushNow(c, options);
       return link;
     },
   },

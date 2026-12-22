@@ -2957,3 +2957,128 @@ ol.list {
     flex-basis: 100%;
   }
 }
+
+/* A table wider than a phone moves sideways by itself, not with the whole page. */
+.sideways {
+  overflow-x: auto;
+}
+
+/* The plain drawing of who is where (CustomerMap.tsx). */
+.customer-map {
+  display: block;
+  width: 100%;
+  max-width: 40rem;
+  margin: 0.75rem 0;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.customer-map .ring {
+  fill: none;
+  stroke: var(--line-strong);
+}
+.customer-map line {
+  stroke: var(--muted);
+}
+.customer-map text {
+  font-size: 9px;
+  fill: var(--muted);
+}
+.customer-map .dot {
+  fill: var(--blue);
+  stroke: var(--panel);
+}
+.customer-map .dot.company {
+  fill: var(--c-amber);
+}
+.customer-map .dot.from {
+  fill: var(--bad);
+}
+.map-key span {
+  display: inline-block;
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 50%;
+  background: var(--blue);
+}
+.map-key .company {
+  background: var(--c-amber);
+}
+.map-key .from {
+  background: var(--bad);
+}
+
+/* Team inbox. */
+.mail-search input {
+  flex: 1;
+  max-width: 28rem;
+}
+.mail-owner {
+  max-width: 20rem;
+  margin-bottom: 1rem;
+}
+.mailbox-form > :is(details, p, .check, .row) {
+  grid-column: 1 / -1;
+}
+.mail-list li > a {
+  display: grid;
+  gap: 2px;
+  color: inherit;
+  text-decoration: none;
+}
+.mail-list li > a:hover .mail-subject {
+  text-decoration: underline;
+}
+.mail-list li.new .mail-subject {
+  font-weight: 650;
+}
+.mail-subject,
+.mail-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+ol.chat li.note {
+  background: var(--warn-soft);
+  border-color: transparent;
+}
+ol.chat li {
+  overflow-wrap: anywhere;
+}
+.mail-answer {
+  display: grid;
+  gap: 10px;
+}
+
+/* A receipt next to the form it fills in. */
+.receipt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 1.5rem;
+}
+.receipt img {
+  max-width: 100%;
+  max-height: 32rem;
+  border: 1px solid var(--line, #ddd);
+  border-radius: 8px;
+}
+label.check.inline {
+  display: inline-flex;
+}
+/* A fact to look for in a document: its name, then where to save it, one under the other. */
+.doc-fact {
+  margin-bottom: 0.75rem;
+}
+.doc-fact input,
+.doc-fact select {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+@media (max-width: 700px) {
+  .receipt {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .receipt img {
+    max-height: 14rem;
+  }
+}

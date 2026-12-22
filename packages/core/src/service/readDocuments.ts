@@ -211,47 +211,63 @@ function run(argv) {
   return JSON.stringify({ pages, text });
 }`;
 
-/** Reads PDFs with the Mac's PDFKit. `folder` is one of SAM's own, so macOS asks nothing. */
-export function macPdfReader(
+export interface MacScriptOptions {
+  platform?: NodeJS.Platform;
+  timeoutMs?: number;
+  program?: string;
+}
+
+/**
+ * Runs one of the scripts here on a file, in the Mac's own script runner. `folder` is one of
+ * SAM's own, so macOS asks nothing; the file in it is gone again afterwards.
+ */
+export function runMacScript<T>(
   folder: string,
-  options: { platform?: NodeJS.Platform; timeoutMs?: number; program?: string } = {},
-): PdfReader {
-  return (bytes) => {
-    if ((options.platform ?? process.platform) !== 'darwin') {
-      throw invalid('PDF files can only be read in SAM on a Mac. Save it as a Word or text file.');
-    }
-    const own = mkdtempSync(join(folder, 'pdf-'));
-    const file = join(own, 'file.pdf');
-    writeFileSync(file, bytes);
-    return new Promise((resolve, reject) => {
-      execFile(
-        options.program ?? '/usr/bin/osascript',
-        ['-l', 'JavaScript', '-e', PDF_SCRIPT, file, String(MAX_DOCUMENT_PAGES)],
-        { timeout: options.timeoutMs ?? 20_000, maxBuffer: 8 * 1024 * 1024, killSignal: 'SIGKILL' },
-        (error, stdout) => {
-          rmSync(own, { recursive: true, force: true });
-          const fail = (cause: unknown) => {
-            reject(
-              new SamError(
-                'VALIDATION',
-                'This PDF took too long to read, or is damaged. Save it as a Word or text file.',
-                { cause },
-              ),
-            );
-          };
-          if (error !== null) {
-            fail(error);
-            return;
-          }
-          try {
-            resolve(JSON.parse(stdout) as Awaited<ReturnType<PdfReader>>);
-          } catch (cause) {
-            fail(cause);
-          }
-        },
-      );
-    });
-  };
+  bytes: Buffer,
+  job: { script: string; notMac: string; failed: string },
+  options: MacScriptOptions = {},
+): Promise<T> {
+  if ((options.platform ?? process.platform) !== 'darwin') throw invalid(job.notMac);
+  const own = mkdtempSync(join(folder, 'read-'));
+  const file = join(own, 'file');
+  writeFileSync(file, bytes);
+  return new Promise((resolve, reject) => {
+    execFile(
+      options.program ?? '/usr/bin/osascript',
+      ['-l', 'JavaScript', '-e', job.script, file, String(MAX_DOCUMENT_PAGES)],
+      { timeout: options.timeoutMs ?? 20_000, maxBuffer: 8 * 1024 * 1024, killSignal: 'SIGKILL' },
+      (error, stdout) => {
+        rmSync(own, { recursive: true, force: true });
+        const fail = (cause: unknown) => {
+          reject(new SamError('VALIDATION', job.failed, { cause }));
+        };
+        if (error !== null) {
+          fail(error);
+          return;
+        }
+        try {
+          resolve(JSON.parse(stdout) as T);
+        } catch (cause) {
+          fail(cause);
+        }
+      },
+    );
+  });
+}
+
+/** Reads PDFs with the Mac's PDFKit. `folder` is one of SAM's own, so macOS asks nothing. */
+export function macPdfReader(folder: string, options: MacScriptOptions = {}): PdfReader {
+  return (bytes) =>
+    runMacScript(
+      folder,
+      bytes,
+      {
+        script: PDF_SCRIPT,
+        notMac: 'PDF files can only be read in SAM on a Mac. Save it as a Word or text file.',
+        failed: 'This PDF took too long to read, or is damaged. Save it as a Word or text file.',
+      },
+      options,
+    );
 }
 
 /** A PDF's lines. A scan (pictures of pages) has no words in it, and says so. */

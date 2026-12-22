@@ -9,6 +9,8 @@ import {
   type Contact,
   type LifecycleStage,
 } from './contacts.js';
+import { retargetSuggestions } from '../calls/suggestions.js';
+import { moveLinks } from './contactLinks.js';
 import { timestamp, type Ctx } from './context.js';
 import { calculateFields } from './customFields.js';
 import { recordEvent, reassignCompanyEvents, reassignContactEvents } from '../events/events.js';
@@ -134,6 +136,7 @@ const rank = (s: LifecycleStage) => (s === 'other' ? -1 : LIFECYCLE_STAGES.index
 /** Tables whose rows simply point at a contact (no one-per-contact rule), moved on merge. */
 const CONTACT_LINKS = [
   'identities',
+  'mail_conversations',
   'messages',
   'tasks',
   'notes',
@@ -149,8 +152,14 @@ const CONTACT_LINKS = [
   'assets',
   'projects',
   'service_contracts',
+  'written_contracts',
+  'signature_requests',
   'recurring_tickets',
   'sales_orders',
+  'portal_shares',
+  'call_notes',
+  'ai_suggestions',
+  'portal_uploads',
 ] as const;
 
 /**
@@ -174,6 +183,12 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
     ctx.db
       .prepare('UPDATE OR IGNORE segment_members SET contact_id = ? WHERE contact_id = ?')
       .run(p.id, d.id);
+    moveLinks(ctx, d.id, p.id);
+    // Where the primary is on the map stays; without a place it takes the duplicate's.
+    ctx.db
+      .prepare('UPDATE OR IGNORE map_places SET contact_id = ? WHERE contact_id = ?')
+      .run(p.id, d.id);
+    retargetSuggestions(ctx, 'contact_id', d.id, p.id);
     // Everything else that belongs to the duplicate moves too, so deleting it loses nothing.
     for (const table of CONTACT_LINKS) {
       ctx.db.prepare(`UPDATE ${table} SET contact_id = ? WHERE contact_id = ?`).run(p.id, d.id);
@@ -310,9 +325,12 @@ const COMPANY_LINKS = [
   'hour_blocks',
   'projects',
   'service_contracts',
+  'written_contracts',
   'expenses',
   'recurring_tickets',
   'sales_orders',
+  'call_notes',
+  'ai_suggestions',
 ] as const;
 
 /**
@@ -334,10 +352,14 @@ export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string)
       throw new SamError('VALIDATION', `${p.name} is archived. Bring it back before merging.`);
     }
     const at = timestamp(ctx);
+    retargetSuggestions(ctx, 'company_id', d.id, p.id);
     for (const table of COMPANY_LINKS) {
       ctx.db.prepare(`UPDATE ${table} SET company_id = ? WHERE company_id = ?`).run(p.id, d.id);
     }
     ctx.db.prepare('UPDATE companies SET parent_id = ? WHERE parent_id = ?').run(p.id, d.id);
+    ctx.db
+      .prepare('UPDATE OR IGNORE map_places SET company_id = ? WHERE company_id = ?')
+      .run(p.id, d.id);
     reassignCompanyEvents(ctx, d.id, p.id);
     moveHistory(ctx, 'company', d.id, p.id);
     // The duplicate gives up its domain (domains are unique) so the primary can take it.

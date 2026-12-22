@@ -12,6 +12,7 @@ import {
   convertedSql,
   missingRates,
 } from '../revenue/currency.js';
+import { hasHistory, historyRows, historySchema, type HistoryWanted } from './historyReports.js';
 import { PERIODS, periodBefore, resolvePeriod, type Period } from './period.js';
 
 /**
@@ -190,6 +191,8 @@ const definitionSchema = z
     chart: z.enum(CHARTS).optional(),
     /** Puts the period before next to it. */
     compare: z.boolean().optional(),
+    /** How one detail changed over time, instead of counting records (see historyReports.ts). */
+    history: historySchema.optional(),
   })
   .strict();
 
@@ -208,7 +211,7 @@ export interface ReportResult {
   title: string;
   object: ReportObject;
   measure: 'count' | 'sum' | 'average';
-  unit: 'count' | 'money' | 'hours';
+  unit: 'count' | 'money' | 'hours' | 'days';
   currency: string | null;
   /** Currencies with no exchange rate, whose records a money report leaves out. */
   missingRates: string[];
@@ -250,9 +253,42 @@ function describe(d: z.output<typeof definitionSchema>): string {
   return d.groupBy === undefined ? what : `${what} by ${d.groupBy}`;
 }
 
+/** A report on how one detail changed over time, in the same shape as any other. */
+function runHistoryReport(
+  ctx: Ctx,
+  d: z.output<typeof definitionSchema>,
+  history: HistoryWanted,
+  title?: string,
+): ReportResult {
+  if (!hasHistory(d.object)) throw bad(`changes over time are kept for contacts and deals`);
+  const extra = (['measure', 'field', 'groupBy', 'where', 'currency', 'limit', 'compare'] as const)
+    .filter((k) => d[k] !== undefined)
+    .join(', ');
+  if (extra !== '') throw bad(`a report on changes over time does not take ${extra}`);
+  const period = resolvePeriod(ctx, { period: d.period, from: d.from, to: d.to }, 'this_year');
+  const r = historyRows(ctx, d.object, history, period);
+  const text = (n: number) =>
+    r.unit === 'days' ? `${String(n)} ${n === 1 ? 'day' : 'days'}` : String(n);
+  return {
+    title: title ?? r.title,
+    object: d.object,
+    measure: r.unit === 'days' ? 'average' : 'count',
+    unit: r.unit,
+    currency: null,
+    missingRates: [],
+    period,
+    groupBy: r.groupBy,
+    chart: d.chart ?? r.chart,
+    rows: r.rows.map((x) => ({ ...x, text: text(x.value) })),
+    total: r.total,
+    totalText: text(r.total),
+  };
+}
+
 /** Runs a report definition (checked first) and returns its rows. */
 export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string): ReportResult {
   const d = parseInput(definitionSchema, definition, 'report');
+  if (d.history !== undefined) return runHistoryReport(ctx, d, d.history, title);
   const spec = SPECS[d.object];
   const measure = d.measure ?? 'count';
   const names = (o: Record<string, unknown>) => Object.keys(o).join(', ') || 'none';
@@ -621,7 +657,9 @@ export function runDashboard(
       const saved = getReport(ctx, r);
       return runReport(
         ctx,
-        currency === undefined ? saved.definition : { ...saved.definition, currency },
+        currency === undefined || saved.definition.history !== undefined
+          ? saved.definition
+          : { ...saved.definition, currency },
         saved.name,
       );
     }),

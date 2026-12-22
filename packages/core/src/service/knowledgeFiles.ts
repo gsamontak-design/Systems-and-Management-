@@ -98,6 +98,26 @@ export function addKnowledgeFile(ctx: Ctx, input: z.input<typeof fileInput>): Kn
 
 const documentInput = fileInput.extend({ data: fileData }).strict();
 
+/** The words of a Word, Excel or PDF file, line by line. */
+export async function documentLines(
+  name: string,
+  bytes: Buffer,
+  pdf: PdfReader,
+): Promise<string[]> {
+  const kind = /\.(docx|xlsx|pdf|doc|xls)$/i.exec(name)?.[1]?.toLowerCase();
+  if (kind === 'docx') return readWord(bytes);
+  if (kind === 'xlsx') {
+    return readExcel(bytes).flatMap((s) => tableLines(s.rows).map((l) => `${s.name}: ${l}`));
+  }
+  if (kind === 'pdf') return readPdf(bytes, pdf);
+  throw new SamError(
+    'VALIDATION',
+    kind === undefined
+      ? 'SAM can read text (.txt), Markdown (.md), CSV, Word (.docx), Excel (.xlsx) and PDF files.'
+      : `This is an old ${kind === 'doc' ? 'Word' : 'Excel'} file. Open it and save it as .${kind}x first.`,
+  );
+}
+
 /** Adds a Word, Excel or PDF file (its bytes in base64). Only its words are kept. */
 export async function addKnowledgeDocument(
   ctx: Ctx,
@@ -106,20 +126,7 @@ export async function addKnowledgeDocument(
 ): Promise<KnowledgeFile> {
   const v = parseInput(documentInput, input, 'file');
   const bytes = Buffer.from(v.data, 'base64');
-  const kind = /\.(docx|xlsx|pdf|doc|xls)$/i.exec(v.name)?.[1]?.toLowerCase();
-  let lines: string[];
-  if (kind === 'docx') lines = readWord(bytes);
-  else if (kind === 'xlsx') {
-    lines = readExcel(bytes).flatMap((s) => tableLines(s.rows).map((l) => `${s.name}: ${l}`));
-  } else if (kind === 'pdf') lines = await readPdf(bytes, pdf);
-  else {
-    throw new SamError(
-      'VALIDATION',
-      kind === undefined
-        ? 'SAM can read text (.txt), Markdown (.md), CSV, Word (.docx), Excel (.xlsx) and PDF files.'
-        : `This is an old ${kind === 'doc' ? 'Word' : 'Excel'} file. Open it and save it as .${kind}x first.`,
-    );
-  }
+  const lines = await documentLines(v.name, bytes, pdf);
   return saveFile(ctx, v, bytes.length, lines);
 }
 

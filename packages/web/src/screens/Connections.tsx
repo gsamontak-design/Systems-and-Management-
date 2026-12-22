@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { call, when, type OutgoingWebhook, type WebhookDelivery } from '../api.js';
 import { ActionButton, CopyBox } from '../kit.js';
 import { Badge, Card, ErrorNote, Field, useAction, useLoad } from '../ui.js';
+import { MailboxesCard, type Mailbox } from './Mailboxes.js';
 
 interface Job {
   name: string;
@@ -22,6 +23,7 @@ interface Status {
         newMailTickets: boolean;
         newMailContacts: boolean;
       };
+  mailboxes: Mailbox[];
   texts: { connected: false } | { connected: true; from: string; whatsapp: boolean };
   stripe: { connected: false } | { connected: true; live: boolean };
   relay: { connected: boolean };
@@ -72,7 +74,8 @@ const PROVIDERS: { value: string; label: string; help: string }[] = [
   { value: 'other', label: 'Other (your web host)', help: 'Your host lists these server names.' },
 ];
 
-function MailboxForm({ onSaved }: { onSaved: () => void }) {
+/** Connects the first mailbox, or with `add` one more. */
+function MailboxForm({ onSaved, add = false }: { onSaved: () => void; add?: boolean }) {
   const [provider, setProvider] = useState('gmail');
   const [user, setUser] = useState('');
   const [password, setPassword] = useState('');
@@ -97,7 +100,7 @@ function MailboxForm({ onSaved }: { onSaved: () => void }) {
         } else {
           mailbox.preset = provider;
         }
-        void run(() => call('saveMailbox', { mailbox })).then((ok) => {
+        void run(() => call(add ? 'addMailbox' : 'saveMailbox', { mailbox })).then((ok) => {
           if (ok) {
             setPassword('');
             onSaved();
@@ -196,7 +199,7 @@ function MailboxForm({ onSaved }: { onSaved: () => void }) {
       <ErrorNote error={error} />
       <div className="row">
         <button type="submit" className="primary" disabled={busy}>
-          {busy ? 'Checking…' : 'Connect mailbox'}
+          {busy ? 'Checking…' : add ? 'Connect this mailbox' : 'Connect mailbox'}
         </button>
       </div>
     </form>
@@ -442,6 +445,11 @@ export function Connections() {
         </Connection>
         <ErrorNote error={remove.error} />
       </Card>
+      <MailboxesCard
+        boxes={s.mailboxes}
+        reload={reload}
+        addForm={(done) => <MailboxForm add onSaved={done} />}
+      />
       <AppsCard />
       <OutgoingWebhooksCard />
       <Card title="Background work">

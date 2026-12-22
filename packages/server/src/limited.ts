@@ -29,7 +29,8 @@ const CHANGES = new Set(
    createTask updateTask setTaskDone deleteTask addNote updateNote deleteNote logActivity
    createTicket updateTicket replyToTicket ticketFromTemplate addTicketStep setTicketStepDone
    removeTicketStep linkTicketAsset createProject updateProject createAsset updateAsset
-   attachFile deleteFile addContactEmail setMainEmail setMarketingEmail labelContactEmail
+   attachFile deleteFile sharePortalFile savePlanStep deletePlanStep tickPlanStep setPlanSharing
+   createPlanLink stopPlanLink addContactEmail setMainEmail setMarketingEmail labelContactEmail
    removeContactEmail saveContactTopics subscribe unsubscribe
    sendEmail sendText createQuote updateQuote sendQuote createInvoice updateInvoice
    issueInvoice sendInvoice sendPaymentReminder recordPayment
@@ -37,9 +38,13 @@ const CHANGES = new Set(
    dismissAiSuggestion markAiAnswer takeOverChat giveChatToAi book cancelBooking rescheduleBooking
    logTime updateTimeEntry deleteTimeEntry setAsideAction
    applyChanges decideChange
+   linkContacts unlinkContacts setPlace
+   addCallNote updateCallNote deleteCallNote readCallNote deleteCallSound
+   replyToMail addMailNote setMailOwner setMailStatus markMail ticketFromMail
    changePassword startTwoStep confirmTwoStep turnOffTwoStep seenNotifications setAway
    setTimeZone saveSignature startPasskey addPasskey removePasskey connectAiApp
-   stopAiConnection`.split(/\s+/),
+   stopAiConnection createWrittenContract updateWrittenContract deleteWrittenContract
+   sendToSign cancelSignature`.split(/\s+/),
 );
 
 const UPDATES: Record<string, string> = {
@@ -50,10 +55,12 @@ const UPDATES: Record<string, string> = {
   updateTicket: 'tickets',
   updateProject: 'projects',
   updateNote: 'notes',
+  updateCallNote: 'call_notes',
   updateAsset: 'assets',
   updateQuote: 'quotes',
   updateInvoice: 'invoices',
   updateTimeEntry: 'time_entries',
+  updateWrittenContract: 'written_contracts',
 };
 
 /** Where a new record goes, and which field says whose it is; without one it's the maker's. */
@@ -66,6 +73,7 @@ const NEW: Record<string, [part: string, owner: 'ownerId' | 'assignee']> = {
   createTicket: ['ticket', 'assignee'],
   ticketFromTemplate: ['ticket', 'assignee'],
   ticketFromChat: ['ticket', 'assignee'],
+  ticketFromMail: ['ticket', 'assignee'],
 };
 
 function withOwner(name: string, args: Args, user: User): Args {
@@ -87,7 +95,8 @@ const about = (name: string) => ({
 /** What reaches customers. SAM's own Staff role sends as it always has. */
 const SENDS = new Set(
   `sendEmail sendText sendCampaign sendAgain sendTestEmail sendQuote sendInvoice
-   sendPaymentReminder sendStatement sendSurvey sendPortalLink replyToTicket replyToChat
+   sendPaymentReminder sendStatement sendSurvey sendPortalLink sharePortalFile setPlanSharing
+   createPlanLink sendToSign replyToTicket replyToChat replyToMail
    sendChatFile sendAiSuggestion
    solveLinkedTickets inviteGuests enroll enrollList runWorkflow decideHeldEntry`.split(/\s+/),
 );

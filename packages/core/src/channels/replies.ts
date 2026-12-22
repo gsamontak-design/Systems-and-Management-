@@ -13,6 +13,8 @@ import {
 } from '../service/tickets.js';
 import { findUserByEmail } from '../team/users.js';
 import { suppress, unsubscribe } from './consent.js';
+import { neverSaveList } from './mailboxes.js';
+import { isNeverSaved } from './neverSaved.js';
 
 /**
  * Email that arrives in the business's own mailbox (read with IMAP). SAM looks for three
@@ -32,6 +34,8 @@ export interface IncomingEmail {
   /** Headers, with lower-case names. */
   headers: Record<string, string>;
   at?: Date;
+  /** Everyone else it went to, to keep private mail out. */
+  to?: string[];
 }
 
 export type ReplyAction =
@@ -61,13 +65,34 @@ export function replyText(text: string): string {
   return out.join('\n').trim().slice(0, MAX_TEXT);
 }
 
-function isAutoReply(mail: IncomingEmail): boolean {
+export function isAutoReply(mail: Pick<IncomingEmail, 'headers' | 'subject'>): boolean {
   const h = mail.headers;
   const auto = h['auto-submitted'];
   if (auto !== undefined && auto.trim().toLowerCase() !== 'no') return true;
   if (h['x-autoreply'] !== undefined || h['x-autorespond'] !== undefined) return true;
   if (/^(auto_reply|bulk|junk)$/i.test(h.precedence?.trim() ?? '')) return true;
   return AUTO_SUBJECT.test(mail.subject.trim());
+}
+
+/** Whether the whole answer is a request to get no more email. */
+export function wantsNoEmail(mail: Pick<IncomingEmail, 'text' | 'subject'>): boolean {
+  const firstLine = replyText(mail.text).split('\n')[0]?.trim() ?? '';
+  return UNSUBSCRIBE.test(firstLine) || UNSUBSCRIBE.test(mail.subject.trim());
+}
+
+/** A date an email got wrong is no date. */
+const dateText = (at: Date | undefined) =>
+  at === undefined || Number.isNaN(at.getTime()) ? '' : at.toISOString();
+
+/** What makes an email the same one when it is read again: its Message-ID, or what it says. */
+export function mailId(
+  mail: Pick<IncomingEmail, 'messageId' | 'from' | 'subject' | 'at' | 'text'>,
+): string {
+  // A very long id would not fit where it is kept.
+  if (mail.messageId !== null && mail.messageId.length <= 190) return mail.messageId;
+  return createHash('sha256')
+    .update(mail.messageId ?? `${mail.from}\n${mail.subject}\n${dateText(mail.at)}\n${mail.text}`)
+    .digest('hex');
 }
 
 /** Our own messages this email refers to (we send ids as <messageId@domain>). */
@@ -142,12 +167,7 @@ export function receiveEmail(
   mail: IncomingEmail,
   options: ReceiveEmailOptions = {},
 ): { action: ReplyAction; contactId: string | null; ticketId?: string } {
-  const key = `mail:${
-    mail.messageId ??
-    createHash('sha256')
-      .update(`${mail.from}\n${mail.subject}\n${mail.at?.toISOString() ?? ''}\n${mail.text}`)
-      .digest('hex')
-  }`;
+  const key = `mail:${mailId(mail)}`;
   if (ctx.db.prepare('SELECT 1 FROM events WHERE idempotency_key = ?').get(key) !== undefined) {
     return { action: 'duplicate', contactId: null };
   }
@@ -189,6 +209,13 @@ export function receiveEmail(
     return { action: 'bounced', contactId };
   }
 
+  // Private mail leaves no trace, except that "unsubscribe" is always honoured.
+  const wantsOut = wantsNoEmail(mail);
+  const never = neverSaveList(ctx);
+  if (!wantsOut && [mail.from, ...(mail.to ?? [])].some((a) => isNeverSaved(a, never))) {
+    return { action: 'unknown_sender', contactId: null };
+  }
+
   // Someone who only got a copy answers for themselves, never as the customer.
   const copy = isCopy(from);
   const original = copy ? null : found;
@@ -227,8 +254,6 @@ export function receiveEmail(
     });
     return { action: 'auto_reply', contactId };
   }
-  const firstLine = text.split('\n')[0]?.trim() ?? '';
-  const wantsOut = UNSUBSCRIBE.test(firstLine) || UNSUBSCRIBE.test(mail.subject.trim());
   const who = contactId;
   const ticketId = ctx.db.transaction(() => {
     recordEvent(ctx, {

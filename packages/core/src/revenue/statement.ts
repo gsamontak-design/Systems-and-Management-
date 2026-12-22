@@ -14,7 +14,7 @@ import {
 } from './documents.js';
 import { BOTTOM, LEFT, letterhead, pageNumbers, RIGHT, type DocumentFile } from './documentPdf.js';
 import { formatMoney } from './money.js';
-import { PdfWriter, printable, wrapText } from './pdf.js';
+import { drawPdf, PdfWriter, printable, wrapText } from './pdf.js';
 import { businessPeriod } from './taxReport.js';
 
 /**
@@ -197,11 +197,13 @@ export function customerStatement(
   };
 }
 
-export function statementPdf(
+export const statementPdf = (
   ctx: Ctx,
   owner: StatementOwner,
   period: PeriodInput = {},
-): DocumentFile {
+): DocumentFile => drawPdf(() => layOut(ctx, owner, period));
+
+function layOut(ctx: Ctx, owner: StatementOwner, period: PeriodInput): DocumentFile {
   const s = customerStatement(ctx, owner, period);
   const pdf = new PdfWriter();
   const label = `${formatDate(s.from)} to ${formatDate(s.to)}`;

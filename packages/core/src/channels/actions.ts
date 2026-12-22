@@ -13,6 +13,7 @@ import {
 } from '../revenue/invoices.js';
 import type { Workspace } from '../config/workspace.js';
 import { MAX_COPIES, sendEmail, type EmailTransport } from './email.js';
+import { sequenceSender } from './mailboxes.js';
 import { sendSms, type SmsTransport } from './sms.js';
 
 /** Adds the "Send email" and "Send a survey" steps, delivering through the given transport. */
@@ -114,7 +115,7 @@ export function registerEmailActions(
           .optional(),
       })
       .strict(),
-    run: async ({ ctx, contactId, stepKey, workflowId }, params) => {
+    run: async ({ ctx, contactId, stepKey, workflowId, enrollmentId }, params) => {
       const subject =
         params.bestOf === undefined
           ? params.subject
@@ -125,12 +126,19 @@ export function registerEmailActions(
               params.bestOf,
               stepKey.slice(stepKey.indexOf(':') + 1),
             );
+      const sender = sequenceSender(ctx, enrollmentId);
       const message = await sendEmail(ctx, transport, {
         contactId,
         templateId: params.templateId,
         idempotencyKey: `wf:${stepKey}`,
         ...(subject === undefined ? {} : { subject }),
-        cc: params.copyTo,
+        cc: [...sender.cc, ...(params.copyTo ?? [])].slice(0, MAX_COPIES),
+        ...(sender.userId === null
+          ? {}
+          : {
+              signatureOf: sender.userId,
+              sendAs: { userId: sender.userId, inTheirName: true },
+            }),
         workspace,
       });
       return {

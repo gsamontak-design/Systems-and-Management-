@@ -24,8 +24,11 @@ import {
   ShortageNote,
   StagesCard,
 } from './MoneyExtras.js';
+import { QuoteFromWords } from './QuoteFromWords.js';
 import { CreditNotesCard, LinePrice, PdfButton, PriceListsCard } from './SalesDocs.js';
+import { SignatureCard } from './Signing.js';
 import { RecordFieldsCard } from './Work.js';
+import { WrittenContractsCard } from './WrittenContracts.js';
 
 type Can = (op: string) => boolean;
 
@@ -36,6 +39,7 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
       tabs={[
         { path: 'money', label: 'Invoices' },
         { path: 'quotes', label: 'Quotes', show: can('quotes') },
+        { path: 'contracts-to-sign', label: 'Contracts to sign', show: can('writtenContracts') },
         { path: 'sales-orders', label: 'Sales orders', show: can('salesOrders') },
         { path: 'repeat', label: 'Repeat invoices', show: can('recurringInvoices') },
         { path: 'products', label: 'Products', show: can('products') },
@@ -43,6 +47,7 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
         { path: 'suppliers', label: 'Suppliers', show: can('suppliers') },
         { path: 'purchase-orders', label: 'Purchase orders', show: can('purchaseOrders') },
         { path: 'expenses', label: 'Expenses', show: can('expenses') },
+        { path: 'commission', label: 'Commission', show: can('commission') },
         { path: 'money-reports', label: 'Tax and profit', show: can('taxReport') },
       ]}
     />
@@ -973,6 +978,7 @@ export function Quotes({ can }: { can: Can }) {
   const [status, setStatus] = useState('');
   const quotes = useLoad<Quote[]>('quotes', status === '' ? {} : { status });
   const [adding, setAdding] = useState(false);
+  const [reading, setReading] = useState(false);
   return (
     <>
       <Header title="Quotes">
@@ -990,6 +996,16 @@ export function Quotes({ can }: { can: Can }) {
           <option value="declined">Declined</option>
           <option value="expired">Expired</option>
         </select>
+        {can('createQuote') && can('quoteFromWords') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setReading(true);
+            }}
+          >
+            From a note or email
+          </button>
+        ) : null}
         {can('createQuote') ? (
           <button
             type="button"
@@ -1016,6 +1032,13 @@ export function Quotes({ can }: { can: Can }) {
             }}
           />
         </Card>
+      ) : null}
+      {reading ? (
+        <QuoteFromWords
+          onCancel={() => {
+            setReading(false);
+          }}
+        />
       ) : null}
       <QuoteTemplates can={can} />
       <ErrorNote error={quotes.error} />
@@ -1305,6 +1328,25 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
           can={can}
         />
       ) : null}
+      <SignatureCard
+        key={`sign ${q.status}`}
+        of={{ quoteId: id }}
+        open={q.status === 'draft' || q.status === 'sent'}
+        blocked={
+          blocked
+            ? 'This quote needs approval first.'
+            : q.contactId === null
+              ? 'Choose a customer for this quote first.'
+              : choices
+                ? 'This quote has extras or packages to choose from. The customer picks those on the accept link, so it can’t be signed as one document. Take the choices out first.'
+                : null
+        }
+        can={can}
+        changed={(text) => {
+          reload(text)();
+        }}
+      />
+      <WrittenContractsCard key={`contracts ${id}`} link={{ quoteId: id }} can={can} />
       {can('saveQuoteAsTemplate') ? <SaveAsTemplate quoteId={id} title={q.title} /> : null}
     </>
   );

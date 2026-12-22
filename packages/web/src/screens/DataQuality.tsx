@@ -4,6 +4,7 @@ import { bulkText, type BulkResult, type LabelledType } from '../care.js';
 import { OwnerSelect, useTeam } from '../owners.js';
 import { Card, Empty, ErrorNote, Header, Loading, useAction, useLoad } from '../ui.js';
 import { ContactTabs } from './ContactTools.js';
+import { KeepCurrentCard, SuggestedFixes } from './Suggestions.js';
 
 interface Quality {
   type: LabelledType;
@@ -127,6 +128,8 @@ export function DataQuality({ can }: { can: (op: string) => boolean }) {
           changed={quality.reload}
         />
       )}
+      {can('suggestions') ? <SuggestedFixes can={can} changed={quality.reload} /> : null}
+      {can('keepCurrent') ? <KeepCurrentCard can={can} changed={quality.reload} /> : null}
     </>
   );
 }

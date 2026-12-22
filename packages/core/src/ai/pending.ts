@@ -7,6 +7,7 @@ import { audit } from '../team/audit.js';
 import { assertMayTouch } from '../team/access.js';
 import { can, type Permission, type User } from '../team/users.js';
 import type { ActionRegistry } from '../workflows/actions.js';
+import { suggestionTool } from '../calls/suggestionTools.js';
 import { assertAiOn } from './aiSwitch.js';
 import { toolbox } from './assistant.js';
 import { assertToolOn } from './toolRules.js';
@@ -71,7 +72,7 @@ export function toolPermission(tool: AiTool): Permission {
 }
 
 function writeTool(registry: ActionRegistry, name: string): AiTool {
-  const tool = toolbox(registry).get(name);
+  const tool = toolbox(registry).get(name) ?? suggestionTool(name);
   if (tool?.kind !== 'write') throw new SamError('VALIDATION', `Unknown change "${name}"`);
   return tool;
 }
@@ -83,7 +84,11 @@ export function queueChange(
   input: { tool: string; args: unknown; requestedBy: string; user?: User | null },
 ): PendingChange {
   assertAiOn(ctx);
+  // SAM's own suggestions (calls/suggestionTools.ts) are never offered to an AI.
   const tool = writeTool(registry, input.tool);
+  if (suggestionTool(tool.name) !== undefined) {
+    throw new SamError('VALIDATION', `Unknown change "${tool.name}"`);
+  }
   const user = input.user ?? null;
   if (user !== null && !can(user, toolPermission(tool))) {
     throw new SamError(
@@ -224,6 +229,12 @@ export function finishChange(
   );
 }
 
+/** Proposed by SAM's own checks without any AI: these work with all AI switched off. */
+const byPlainRules = (ctx: Ctx, id: string) =>
+  ctx.db
+    .prepare("SELECT 1 FROM ai_suggestions WHERE change_id = ? AND origin IN ('email', 'quality')")
+    .get(id) !== undefined;
+
 /**
  * A person approves or declines a waiting change. Approving checks it again against the
  * records as they are now and applies it; if it no longer works it is marked failed.
@@ -247,7 +258,7 @@ export function decideChange(
     })();
     return getPendingChange(ctx, id);
   }
-  assertAiOn(ctx);
+  if (!byPlainRules(ctx, id)) assertAiOn(ctx);
   const tool = writeTool(registry, change.tool);
   assertToolOn(ctx, tool.name);
   if (!can(decision.by, toolPermission(tool))) {
@@ -273,4 +284,37 @@ export function decideChange(
     })();
   }
   return getPendingChange(ctx, id);
+}
+
+/**
+ * Makes a waiting change without a person, for the few things the owner chose to have saved by
+ * themselves (calls/keepCurrent.ts, calls/dealProgress.ts). It is marked as the AI's, so it can
+ * be undone. If it can't be made now it keeps waiting for a person, and this returns false.
+ */
+export function applyAlone(ctx: Ctx, registry: ActionRegistry, id: string): boolean {
+  if (!byPlainRules(ctx, id)) assertAiOn(ctx);
+  const change = getPendingChange(ctx, id);
+  const tool = writeTool(registry, change.tool);
+  assertToolOn(ctx, tool.name);
+  try {
+    ctx.db.transaction(() => {
+      const prepared = tool.run(ctx, checkToolArgs(tool, change.args)) as PreparedWrite;
+      const result = prepared.apply({ ...ctx, ai: change.requestedBy });
+      ctx.db
+        .prepare(
+          "UPDATE pending_changes SET status = 'applied', result = ?, decided_at = ? WHERE id = ?",
+        )
+        .run(JSON.stringify(result ?? null), timestamp(ctx), id);
+      audit(ctx, {
+        action: 'ai_change.applied',
+        objectType: 'pending_change',
+        objectId: id,
+        summary: `Saved without asking, as you chose: ${change.summary}`,
+      });
+    })();
+    return true;
+  } catch (error) {
+    if (!(error instanceof SamError)) throw error;
+    return false;
+  }
 }

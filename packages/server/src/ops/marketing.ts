@@ -99,7 +99,7 @@ import {
 import type { AppOptions } from '../api.js';
 import { as, bool, checked, goLive, obj, str, type Operation } from '../opkit.js';
 
-function emailTransport(options: AppOptions): EmailTransport {
+export function emailTransport(options: AppOptions): EmailTransport {
   const email = options.channels?.email;
   if (email === undefined) {
     throw new SamError('CONFLICT', 'Connect your mailbox in Settings > Connections first');
@@ -457,6 +457,7 @@ export const marketingOps: Record<string, Operation> = {
         contactId: str(a, 'contactId'),
         templateId,
         signatureOf: user.id,
+        sendAs: { userId: user.id },
         workspace: options.workspace,
       });
     },

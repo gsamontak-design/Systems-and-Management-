@@ -12,6 +12,7 @@ import { parseInput } from '../crm/validation.js';
 import { emailFiles, type EmailFile } from './attachments.js';
 import { sendBlocker, suppressionReason, type SendKind } from './consent.js';
 import { getEmailPicture, pictureIds } from './emailPictures.js';
+import { senderFor, type SendAs } from './mailboxes.js';
 import { signatureParts } from './signature.js';
 import { listTopics, topicBlocker } from './topics.js';
 import { emailApprovalBlocker } from '../marketing/contentApprovals.js';
@@ -49,6 +50,8 @@ export interface OutgoingEmail {
   inline?: { cid: string; filename: string; contentType: string; content: Buffer }[];
   /** Files to open or save. */
   attachments?: EmailFile[];
+  /** Which mailbox delivers it (see mailboxes.ts); left out for the default one. */
+  mailbox?: string;
 }
 
 /** The added pictures an email body uses, as inline attachments (see renderBody's cid:). */
@@ -167,9 +170,13 @@ export function composeEmail(
     signatureOf?: string | undefined;
     /** For the people copied: no tracking, and no way to unsubscribe the person it is for. */
     copy?: boolean;
+    /** Whose email it is; left out, it comes from the default mailbox. */
+    sendAs?: SendAs | undefined;
   } = {},
 ): OutgoingEmail {
   const settings = requireSettings(ctx);
+  const sender = senderFor(ctx, settings, extra.sendAs);
+  const answers = sender.replyTo ?? sender.from.address;
   const template = getTemplate(ctx, templateId);
   const contact = getContact(ctx, contactId);
   const marketing = template.kind === 'marketing';
@@ -184,7 +191,9 @@ export function composeEmail(
   const source = bodyFor(ctx, template.body, contactId);
   const body = renderBody(fillFields(source, values), track);
   const headers: Record<string, string> = { 'X-SAM-Message-Id': messageId };
-  const signature = signatureParts(ctx, marketing ? undefined : extra.signatureOf);
+  // In a colleague's name, it ends with their signature too.
+  const signs = !marketing || extra.sendAs?.inTheirName === true;
+  const signature = signatureParts(ctx, signs ? extra.signatureOf : undefined);
   let text = body.text + signature.text;
   let html = body.html + signature.html;
   if (marketing && extra.copy === true) {
@@ -194,7 +203,7 @@ export function composeEmail(
       `\n<p style="font-size:12px;color:#666">${escapeHtml(settings.businessName)}, ` +
       `${escapeHtml(settings.postalAddress)}<br>${escapeHtml(note)}</p>`;
   } else if (marketing) {
-    const mailto = `mailto:${settings.replyTo ?? settings.fromEmail}?subject=unsubscribe`;
+    const mailto = `mailto:${answers}?subject=unsubscribe`;
     const unsubscribeUrl =
       base === undefined
         ? null
@@ -202,8 +211,7 @@ export function composeEmail(
     headers['List-Unsubscribe'] =
       unsubscribeUrl === null ? `<${mailto}>` : `<${unsubscribeUrl}>, <${mailto}>`;
     if (unsubscribeUrl !== null) headers['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
-    const how =
-      unsubscribeUrl ?? `reply with "unsubscribe" to ${settings.replyTo ?? settings.fromEmail}`;
+    const how = unsubscribeUrl ?? `reply with "unsubscribe" to ${answers}`;
     // With email topics, the link opens a page to choose which emails to keep.
     const choose = unsubscribeUrl !== null && listTopics(ctx).length > 0;
     const linkText = choose ? 'Unsubscribe or choose which emails you get' : 'Unsubscribe';
@@ -220,8 +228,7 @@ export function composeEmail(
     html += `\n<img src="${escapeHtml(pixel)}" width="1" height="1" alt="" style="display:none">`;
   }
   return {
-    from: { name: oneLine(settings.fromName), address: settings.fromEmail },
-    ...(settings.replyTo === undefined ? {} : { replyTo: settings.replyTo }),
+    ...sender,
     to,
     subject: oneLine(fillFields(subjectOverride ?? template.subject, values)),
     text,
@@ -328,7 +335,7 @@ const copySchema = z.array(z.email().max(254)).max(MAX_COPIES, 'at most 10 peopl
  * Who gets a copy: each address once, not the person themselves, and nobody who must not be
  * emailed (`left` says who that was and why).
  */
-function copiesFor(
+export function copiesFor(
   ctx: Ctx,
   own: string[],
   kind: SendKind,
@@ -376,6 +383,7 @@ export async function sendEmail(
     /** Files of this person to attach, besides the saved email's own. */
     fileIds?: readonly string[] | undefined;
     signatureOf?: string | undefined;
+    sendAs?: SendAs | undefined;
     /** Where the files are; needed when there are any. */
     workspace?: Workspace | undefined;
   },
@@ -444,6 +452,7 @@ export async function sendEmail(
   const compose = (copy: boolean): OutgoingEmail => ({
     ...composeEmail(ctx, template.id, contact.id, id, input.subject, {
       signatureOf: input.signatureOf,
+      sendAs: input.sendAs,
       copy,
     }),
     ...(copies.cc.length === 0 ? {} : { cc: copies.cc }),

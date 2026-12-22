@@ -117,6 +117,13 @@ const BUILT_IN: Record<string, FieldInfo> = {
   'owner.name': { kind: 'text', sql: '(SELECT u.name FROM users u WHERE u.id = c.owner_id)' },
   /** "eq" is "has this label". */
   labels: { kind: 'labels', sql: 'c.labels' },
+  /** Who they are linked to: "eq" is "has a link like this", such as "Referred by". */
+  links: {
+    kind: 'labels',
+    sql: `(SELECT json_group_array(x.label) FROM (
+      SELECT k.to_label AS label FROM contact_links l JOIN contact_link_kinds k ON k.id = l.kind_id WHERE l.from_id = c.id
+      UNION SELECT k.from_label FROM contact_links l JOIN contact_link_kinds k ON k.id = l.kind_id WHERE l.to_id = c.id) x)`,
+  },
   createdAt: { kind: 'datetime', sql: 'c.created_at' },
   updatedAt: { kind: 'datetime', sql: 'c.updated_at' },
   /** The lead score (0 until scored). */

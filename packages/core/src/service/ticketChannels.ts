@@ -4,6 +4,7 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { chatMessages, getChat } from '../channels/chat.js';
 import { replyAsTeam } from '../channels/chatAnswers.js';
 import type { EmailTransport } from '../channels/email.js';
+import { senderFor } from '../channels/mailboxes.js';
 import { signatureParts } from '../channels/signature.js';
 import { sendSms, type SmsTransport } from '../channels/sms.js';
 import { renderBody } from '../channels/templates.js';
@@ -121,6 +122,11 @@ async function sendTicketEmail(
          AND external_id LIKE 'mail:%' ORDER BY created_at DESC, rowid DESC LIMIT 1`,
     )
     .get(ticketId) as { external_id: string } | undefined;
+  // A ticket made from an email is answered from the mailbox that email came to.
+  const mailboxId = ctx.db
+    .prepare('SELECT mailbox_id FROM mail_conversations WHERE ticket_id = ? LIMIT 1')
+    .pluck()
+    .get(ticketId) as string | null | undefined;
   const lastMail = last?.external_id.slice('mail:'.length);
   const id = message.id;
   const subject = oneLine(`Re: ${ticket.subject} [#${String(ticket.number)}]`);
@@ -140,8 +146,7 @@ async function sendTicketEmail(
     .run(id, contact.id, contact.email, subject, ticket.id, timestamp(ctx));
   try {
     const { providerMessageId } = await transport.send({
-      from: { name: oneLine(settings.fromName), address: settings.fromEmail },
-      ...(settings.replyTo === undefined ? {} : { replyTo: settings.replyTo }),
+      ...senderFor(ctx, settings, { mailboxId }),
       to: contact.email,
       subject,
       text: body.text + signature.text,

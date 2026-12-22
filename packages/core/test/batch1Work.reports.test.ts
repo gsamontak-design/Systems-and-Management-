@@ -47,6 +47,7 @@ import { parseFormula } from '../src/crm/formula.js';
 import { bookSlot, createBookingPage } from '../src/service/booking.js';
 import { actorFor, createFirstOwner, createUser, setUserDisabled } from '../src/team/users.js';
 import { makeCtx, type TestCtx } from './helpers.js';
+import { withoutMac } from './batch3Signing.helpers.js';
 
 const PW = 'correct horse battery';
 const DAY = 86_400_000;
@@ -384,7 +385,9 @@ describe('report files', () => {
       rows: Array.from({ length: 80 }, (_, i) => ({ key: `k${String(i)}`, value: 1, text: '1' })),
     };
     expect(reportPdf(many, '').bytes.toString('latin1').includes('/Count 3')).toBe(true);
-    expect(() => reportPdf({ ...r, title: '東京' }, '')).toThrow('European letters');
+    withoutMac(() => {
+      expect(() => reportPdf({ ...r, title: '東京' }, '')).toThrow('European letters');
+    });
   });
 });
 

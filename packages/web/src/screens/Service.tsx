@@ -35,6 +35,7 @@ export function SupportTabs({ current, can }: { current: string; can: Can }) {
       current={current}
       tabs={[
         { path: 'tickets', label: 'Tickets' },
+        { path: 'inbox', label: 'Team inbox', show: can('inbox') },
         { path: 'chats', label: 'Website chat', show: can('chats') },
         { path: 'ai-answers', label: 'AI answers', show: can('aiAnswers') },
         { path: 'help', label: 'Help centre', show: can('articles') },
@@ -1461,6 +1462,28 @@ interface PortalLink {
   createdAt: string;
 }
 
+/** Files the customer sent that are not among their files (yet). */
+function PortalUploads({ contactId, can }: { contactId: string; can: Can }) {
+  const sent = useLoad<{ id: string; name: string; status: string; at: string }[]>(
+    can('portalUploads') ? 'portalUploads' : null,
+    { contactId },
+  );
+  const missing = (sent.data ?? []).filter((u) => u.status !== 'ready');
+  if (missing.length === 0) return null;
+  return (
+    <ul className="plain">
+      {missing.map((u) => (
+        <li key={u.id}>
+          {u.name}, sent {day(u.at)}:{' '}
+          {u.status === 'waiting'
+            ? 'on its way to you'
+            : 'not kept, because it was not a picture or PDF, or was gone'}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function PortalCard({ contactId, can }: { contactId: string; can: Can }) {
   const links = useLoad<PortalLink[]>('portalLinks', { contactId });
   const [note, setNote] = useState<string | null>(null);
@@ -1471,9 +1494,10 @@ export function PortalCard({ contactId, can }: { contactId: string; can: Can }) 
   return (
     <Card title="Customer portal">
       <p className="muted">
-        A private link where this customer sees their tickets, invoices and quotes, and can write to
-        you.
+        A private link where this customer sees only their own tickets, invoices, quotes, plans and
+        the files you tick “In their portal”. They can pay, accept, write to you and send you files.
       </p>
+      <PortalUploads contactId={contactId} can={can} />
       {live.map((l) => (
         <div key={l.id} className="row">
           {l.url === null ? (

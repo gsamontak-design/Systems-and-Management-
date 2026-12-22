@@ -97,6 +97,29 @@ export interface ReplyDraft {
   warnings: string[];
 }
 
+/**
+ * Sums up what was said in a call, a meeting or on a visit. A long one is read in pieces, and
+ * the pieces' summaries are put together.
+ */
+export async function summarizeTalk(
+  ctx: Ctx,
+  model: ChatModel,
+  kind: string,
+  pieces: string[],
+): Promise<Written> {
+  const task =
+    `Sum up these notes of a ${kind} with a customer in two to five short sentences for a busy owner: ` +
+    'who it was with, what they want, what was agreed and what is still open. Use only what the notes say, and leave out what they do not say.';
+  const parts: Written[] = [];
+  for (const piece of pieces) parts.push(await write(ctx, model, task, { notes: piece }));
+  const warnings = parts.flatMap((p) => p.warnings);
+  if (parts.length < 2) return { text: parts[0]?.text ?? '', warnings };
+  const all = await write(ctx, model, task, {
+    notesInParts: parts.map((p) => p.text.slice(0, Math.floor(5000 / parts.length))),
+  });
+  return { text: all.text, warnings: [...new Set([...warnings, ...all.warnings])] };
+}
+
 /** Drafts an answer to a support ticket from its messages and the help articles. */
 export async function draftTicketReply(
   ctx: Ctx,

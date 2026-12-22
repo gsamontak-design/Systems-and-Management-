@@ -394,9 +394,8 @@ export function quoteLink(ctx: Ctx, quote: Quote): string | null {
   return `${base}/q/${token}`;
 }
 
-/** Emails the quote to its contact, with the lines and a link to accept it. */
-export async function sendQuote(ctx: Ctx, transport: EmailTransport, id: string): Promise<Message> {
-  const settings = needSettings(ctx);
+/** The quote, when it may go to its customer now; else says why not. */
+export function sendableQuote(ctx: Ctx, id: string): Quote & { contactId: string } {
   const q = getQuote(ctx, id);
   if (q.status !== 'draft' && q.status !== 'sent') {
     throw new SamError('CONFLICT', `${quoteLabel(q)} is ${q.status}`);
@@ -412,8 +411,23 @@ export async function sendQuote(ctx: Ctx, transport: EmailTransport, id: string)
   if (q.validUntil !== null && q.validUntil < businessToday(ctx)) {
     throw new SamError('CONFLICT', `${quoteLabel(q)} has expired; make a new quote instead`);
   }
+  return { ...q, contactId: q.contactId };
+}
+
+/**
+ * Emails the quote to its contact, with the lines and a link to accept it, or to `signUrl` when
+ * they are to sign it.
+ */
+export async function sendQuote(
+  ctx: Ctx,
+  transport: EmailTransport,
+  id: string,
+  signUrl?: string,
+): Promise<Message> {
+  const settings = needSettings(ctx);
+  const q = sendableQuote(ctx, id);
   const contact = getContact(ctx, q.contactId);
-  const link = quoteLink(ctx, q);
+  const link = signUrl ?? quoteLink(ctx, q);
   const intro: Paragraph[] = [
     `Hi ${contact.firstName ?? 'there'},`,
     `Here is your quote ${quoteLabel(q)} from ${settings.businessName}: ${q.title}.`,
@@ -426,9 +440,12 @@ export async function sendQuote(ctx: Ctx, transport: EmailTransport, id: string)
     link === null
       ? 'To accept, just reply to this email.'
       : {
-          label: hasChoices(q.lines)
-            ? 'Choose what you want, and accept or decline'
-            : 'Accept or decline the quote',
+          label:
+            signUrl !== undefined
+              ? 'Read and sign the quote'
+              : hasChoices(q.lines)
+                ? 'Choose what you want, and accept or decline'
+                : 'Accept or decline the quote',
           url: link,
         },
   ];
