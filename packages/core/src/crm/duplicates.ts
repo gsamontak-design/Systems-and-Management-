@@ -2,6 +2,8 @@ import { SamError } from '../errors.js';
 import { getCompany, isBranchOf, logCompanyChanges, type Company } from './companies.js';
 import {
   getContact,
+  insertOtherEmail,
+  mainEmailLabel,
   LIFECYCLE_STAGES,
   TRACKED_FIELDS,
   type Contact,
@@ -12,6 +14,7 @@ import { calculateFields } from './customFields.js';
 import { recordEvent, reassignCompanyEvents, reassignContactEvents } from '../events/events.js';
 import { mergeGuests } from '../marketing/gatherings.js';
 import { logChanges, moveHistory } from './history.js';
+import { mergedLabels } from './labels.js';
 import { normalizeCompanyName, normalizeDomain } from './normalize.js';
 
 export type DuplicateReason = 'same_phone' | 'same_email_alias' | 'same_name_and_company';
@@ -103,10 +106,20 @@ export function findDuplicateContacts(ctx: Ctx): DuplicateGroup[] {
        WHERE archived_at IS NULL ORDER BY id`,
     )
     .all() as Row[];
+  const others = new Map<string, string[]>();
+  for (const o of ctx.db.prepare('SELECT contact_id, address FROM contact_emails').all() as {
+    contact_id: string;
+    address: string;
+  }[]) {
+    others.set(o.contact_id, [...(others.get(o.contact_id) ?? []), o.address]);
+  }
   const records = rows.map((r) => {
     const keys: [string, DuplicateReason][] = [];
     if (r.phone !== null) keys.push([`p:${phoneIdentity(r.phone)}`, 'same_phone']);
     if (r.email !== null) keys.push([`e:${emailIdentity(r.email)}`, 'same_email_alias']);
+    for (const other of others.get(r.id) ?? []) {
+      keys.push([`e:${emailIdentity(other)}`, 'same_email_alias']);
+    }
     if (r.first_name !== null && r.last_name !== null && r.company_id !== null) {
       const name = `${r.first_name} ${r.last_name}`.toLowerCase().replace(/\s+/g, ' ');
       keys.push([`n:${name}|${r.company_id}`, 'same_name_and_company']);
@@ -165,6 +178,14 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
     for (const table of CONTACT_LINKS) {
       ctx.db.prepare(`UPDATE ${table} SET contact_id = ? WHERE contact_id = ?`).run(p.id, d.id);
     }
+    // Their addresses all stay. Marketing goes where the primary gets it now.
+    const duplicateLabel = mainEmailLabel(ctx, d.id);
+    ctx.db
+      .prepare(
+        `UPDATE contact_emails SET contact_id = ?, marketing = CASE WHEN ? THEN 0 ELSE marketing END
+         WHERE contact_id = ?`,
+      )
+      .run(p.id, p.email === null ? 0 : 1, d.id);
     mergeGuests(ctx, d.id, p.id);
     reassignContactEvents(ctx, d.id, p.id);
     moveHistory(ctx, 'contact', d.id, p.id);
@@ -179,7 +200,7 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
       .prepare(
         `UPDATE contacts SET email = ?, first_name = ?, last_name = ?, phone = ?, company_id = ?,
            lifecycle_stage = ?, source = ?, country = ?, region = ?, postcode = ?, custom = ?,
-           updated_at = ? WHERE id = ?`,
+           labels = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         p.email ?? d.email,
@@ -191,9 +212,17 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
         p.source ?? d.source,
         ...mergedPlace(p, d),
         JSON.stringify(calculateFields(ctx, 'contact', { ...d.custom, ...p.custom })),
+        mergedLabels(p.labels, d.labels),
         at,
         p.id,
       );
+    if (d.email !== null) {
+      if (p.email === null) {
+        ctx.db
+          .prepare('UPDATE contacts SET email_label = ? WHERE id = ?')
+          .run(duplicateLabel, p.id);
+      } else insertOtherEmail(ctx, p.id, d.email, duplicateLabel ?? 'other', at);
+    }
     logChanges(ctx, 'contact', p, getContact(ctx, p.id), TRACKED_FIELDS);
     recordEvent(ctx, {
       type: 'contact.merged',
@@ -322,8 +351,8 @@ export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string)
     ctx.db
       .prepare(
         `UPDATE companies SET domain = ?, industry = ?, owner_id = ?, parent_id = ?, country = ?,
-           region = ?, postcode = ?, employees = ?, price_list_id = ?, custom = ?, updated_at = ?
-         WHERE id = ?`,
+           region = ?, postcode = ?, employees = ?, price_list_id = ?, custom = ?,
+           labels = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         p.domain ?? d.domain,
@@ -334,6 +363,7 @@ export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string)
         p.employees ?? d.employees,
         p.priceListId ?? d.priceListId,
         JSON.stringify(calculateFields(ctx, 'company', { ...d.custom, ...p.custom })),
+        mergedLabels(p.labels, d.labels),
         at,
         p.id,
       );

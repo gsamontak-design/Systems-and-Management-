@@ -5,8 +5,14 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { defaultCurrency, formatMoney } from '../revenue/money.js';
 import { recurringRevenue } from '../revenue/recurring.js';
-import { DEAL_DAY, convertCents, convertedSql, missingRates } from '../revenue/currency.js';
-import { PERIODS, resolvePeriod, type Period } from './period.js';
+import {
+  DEAL_DAY,
+  PAYMENT_KEPT,
+  convertCents,
+  convertedSql,
+  missingRates,
+} from '../revenue/currency.js';
+import { PERIODS, periodBefore, resolvePeriod, type Period } from './period.js';
 
 /**
  * Reports: count or add up any kind of record, grouped by something, over a date range.
@@ -123,7 +129,7 @@ const SPECS: Record<ReportObject, ObjectSpec> = {
       day: dayOf('x.paid_at'),
       currency: 'i.currency',
     },
-    values: { amount: ['x.amount_cents', 'money'] },
+    values: { amount: [PAYMENT_KEPT('x'), 'money'] },
     money: { currency: 'i.currency', day: 'substr(x.paid_at, 1, 10)' },
   },
   events: {
@@ -182,6 +188,8 @@ const definitionSchema = z
       .optional(),
     limit: z.number().int().min(1).max(100).optional(),
     chart: z.enum(CHARTS).optional(),
+    /** Puts the period before next to it. */
+    compare: z.boolean().optional(),
   })
   .strict();
 
@@ -192,6 +200,8 @@ export interface ReportRow {
   value: number;
   /** The value as people read it, e.g. "£1,200.00" or "3.5 hours". */
   text: string;
+  /** The same in the period before, when comparing; `change` is a percentage. */
+  before?: { value: number; text: string; change: number | null };
 }
 
 export interface ReportResult {
@@ -208,6 +218,24 @@ export interface ReportResult {
   rows: ReportRow[];
   total: number;
   totalText: string;
+  /** The period before as a whole, when comparing. */
+  before?: { period: Period; total: number; totalText: string; change: number | null };
+}
+
+/** Percentage change to one decimal, or null when there was nothing before. */
+const changeFrom = (before: number, now: number) =>
+  before === 0 ? null : Math.round(((now - before) / before) * 1000) / 10;
+
+/** Where a day or month of the period before falls in this one: the same way in from the start. */
+function movedOn(key: string, groupBy: string | undefined, before: Period, now: Period): string {
+  if (groupBy === 'day') {
+    const shift = Date.parse(now.start) - Date.parse(before.start);
+    return new Date(Date.parse(key) + shift).toISOString().slice(0, 10);
+  }
+  if (groupBy !== 'month') return key;
+  const months = (d: string) => Number(d.slice(0, 4)) * 12 + Number(d.slice(5, 7)) - 1;
+  const m = months(key) + months(now.start) - months(before.start);
+  return `${String(Math.floor(m / 12))}-${String((m % 12) + 1).padStart(2, '0')}`;
 }
 
 function bad(message: string): SamError {
@@ -254,9 +282,9 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
   }
   const where: string[] = spec.where === undefined ? [] : [spec.where];
   const params: unknown[] = [];
-  const period = resolvePeriod(ctx, { period: d.period, from: d.from, to: d.to }, 'all_time');
+  const dates = { period: d.period, from: d.from, to: d.to };
+  const period = resolvePeriod(ctx, dates, 'all_time');
   where.push(`${spec.date} >= ? AND ${spec.date} < ?`);
-  params.push(period.start, period.end);
   for (const [field, value] of Object.entries(d.where ?? {})) {
     const sql = spec.dims[field];
     if (sql === undefined)
@@ -294,24 +322,58 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
     const raw = n ?? 0;
     return unit === 'hours' ? Math.round(raw * 10) / 10 : Math.round(raw);
   };
-  const totalRow = ctx.db
-    .prepare(`SELECT ${whole.value} AS v FROM ${whole.from} WHERE ${whereSql}`)
-    .get(...params) as { v: number | null };
-  let rows: ReportRow[] = [];
-  if (group !== '') {
-    const byTime = d.groupBy === 'month' || d.groupBy === 'day' || d.groupBy === 'closeMonth';
+  const byTime = d.groupBy === 'month' || d.groupBy === 'day' || d.groupBy === 'closeMonth';
+  const limit = d.limit ?? (byTime ? 100 : 20);
+  const totalOf = (p: Period) =>
+    value(
+      (
+        ctx.db
+          .prepare(`SELECT ${whole.value} AS v FROM ${whole.from} WHERE ${whereSql}`)
+          .get(p.start, p.end, ...params) as { v: number | null }
+      ).v,
+    );
+  const rowsOf = (p: Period, most: number): ReportRow[] => {
+    if (group === '') return [];
     const raw = ctx.db
       .prepare(
         `SELECT ${group} AS k, ${grouped.value} AS v FROM ${grouped.from} WHERE ${whereSql}
          GROUP BY k ORDER BY ${byTime ? 'k' : 'v DESC, k'} LIMIT ?`,
       )
-      .all(...params, d.limit ?? (byTime ? 100 : 20)) as { k: string | null; v: number | null }[];
-    rows = raw.map((r) => {
+      .all(p.start, p.end, ...params, most) as { k: string | null; v: number | null }[];
+    return raw.map((r) => {
       const v = value(r.v);
       return { key: r.k ?? 'none', value: v, text: text(v) };
     });
+  };
+  const rows = rowsOf(period, limit);
+  const total = totalOf(period);
+  let before: ReportResult['before'];
+  if (d.compare === true) {
+    const earlier = periodBefore(dates, period);
+    if (earlier === null) {
+      throw bad('choose a period, such as this month, to compare it with the one before');
+    }
+    const was = totalOf(earlier);
+    before = {
+      period: earlier,
+      total: was,
+      totalText: text(was),
+      change: changeFrom(was, total),
+    };
+    const old = new Map(
+      rowsOf(earlier, 10_000).map((r) => [movedOn(r.key, d.groupBy, earlier, period), r.value]),
+    );
+    // What there was before and is not there now belongs in the comparison too.
+    const here = new Set(rows.map((r) => r.key));
+    for (const key of old.keys()) {
+      if (rows.length < limit && !here.has(key)) rows.push({ key, value: 0, text: text(0) });
+    }
+    if (byTime) rows.sort((a, b) => (a.key < b.key ? -1 : 1));
+    for (const r of rows) {
+      const v = old.get(r.key) ?? 0;
+      r.before = { value: v, text: text(v), change: changeFrom(v, r.value) };
+    }
   }
-  const total = value(totalRow.v);
   return {
     title: title ?? describe(d),
     object: d.object,
@@ -327,6 +389,7 @@ export function runReport(ctx: Ctx, definition: ReportDefinition, title?: string
     rows,
     total,
     totalText: text(total),
+    ...(before === undefined ? {} : { before }),
   };
 }
 
@@ -630,7 +693,7 @@ export function overview(
     [
       'revenue',
       'Money in',
-      `SELECT SUM(${convertedSql(ctx, 'p.amount_cents', 'i.currency', 'substr(p.paid_at, 1, 10)', currency)}) AS v
+      `SELECT SUM(${convertedSql(ctx, PAYMENT_KEPT('p'), 'i.currency', 'substr(p.paid_at, 1, 10)', currency)}) AS v
        FROM payments p JOIN invoices i ON i.id = p.invoice_id
        WHERE p.paid_at >= ? AND p.paid_at < ?`,
       'money',

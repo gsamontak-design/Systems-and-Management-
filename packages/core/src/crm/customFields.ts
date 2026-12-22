@@ -4,7 +4,17 @@ import { hot, timestamp, type Ctx } from './context.js';
 import { parseFormula } from './formula.js';
 import { parseInput } from './validation.js';
 
-export const OBJECT_TYPES = ['contact', 'company', 'deal'] as const;
+/** An "activity" is a logged call or meeting. */
+export const OBJECT_TYPES = [
+  'contact',
+  'company',
+  'deal',
+  'task',
+  'activity',
+  'ticket',
+  'quote',
+  'invoice',
+] as const;
 export type ObjectType = (typeof OBJECT_TYPES)[number];
 export const FIELD_TYPES = ['text', 'number', 'boolean', 'date', 'select'] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
@@ -35,7 +45,7 @@ const defInput = z
     type: z.enum(FIELD_TYPES),
     options: z.array(z.string().trim().min(1).max(100)).max(500).optional(),
     required: z.boolean().optional(),
-    /** A number worked out from other number fields, e.g. "{seats} * {price}". */
+    /** A number worked out from other fields: "{seats} * {price}", "workdays({start}, {end})". */
     formula: z.string().trim().min(1).max(500).nullish(),
   })
   .strict()
@@ -126,15 +136,16 @@ export function defineCustomField(ctx: Ctx, input: CustomFieldInput): CustomFiel
 /** In a deal's formulas, {amount} is the deal's own amount in whole currency units. */
 const AMOUNT = 'amount';
 
-/** A formula may only use number fields of the same record that people fill in themselves. */
+/** A formula may only use number and date fields of the same record that people fill in. */
 function checkFormula(ctx: Ctx, objectType: ObjectType, formula: string): void {
-  const { fields } = parseFormula(formula);
+  const { fields, dates } = parseFormula(formula);
   const defs = new Map(listCustomFields(ctx, objectType).map((d) => [d.key, d]));
   const problems = fields.flatMap((key) => {
     if (objectType === 'deal' && key === AMOUNT) return [];
     const def = defs.get(key);
     if (def === undefined) return [`there is no ${objectType} field called "${key}"`];
-    if (def.type !== 'number') return [`"${def.label}" is not a number field`];
+    const type = dates.includes(key) ? 'date' : 'number';
+    if (def.type !== type) return [`"${def.label}" is not a ${type} field`];
     return def.formula === null ? [] : [`"${def.label}" is itself calculated`];
   });
   if (fields.length === 0) problems.push('use at least one field, like {seats}');
@@ -154,13 +165,19 @@ function calculate(
   const next = { ...values };
   for (const f of fields) {
     if (f.formula === null) continue;
-    const n = parseFormula(f.formula).run((key) => {
-      if (f.objectType === 'deal' && key === AMOUNT) {
-        return amountCents === null ? null : amountCents / 100;
-      }
-      const v = values[key];
-      return typeof v === 'number' ? v : null;
-    });
+    const n = parseFormula(f.formula).run(
+      (key) => {
+        if (f.objectType === 'deal' && key === AMOUNT) {
+          return amountCents === null ? null : amountCents / 100;
+        }
+        const v = values[key];
+        return typeof v === 'number' ? v : null;
+      },
+      (key) => {
+        const v = values[key];
+        return typeof v === 'string' ? v : null;
+      },
+    );
     if (n === null) Reflect.deleteProperty(next, f.key);
     else next[f.key] = n;
   }
@@ -176,15 +193,23 @@ export function calculateFields(
   return calculate(listCustomFields(ctx, objectType), values, null);
 }
 
-const TABLES: Record<ObjectType, string> = {
+export const OBJECT_TABLES: Record<ObjectType, string> = {
   contact: 'contacts',
   company: 'companies',
   deal: 'deals',
+  task: 'tasks',
+  // Read only: what was logged is history.
+  activity: `(SELECT id, coalesce(json_extract(properties, '$.custom'), '{}') AS custom
+    FROM events WHERE type IN ('call.logged', 'meeting.logged'))`,
+  ticket: 'tickets',
+  quote: 'quotes',
+  invoice: 'invoices',
 };
 
 /** Fills in calculated fields on every record. Not an edit, so it leaves no history. */
 function recalculateAll(ctx: Ctx, objectType: ObjectType): void {
-  const table = TABLES[objectType];
+  if (objectType === 'activity') return;
+  const table = OBJECT_TABLES[objectType];
   const fields = listCustomFields(ctx, objectType);
   const rows = ctx.db
     .prepare(

@@ -4,7 +4,8 @@ import { findCompanyByDomain, getCompany } from './companies.js';
 import { hot, timestamp, type Ctx } from './context.js';
 import { recordEvent } from '../events/events.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
-import { logChanges } from './history.js';
+import { logChanges, madeByAi } from './history.js';
+import { hasLabelSql } from './labels.js';
 import { companyDomainFromEmail, normalizeEmail, normalizePhone } from './normalize.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
 import { checkEntryRules, checkEntryRulesOnUpdate } from './entryRules.js';
@@ -39,6 +40,9 @@ export interface Contact {
   region: string | null;
   postcode: string | null;
   custom: CustomValues;
+  labels: string[];
+  /** Which AI made it (and who approved that), or null when people did. */
+  madeByAi: string | null;
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
@@ -58,10 +62,17 @@ interface ContactRow {
   region: string | null;
   postcode: string | null;
   custom: string;
+  labels: string;
+  made_by_ai: string | null;
   created_at: string;
   updated_at: string;
   archived_at: string | null;
+  email_label?: EmailLabel | null;
 }
+
+/** What kind of address an email is. */
+export const EMAIL_LABELS = ['work', 'home', 'other'] as const;
+export type EmailLabel = (typeof EMAIL_LABELS)[number];
 
 const name = z.string().trim().max(100).nullish();
 
@@ -112,6 +123,8 @@ function fromRow(r: ContactRow): Contact {
     region: r.region,
     postcode: r.postcode,
     custom: JSON.parse(r.custom) as CustomValues,
+    labels: JSON.parse(r.labels) as string[],
+    madeByAi: r.made_by_ai,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     archivedAt: r.archived_at,
@@ -142,10 +155,14 @@ function phoneOrThrow(raw: string | null): string | null {
   return phone;
 }
 
-function assertEmailFree(ctx: Ctx, email: string | null, selfId?: string): void {
+/** Who has an address, as their main email or another one. */
+const BY_EMAIL = `SELECT id FROM contacts WHERE email = @email
+  UNION ALL SELECT contact_id FROM contact_emails WHERE address = @email`;
+
+/** Refuses an address that is already on someone else. */
+export function assertEmailFree(ctx: Ctx, email: string | null, selfId?: string): void {
   if (email === null) return;
-  const existing = ctx.db.prepare('SELECT id FROM contacts WHERE email = ?').get(email) as
-    { id: string } | undefined;
+  const existing = hot(ctx, BY_EMAIL).get({ email }) as { id: string } | undefined;
   if (existing !== undefined && existing.id !== selfId) {
     throw new SamError('CONFLICT', `A contact with email ${email} already exists`, {
       details: { existingId: existing.id, field: 'email' },
@@ -173,12 +190,49 @@ export function getContact(ctx: Ctx, id: string): Contact {
   return fromRow(row);
 }
 
+/** Finds the person with this address, whether it is their main email or another one. */
 export function findContactByEmail(ctx: Ctx, rawEmail: string): Contact | null {
   const email = normalizeEmail(rawEmail);
   if (email === null) return null;
-  const row = ctx.db.prepare('SELECT * FROM contacts WHERE email = ?').get(email) as
-    ContactRow | undefined;
-  return row === undefined ? null : fromRow(row);
+  const row = hot(ctx, BY_EMAIL).get({ email }) as { id: string } | undefined;
+  return row === undefined ? null : getContact(ctx, row.id);
+}
+
+export interface OtherEmail {
+  address: string;
+  label: EmailLabel;
+  /** Marketing email goes here instead of to the main address. */
+  marketing: boolean;
+}
+
+/** A person's addresses besides their main one, oldest first. */
+export function otherEmails(ctx: Ctx, contactId: string): OtherEmail[] {
+  return (
+    hot(
+      ctx,
+      `SELECT address, label, marketing FROM contact_emails WHERE contact_id = ?
+       ORDER BY created_at, rowid`,
+    ).all(contactId) as { address: string; label: EmailLabel; marketing: number }[]
+  ).map((r) => ({ ...r, marketing: r.marketing === 1 }));
+}
+
+/** Every address of a person, the main one first. */
+export function allEmails(ctx: Ctx, contact: Pick<Contact, 'id' | 'email'>): string[] {
+  return [contact.email, ...otherEmails(ctx, contact.id).map((o) => o.address)].filter(
+    (a) => a !== null,
+  );
+}
+
+/** Where this person's marketing email goes: the address chosen for it, else the main one. */
+export function marketingEmail(ctx: Ctx, contact: Pick<Contact, 'id' | 'email'>): string | null {
+  return otherEmails(ctx, contact.id).find((o) => o.marketing)?.address ?? contact.email;
+}
+
+/** What kind of address the main one is, if anyone said. */
+export function mainEmailLabel(ctx: Ctx, contactId: string): EmailLabel | null {
+  const row = ctx.db.prepare('SELECT email_label FROM contacts WHERE id = ?').get(contactId) as
+    { email_label: EmailLabel | null } | undefined;
+  return row?.email_label ?? null;
 }
 
 export function createContact(
@@ -215,6 +269,8 @@ export function createContact(
     owner_id: v.ownerId ?? null,
     ...place,
     custom: JSON.stringify(applyCustomValues(ctx, 'contact', {}, v.custom)),
+    labels: '[]',
+    made_by_ai: madeByAi(ctx),
     created_at: at,
     updated_at: at,
     archived_at: null,
@@ -231,9 +287,9 @@ export function createContact(
     hot(
       ctx,
       `INSERT INTO contacts (id, email, first_name, last_name, phone, company_id, lifecycle_stage,
-           source, owner_id, country, region, postcode, custom, created_at, updated_at, archived_at)
+           source, owner_id, country, region, postcode, custom, made_by_ai, created_at, updated_at, archived_at)
          VALUES (@id, @email, @first_name, @last_name, @phone, @company_id, @lifecycle_stage,
-           @source, @owner_id, @country, @region, @postcode, @custom, @created_at, @updated_at, @archived_at)`,
+           @source, @owner_id, @country, @region, @postcode, @custom, @made_by_ai, @created_at, @updated_at, @archived_at)`,
     ).run(row);
     recordEvent(ctx, {
       type: 'contact.created',
@@ -245,6 +301,20 @@ export function createContact(
   return fromRow(row);
 }
 
+export function insertOtherEmail(
+  ctx: Ctx,
+  contactId: string,
+  address: string,
+  label: EmailLabel,
+  at: string,
+): void {
+  ctx.db
+    .prepare(
+      'INSERT INTO contact_emails (address, contact_id, label, created_at) VALUES (?, ?, ?, ?)',
+    )
+    .run(address, contactId, label, at);
+}
+
 function pick<T>(next: T | undefined, current: T): T {
   return next === undefined ? current : next;
 }
@@ -253,7 +323,11 @@ export function updateContact(ctx: Ctx, id: string, patch: ContactPatch): Contac
   const v = parseInput(updateSchema, patch, 'contact update');
   const c = getContact(ctx, id);
   if (v.ownerId !== c.ownerId) checkOwner(ctx, v.ownerId);
-  const email = v.email === undefined ? c.email : emailOrThrow(blankToNull(v.email) ?? null);
+  const others = otherEmails(ctx, id);
+  const wanted = v.email === undefined ? c.email : emailOrThrow(blankToNull(v.email) ?? null);
+  // Taking the main address away leaves the next one as the main.
+  const email = wanted ?? others[0]?.address ?? null;
+  const promoted = others.find((o) => o.address === email);
   const phone = v.phone === undefined ? c.phone : phoneOrThrow(blankToNull(v.phone) ?? null);
   const companyId = pick(v.companyId, c.companyId);
   if (companyId !== null && companyId !== c.companyId) getCompany(ctx, companyId);
@@ -285,6 +359,19 @@ export function updateContact(ctx: Ctx, id: string, patch: ContactPatch): Contac
          WHERE id = @id`,
       )
       .run(row);
+    if (email !== c.email) {
+      const oldLabel = mainEmailLabel(ctx, id);
+      ctx.db
+        .prepare('UPDATE contacts SET email_label = ? WHERE id = ?')
+        .run(promoted?.label ?? null, id);
+      // Another address made the main one swaps places with it.
+      if (promoted !== undefined) {
+        ctx.db.prepare('DELETE FROM contact_emails WHERE address = ?').run(promoted.address);
+        if (wanted !== null && c.email !== null) {
+          insertOtherEmail(ctx, id, c.email, oldLabel ?? 'other', row.updated_at);
+        }
+      }
+    }
     checkEntryRulesOnUpdate(ctx, 'contact', c, getContact(ctx, id));
     recordChanges(ctx, c, getContact(ctx, id));
   })();
@@ -354,6 +441,7 @@ const listSchema = z
     companyId: z.string().min(1).optional(),
     /** A team member's id, or "none" for contacts nobody looks after. */
     ownerId: z.string().min(1).optional(),
+    label: z.string().min(1).optional(),
   })
   .strict();
 export type ContactListOptions = z.input<typeof listSchema>;
@@ -381,11 +469,18 @@ export function listContacts(ctx: Ctx, options: ContactListOptions = {}): Page<C
     where.push('owner_id = ?');
     params.push(v.ownerId);
   }
+  if (v.label !== undefined) {
+    where.push(hasLabelSql('labels'));
+    params.push(v.label);
+  }
   if (v.search !== undefined) {
     const fields = ['email', 'first_name', 'last_name', 'phone', "first_name || ' ' || last_name"];
-    where.push(`(${fields.map((f) => `${f} LIKE ? ESCAPE '\\'`).join(' OR ')})`);
+    where.push(
+      `(${fields.map((f) => `${f} LIKE ? ESCAPE '\\'`).join(' OR ')}
+        OR id IN (SELECT contact_id FROM contact_emails WHERE address LIKE ? ESCAPE '\\'))`,
+    );
     const p = likePattern(v.search);
-    params.push(...fields.map(() => p));
+    params.push(...fields.map(() => p), p);
   }
   const sql = `SELECT * FROM contacts ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
     ORDER BY id LIMIT ?`;

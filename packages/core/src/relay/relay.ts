@@ -13,14 +13,16 @@ import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
 import { getSettings } from '../settings/settings.js';
 import { workspaceSecret } from '../security/secrets.js';
-import { receiveFormSubmission, receiveWebhook, recordTrackingHit } from '../inbound/inbound.js';
+import { receiveWebhook, recordTrackingHit } from '../inbound/inbound.js';
+import { receiveFormEntry } from '../forms/heldEntries.js';
+import { receiveVisit } from '../marketing/websiteVisits.js';
 import { receiveTwilioSms } from '../channels/smsAccount.js';
 import { receiveChatMessage } from '../channels/chat.js';
 import { answerVisitor } from '../channels/chatBot.js';
 import { recordSurveyAnswer } from '../service/surveys.js';
 import { recordArticleFeedback } from '../service/knowledge.js';
 import { receiveRelayBooking } from '../service/booking.js';
-import { answerQuote } from '../revenue/quotes.js';
+import { answerQuote, recordQuoteOpened } from '../revenue/quotes.js';
 import { confirmOptIn } from '../forms/optIn.js';
 import { recordPageView } from '../forms/pages.js';
 import { receivePortalMessage } from '../service/portal.js';
@@ -155,10 +157,12 @@ export interface RelayItem {
     | 'kb'
     | 'booking'
     | 'quote'
+    | 'quote_open'
     | 'view'
     | 'portal'
     | 'confirm'
-    | 'document';
+    | 'document'
+    | 'visit';
   data: string;
 }
 
@@ -182,7 +186,7 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
         formId: string;
         fields: Record<string, string>;
       };
-      receiveFormSubmission(ctx, { formId, fields, at, key });
+      receiveFormEntry(ctx, { formId, fields, at, key });
       return;
     }
     case 'hook': {
@@ -240,9 +244,10 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
       return;
     }
     case 'booking': {
-      // A cancel press carries only the signed cancel link; a booking is sealed.
+      // Cancelling or moving carries only the signed link (and a time); a booking is sealed.
       const raw = parseJson(item.data) as Record<string, unknown> | null;
-      const data = typeof raw?.cancel === 'string' ? raw : parseJson(openSealed(ctx, raw));
+      const linked = typeof raw?.cancel === 'string' || typeof raw?.move === 'string';
+      const data = linked ? raw : parseJson(openSealed(ctx, raw));
       receiveRelayBooking(ctx, data, key);
       return;
     }
@@ -252,6 +257,8 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
         decision?: unknown;
         name?: unknown;
         note?: unknown;
+        picks?: unknown;
+        totalCents?: unknown;
       };
       if (
         typeof answer.token !== 'string' ||
@@ -264,10 +271,16 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
         decision: answer.decision,
         name: answer.name,
         note: typeof answer.note === 'string' ? answer.note : null,
+        // Checked and added up again by decideQuote.
+        ...(Array.isArray(answer.picks) ? { picks: answer.picks.map(String) } : {}),
+        ...(typeof answer.totalCents === 'number' ? { totalCents: answer.totalCents } : {}),
         at,
       });
       return;
     }
+    case 'quote_open':
+      recordQuoteOpened(ctx, item.data, at);
+      return;
     case 'view':
       recordPageView(ctx, parseJson(item.data) as { slug: unknown }, at);
       return;
@@ -282,6 +295,9 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
       return;
     case 'document':
       receiveFileOpen(ctx, parseJson(item.data), { key, at });
+      return;
+    case 'visit':
+      receiveVisit(ctx, parseJson(openSealed(ctx, parseJson(item.data))), { key, at });
       return;
   }
 }

@@ -34,9 +34,30 @@ export interface BulkResult {
   skipped: { id: string; reason: string }[];
 }
 
+/**
+ * Makes one change to each record in turn. Each is its own savepoint, so one that can't be
+ * changed is listed with the reason, undone alone, and the rest still change.
+ */
+export function changeEach(ctx: Ctx, ids: string[], change: (id: string) => void): BulkResult {
+  const result: BulkResult = { changed: 0, skipped: [] };
+  ctx.db.transaction(() => {
+    for (const id of new Set(ids)) {
+      try {
+        ctx.db.transaction(() => {
+          change(id);
+        })();
+        result.changed++;
+      } catch (e) {
+        if (!isSamError(e)) throw e;
+        result.skipped.push({ id, reason: e.message });
+      }
+    }
+  })();
+  return result;
+}
+
 export function bulkContacts(ctx: Ctx, input: BulkContactsInput): BulkResult {
   const v = parseInput(bulkSchema, input, 'change to many contacts');
-  const ids = [...new Set(v.ids)];
   const c = v.change;
   // Problems with the change itself stop it before anyone is touched.
   if (c.kind === 'owner') checkOwner(ctx, c.ownerId);
@@ -47,24 +68,11 @@ export function bulkContacts(ctx: Ctx, input: BulkContactsInput): BulkResult {
     }
   }
   if (c.kind === 'list') handPickedList(ctx, c.segmentId);
-  const result: BulkResult = { changed: 0, skipped: [] };
-  ctx.db.transaction(() => {
-    for (const id of ids) {
-      try {
-        // Each one is its own savepoint, so a failure undoes only that person.
-        ctx.db.transaction(() => {
-          if (c.kind === 'owner') updateContact(ctx, id, { ownerId: c.ownerId });
-          else if (c.kind === 'stage') updateContact(ctx, id, { lifecycleStage: c.lifecycleStage });
-          else if (c.kind === 'list') addToList(ctx, { id: c.segmentId, contactIds: [id] });
-          else if (c.kind === 'archive') setContactArchived(ctx, id, c.archived);
-          else enrollContact(ctx, c.workflowId, id);
-        })();
-        result.changed++;
-      } catch (e) {
-        if (!isSamError(e)) throw e;
-        result.skipped.push({ id, reason: e.message });
-      }
-    }
-  })();
-  return result;
+  return changeEach(ctx, v.ids, (id) => {
+    if (c.kind === 'owner') updateContact(ctx, id, { ownerId: c.ownerId });
+    else if (c.kind === 'stage') updateContact(ctx, id, { lifecycleStage: c.lifecycleStage });
+    else if (c.kind === 'list') addToList(ctx, { id: c.segmentId, contactIds: [id] });
+    else if (c.kind === 'archive') setContactArchived(ctx, id, c.archived);
+    else enrollContact(ctx, c.workflowId, id);
+  });
 }

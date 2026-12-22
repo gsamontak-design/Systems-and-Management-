@@ -2,9 +2,11 @@ import { z } from 'zod';
 import { audit } from '../team/audit.js';
 import { SamError, isSamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
+import { approvedAi } from '../crm/history.js';
 import { getSettings } from '../settings/settings.js';
 import { builtInActions, type ActionRegistry } from '../workflows/actions.js';
 import { createWorkflow } from '../workflows/store.js';
+import { assertAiOn } from './aiSwitch.js';
 import type { AiMessage, ChatModel } from './model.js';
 import {
   actionGuide,
@@ -88,7 +90,7 @@ export function systemPrompt(ctx: Ctx, registry: ActionRegistry): string {
     'If the user asks to change someone who is not in SAM, say you could not find them; add a new contact only when the user asks to add one.',
     'Never remove, delete or tick off many records at once (such as "all tasks"); say that bulk changes are done in SAM itself.',
     'You write marketing: "write an email or newsletter about..." or "email my customers about..." is draft_email, and "a post for Instagram about..." is draft_social_post. Write the words yourself from what the user said, straight away, and say it is saved as a draft for them to check. Use only facts the user gave: if an email needs a price, date, link or code the user did not give, leave it out. Example: "Write a newsletter about our spring tulips" -> draft_email {"subject": "Spring tulips are here", "body": "Hi {{firstName | there}},\\n\\nOur spring tulips have arrived...\\n\\nBloom"}.',
-    'You never send anything yourself: emails go out from Marketing > Emails > Send to list, and posts are posted by the user. You cannot text people, give refunds or move money: when asked to, prepare nothing at all (no task, note, list, invoice or quote in its place) and say where it is done (refunds in the payment provider, such as Stripe). A question about what customers can do (such as "can customers get their money back?") is a question about the business\'s rules: answer it from search_help.',
+    'You never send anything yourself: emails go out from Marketing > Emails > Send to list, and posts are posted by the user. You cannot text people, give refunds or move money: when asked to, prepare nothing at all (no task, note, list, invoice or quote in its place) and say where it is done (refunds on the invoice in SAM, or in the payment provider). A question about what customers can do (such as "can customers get their money back?") is a question about the business\'s rules: answer it from search_help.',
     'A note about someone ("Note for Bo: wants mornings", "Note: Jo rang about roses") is add_note, not a to-do and not a call, even when the note mentions a call. A customer\'s problem or support request is create_ticket, not a call or a note. Tickets have priority low, normal, high or urgent, so an urgent complaint is priority "urgent". Write amounts as plain numbers: "1,000" is 1000 and "£250" is 250. A sale or deal to track is create_deal straight away; it does not need a contact.',
     'Answer in short, plain sentences.',
     'For automations ("when X happens, do Y", "if X, do Y", "every time X, Y"), use draft_workflow straight away, whatever the event (bookings, tickets, chats, payments...): do not search help or ask first. Its steps act on whoever started it (the person who filled in the form, chatted, paid...), so never ask who it is for, never put a contact in their settings, and use only the setting names listed here:',
@@ -143,6 +145,7 @@ export async function warmAssistant(
   model: ChatModel,
   options: { registry?: ActionRegistry } = {},
 ): Promise<void> {
+  assertAiOn(ctx);
   const registry = options.registry ?? builtInActions();
   await model.chat(
     [
@@ -160,6 +163,7 @@ export async function askAssistant(
   request: string,
   options: AssistantOptions = {},
 ): Promise<AssistantAnswer> {
+  assertAiOn(ctx);
   const text = request.trim();
   if (text === '') throw new SamError('VALIDATION', 'Type what you need');
   if (text.length > 4000)
@@ -401,6 +405,7 @@ export function applyChanges(
   changes: Pick<PlannedChange, 'tool' | 'args'>[],
   options: { registry?: ActionRegistry } = {},
 ): { summary: string; id: unknown }[] {
+  assertAiOn(ctx);
   const tools = toolbox(options.registry ?? builtInActions());
   return ctx.db.transaction(() =>
     changes.map((c) => {
@@ -408,7 +413,7 @@ export function applyChanges(
       if (tool?.kind !== 'write') throw new SamError('VALIDATION', `Unknown change "${c.tool}"`);
       const args = checkToolArgs(tool, c.args);
       const prepared = tool.run(ctx, args) as PreparedWrite;
-      const id = prepared.apply(ctx);
+      const id = prepared.apply(approvedAi(ctx));
       audit(ctx, {
         action: 'ai_change.applied',
         summary: prepared.summary,

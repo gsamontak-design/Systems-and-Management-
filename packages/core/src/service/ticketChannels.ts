@@ -3,6 +3,7 @@ import { getContact } from '../crm/contacts.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { chatMessages, getChat, replyToChat } from '../channels/chat.js';
 import type { EmailTransport } from '../channels/email.js';
+import { signatureParts } from '../channels/signature.js';
 import { sendSms, type SmsTransport } from '../channels/sms.js';
 import { renderBody } from '../channels/templates.js';
 import { getSettings } from '../settings/settings.js';
@@ -123,6 +124,8 @@ async function sendTicketEmail(
   const id = message.id;
   const subject = oneLine(`Re: ${ticket.subject} [#${String(ticket.number)}]`);
   const body = renderBody(message.body);
+  const by = ctx.actor?.kind === 'user' ? ctx.actor.id : null;
+  const signature = signatureParts(ctx, by ?? undefined);
   const headers: Record<string, string> = { 'X-SAM-Message-Id': id };
   if (lastMail !== undefined) {
     headers['In-Reply-To'] = lastMail;
@@ -140,8 +143,8 @@ async function sendTicketEmail(
       ...(settings.replyTo === undefined ? {} : { replyTo: settings.replyTo }),
       to: contact.email,
       subject,
-      text: body.text,
-      html: `<!doctype html><html><body>\n${body.html}\n</body></html>`,
+      text: body.text + signature.text,
+      html: `<!doctype html><html><body>\n${body.html}${signature.html}\n</body></html>`,
       headers,
       messageId: id,
     });

@@ -26,6 +26,12 @@ export interface LineItem {
   /** After discount, before tax. */
   netCents: number;
   taxCents: number;
+  /** Quotes only (see choices.ts): the customer picks whether to take this line. */
+  optional?: true;
+  /** Whether an optional line counts in the total now. */
+  picked?: boolean;
+  /** Optional lines with the same name here are packages: exactly one of them is taken. */
+  choice?: string | null;
 }
 
 export interface Totals {
@@ -54,6 +60,17 @@ export const lineInput = z
   .strict();
 export type LineInput = z.input<typeof lineInput>;
 export const linesInput = z.array(lineInput).min(1).max(200);
+/** A quote's line may also be left to the customer to pick. */
+export const quoteLinesInput = z
+  .array(
+    lineInput.extend({
+      optional: z.boolean().optional(),
+      picked: z.boolean().optional(),
+      choice: z.string().trim().min(1).max(100).nullable().optional(),
+    }),
+  )
+  .min(1)
+  .max(200);
 
 export type NewLine = Omit<LineItem, 'id'>;
 
@@ -64,7 +81,7 @@ export type NewLine = Omit<LineItem, 'id'>;
  */
 export function buildLines(
   ctx: Ctx,
-  inputs: z.output<typeof linesInput>,
+  inputs: z.output<typeof quoteLinesInput>,
   currency: string,
   customer: Customer,
 ): NewLine[] {
@@ -100,15 +117,20 @@ export function buildLines(
       discountBp,
       taxRateBp,
       ...lineTotals(l.quantity, unitPriceCents, discountBp, taxRateBp),
+      ...(l.optional === true || (l.choice ?? null) !== null
+        ? { optional: true as const, picked: l.picked === true, choice: l.choice ?? null }
+        : {}),
     };
   });
 }
 
+/** Adds up the lines; optional ones that aren't picked don't count. */
 export function totalsOf(lines: NewLine[]): Totals {
   let subtotal = 0;
   let net = 0;
   let tax = 0;
   for (const l of lines) {
+    if (l.picked === false) continue;
     subtotal += Math.round(l.quantity * l.unitPriceCents);
     net += l.netCents;
     tax += l.taxCents;
@@ -132,6 +154,9 @@ interface LineRow {
   tax_rate_bp: number;
   net_cents: number;
   tax_cents: number;
+  optional: number;
+  picked: number;
+  choice_group: string | null;
 }
 
 /** Replaces the lines of a quote or invoice. */
@@ -147,8 +172,8 @@ export function saveLines(
     .run(quoteId, invoiceId);
   const insert = ctx.db.prepare(
     `INSERT INTO line_items (id, quote_id, invoice_id, position, product_id, name, description, quantity,
-       unit_price_cents, discount_bp, tax_rate_bp, net_cents, tax_cents)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       unit_price_cents, discount_bp, tax_rate_bp, net_cents, tax_cents, optional, picked, choice_group)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   lines.forEach((l, i) => {
     insert.run(
@@ -165,6 +190,9 @@ export function saveLines(
       l.taxRateBp,
       l.netCents,
       l.taxCents,
+      l.optional === true ? 1 : 0,
+      l.picked === false ? 0 : 1,
+      l.choice ?? null,
     );
   });
 }
@@ -190,17 +218,42 @@ export function loadLines(
     taxRateBp: r.tax_rate_bp,
     netCents: r.net_cents,
     taxCents: r.tax_cents,
+    ...(r.optional === 1
+      ? { optional: true as const, picked: r.picked === 1, choice: r.choice_group }
+      : {}),
   }));
 }
 
+/** A saved line as it would be typed again, at the same price. */
+export const typedLine = (l: NewLine): z.output<typeof quoteLinesInput>[number] => ({
+  ...(l.productId === null ? {} : { productId: l.productId }),
+  name: l.name,
+  description: l.description,
+  quantity: l.quantity,
+  unitPrice: l.unitPriceCents / 100,
+  discountPercent: l.discountBp / 100,
+  taxPercent: l.taxRateBp / 100,
+  ...(l.optional === true
+    ? { optional: true, picked: l.picked === true, choice: l.choice ?? null }
+    : {}),
+});
+
 const percent = (bp: number) => `${String(bp / 100)}%`;
+
+/** Over the optional lines that are not in the total. */
+export const EXTRAS = 'You can also choose (not in the total, tax included):';
+/** "2 x Gift wrap", or "Gold (Package)" when it is one of a choice. */
+export const extraName = (l: NewLine) =>
+  `${l.quantity === 1 ? '' : `${String(l.quantity)} x `}${l.name}${l.choice == null ? '' : ` (${l.choice})`}`;
 
 /** The lines and totals as plain text and as an HTML table for email. */
 export function linesForEmail(
-  lines: LineItem[],
+  all: LineItem[],
   totals: Totals,
   currency: string,
 ): { text: string; html: string } {
+  const lines = all.filter((l) => l.picked !== false);
+  const extras = all.filter((l) => l.picked === false);
   const money = (c: number) => formatMoney(c, currency);
   const text = [
     ...lines.map((l) => {
@@ -215,6 +268,9 @@ export function linesForEmail(
     ...(totals.discountCents > 0 ? [`Discount: -${money(totals.discountCents)}`] : []),
     ...(totals.taxCents > 0 ? [`Tax: ${money(totals.taxCents)}`] : []),
     `Total: ${money(totals.totalCents)}`,
+    ...(extras.length === 0
+      ? []
+      : ['', EXTRAS, ...extras.map((l) => `- ${extraName(l)}: ${money(l.netCents + l.taxCents)}`)]),
   ].join('\n');
   const td = 'style="padding:6px 8px;border-bottom:1px solid #eee"';
   const num = 'style="padding:6px 8px;border-bottom:1px solid #eee;text-align:right"';
@@ -238,6 +294,15 @@ export function linesForEmail(
     (totals.discountCents > 0 ? sum('Discount', -totals.discountCents) : '') +
     (totals.taxCents > 0 ? sum('Tax', totals.taxCents) : '') +
     sum('Total', totals.totalCents, true) +
-    `</table>`;
+    `</table>` +
+    (extras.length === 0
+      ? ''
+      : `<p style="margin-bottom:4px">${EXTRAS}</p><ul style="margin-top:0">` +
+        extras
+          .map(
+            (l) => `<li>${escapeHtml(`${extraName(l)}: ${money(l.netCents + l.taxCents)}`)}</li>`,
+          )
+          .join('') +
+        '</ul>');
   return { text, html };
 }

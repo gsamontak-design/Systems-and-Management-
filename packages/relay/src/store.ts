@@ -1,4 +1,6 @@
+import { hmacSha256Hex, randomToken } from './crypto.js';
 import type { PopupData } from './popup.js';
+import { visitorNetwork } from './visitorNetwork.js';
 
 /**
  * Storage for one client's site, inside its own Durable Object (SQLite). Holds the site's
@@ -35,10 +37,12 @@ export const ITEM_KINDS = [
   'kb',
   'booking',
   'quote',
+  'quote_open',
   'view',
   'portal',
   'confirm',
   'document',
+  'visit',
 ] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
@@ -72,6 +76,8 @@ export interface BookingSlot {
   /** Labels made by the app in the business's time zone, e.g. "Tuesday 8 December", "09:30". */
   day: string;
   time: string;
+  /** Places left at this time, for a class. */
+  left?: number;
 }
 
 export interface BookingPageData {
@@ -81,7 +87,23 @@ export interface BookingPageData {
   durationMinutes: number;
   location: string | null;
   slots: BookingSlot[];
+  /** Bookings each day still takes, by its label, when the page has a daily limit. */
+  dayLeft?: Record<string, number>;
 }
+
+/** A form that closes: after some more entries, at a time, or already. */
+export interface FormStateData {
+  id: string;
+  left: number | null;
+  closesAt: string | null;
+  message: string;
+}
+
+/**
+ * How often one visitor may do each thing in an hour. Far more than a person needs (an office
+ * shares one address), far less than a program wants.
+ */
+export const VISITOR_LIMITS = { form: 20, chat: 60, booking: 10, visit: 300 } as const;
 
 export interface LandingPageData {
   slug: string;
@@ -151,6 +173,10 @@ export class SiteStore {
     sql.exec(
       `CREATE TABLE IF NOT EXISTS portal (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, iv TEXT NOT NULL, ct TEXT NOT NULL)`,
     );
+    // Quotes whose customer picks what to include, encrypted the same way.
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS quotes (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, iv TEXT NOT NULL, ct TEXT NOT NULL)`,
+    );
     // Shared files, encrypted with a key made from the link's secret; id is that secret's sha256.
     sql.exec(
       `CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0)`,
@@ -158,8 +184,79 @@ export class SiteStore {
     sql.exec(
       `CREATE TABLE IF NOT EXISTS document_parts (id TEXT NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (id, n))`,
     );
+    sql.exec(`CREATE TABLE IF NOT EXISTS form_states (id TEXT PRIMARY KEY, data TEXT NOT NULL)`);
+    // Hashed visitors and what they did this hour (see allowVisitor).
+    sql.exec(`CREATE TABLE IF NOT EXISTS visitors (id TEXT PRIMARY KEY, n INTEGER NOT NULL)`);
     sql.exec(
       `CREATE TABLE IF NOT EXISTS chat_out (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, at TEXT NOT NULL, text TEXT NOT NULL)`,
+    );
+  }
+
+  /**
+   * Counts something a visitor does; false when they did it too often this hour. The address
+   * is never stored: only a keyed hash of it, with a random key that is thrown away, together
+   * with the counts, when the hour is over.
+   */
+  async allowVisitor(ip: string | null, what: keyof typeof VISITOR_LIMITS, now: Date) {
+    if (ip === null || ip.trim() === '') return true;
+    const hour = now.toISOString().slice(0, 13);
+    const read = () =>
+      this.sql.exec("SELECT v FROM config WHERE k = 'visitor_salt'").toArray()[0]?.v;
+    let saved = String(read() ?? '');
+    if (!saved.startsWith(`${hour} `)) {
+      saved = `${hour} ${randomToken()}`;
+      this.sql.exec('DELETE FROM visitors');
+      this.sql.exec(
+        "INSERT INTO config (k, v) VALUES ('visitor_salt', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        saved,
+      );
+    }
+    const id = `${what}:${await hmacSha256Hex(saved, visitorNetwork(ip))}`;
+    this.sql.exec(
+      'INSERT INTO visitors (id, n) VALUES (?, 1) ON CONFLICT(id) DO UPDATE SET n = n + 1',
+      id,
+    );
+    const n = Number(this.sql.exec('SELECT n FROM visitors WHERE id = ?', id).toArray()[0]?.n);
+    return n <= VISITOR_LIMITS[what];
+  }
+
+  /** Throws the hashed visitors away once their hour is over, also when nobody comes by. */
+  forgetVisitors(now: Date): void {
+    const salt = this.sql.exec("SELECT v FROM config WHERE k = 'visitor_salt'").toArray()[0]?.v;
+    if (salt === undefined || String(salt).startsWith(`${now.toISOString().slice(0, 13)} `)) return;
+    this.sql.exec('DELETE FROM visitors');
+    this.sql.exec("DELETE FROM config WHERE k = 'visitor_salt'");
+  }
+
+  /** Replaces the list of forms that close with what the app published. */
+  replaceForms(forms: FormStateData[]): void {
+    this.sql.exec('DELETE FROM form_states');
+    for (const f of forms) {
+      this.sql.exec('INSERT INTO form_states (id, data) VALUES (?, ?)', f.id, JSON.stringify(f));
+    }
+  }
+
+  private formState(id: string): FormStateData | null {
+    const row = this.sql.exec('SELECT data FROM form_states WHERE id = ?', id).toArray()[0];
+    return row === undefined ? null : (JSON.parse(String(row.data)) as FormStateData);
+  }
+
+  /** The closing message when the form is closed, else null. */
+  formClosed(id: string, now: Date): string | null {
+    const f = this.formState(id);
+    if (f === null) return null;
+    const over = f.closesAt !== null && f.closesAt <= now.toISOString();
+    return over || f.left === 0 ? f.message : null;
+  }
+
+  /** Counts an entry, so the form closes by itself before the app publishes again. */
+  countEntry(id: string): void {
+    const f = this.formState(id);
+    if (f?.left == null) return;
+    this.sql.exec(
+      'UPDATE form_states SET data = ? WHERE id = ?',
+      JSON.stringify({ ...f, left: Math.max(0, f.left - 1) }),
+      id,
     );
   }
 
@@ -183,12 +280,12 @@ export class SiteStore {
     );
   }
 
-  /** Replaces every customer portal page with what the app published. */
-  replacePortal(entries: PortalEntry[]): void {
-    this.sql.exec('DELETE FROM portal');
+  /** Replaces every customer portal page (or quote page) with what the app published. */
+  replacePortal(entries: PortalEntry[], table: 'portal' | 'quotes' = 'portal'): void {
+    this.sql.exec(`DELETE FROM ${table}`);
     for (const e of entries) {
       this.sql.exec(
-        'INSERT INTO portal (id, expires_at, iv, ct) VALUES (?, ?, ?, ?)',
+        `INSERT INTO ${table} (id, expires_at, iv, ct) VALUES (?, ?, ?, ?)`,
         e.id,
         e.expiresAt,
         e.iv,
@@ -197,9 +294,9 @@ export class SiteStore {
     }
   }
 
-  portalEntry(id: string): PortalEntry | null {
+  portalEntry(id: string, table: 'portal' | 'quotes' = 'portal'): PortalEntry | null {
     const r = this.sql
-      .exec('SELECT id, expires_at, iv, ct FROM portal WHERE id = ?', id)
+      .exec(`SELECT id, expires_at, iv, ct FROM ${table} WHERE id = ?`, id)
       .toArray()[0];
     return r === undefined
       ? null
@@ -324,15 +421,29 @@ export class SiteStore {
     };
   }
 
-  /** Takes a free time so nobody else can book it before the app publishes again. */
+  /**
+   * Takes a free time (or one place in a class) so nobody else can book it before the app
+   * publishes again. A day that then has all its bookings closes.
+   */
   takeSlot(slug: string, start: string): boolean {
     const found = this.bookingPage(slug);
     if (found === null) return false;
-    const slots = found.page.slots.filter((s) => s.start !== start);
-    if (slots.length === found.page.slots.length) return false;
+    const taken = found.page.slots.find((s) => s.start === start);
+    if (taken === undefined) return false;
+    const dayLeft = { ...found.page.dayLeft };
+    const today = dayLeft[taken.day];
+    if (today !== undefined) dayLeft[taken.day] = today - 1;
+    const left = (taken.left ?? 1) - 1;
+    const slots = found.page.slots
+      .filter((s) => (s !== taken || left > 0) && (dayLeft[s.day] ?? 1) > 0)
+      .map((s) => (s === taken ? { ...s, left } : s));
     this.sql.exec(
       'UPDATE booking SET data = ? WHERE slug = ?',
-      JSON.stringify({ ...found.page, slots }),
+      JSON.stringify({
+        ...found.page,
+        slots,
+        ...(found.page.dayLeft === undefined ? {} : { dayLeft }),
+      }),
       slug,
     );
     return true;
@@ -430,7 +541,12 @@ export class SiteStore {
   push(kind: ItemKind, data: string, at: string): boolean {
     const n = this.count();
     const limit =
-      kind === 'open' || kind === 'click' || kind === 'view' || kind === 'document'
+      kind === 'open' ||
+      kind === 'click' ||
+      kind === 'view' ||
+      kind === 'quote_open' ||
+      kind === 'document' ||
+      kind === 'visit'
         ? MAX_TRACKING_ITEMS
         : MAX_ITEMS;
     if (n >= limit) return false;

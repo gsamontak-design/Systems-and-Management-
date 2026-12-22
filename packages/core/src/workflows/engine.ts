@@ -21,6 +21,7 @@ import { segmentMembers } from '../crm/segments.js';
 import { getSettings } from '../settings/settings.js';
 import { getErrorAutomation } from './errorCatcher.js';
 import { fillAsIs, filledFirst } from './forEach.js';
+import { AI_TEXT, carriesAiText, reviewFor, type Review } from './aiReview.js';
 
 /**
  * The workflow engine. Everything it knows lives in the database, so it can stop at any
@@ -100,6 +101,8 @@ const MAX_STEPS_PER_RUN = 250;
 const CURSOR_KEY = 'workflow_event_cursor';
 /** Marks an enrollment waiting for a person's yes or no (never matches an event type). */
 const APPROVAL = '@approval';
+/** Marks a sending step whose AI-written words a person has just said yes to. */
+const REVIEWED = '@reviewed';
 const DEFAULT_APPROVAL_MINUTES = 7 * 1440;
 
 const iso = (d: Date) => d.toISOString();
@@ -780,12 +783,45 @@ async function advanceSteps(
           return;
         }
         const stepKey = `${e.id}:${node.id}`;
+        const values = runValues(ctx, e.id, e.contact_id);
+        if (e.waiting_for === APPROVAL) {
+          // Nobody read it in time: it isn't sent, and the run carries on.
+          ctx.db.transaction(() => {
+            moveTo(ctx, e, node.next, now);
+            logStep(ctx, e.id, node.id, 'approval_timed_out');
+          })();
+          break;
+        }
+        const run = { enrollmentId: e.id, contactId: e.contact_id, values };
+        const review = reviewFor(ctx, def, node, run);
+        // An OK is for the words that were shown: if they changed since, it is asked again.
+        const approved =
+          e.waiting_for === REVIEWED &&
+          review?.preview === askedReview(ctx, e.id, node.id)?.preview;
+        if (review !== null && !approved) {
+          const deadline = addMinutes(now, DEFAULT_APPROVAL_MINUTES);
+          ctx.db.transaction(() => {
+            moveTo(ctx, e, node.id, deadline, { waitingFor: APPROVAL, waitSince: iso(now) });
+            logStep(ctx, e.id, node.id, 'awaiting_approval', { ...review, until: iso(deadline) });
+            recordEvent(ctx, {
+              type: 'workflow.approval_requested',
+              contactId: e.contact_id,
+              source: 'workflow',
+              properties: {
+                workflowId: e.workflow_id,
+                enrollmentId: e.id,
+                question: review.question,
+              },
+            });
+          })();
+          return;
+        }
         const actingCtx: Ctx = {
           ...ctx,
           origin: { workflowId: e.workflow_id, enrollmentId: e.id },
+          ...(carriesAiText(ctx, def, node, e.contact_id) ? { ai: AI_TEXT } : {}),
         };
         try {
-          const values = runValues(ctx, e.id, e.contact_id);
           const result = await action.run(
             {
               ctx: actingCtx,
@@ -1007,6 +1043,20 @@ export interface PendingApproval {
   askedAt: string;
   /** If nobody answers by then, the "no" path is taken. */
   deadline: string;
+  /** The message to read first, when a step is about to send words the AI wrote. */
+  preview?: string;
+}
+
+/** What was last asked about a sending step in this run. */
+function askedReview(ctx: Ctx, enrollmentId: string, nodeId: string): Review | null {
+  const detail = ctx.db
+    .prepare(
+      `SELECT detail FROM enrollment_steps WHERE enrollment_id = ? AND node_id = ?
+         AND outcome = 'awaiting_approval' ORDER BY id DESC LIMIT 1`,
+    )
+    .pluck()
+    .get(enrollmentId, nodeId) as string | undefined;
+  return detail === undefined ? null : (JSON.parse(detail) as Review);
 }
 
 /** Everything waiting for someone to say yes or no, oldest first. */
@@ -1019,8 +1069,9 @@ export function listPendingApprovals(ctx: Ctx): PendingApproval[] {
     .all(APPROVAL) as (Row & { workflow_name: string })[];
   return rows.flatMap((r) => {
     const node = nodeMap(getWorkflowVersion(ctx, r.workflow_id, r.version)).get(r.node_id ?? '');
-    /* v8 ignore next -- an approval wait always sits on an approval step */
-    if (node?.type !== 'approval') return [];
+    const review = node?.type === 'action' ? askedReview(ctx, r.id, node.id) : null;
+    /* v8 ignore next -- an approval wait always sits on an approval or a sending step */
+    if (node === undefined || (node.type !== 'approval' && review === null)) return [];
     return [
       {
         enrollmentId: r.id,
@@ -1028,7 +1079,11 @@ export function listPendingApprovals(ctx: Ctx): PendingApproval[] {
         workflowName: r.workflow_name,
         contactId: r.contact_id,
         nodeId: node.id,
-        question: fillFields(node.question, runValues(ctx, r.id, r.contact_id)),
+        question:
+          node.type === 'approval'
+            ? fillFields(node.question, runValues(ctx, r.id, r.contact_id))
+            : (review?.question ?? ''),
+        ...(review === null ? {} : { preview: review.preview }),
         askedAt: r.wait_since ?? r.updated_at,
         deadline: r.wake_at ?? r.updated_at,
       },
@@ -1048,10 +1103,21 @@ export function decideApproval(
       Row | undefined;
     if (e === undefined) throw notFound('Enrollment', enrollmentId);
     const node = nodeMap(getWorkflowVersion(ctx, e.workflow_id, e.version)).get(e.node_id ?? '');
-    if (e.status !== 'active' || e.waiting_for !== APPROVAL || node?.type !== 'approval') {
+    if (
+      e.status !== 'active' ||
+      e.waiting_for !== APPROVAL ||
+      (node?.type !== 'approval' && node?.type !== 'action')
+    ) {
       throw new SamError('CONFLICT', 'This is not waiting for an answer any more');
     }
-    moveTo(ctx, e, approved ? node.approved : node.rejected, ctx.now());
+    if (node.type === 'approval') {
+      moveTo(ctx, e, approved ? node.approved : node.rejected, ctx.now());
+    } else if (approved) {
+      // The same step runs next, and sends exactly what was read.
+      moveTo(ctx, e, node.id, ctx.now(), { waitingFor: REVIEWED });
+    } else {
+      moveTo(ctx, e, node.next, ctx.now());
+    }
     logStep(
       ctx,
       e.id,

@@ -21,6 +21,9 @@ import {
   checkOverdueInvoices,
   checkServiceTargets,
   expireQuotes,
+  chargeLateFees,
+  makeRenewalDeals,
+  publishQuotePages,
   getCalendarFeeds,
   publishBookingPages,
   publishHelpCentre,
@@ -31,6 +34,9 @@ import {
   publishStatusPage,
   publishFileLinks,
   sendBookingEmails,
+  sendBookingReminders,
+  sendReviewRequests,
+  publishFormStates,
   sendOptInEmails,
   syncBusyTimes,
   getRelayConnection,
@@ -46,12 +52,15 @@ import {
   checkContracts,
   checkStuckDeals,
   sendDigest,
+  sendDueReports,
+  takeDueReminders,
   registerEmailActions,
   registerAiActions,
   registerAgentAction,
   registerAppActions,
   createOllamaModel,
   type ChatModel,
+  type Dns,
   registerSmsActions,
   registerWebRequestAction,
   saveSmsAccount,
@@ -116,6 +125,8 @@ interface StoredMailbox {
   smtp: SmtpConfig;
   imap: ImapConfig | null;
   newMailTickets: boolean;
+  /** Whether new people who write become contacts. Not chosen yet: only when tickets are on. */
+  newMailContacts?: boolean;
 }
 
 export function mailboxFromInput(input: MailboxInput): StoredMailbox {
@@ -195,6 +206,7 @@ export interface ConnectionStatus {
         server: string;
         readsReplies: boolean;
         newMailTickets: boolean;
+        newMailContacts: boolean;
       };
   texts: { connected: false } | { connected: true; from: string; whatsapp: boolean };
   stripe: { connected: false } | { connected: true; live: boolean };
@@ -207,6 +219,10 @@ export interface Connections {
   status: (ctx: Ctx) => ConnectionStatus;
   saveMailbox: (ctx: Ctx, input: unknown) => Promise<{ email: string }>;
   removeMailbox: (ctx: Ctx) => void;
+  /** Turns "new people who email us become contacts" on or off. */
+  setNewMailContacts: (ctx: Ctx, on: boolean) => { on: boolean };
+  /** The server email is sent through, or "" without a mailbox. */
+  mailServer: (ctx: Ctx) => string;
   saveTexts: (ctx: Ctx, input: unknown) => { from: string };
   saveStripe: (ctx: Ctx, input: unknown) => { live: boolean };
   aiStatus: () => Promise<AiState>;
@@ -222,6 +238,8 @@ export interface ConnectionDeps {
   ollama?: { baseUrl?: string; fetch?: typeof fetch };
   /** How Stripe, the relay and web requests are reached (tests). */
   fetch?: typeof fetch;
+  /** How domain records are looked up (tests). */
+  dns?: Dns;
 }
 
 export interface Background {
@@ -241,15 +259,21 @@ const JOBS = {
   mailbox: { label: 'Reading your mailbox', everyMs: 120_000 },
   relay: { label: 'Website visits, forms and chat', everyMs: 60_000 },
   stripe: { label: 'Card payments from Stripe', everyMs: 300_000 },
-  invoices: { label: 'Repeat invoices, overdue and expired quotes', everyMs: 3_600_000 },
-  bookings: { label: 'Booking emails and your calendars', everyMs: 300_000 },
-  service: { label: 'Ticket response targets and repeating tickets', everyMs: 300_000 },
+  invoices: { label: 'Repeat invoices, late fees, overdue and expired quotes', everyMs: 3_600_000 },
+  bookings: {
+    label: 'Booking emails, reminders, review requests and your calendars',
+    everyMs: 300_000,
+  },
+  service: {
+    label: 'Ticket response targets, repeating tickets and task reminders',
+    everyMs: 300_000,
+  },
   publish: { label: 'Pages, help centre and bookings on your website', everyMs: 600_000 },
   scores: {
-    label: 'Lead scores, stuck deals, equipment renewals and contracts',
+    label: 'Lead scores, stuck deals, contracts and renewals',
     everyMs: 3_600_000,
   },
-  digest: { label: 'Weekly summary email', everyMs: 300_000 },
+  digest: { label: 'Weekly summary and scheduled reports', everyMs: 300_000 },
   backup: { label: 'Daily backup', everyMs: 3_600_000 },
   webhooks: { label: 'Outgoing webhooks', everyMs: 15_000 },
   rates: { label: 'Daily exchange rates', everyMs: 3_600_000 },
@@ -319,7 +343,7 @@ export function createBackground(
 
   const registry = builtInActions();
   registerWebRequestAction(registry, deps.fetch === undefined ? {} : { fetch: deps.fetch });
-  registerEmailActions(registry, email);
+  registerEmailActions(registry, email, options.workspace);
   registerSmsActions(registry, sms);
   const chatModel =
     options.chatModel !== undefined
@@ -356,7 +380,8 @@ export function createBackground(
     stripe: () => stripeStatus(ctx).connected,
     invoices: () => true,
     scores: () => true,
-    bookings: () => readMailbox(ctx) !== null || getCalendarFeeds(ctx).length > 0,
+    bookings: () =>
+      readMailbox(ctx) !== null || getCalendarFeeds(ctx).length > 0 || getSmsAccount(ctx) !== null,
     service: () => true,
     publish: () => getRelayConnection(ctx) !== null,
     digest: () => readMailbox(ctx) !== null,
@@ -371,7 +396,12 @@ export function createBackground(
     mailbox: async () => {
       const mailbox = readMailbox(ctx);
       if (mailbox?.imap == null) return;
-      await check(ctx, mailbox.imap, { newMailTickets: mailbox.newMailTickets });
+      await check(ctx, mailbox.imap, {
+        newMailTickets: mailbox.newMailTickets,
+        ...(mailbox.newMailContacts === undefined
+          ? {}
+          : { newMailContacts: mailbox.newMailContacts }),
+      });
     },
     relay: async () => {
       await pullRelay(ctx, fetchImpl);
@@ -384,20 +414,29 @@ export function createBackground(
       await billRecurringInvoices(ctx, readMailbox(ctx) === null ? null : email);
       checkOverdueInvoices(ctx);
       expireQuotes(ctx);
+      chargeLateFees(ctx);
     },
     bookings: async () => {
       if (getCalendarFeeds(ctx).length > 0) await syncBusyTimes(ctx, fetchImpl);
-      if (readMailbox(ctx) !== null) await sendBookingEmails(ctx, email);
+      const mail = readMailbox(ctx) === null ? null : email;
+      if (mail !== null) await sendBookingEmails(ctx, mail);
+      await sendBookingReminders(ctx, {
+        email: mail,
+        sms: getSmsAccount(ctx) === null ? null : sms,
+      });
+      if (mail !== null) await sendReviewRequests(ctx, mail);
     },
     service: () => {
       openRecurringTickets(ctx);
       remindGuests(ctx);
       checkServiceTargets(ctx);
+      takeDueReminders(ctx);
       return Promise.resolve();
     },
     publish: async () => {
       await publishLandingPages(ctx, fetchImpl);
       await publishPopups(ctx, fetchImpl);
+      await publishFormStates(ctx, fetchImpl);
       await publishHelpCentre(ctx, fetchImpl);
       await publishBookingPages(ctx, fetchImpl);
       await publishPortal(ctx, fetchImpl);
@@ -405,15 +444,23 @@ export function createBackground(
       if (options.workspace !== undefined) {
         await publishFileLinks(ctx, options.workspace, fetchImpl);
       }
+      await publishQuotePages(ctx, fetchImpl);
     },
     scores: () => {
       recomputeScores(ctx);
       checkStuckDeals(ctx);
       checkAssetRenewals(ctx);
       checkContracts(ctx);
+      makeRenewalDeals(ctx);
       return Promise.resolve();
     },
-    digest: () => sendDigest(ctx, email),
+    digest: async () => {
+      try {
+        await sendDigest(ctx, email);
+      } finally {
+        await sendDueReports(ctx, email);
+      }
+    },
     backup: () => {
       if (options.workspace !== undefined) autoBackup(ctx, options.workspace);
       return Promise.resolve();
@@ -504,6 +551,7 @@ export function createBackground(
                 server,
                 readsReplies: mailbox.imap !== null,
                 newMailTickets: mailbox.newMailTickets,
+                newMailContacts: mailbox.newMailContacts ?? mailbox.newMailTickets,
               },
         texts:
           account === null
@@ -534,13 +582,30 @@ export function createBackground(
       } finally {
         transport.close();
       }
-      writeMailbox(c, mailbox);
+      const chosen = readMailbox(c)?.newMailContacts;
+      writeMailbox(c, {
+        ...mailbox,
+        ...(chosen === undefined ? {} : { newMailContacts: chosen }),
+      });
       return { email: mailbox.smtp.user };
     },
     removeMailbox: (c) => {
       writeMailbox(c, null);
       smtp?.transport.close();
       smtp = null;
+    },
+    setNewMailContacts: (c, on) => {
+      const mailbox = readMailbox(c);
+      if (mailbox === null) throw new SamError('CONFLICT', 'Connect your mailbox first');
+      writeMailbox(c, { ...mailbox, newMailContacts: on });
+      return { on };
+    },
+    mailServer: (c) => {
+      const smtpAccount = readMailbox(c)?.smtp;
+      return (
+        smtpAccount?.host ??
+        (smtpAccount?.preset === undefined ? '' : SMTP_PRESETS[smtpAccount.preset].host)
+      );
     },
     saveTexts: (c, input) => ({ from: saveSmsAccount(c, input as SmsAccount).from }),
     saveStripe: (c, input) => saveStripeAccount(c, input as StripeAccount),

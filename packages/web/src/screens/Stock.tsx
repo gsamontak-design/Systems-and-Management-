@@ -81,7 +81,8 @@ export function Stock({ can }: { can: Can }) {
       <MoneyTabs current="stock" can={can} />
       <p className="muted">
         How many of each product you have. Every change is written down with a reason; purchase
-        orders add what arrives. Invoices do not take anything out of stock.
+        orders add what arrives. Issuing an invoice takes out what it sells, and voiding or
+        crediting it puts it back, so don’t write those sales down by hand too.
       </p>
       <ErrorNote error={action.error ?? list.error} />
       {list.data === null ? (
@@ -209,6 +210,9 @@ function StockCard({
             {REASON[m.reason]}{' '}
             {m.orderId === null ? null : (
               <a href={`#/purchase-orders/${m.orderId}`}>order {m.orderNumber}</a>
+            )}{' '}
+            {m.invoiceId === null ? null : (
+              <a href={`#/money/${m.invoiceId}`}>INV-{m.invoiceNumber}</a>
             )}{' '}
             {m.note}{' '}
             <span className="muted small">

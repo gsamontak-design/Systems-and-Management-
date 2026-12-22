@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { SamError } from '../errors.js';
+import { whoCovers } from '../team/away.js';
 import { getCompany, updateCompany } from './companies.js';
 import { updateContact } from './contacts.js';
 import { hot, timestamp, type Ctx } from './context.js';
@@ -192,7 +193,8 @@ export function territoryOwner(
   const territories = active(ctx);
   if (territories.length === 0) return null;
   const f = companyId === null ? facts : personFacts(facts, getCompany(ctx, companyId));
-  return territories.find((t) => fitsTerritory(t.rules, f))?.ownerId ?? null;
+  const ownerId = territories.find((t) => fitsTerritory(t.rules, f))?.ownerId ?? null;
+  return ownerId === null ? null : (whoCovers(ctx, ownerId) ?? ownerId);
 }
 
 export interface TerritoryRecord {

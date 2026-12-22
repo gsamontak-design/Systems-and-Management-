@@ -17,8 +17,8 @@ export type TrackingPayload =
       survey: 'csat' | 'nps';
       ticketId?: string | undefined;
     }
-  /** A booking's cancel link; messageId is the booking's id. */
-  | { kind: 'booking'; contactId: string; messageId: string }
+  /** A booking's cancel and move link; messageId is the booking's id, page its page's address. */
+  | { kind: 'booking'; contactId: string; messageId: string; page?: string | undefined }
   /** A quote's accept link; messageId is the quote's id, label what the page shows. */
   | { kind: 'quote'; contactId: string; messageId: string; label?: string | undefined }
   /** A double opt-in confirm link; messageId is the request's id. Stops working after expiresAt. */
@@ -57,6 +57,7 @@ const payloadSchema = z.union([
       kind: z.literal('booking'),
       contactId: z.string().min(1),
       messageId: z.string().min(1),
+      page: z.string().min(1).max(60).optional(),
     })
     .strict(),
   z

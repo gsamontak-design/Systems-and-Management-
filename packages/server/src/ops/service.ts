@@ -212,7 +212,7 @@ export const serviceOps: Record<string, Operation> = {
       return {
         page,
         slots: availableSlots(c, page.id).slice(0, 40),
-        address: conn === null ? null : `${relayPublicBaseUrl(conn)}/b/${page.slug}`,
+        address: conn === null ? null : `${relayPublicBaseUrl(conn)}/book/${page.slug}`,
       };
     },
   },

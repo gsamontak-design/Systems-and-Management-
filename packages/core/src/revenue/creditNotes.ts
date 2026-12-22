@@ -6,12 +6,13 @@ import { recordEvent } from '../events/events.js';
 import { businessToday } from './documents.js';
 import { eventProps, getInvoice, invoiceLabel, type Invoice } from './invoices.js';
 import { totalsOf, type NewLine, type Totals } from './lines.js';
-import { formatMoney, lineTotals, moneyInput, toCents } from './money.js';
+import { returnSold, soldOn } from './invoiceStock.js';
+import { formatMoney, lineTotals, moneyInput, near, toCents } from './money.js';
 
 /**
  * Credit notes take money off an issued invoice, fully or in part. The invoice itself never
- * changes; what is owed goes down. SAM moves no money: when the customer had already paid, the
- * credit note says how much is due back and the business sends that itself.
+ * changes; what is owed goes down. It moves no money: when the customer had already paid, the
+ * credit note says how much is due back. A card payment can be sent back from SAM (refunds.ts).
  */
 export interface CreditNote extends Totals {
   id: string;
@@ -26,6 +27,8 @@ export interface CreditNote extends Totals {
   lines: CreditLine[];
   /** The part the customer had already paid, so it is due back to them. */
   refundCents: number;
+  /** The credited items went back into stock. */
+  restocked: boolean;
   createdAt: string;
 }
 
@@ -46,6 +49,7 @@ interface Row {
   tax_cents: number;
   total_cents: number;
   refund_cents: number;
+  restocked: number;
   created_at: string;
 }
 
@@ -63,6 +67,7 @@ const fromRow = (r: Row): CreditNote => ({
   taxCents: r.tax_cents,
   totalCents: r.total_cents,
   refundCents: r.refund_cents,
+  restocked: r.restocked === 1,
   createdAt: r.created_at,
 });
 
@@ -98,12 +103,12 @@ const creditSchema = z
       .optional(),
     /** Or a plain amount, tax included. With neither, everything that is left. */
     amount: moneyInput.refine((n) => n > 0, 'must be more than 0').optional(),
+    /** Put the credited items back in stock (default). Off when they are lost or damaged. */
+    restock: z.boolean().default(true),
   })
   .strict()
   .refine((v) => v.lines === undefined || v.amount === undefined, 'give lines or an amount');
 export type CreditNoteInput = z.input<typeof creditSchema>;
-
-const near = (n: number) => Math.round(n * 1000) / 1000;
 
 /** How many of each invoice line earlier credit notes already took. */
 function creditedQuantities(notes: CreditNote[]): Map<string, number> {
@@ -135,6 +140,31 @@ function amountLine(inv: Invoice, notes: CreditNote[], total: number): CreditLin
     netCents: total - tax,
     taxCents: tax,
   };
+}
+
+/** Puts credited items back in stock, but only those from credit notes that said to. */
+function restock(ctx: Ctx, inv: Invoice): void {
+  const kept = new Map(soldOn(ctx, inv.id).map((s) => [s.productId, s.quantity]));
+  const notes = listCreditNotes(ctx, { invoiceId: inv.id });
+  const quantities = (list: CreditNote[], change: (productId: string, q: number) => void) => {
+    for (const l of list.flatMap((n) => n.lines)) {
+      if (l.productId !== null) change(l.productId, l.quantity);
+    }
+  };
+  if (inv.creditedCents >= inv.totalCents) {
+    // Nothing is sold any more, except what an earlier credit note left out of stock.
+    kept.clear();
+    quantities(
+      notes.filter((n) => !n.restocked),
+      (id, q) => kept.set(id, near((kept.get(id) ?? 0) + q)),
+    );
+  } else {
+    quantities(
+      notes.filter((n) => n.restocked),
+      (id, q) => kept.set(id, near((kept.get(id) ?? 0) - q)),
+    );
+  }
+  returnSold(ctx, inv.id, kept);
 }
 
 /** Makes a credit note for an issued or paid invoice. It can't be changed or deleted after. */
@@ -178,7 +208,10 @@ export function createCreditNote(
           ...rest,
           invoiceLineId: id,
           quantity: near(quantity),
-          ...lineTotals(near(quantity), line.unitPriceCents, line.discountBp, line.taxRateBp),
+          // A whole line is credited to its own cents, which a payment stage may have rounded.
+          ...(near(quantity) === line.quantity
+            ? { netCents: line.netCents, taxCents: line.taxCents }
+            : lineTotals(near(quantity), line.unitPriceCents, line.discountBp, line.taxRateBp)),
         };
       });
     } else if (v.amount === undefined && notes.length === 0) {
@@ -202,8 +235,8 @@ export function createCreditNote(
     ctx.db
       .prepare(
         `INSERT INTO credit_notes (id, number, invoice_id, reason, currency, issue_date, lines,
-           subtotal_cents, discount_cents, tax_cents, total_cents, refund_cents, created_at)
-         VALUES (?, (SELECT coalesce(max(number), 1000) + 1 FROM credit_notes), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           subtotal_cents, discount_cents, tax_cents, total_cents, refund_cents, restocked, created_at)
+         VALUES (?, (SELECT coalesce(max(number), 1000) + 1 FROM credit_notes), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -217,6 +250,7 @@ export function createCreditNote(
         totals.taxCents,
         totals.totalCents,
         refund,
+        v.restock ? 1 : 0,
         now,
       );
     // An old pay link asks for the old amount, so it is no longer shown or emailed. Its id stays,
@@ -229,6 +263,7 @@ export function createCreditNote(
          WHERE id = ?`,
       )
       .run(credited, now, settled ? 1 : 0, settled ? 1 : 0, now, inv.id);
+    if (v.restock) restock(ctx, getInvoice(ctx, inv.id));
     const note = getCreditNote(ctx, id);
     if (inv.contactId !== null) {
       recordEvent(ctx, {

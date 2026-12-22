@@ -3,7 +3,9 @@ import { call, when, type TwoStepStatus, type User } from '../api.js';
 import { ActionButton, CopyBox } from '../kit.js';
 import { Badge, Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { useTeam } from '../owners.js';
+import { SignatureCard } from './EmailExtras.js';
 import { TerritoriesCard } from './Territories.js';
+import { AwayBadge, AwayCard } from './Work.js';
 
 const ROLES: Record<string, string> = {
   owner: 'Owner: everything, including the team',
@@ -39,7 +41,8 @@ export function Team({ me }: { me: User }) {
                   <tr key={u.id}>
                     <td>
                       {u.name} {u.disabledAt === null ? null : <Badge tone="bad">disabled</Badge>}{' '}
-                      {u.twoStepOn === true ? <Badge tone="good">two-step</Badge> : null}
+                      {u.twoStepOn === true ? <Badge tone="good">two-step</Badge> : null}{' '}
+                      <AwayBadge user={u} />
                     </td>
                     <td>{u.email}</td>
                     <td>
@@ -161,6 +164,7 @@ export function Team({ me }: { me: User }) {
           </Card>
         </>
       ) : null}
+      <AwayCard manages={manages} saved={users.reload} />
       <ChangePassword />
       <TwoStepCard canRequire={me.role === 'owner'} />
     </>
@@ -168,7 +172,15 @@ export function Team({ me }: { me: User }) {
 }
 
 /** Your own sign-in: password and two-step sign-in (open to everyone on the team). */
-export function YourSignIn({ mustSetUp, onChange }: { mustSetUp: boolean; onChange: () => void }) {
+export function YourSignIn({
+  mustSetUp,
+  can,
+  onChange,
+}: {
+  mustSetUp: boolean;
+  can: (op: string) => boolean;
+  onChange: () => void;
+}) {
   return (
     <>
       <Header title="Your sign-in" />
@@ -179,6 +191,8 @@ export function YourSignIn({ mustSetUp, onChange }: { mustSetUp: boolean; onChan
       ) : null}
       <TwoStepCard canRequire={false} onChange={onChange} />
       <ChangePassword />
+      {can('saveSignature') && !mustSetUp ? <SignatureCard /> : null}
+      {mustSetUp ? null : <AwayCard />}
     </>
   );
 }

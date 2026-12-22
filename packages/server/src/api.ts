@@ -99,6 +99,7 @@ import {
   twoStepStatus,
   logout,
   moveDeal,
+  zoneOf,
   getStage,
   nextBestActions,
   overview,
@@ -129,6 +130,8 @@ import {
   updateRecord,
   updateTicket,
   updateUser,
+  aiStopped,
+  assertAiOn,
   updateWorkflow,
   listWorkflowVersions,
   restoreWorkflowVersion,
@@ -144,6 +147,7 @@ import {
   type ActionRegistry,
   type AnswerDeps,
   type ChatModel,
+  type Dns,
   type Ctx,
   type Session,
   type User,
@@ -151,14 +155,19 @@ import {
 } from '@sam/core';
 import type { Connections } from './connections.js';
 import { as, bool, checked, Download, num, obj, optStr, str, type Operation } from './opkit.js';
+import { careOps } from './ops/care.js';
 import { crmOps } from './ops/crm.js';
 import { marketingOps } from './ops/marketing.js';
+import { websiteOps } from './ops/website.js';
 import { adminOps } from './ops/admin.js';
 import { moneyOps } from './ops/money.js';
+import { moneyExtraOps } from './ops/moneyExtras.js';
 import { salesOps } from './ops/sales.js';
 import { serviceOps } from './ops/service.js';
 import { officeOps } from './ops/office.js';
 import { automationDataOps } from './ops/automationData.js';
+import { emailOps } from './ops/email.js';
+import { workOps } from './ops/work.js';
 import { HttpError, parseJsonObject, sendJson, sendRaw } from './http.js';
 
 /**
@@ -180,6 +189,8 @@ export interface AppOptions {
   connections?: Connections;
   /** How Stripe is reached (tests swap it). */
   fetch?: typeof fetch;
+  /** How domain records are looked up (tests swap it). */
+  dns?: Dns;
   /** The open workspace folder, for backups (only in the running app). */
   workspace?: Workspace;
 }
@@ -265,15 +276,24 @@ function connections(options: AppOptions): Connections {
 
 const OPERATIONS: Record<string, Operation> = {
   ...crmOps,
+  ...careOps,
   ...marketingOps,
+  ...websiteOps,
   ...serviceOps,
   ...officeOps,
   ...automationDataOps,
+  ...emailOps,
+  ...workOps,
   ...moneyOps,
+  ...moneyExtraOps,
   ...salesOps,
   ...adminOps,
   // ---- You and the business ----
-  me: { permission: 'read', reads: true, run: (_c, _a, { user }) => user },
+  me: {
+    permission: 'read',
+    reads: true,
+    run: (_c, _a, { user }) => user,
+  },
   overview: {
     permission: 'read',
     reads: true,
@@ -373,7 +393,11 @@ const OPERATIONS: Record<string, Operation> = {
       if (lost && reason === undefined && getDeal(c, id).stageId !== stageId) {
         throw new SamError('VALIDATION', 'Say why the deal was lost');
       }
-      return moveDeal(c, id, stageId, reason);
+      const competitor = optStr(a, 'competitor');
+      return c.db.transaction(() => {
+        if (competitor !== undefined) updateDeal(c, id, { competitor });
+        return moveDeal(c, id, stageId, reason);
+      })();
     },
   },
 
@@ -686,7 +710,9 @@ const OPERATIONS: Record<string, Operation> = {
     reads: true,
     // Started when a chat opens; the answer does not wait for it, and problems show on asking.
     run: (c, _a, { options, registry }) => {
-      if (options.model === undefined || options.model === null) return { warming: false };
+      if (options.model === undefined || options.model === null || aiStopped(c) !== null) {
+        return { warming: false };
+      }
       void warmAssistant(c, options.model, { registry }).catch(() => undefined);
       return { warming: true };
     },
@@ -827,6 +853,10 @@ const OPERATIONS: Record<string, Operation> = {
       connections(options).removeMailbox(c);
     },
   },
+  setNewMailContacts: {
+    permission: 'configure',
+    run: (c, a, { options }) => connections(options).setNewMailContacts(c, bool(a, 'on')),
+  },
   saveTexts: {
     permission: 'configure',
     run: (c, a, { options }) => connections(options).saveTexts(c, obj(a, 'account')),
@@ -842,7 +872,10 @@ const OPERATIONS: Record<string, Operation> = {
   },
   aiDownload: {
     permission: 'configure',
-    run: (_c, _a, { options }) => connections(options).aiDownload(),
+    run: (c, _a, { options }) => {
+      assertAiOn(c);
+      return connections(options).aiDownload();
+    },
   },
 
   activity: { permission: 'configure', reads: true, run: (c, a) => listAudit(c, as(a)) },
@@ -1022,6 +1055,7 @@ export async function handleApi(
       name === 'me'
         ? {
             user,
+            zone: zoneOf(ctx, user.id),
             operations: operationsFor(user),
             twoStepSetupNeeded: twoStepSetupNeeded(ctx, user),
           }

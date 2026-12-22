@@ -74,6 +74,8 @@ const actionNode = z
      * error is {{steps.<id>.error}}. Left out, a failure ends the run.
      */
     onError: nextId.optional(),
+    /** False when an owner lets this step send words the AI wrote without an OK (see aiReview.ts). */
+    aiReview: z.boolean().optional(),
     label,
     ui,
   })

@@ -3,6 +3,7 @@ import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import type { ActionRegistry } from './actions.js';
+import { assertReviewKept } from './aiReview.js';
 import { validateDefinition, type WorkflowDefinition } from './definition.js';
 
 export const WORKFLOW_STATUSES = ['draft', 'active', 'paused'] as const;
@@ -87,6 +88,7 @@ export function createWorkflow(
 ): Workflow {
   const name = parseInput(nameSchema, input.name, 'workflow name');
   const definition = validateDefinition(ctx, input.definition, registry);
+  assertReviewKept(ctx, definition, null);
   assertNameFree(ctx, name);
   const id = ctx.newId();
   const at = timestamp(ctx);
@@ -125,6 +127,7 @@ export function updateWorkflow(
     let version = current.version;
     if (patch.definition !== undefined) {
       const definition = validateDefinition(ctx, patch.definition, registry);
+      assertReviewKept(ctx, definition, current.definition);
       version += 1;
       ctx.db
         .prepare(

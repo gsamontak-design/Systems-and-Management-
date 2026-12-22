@@ -11,6 +11,7 @@ import { searchArticles } from '../service/knowledge.js';
 import { searchFiles } from '../service/knowledgeFiles.js';
 import { getTicket, listTickets, ticketMessages } from '../service/tickets.js';
 import { getSettings } from '../settings/settings.js';
+import { assertAiOn } from './aiSwitch.js';
 import { asData } from './assistant.js';
 import { businessFacts, checkWriting, describeProblems, writeChecked } from './guard.js';
 import type { ChatModel } from './model.js';
@@ -44,6 +45,7 @@ async function write(
   trusted: string[] = [],
   tags: readonly string[] = [],
 ): Promise<Written> {
+  assertAiOn(ctx);
   const wrapped = asData(data);
   const { text, problems } = await writeChecked(
     model,

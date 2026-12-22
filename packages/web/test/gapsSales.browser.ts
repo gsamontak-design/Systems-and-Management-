@@ -77,7 +77,7 @@ it('filters deals and keeps the filters as a view', async () => {
   await go('deals', 'Deals');
   await see('Someday');
   await page.getByText('Filter and sort').click();
-  await page.getByLabel('Closing this month').check();
+  await page.getByLabel('Closing in').selectOption('this_month');
   await page.getByRole('link', { name: 'Someday' }).waitFor({ state: 'hidden' });
   await see('Tiny party');
   await page.getByLabel('Order').selectOption('amount');

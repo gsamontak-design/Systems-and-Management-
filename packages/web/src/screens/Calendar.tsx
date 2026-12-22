@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { call } from '../api.js';
+import { boxTime, call, typedTime } from '../api.js';
 import { Card, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 import { MarketingTabs } from './Marketing.js';
 
@@ -25,7 +25,7 @@ const CHANNELS = [
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-/** "2026-12-04" in the viewer's own time. */
+/** "2026-12-04" for a square of the calendar. */
 function dayKey(d: Date): string {
   return `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
@@ -47,16 +47,16 @@ export function MarketingCalendar({ can }: { can: Can }) {
   const end = new Date(first);
   end.setDate(first.getDate() + 42);
   const items = useLoad<CalendarItem[]>('marketingCalendar', {
-    from: first.toISOString(),
-    to: end.toISOString(),
+    from: typedTime(`${dayKey(first)}T00:00`),
+    to: typedTime(`${dayKey(end)}T00:00`),
   });
   const byDay = new Map<string, CalendarItem[]>();
   for (const it of items.data ?? []) {
-    const k = dayKey(new Date(it.at));
+    const k = boxTime(it.at).slice(0, 10);
     byDay.set(k, [...(byDay.get(k) ?? []), it]);
   }
   const action = useAction();
-  const today = dayKey(new Date());
+  const today = boxTime(new Date()).slice(0, 10);
   const move = (n: number) => {
     setMonth(new Date(month.getFullYear(), month.getMonth() + n, 1));
   };
@@ -242,7 +242,7 @@ function PlanPost({ can, onDone }: { can: Can; onDone: () => void }) {
                 post: {
                   channel,
                   text,
-                  plannedFor: new Date(at).toISOString(),
+                  plannedFor: typedTime(at),
                   ...(link.trim() === '' ? {} : { link: link.trim() }),
                 },
               }),

@@ -58,6 +58,12 @@ export interface User {
   lastLoginAt: string | null;
   disabledAt: string | null;
   twoStepOn?: boolean;
+  /** Their own time zone; null follows the business. */
+  timezone?: string | null;
+  /** The days away, both included, and who takes new work meanwhile. */
+  awayFrom?: string | null;
+  awayUntil?: string | null;
+  standInId?: string | null;
 }
 
 export interface OutgoingWebhook {
@@ -109,6 +115,9 @@ export interface Contact {
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
+  labels?: string[];
+  /** Which AI made it, and who approved it; null when a person did. */
+  madeByAi?: string | null;
 }
 
 export interface Task {
@@ -116,10 +125,25 @@ export interface Task {
   title: string;
   status: 'open' | 'done';
   priority: 'low' | 'normal' | 'high';
+  details: string | null;
   dueAt: string | null;
+  remindAt: string | null;
   repeat?: string | null;
   contactId: string | null;
   projectId?: string | null;
+  /** Who does it; null is anyone on the team. */
+  ownerId: string | null;
+  /** The kind of task, from the team's own list. */
+  type: string | null;
+  custom: Record<string, unknown>;
+  /** The bigger task it is a step of. */
+  parentId: string | null;
+  parentTitle: string | null;
+  steps: { done: number; total: number };
+  /** Tasks that must be done before this one can start. */
+  waitsFor: { id: string; title: string; done: boolean }[];
+  /** Which AI made it, and who approved it; null when a person did. */
+  madeByAi?: string | null;
 }
 
 /** A job for a customer, made of tasks (core's Project). */
@@ -167,6 +191,11 @@ export interface Deal {
   updatedAt: string;
   /** Why it was won or lost. */
   reason?: string | null;
+  /** Who else the customer looked at. */
+  competitor?: string | null;
+  labels?: string[];
+  /** Which AI made it, and who approved it; null when a person did. */
+  madeByAi?: string | null;
 }
 
 export interface Ticket {
@@ -183,6 +212,8 @@ export interface Ticket {
   problemId: string | null;
   createdAt: string;
   resolutionDueAt: string | null;
+  /** Which AI made it, and who approved it; null when a person did. */
+  madeByAi?: string | null;
 }
 /** One step of a ticket's checklist. */
 export interface TicketStep {
@@ -295,9 +326,16 @@ export interface Kpi {
 
 export interface ReportResult {
   title: string;
-  rows: { key: string; value: number; text: string }[];
+  rows: {
+    key: string;
+    value: number;
+    text: string;
+    /** The same in the period before, when comparing; `change` is a percentage. */
+    before?: { value: number; text: string; change: number | null };
+  }[];
   total: number;
   totalText: string;
+  before?: { total: number; totalText: string; change: number | null };
   chart: string;
   /** Currencies with no exchange rate, left out of a money report. */
   missingRates?: string[];
@@ -330,6 +368,7 @@ export interface ActionInfo {
   settings: JsonSchema;
 }
 export interface JsonSchema {
+  title?: string;
   type?: string | string[];
   properties?: Record<string, JsonSchema>;
   required?: string[];
@@ -435,13 +474,49 @@ export function moneyByCurrency(cents: Record<string, number>): string {
   return parts.length === 0 ? '—' : parts.join(' + ');
 }
 
+/** The signed-in person's time zone; until it is known, this computer's. */
+let zone: string | undefined;
+export function setZone(timeZone: string | undefined): void {
+  zone = timeZone;
+}
+
+/** A moment as a date-and-time box shows it (2026-12-25T09:00), in the person's time zone. */
+export function boxTime(at: string | Date | null): string {
+  if (at === null) return '';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(at));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${get('year').padStart(4, '0')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;
+}
+
+/** What someone put in a date-and-time box, as a moment: the other way round from `boxTime`. */
+export function typedTime(local: string): string {
+  const wall = Date.parse(`${local.slice(0, 16)}Z`);
+  // The second look settles days on which the clocks change.
+  let at = wall;
+  for (let i = 0; i < 2; i++) at += wall - Date.parse(`${boxTime(new Date(at))}Z`);
+  return new Date(at).toISOString();
+}
+
 export function day(iso: string | null): string {
   if (iso === null) return '—';
   // A plain date (2026-12-25) is that day everywhere, not midnight in London.
   const d = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
   return Number.isNaN(d.getTime())
     ? iso
-    : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    : d.toLocaleDateString(undefined, {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        timeZone: iso.length === 10 ? undefined : zone,
+      });
 }
 
 export function when(iso: string | null): string {
@@ -454,6 +529,7 @@ export function when(iso: string | null): string {
         month: 'short',
         hour: '2-digit',
         minute: '2-digit',
+        timeZone: zone,
       });
 }
 
@@ -629,6 +705,8 @@ export interface StockMovement {
   note: string | null;
   orderId: string | null;
   orderNumber: number | null;
+  invoiceId: string | null;
+  invoiceNumber: number | null;
   byName: string | null;
   createdAt: string;
 }

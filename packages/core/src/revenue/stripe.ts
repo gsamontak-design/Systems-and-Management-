@@ -28,7 +28,7 @@ const accountSchema = z
   .object({
     /**
      * A secret key, or better a restricted key ("rk_") allowed to write Payment Links and
-     * read Checkout Sessions.
+     * read Checkout Sessions (and write Refunds, to send money back).
      */
     secretKey: z
       .string()
@@ -99,18 +99,20 @@ export function explainStripeError(status: number, message: string | undefined):
   if (status === 401)
     return 'Stripe did not accept the key. Check it in Stripe under Developers > API keys.';
   if (status === 403) {
-    return 'The Stripe key is not allowed to do this. Give it Payment Links (write) and Checkout Sessions (read).';
+    return 'The Stripe key is not allowed to do this. Give it Payment Links (write) and Checkout Sessions (read), and Refunds (write) to send money back.';
   }
   if (status === 429) return 'Stripe asked SAM to slow down. Try again in a minute.';
   return `Stripe said: ${message ?? `error ${String(status)}`}`;
 }
 
-async function stripeCall(
+/** One call to Stripe. The same `idempotencyKey` never does a thing twice. */
+export async function stripeCall(
   ctx: Ctx,
   fetchImpl: typeof fetch,
   method: 'GET' | 'POST',
   path: string,
   params: Record<string, string>,
+  idempotencyKey?: string,
 ): Promise<Record<string, unknown>> {
   const key = stripeKey(ctx);
   if (key === null) throw new SamError('VALIDATION', 'Connect Stripe first');
@@ -123,6 +125,7 @@ async function stripeCall(
         Authorization: `Bearer ${key}`,
         'Stripe-Version': STRIPE_VERSION,
         ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+        ...(idempotencyKey === undefined ? {} : { 'Idempotency-Key': idempotencyKey }),
       },
       ...(method === 'POST' ? { body: query } : {}),
       signal: AbortSignal.timeout(30_000),
@@ -135,7 +138,9 @@ async function stripeCall(
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const message = (body.error as { message?: string } | undefined)?.message;
-    throw new SamError('CONFLICT', explainStripeError(res.status, message));
+    throw new SamError('CONFLICT', explainStripeError(res.status, message), {
+      details: { stripeStatus: res.status },
+    });
   }
   return body;
 }

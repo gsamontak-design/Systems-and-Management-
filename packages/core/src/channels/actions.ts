@@ -11,13 +11,16 @@ import {
   sendInvoice,
   sendPaymentReminder,
 } from '../revenue/invoices.js';
-import { sendEmail, type EmailTransport } from './email.js';
+import type { Workspace } from '../config/workspace.js';
+import { MAX_COPIES, sendEmail, type EmailTransport } from './email.js';
 import { sendSms, type SmsTransport } from './sms.js';
 
 /** Adds the "Send email" and "Send a survey" steps, delivering through the given transport. */
 export function registerEmailActions(
   registry: ActionRegistry,
   transport: EmailTransport,
+  /** Where files that go with an email are kept. */
+  workspace?: Workspace,
 ): ActionRegistry {
   registry.register({
     name: 'send_survey',
@@ -104,6 +107,11 @@ export function registerEmailActions(
         subject: z.string().trim().min(1).max(300).optional(),
         /** Send whichever of these subject lines has had the most opens in this automation. */
         bestOf: z.array(z.string().trim().min(1).max(300)).min(2).max(3).optional(),
+        copyTo: z
+          .array(z.email().max(254))
+          .max(MAX_COPIES)
+          .meta({ title: 'Also send a copy to these email addresses, like a colleague' })
+          .optional(),
       })
       .strict(),
     run: async ({ ctx, contactId, stepKey, workflowId }, params) => {
@@ -122,6 +130,8 @@ export function registerEmailActions(
         templateId: params.templateId,
         idempotencyKey: `wf:${stepKey}`,
         ...(subject === undefined ? {} : { subject }),
+        cc: params.copyTo,
+        workspace,
       });
       return {
         messageId: message.id,

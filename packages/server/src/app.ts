@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import {
+  aiStopped,
   createCtx,
   createLocalEngine,
   createOllamaModel,
@@ -11,6 +12,7 @@ import {
   recommendedModel,
   resolveWorkspaceRoot,
   SamError,
+  stoppable,
   type ActionRegistry,
   type ChatModel,
   type Ctx,
@@ -130,16 +132,19 @@ export async function startApp(
   // every 5 minutes if it stopped (it carries on where it left off).
   let retry: NodeJS.Timeout | null = null;
   if (engine !== null) {
-    engine.download();
-    retry = setInterval(() => {
-      engine.download();
-    }, 5 * 60_000);
+    const download = () => {
+      if (aiStopped(ctx) === null) engine.download();
+    };
+    download();
+    retry = setInterval(download, 5 * 60_000);
     retry.unref();
   }
-  const model =
+  const localModel =
     options.chatModel ??
     engine?.chatModel ??
     (options.model === null ? null : createOllamaModel({ model: options.model }));
+  // Whatever asks it, the AI answers nothing while all AI is switched off.
+  const model = localModel === null ? null : stoppable(ctx, localModel);
   const background = createBackground(ctx, {
     model: options.model,
     chatModel: model,
@@ -158,6 +163,7 @@ export async function startApp(
       connections: background.connections,
       workspace,
       ...(options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch }),
+      ...(options.deps?.dns === undefined ? {} : { dns: options.deps.dns }),
     },
     ...(options.webDir === undefined ? {} : { webDir: options.webDir }),
   });

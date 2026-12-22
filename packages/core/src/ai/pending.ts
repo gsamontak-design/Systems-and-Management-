@@ -1,10 +1,12 @@
 import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound } from '../crm/validation.js';
+import { approvedAi } from '../crm/history.js';
 import type { Page } from '../crm/pagination.js';
 import { audit } from '../team/audit.js';
 import { can, type Permission, type User } from '../team/users.js';
 import type { ActionRegistry } from '../workflows/actions.js';
+import { assertAiOn } from './aiSwitch.js';
 import { toolbox } from './assistant.js';
 import { checkToolArgs, type AiTool, type PreparedWrite } from './tools.js';
 
@@ -78,6 +80,7 @@ export function queueChange(
   registry: ActionRegistry,
   input: { tool: string; args: unknown; requestedBy: string; user?: User | null },
 ): PendingChange {
+  assertAiOn(ctx);
   const tool = writeTool(registry, input.tool);
   const user = input.user ?? null;
   if (user !== null && !can(user.role, toolPermission(tool))) {
@@ -153,6 +156,7 @@ export function decideChange(
   if (change.status !== 'waiting') {
     throw new SamError('CONFLICT', `This change was already ${change.status}`);
   }
+  if (decision.approve) assertAiOn(ctx);
   const tool = writeTool(registry, change.tool);
   if (decision.approve && !can(decision.by.role, toolPermission(tool))) {
     throw new SamError(
@@ -187,7 +191,7 @@ export function decideChange(
   try {
     ctx.db.transaction(() => {
       const prepared = tool.run(actorCtx, checkToolArgs(tool, change.args)) as PreparedWrite;
-      const result = prepared.apply(actorCtx);
+      const result = prepared.apply(approvedAi(actorCtx, change.requestedBy));
       finish('applied', result === undefined || result === null ? null : JSON.stringify(result));
     })();
   } catch (error) {

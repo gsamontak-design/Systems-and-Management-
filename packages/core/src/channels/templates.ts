@@ -51,7 +51,8 @@ const fromRow = (r: Row): EmailTemplate => ({
   updatedAt: r.updated_at,
 });
 
-const TAG = /\{\{\s*([a-zA-Z0-9_.-]+)\s*(?:\|\s*([^}]*?)\s*)?\}\}/g;
+/** A {{tag}} with an optional | fallback. */
+export const TEMPLATE_TAG = /\{\{\s*([a-zA-Z0-9_.-]+)\s*(?:\|\s*([^}]*?)\s*)?\}\}/g;
 const BUILT_IN_FIELDS = [
   'firstName',
   'lastName',
@@ -75,7 +76,7 @@ function unknownTags(ctx: Ctx, ...texts: string[]): string[] {
   const allowed = new Set(templateFields(ctx));
   const bad = new Set<string>();
   for (const text of texts) {
-    for (const m of text.matchAll(TAG)) {
+    for (const m of text.matchAll(TEMPLATE_TAG)) {
       const field = m[1] ?? '';
       if (!allowed.has(field)) bad.add(field);
     }
@@ -221,7 +222,7 @@ export function fieldValues(
 
 /** Fills in {{fields}}. Values are inserted as plain text; escaping happens when HTML is built. */
 export function fillFields(text: string, values: Record<string, string>): string {
-  return text.replace(TAG, (_m, field: string, fallback: string | undefined) => {
+  return text.replace(TEMPLATE_TAG, (_m, field: string, fallback: string | undefined) => {
     const value = values[field] ?? '';
     return value.trim() === '' ? (fallback ?? '') : value;
   });

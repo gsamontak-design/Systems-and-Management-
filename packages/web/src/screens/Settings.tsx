@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
-import { call, when, type Backup } from '../api.js';
+import { LateFeeRuleCard } from './MoneyExtras.js';
+import { call, setZone, when, type Backup } from '../api.js';
 import { ActionButton } from '../kit.js';
 import { CurrenciesCard } from '../currency.js';
 import { Connections, LocalAi } from './Connections.js';
+import { SenderCheckCard } from './EmailExtras.js';
+import { AiStopCard } from './AiControl.js';
 import { RelayCard, SettingsTabs } from './Admin.js';
 import { useTeam } from '../owners.js';
 import { Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
@@ -32,7 +35,13 @@ const TEXT_FIELDS: { key: keyof SettingsData; label: string; type?: string; hint
   { key: 'publicBaseUrl', label: 'Tracking link address (optional)', type: 'url' },
 ];
 
-export function Settings({ can }: { can: (op: string) => boolean }) {
+export function Settings({
+  can,
+  aiChanged,
+}: {
+  can: (op: string) => boolean;
+  aiChanged: () => void;
+}) {
   const loaded = useLoad<SettingsData | null>('settings');
   const [form, setForm] = useState<SettingsData>({});
   const [saved, setSaved] = useState(false);
@@ -54,7 +63,11 @@ export function Settings({ can }: { can: (op: string) => boolean }) {
             const settings = Object.fromEntries(
               Object.entries(form).map(([k, v]) => [k, v === '' ? null : v]),
             );
-            void run(() => call('saveSettings', { settings })).then((ok) => {
+            void run(async () => {
+              await call('saveSettings', { settings });
+              // The business's time zone may be the one these screens use.
+              setZone((await call<{ zone?: string }>('me')).zone);
+            }).then((ok) => {
               setSaved(ok);
               loaded.reload();
             });
@@ -123,11 +136,14 @@ export function Settings({ can }: { can: (op: string) => boolean }) {
       ) : null}
       {can('saveLostReasons') ? <LostReasonsCard /> : null}
       {can('saveApprovalRule') ? <ApprovalRuleCard /> : null}
+      {can('saveLateFeeRule') ? <LateFeeRuleCard /> : null}
       {can('saveDigestSettings') ? <DigestCard /> : null}
       <Connections />
+      {can('checkSender') ? <SenderCheckCard /> : null}
       {can('connectRelay') ? <RelayCard /> : null}
       {can('backups') ? <BackupsCard canRestore={can('restoreBackup')} /> : null}
       <LocalAi />
+      <AiStopCard can={can} changed={aiChanged} />
     </>
   );
 }
@@ -301,14 +317,14 @@ function BackupsCard({ canRestore }: { canRestore: boolean }) {
           <tbody>
             {items.map((b) => (
               <tr key={b.name}>
-                <td>{new Date(b.createdAt).toLocaleString()}</td>
+                <td>{when(b.createdAt)}</td>
                 <td>{BACKUP_KINDS[b.kind]}</td>
                 <td>{(b.sizeBytes / 1_048_576).toFixed(1)} MB</td>
                 {canRestore ? (
                   <td>
                     <ActionButton
                       label="Restore"
-                      confirm={`Put back all your data as it was on ${new Date(b.createdAt).toLocaleString()}? Anything added since then will be replaced (your current data is backed up first).`}
+                      confirm={`Put back all your data as it was on ${when(b.createdAt)}? Anything added since then will be replaced (your current data is backed up first).`}
                       run={() => call('restoreBackup', { name: b.name })}
                       done={loaded.reload}
                     />
@@ -420,7 +436,7 @@ function DigestCard() {
           </label>
         ))}
         {loaded.data?.nextAt != null ? (
-          <p className="muted">Next one: {new Date(loaded.data.nextAt).toLocaleString()}</p>
+          <p className="muted">Next one: {when(loaded.data.nextAt)}</p>
         ) : null}
         <ErrorNote error={error} />
         {note === null ? null : <p className="muted">{note}</p>}

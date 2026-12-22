@@ -351,6 +351,7 @@ export function CreditNotesCard({
   const [kind, setKind] = useState<'all' | 'lines' | 'amount' | null>(null);
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
+  const [restock, setRestock] = useState(true);
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const { busy, error, run } = useAction();
   const left = invoice.totalCents - invoice.creditedCents;
@@ -374,8 +375,9 @@ export function CreditNotesCard({
       </ul>
       {refund === 0 ? null : (
         <p role="status">
-          The customer had already paid {ownMoney(refund, invoice.currency)} of this. SAM does not
-          move money: send the refund yourself, from your bank or card provider.
+          The customer had already paid {ownMoney(refund, invoice.currency)} of this. For a credit
+          note SAM does not move money: send the refund yourself, from your bank. If they paid by
+          card through Stripe, use Card refunds on this page.
         </p>
       )}
       {kind === null ? (
@@ -399,7 +401,7 @@ export function CreditNotesCard({
                 invoiceId: invoice.id,
                 creditNote: {
                   ...(reason.trim() === '' ? {} : { reason }),
-                  ...(kind === 'amount' ? { amount: Number(amount) } : {}),
+                  ...(kind === 'amount' ? { amount: Number(amount) } : { restock }),
                   ...(kind === 'lines'
                     ? {
                         lines: Object.entries(quantities)
@@ -471,9 +473,21 @@ export function CreditNotesCard({
               }}
             />
           </Field>
+          {kind === 'amount' ? null : (
+            <label className="check wide">
+              <input
+                type="checkbox"
+                checked={restock}
+                onChange={(e) => {
+                  setRestock(e.target.checked);
+                }}
+              />
+              The items came back: put them back in stock
+            </label>
+          )}
           <p className="muted wide">
-            This does not send any money back. If the customer already paid, refund them yourself
-            from your bank or card provider.
+            This does not send any money back. To refund a card payment, use Card refunds on this
+            page instead. Refund other payments from your bank.
           </p>
           <ErrorNote error={error} />
           <div className="row">

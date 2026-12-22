@@ -3,6 +3,7 @@ import { SamError } from '../errors.js';
 import { recordEvent, type SamEvent } from '../events/events.js';
 import { getContact } from './contacts.js';
 import type { Ctx } from './context.js';
+import { applyCustomValues } from './customFields.js';
 import { parseInput } from './validation.js';
 
 /**
@@ -34,6 +35,8 @@ const logSchema = z
       .optional(),
     /** When it happened; now if left out. Not in the future. */
     at: z.iso.datetime({ offset: true }).optional(),
+    /** Own fields. Left out, even required ones may stay empty. */
+    custom: z.record(z.string(), z.unknown()).optional(),
   })
   .strict()
   .superRefine((v, c) => {
@@ -64,6 +67,10 @@ export function logActivity(ctx: Ctx, input: LogInput): SamEvent {
       ...(v.notes === undefined || v.notes === '' ? {} : { notes: v.notes }),
       ...(v.minutes === undefined ? {} : { minutes: v.minutes }),
       by: ctx.actor?.name ?? null,
+      byId: ctx.actor?.id ?? null,
+      ...(v.custom === undefined
+        ? {}
+        : { custom: applyCustomValues(ctx, 'activity', {}, v.custom) }),
     },
   });
 }

@@ -1,9 +1,12 @@
 import { z } from 'zod';
 import {
+  allowEmailAgain,
   attachFile,
   canDeleteFile,
   deleteFile,
   listFiles,
+  marketingEmail,
+  marketingSuppression,
   recordHistory,
   publishFileLinks,
   readRecordFile,
@@ -83,6 +86,8 @@ import {
   listCompanies,
   listContacts,
   listCustomFields,
+  OBJECT_TYPES,
+  isAway,
   listSegments,
   mergeContacts,
   parseCsv,
@@ -125,18 +130,23 @@ import {
 } from '../opkit.js';
 
 const channel = z.enum(['email', 'sms']);
-const objectType = z.enum(['contact', 'company', 'deal']);
+const objectType = z.enum(OBJECT_TYPES);
 const csvInput = z.string().min(1).max(5_000_000);
 
 function consentFor(c: Ctx, contactId: string) {
   const contact = getContact(c, contactId);
   return (['email', 'sms'] as const).map((ch) => {
-    const address = ch === 'email' ? contact.email : contact.phone;
+    const address = ch === 'email' ? marketingEmail(c, contact) : contact.phone;
     return {
       channel: ch,
       address,
       subscription: getSubscription(c, contactId, ch),
-      suppressed: address === null ? null : suppressionReason(c, ch, address),
+      suppressed:
+        address === null
+          ? null
+          : ch === 'email'
+            ? marketingSuppression(c, contact)
+            : suppressionReason(c, ch, address),
     };
   });
 }
@@ -357,9 +367,11 @@ export const crmOps: Record<string, Operation> = {
     permission: 'read',
     reads: true,
     run: (c) => ({
-      members: c.db
-        .prepare('SELECT id, name FROM users WHERE disabled_at IS NULL ORDER BY name, id')
-        .all() as { id: string; name: string }[],
+      members: (
+        c.db
+          .prepare('SELECT id, name FROM users WHERE disabled_at IS NULL ORDER BY name, id')
+          .all() as { id: string; name: string }[]
+      ).map((u) => ({ ...u, away: isAway(c, u.id) })),
       meId: c.actor?.kind === 'user' ? c.actor.id : null,
     }),
   },
@@ -568,8 +580,8 @@ export const crmOps: Record<string, Operation> = {
       const id = str(a, 'contactId');
       const ch = checked(channel, a.channel, 'channel');
       const contact = getContact(c, id);
-      const address = ch === 'email' ? contact.email : contact.phone;
-      if (address !== null) unsuppress(c, ch, address);
+      if (ch === 'email') allowEmailAgain(c, contact);
+      else if (contact.phone !== null) unsuppress(c, ch, contact.phone);
       return consentFor(c, id);
     },
   },

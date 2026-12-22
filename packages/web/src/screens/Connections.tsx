@@ -20,6 +20,7 @@ interface Status {
         server: string;
         readsReplies: boolean;
         newMailTickets: boolean;
+        newMailContacts: boolean;
       };
   texts: { connected: false } | { connected: true; from: string; whatsapp: boolean };
   stripe: { connected: false } | { connected: true; live: boolean };
@@ -367,6 +368,29 @@ export function Connections() {
             />
           )}
         </Connection>
+        {s.mailbox.connected && s.mailbox.readsReplies ? (
+          <>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={s.mailbox.newMailContacts}
+                disabled={remove.busy}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  void remove.run(() => call('setNewMailContacts', { on })).then(reload);
+                }}
+              />
+              Add new people who email us to contacts
+            </label>
+            <p className="muted small">
+              {s.mailbox.newMailContacts
+                ? 'Newsletters, automatic emails and your own team are left out.'
+                : s.mailbox.newMailTickets
+                  ? 'Off: a new person’s email still becomes a ticket, with their address in it. To answer it from SAM, add them as a contact first.'
+                  : 'Off: SAM only looks at email from people you already have.'}
+            </p>
+          </>
+        ) : null}
         {s.mailbox.connected ? (
           <div className="row">
             <button

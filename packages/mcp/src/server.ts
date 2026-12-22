@@ -2,6 +2,7 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import {
   asData,
+  assertAiOn,
   builtInActions,
   can,
   checkToolArgs,
@@ -65,6 +66,8 @@ export function createSamMcpServer(options: SamMcpOptions): McpServer {
 
   const guarded = (run: () => string): CallToolResult => {
     try {
+      // The stop button in SAM's settings covers AI apps outside it too, reading included.
+      assertAiOn(ctx);
       return text(run());
     } catch (error) {
       if (isSamError(error)) return text(error.message, true);

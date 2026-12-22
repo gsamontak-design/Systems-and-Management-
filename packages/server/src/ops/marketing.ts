@@ -49,6 +49,7 @@ import {
   pictureDataUrl,
   saveBrandKit,
   sendTestEmail,
+  templateFileRemover,
   renderLandingPage,
   RetryLater,
   SamError,
@@ -75,6 +76,8 @@ import {
   pendingContentApprovals,
   popupSnippet,
   publishPopups,
+  publishFormStates,
+  formState,
   requestContentApproval,
   setMarketingApproval,
   startPageTest,
@@ -123,6 +126,9 @@ const contentKind = (a: Record<string, unknown>): ContentKind =>
   checked(z.enum(['email', 'page']), a.kind, 'kind of content');
 
 /** Puts a form's pop-up on the relay after a change, if it has or had one. */
+/** Tells the website at once when a form closes, opens again or gets a limit. */
+const formsLive = (c: Ctx) => goLive(c, (x) => publishFormStates(x));
+
 async function popupLive(c: Ctx, had: boolean, has: boolean): Promise<void> {
   if (had || has) await goLive(c, (x) => publishPopups(x));
 }
@@ -309,6 +315,13 @@ function sendAgain(c: Ctx, a: Record<string, unknown>, env: Parameters<Operation
   });
 }
 
+/** Copies and files for an email to one person. */
+const oneToOne = z.object({
+  cc: z.array(z.string()).optional(),
+  bcc: z.array(z.string()).optional(),
+  fileIds: z.array(z.string().min(1)).max(20).optional(),
+});
+
 const surveyKind = z.enum(['csat', 'nps']);
 const textInput = z
   .object({
@@ -394,8 +407,10 @@ export const marketingOps: Record<string, Operation> = {
   },
   deleteTemplate: {
     permission: 'write',
-    run: (c, a) => {
+    run: (c, a, { options }) => {
+      const removeFiles = templateFileRemover(c, options.workspace, str(a, 'id'));
       deleteTemplate(c, str(a, 'id'));
+      removeFiles();
     },
   },
   renderEmail: {
@@ -423,18 +438,27 @@ export const marketingOps: Record<string, Operation> = {
   previewEmail: {
     permission: 'read',
     reads: true,
-    run: (c, a) => {
-      const e = composeEmail(c, str(a, 'templateId'), str(a, 'contactId'), 'preview');
+    run: (c, a, { user }) => {
+      const contactId = str(a, 'contactId');
+      const e = composeEmail(c, str(a, 'templateId'), contactId, 'preview', undefined, {
+        signatureOf: user.id,
+      });
       return { from: e.from, to: e.to, subject: e.subject, text: e.text };
     },
   },
   sendEmail: {
     permission: 'write',
-    run: (c, a, { options }) => {
+    run: (c, a, { options, user }) => {
       const templateId = str(a, 'templateId');
       const email = emailTransport(options);
       checkApproved(c, templateId);
-      return sendEmail(c, email, { contactId: str(a, 'contactId'), templateId });
+      return sendEmail(c, email, {
+        ...checked(oneToOne, { cc: a.cc, bcc: a.bcc, fileIds: a.fileIds }, 'email'),
+        contactId: str(a, 'contactId'),
+        templateId,
+        signatureOf: user.id,
+        workspace: options.workspace,
+      });
     },
   },
   sendCampaign: { permission: 'write', run: sendCampaign },
@@ -459,6 +483,7 @@ export const marketingOps: Record<string, Operation> = {
       const base = publicBase(c);
       return {
         form,
+        state: formState(c, form),
         address: base === null ? null : `${base.replace(/\/+$/, '')}/f/${form.id}`,
         embed: base === null ? null : formEmbedHtml(form, base),
         popupCode: popupSnippet(c, form.id),
@@ -470,6 +495,7 @@ export const marketingOps: Record<string, Operation> = {
     run: async (c, a) => {
       const form = createForm(c, as(obj(a, 'form')));
       await popupLive(c, false, form.popup !== null);
+      await formsLive(c);
       return form;
     },
   },
@@ -479,6 +505,7 @@ export const marketingOps: Record<string, Operation> = {
       const had = getForm(c, str(a, 'id')).popup !== null;
       const form = updateForm(c, str(a, 'id'), as(obj(a, 'patch')));
       await popupLive(c, had, form.popup !== null);
+      await formsLive(c);
       return form;
     },
   },
@@ -487,6 +514,7 @@ export const marketingOps: Record<string, Operation> = {
     run: async (c, a) => {
       const form = setFormArchived(c, str(a, 'id'), bool(a, 'archived'));
       await popupLive(c, false, form.popup !== null);
+      await formsLive(c);
       return form;
     },
   },

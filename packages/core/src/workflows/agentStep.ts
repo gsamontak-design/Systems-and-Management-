@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { asData, copiedFromData } from '../ai/assistant.js';
+import { assertAiOn } from '../ai/aiSwitch.js';
 import { stripThinking, type AiMessage } from '../ai/model.js';
 import {
   aiTools,
@@ -12,7 +13,8 @@ import { getContact } from '../crm/contacts.js';
 import { isSamError, SamError } from '../errors.js';
 import { getSettings } from '../settings/settings.js';
 import type { ActionRegistry } from './actions.js';
-import { aiNeed, type ModelSource } from './aiSteps.js';
+import { AI_TEXT } from './aiReview.js';
+import { aiNeed, modelOrThrow, type ModelSource } from './aiSteps.js';
 import { stepValues } from './values.js';
 
 /**
@@ -67,8 +69,7 @@ export function registerAgentAction(
         })
         .strict(),
       run: async (ac, p) => {
-        const model = getModel();
-        if (model === null) throw new Error('The local AI is turned off or not set up');
+        const model = modelOrThrow(ac.ctx, getModel);
         const allowed = new Set<string>(p.allow ?? ['create_task', 'add_note']);
         const tools = aiTools().filter((t) => t.kind === 'read' || allowed.has(t.name));
         const byName = new Map(tools.map((t) => [t.name, t]));
@@ -140,7 +141,8 @@ export function registerAgentAction(
                   );
                 }
                 const prepared = tool.run(ac.ctx, args) as PreparedWrite;
-                prepared.apply(ac.ctx);
+                assertAiOn(ac.ctx);
+                prepared.apply({ ...ac.ctx, ai: AI_TEXT });
                 done.push(prepared.summary);
                 answer = `Done: ${prepared.summary}`;
               }

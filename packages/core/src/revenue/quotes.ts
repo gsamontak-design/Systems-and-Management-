@@ -8,7 +8,8 @@ import { notFound, parseInput } from '../crm/validation.js';
 import type { EmailTransport, Message } from '../channels/email.js';
 import { recordEvent } from '../events/events.js';
 import { requirePermission, type User } from '../team/users.js';
-import { approvalReason } from './approvals.js';
+import { approvalReason, getApprovalRule } from './approvals.js';
+import { applyPicks, checkChoices, hasChoices, worstTotals } from './choices.js';
 import { signTrackingToken, verifyTrackingToken } from '../security/tracking.js';
 import { getSettings } from '../settings/settings.js';
 import {
@@ -22,13 +23,14 @@ import {
 import {
   buildLines,
   linesForEmail,
-  linesInput,
   loadLines,
+  quoteLinesInput,
   saveLines,
   totalsOf,
   type LineItem,
 } from './lines.js';
 import { currencyInput, defaultCurrency, formatMoney } from './money.js';
+import { stagesInWords } from './stages.js';
 
 /**
  * Quotes: a priced offer the customer accepts or declines from a link in the email. An
@@ -57,6 +59,8 @@ export interface Quote {
   totalCents: number;
   lines: LineItem[];
   sentAt: string | null;
+  /** When the customer first opened its page. */
+  openedAt: string | null;
   decidedAt: string | null;
   /** The name the customer typed when accepting, or the team member who marked it. */
   decidedBy: string | null;
@@ -92,6 +96,7 @@ interface QuoteRow {
   tax_cents: number;
   total_cents: number;
   sent_at: string | null;
+  opened_at: string | null;
   decided_at: string | null;
   decided_by: string | null;
   decision_note: string | null;
@@ -120,14 +125,13 @@ const userName = (ctx: Ctx, id: string | null): string | null =>
 function approvalOf(
   ctx: Ctx,
   r: QuoteRow,
+  lines: LineItem[],
 ): { approvalStatus: ApprovalStatus | null; approvalReason: string | null } {
   const reason =
     r.status === 'draft'
-      ? approvalReason(ctx, {
-          subtotalCents: r.subtotal_cents,
-          discountCents: r.discount_cents,
-          totalCents: r.total_cents,
-        })
+      ? (worstTotals(lines, getApprovalRule(ctx).maxDiscountPercent)
+          .map((t) => approvalReason(ctx, t))
+          .find((x) => x !== null) ?? null)
       : null;
   return {
     approvalStatus:
@@ -140,7 +144,7 @@ function approvalOf(
   };
 }
 
-const fromRow = (ctx: Ctx, r: QuoteRow): Quote => ({
+const fromRow = (ctx: Ctx, r: QuoteRow, lines = loadLines(ctx, { quoteId: r.id })): Quote => ({
   id: r.id,
   number: r.number,
   title: r.title,
@@ -155,12 +159,13 @@ const fromRow = (ctx: Ctx, r: QuoteRow): Quote => ({
   discountCents: r.discount_cents,
   taxCents: r.tax_cents,
   totalCents: r.total_cents,
-  lines: loadLines(ctx, { quoteId: r.id }),
+  lines,
   sentAt: r.sent_at,
+  openedAt: r.opened_at,
   decidedAt: r.decided_at,
   decidedBy: r.decided_by,
   decisionNote: r.decision_note,
-  ...approvalOf(ctx, r),
+  ...approvalOf(ctx, r, lines),
   approvalRequestedBy: r.approval_requested_by,
   approvalRequestedByName: userName(ctx, r.approval_requested_by),
   approvalRequestedAt: r.approval_requested_at,
@@ -184,7 +189,7 @@ const quoteSchema = z
     /** How many days the customer has to accept; 0 means no limit. Default 30. */
     validDays: z.number().int().min(0).max(365).optional(),
     notes: z.string().trim().min(1).max(5000).nullable().optional(),
-    lines: linesInput,
+    lines: quoteLinesInput,
   })
   .strict();
 export type QuoteInput = z.input<typeof quoteSchema>;
@@ -226,7 +231,7 @@ export function createQuote(ctx: Ctx, input: QuoteInput): Quote {
   const v = parseInput(quoteSchema, input, 'quote');
   const l = links(ctx, v, { dealId: null, contactId: null, companyId: null });
   const currency = v.currency ?? l.deal?.currency ?? defaultCurrency(ctx);
-  const lines = buildLines(ctx, v.lines, currency, l);
+  const lines = checkChoices(buildLines(ctx, v.lines, currency, l));
   const totals = totalsOf(lines);
   const validDays = v.validDays ?? 30;
   const id = ctx.newId();
@@ -288,7 +293,9 @@ export function updateQuote(
     throw new SamError('VALIDATION', 'Give the lines again when changing the currency');
   }
   const lines =
-    v.lines === undefined ? q.lines.map((x) => ({ ...x })) : buildLines(ctx, v.lines, currency, l);
+    v.lines === undefined
+      ? q.lines.map((x) => ({ ...x }))
+      : checkChoices(buildLines(ctx, v.lines, currency, l));
   const totals = totalsOf(lines);
   ctx.db.transaction(() => {
     ctx.db
@@ -329,7 +336,16 @@ export function updateQuote(
 
 const priceKey = (lines: Omit<LineItem, 'id'>[]) =>
   JSON.stringify(
-    lines.map((l) => [l.name, l.quantity, l.unitPriceCents, l.discountBp, l.taxRateBp]),
+    lines.map((l) => [
+      l.name,
+      l.quantity,
+      l.unitPriceCents,
+      l.discountBp,
+      l.taxRateBp,
+      l.optional,
+      l.picked,
+      l.choice,
+    ]),
   );
 
 function pricesChanged(q: Quote, lines: Omit<LineItem, 'id'>[]): boolean {
@@ -400,12 +416,19 @@ export async function sendQuote(ctx: Ctx, transport: EmailTransport, id: string)
     `Hi ${contact.firstName ?? 'there'},`,
     `Here is your quote ${quoteLabel(q)} from ${settings.businessName}: ${q.title}.`,
   ];
+  const stages = stagesInWords(ctx, q.id);
   const outro: Paragraph[] = [
+    ...(stages === null ? [] : [stages]),
     ...(q.notes === null ? [] : [q.notes]),
     ...(q.validUntil === null ? [] : [`This quote is valid until ${formatDate(q.validUntil)}.`]),
     link === null
       ? 'To accept, just reply to this email.'
-      : { label: 'Accept or decline the quote', url: link },
+      : {
+          label: hasChoices(q.lines)
+            ? 'Choose what you want, and accept or decline'
+            : 'Accept or decline the quote',
+          url: link,
+        },
   ];
   const message = await sendDocumentEmail(ctx, transport, {
     contactId: contact.id,
@@ -450,9 +473,18 @@ export function expireQuotes(ctx: Ctx): number {
 export function decideQuote(
   ctx: Ctx,
   id: string,
-  input: { decision: 'accepted' | 'declined'; by: string; note?: string | null; at?: Date },
+  input: {
+    decision: 'accepted' | 'declined';
+    by: string;
+    note?: string | null;
+    at?: Date;
+    /** The optional lines taken, by id; left out, those picked to begin with. */
+    picks?: string[];
+    /** The total the customer was shown. It is worked out again here and must match. */
+    totalCents?: number;
+  },
 ): Quote {
-  const q = getQuote(ctx, id);
+  let q = getQuote(ctx, id);
   if (q.status === input.decision) return q;
   if (q.status !== 'sent') {
     throw new SamError(
@@ -468,7 +500,30 @@ export function decideQuote(
   if (by === '') throw new SamError('VALIDATION', 'Say who decided');
   const note = input.note?.trim().slice(0, 2000) ?? '';
   const at = (input.at ?? ctx.now()).toISOString();
+  const lines =
+    input.decision === 'accepted' && input.picks !== undefined
+      ? applyPicks(q.lines, input.picks)
+      : q.lines;
+  const totals = totalsOf(lines);
+  if (
+    input.decision === 'accepted' &&
+    input.totalCents !== undefined &&
+    input.totalCents !== totals.totalCents
+  ) {
+    throw new SamError(
+      'CONFLICT',
+      `The total shown for ${quoteLabel(q)} doesn't match what was picked`,
+    );
+  }
+  q = { ...q, ...totals, lines };
   ctx.db.transaction(() => {
+    const pick = ctx.db.prepare('UPDATE line_items SET picked = ? WHERE id = ?');
+    for (const l of lines) if (l.optional === true) pick.run(l.picked === true ? 1 : 0, l.id);
+    ctx.db
+      .prepare(
+        `UPDATE quotes SET subtotal_cents = ?, discount_cents = ?, tax_cents = ?, total_cents = ? WHERE id = ?`,
+      )
+      .run(totals.subtotalCents, totals.discountCents, totals.taxCents, totals.totalCents, q.id);
     ctx.db
       .prepare(
         'UPDATE quotes SET status = ?, decided_at = ?, decided_by = ?, decision_note = ?, updated_at = ? WHERE id = ?',
@@ -504,11 +559,38 @@ export function quoteForToken(ctx: Ctx, token: string): Quote | null {
   return row === undefined ? null : getQuote(ctx, p.messageId);
 }
 
+/** Remembers the first time the customer opened a sent quote, and tells the seller once. */
+export function recordQuoteOpened(ctx: Ctx, token: string, at: Date = ctx.now()): Quote {
+  const q = quoteForToken(ctx, token);
+  if (q === null) throw new SamError('VALIDATION', 'This quote link is not valid');
+  if (q.openedAt !== null || q.status === 'draft') return q;
+  ctx.db.transaction(() => {
+    ctx.db.prepare('UPDATE quotes SET opened_at = ? WHERE id = ?').run(at.toISOString(), q.id);
+    if (q.contactId !== null) {
+      recordEvent(ctx, {
+        type: 'quote.opened',
+        contactId: q.contactId,
+        source: 'system',
+        occurredAt: at.toISOString(),
+        properties: { quoteId: q.id, number: quoteLabel(q), title: q.title },
+      });
+    }
+  })();
+  return getQuote(ctx, q.id);
+}
+
 /** The customer's answer from the quote link (directly or through the relay). */
 export function answerQuote(
   ctx: Ctx,
   token: string,
-  input: { decision: 'accepted' | 'declined'; name: string; note?: string | null; at?: Date },
+  input: {
+    decision: 'accepted' | 'declined';
+    name: string;
+    note?: string | null;
+    at?: Date;
+    picks?: string[];
+    totalCents?: number;
+  },
 ): Quote {
   const q = quoteForToken(ctx, token);
   if (q === null) throw new SamError('VALIDATION', 'This quote link is not valid');

@@ -3,6 +3,7 @@ import { call, day, money, ownMoney, type Invoice, type SalesOrder } from '../ap
 import { ActionButton } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, go, useLoad } from '../ui.js';
 import { MoneyTabs } from './Money.js';
+import { StagesCard } from './MoneyExtras.js';
 
 type Can = (op: string) => boolean;
 
@@ -215,6 +216,9 @@ export function SalesOrderPage({ id, can }: { id: string; can: Can }) {
           ) : null}
         </div>
       </Card>
+      {can('paymentStages') && o.status !== 'cancelled' ? (
+        <StagesCard of={{ orderId: id }} currency={o.currency} ready can={can} />
+      ) : null}
       <Card title="Invoices from this order">
         {o.invoices.length === 0 ? <Empty>None yet.</Empty> : null}
         <ul className="list">

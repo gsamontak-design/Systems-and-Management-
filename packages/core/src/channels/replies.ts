@@ -8,8 +8,10 @@ import {
   addCustomerMessage,
   createTicket,
   findTicketByNumber,
+  findTicketBySource,
   getTicket,
 } from '../service/tickets.js';
+import { findUserByEmail } from '../team/users.js';
 import { suppress, unsubscribe } from './consent.js';
 
 /**
@@ -72,20 +74,41 @@ function isAutoReply(mail: IncomingEmail): boolean {
 function originalMessage(
   ctx: Ctx,
   mail: IncomingEmail,
-): { id: string; contactId: string | null; to: string; ticketId: string | null } | null {
+): {
+  id: string;
+  contactId: string | null;
+  to: string;
+  ticketId: string | null;
+  /** The people it was copied to (openly or hidden). */
+  copied: string[];
+} | null {
   const ids = mail.replyTo.map((r) => /^<?([^@<>\s]+)@/.exec(r.trim())?.[1]).filter(Boolean);
   const fromBody = /X-SAM-Message-Id:\s*([A-Za-z0-9_-]+)/i.exec(mail.text)?.[1];
   if (fromBody !== undefined) ids.push(fromBody);
   for (const id of ids) {
     const row = ctx.db
       .prepare(
-        "SELECT id, contact_id, to_address, ticket_id FROM messages WHERE id = ? AND channel = 'email'",
+        "SELECT id, contact_id, to_address, ticket_id, cc, bcc FROM messages WHERE id = ? AND channel = 'email'",
       )
       .get(id) as
-      | { id: string; contact_id: string | null; to_address: string; ticket_id: string | null }
+      | {
+          id: string;
+          contact_id: string | null;
+          to_address: string;
+          ticket_id: string | null;
+          cc: string | null;
+          bcc: string | null;
+        }
       | undefined;
     if (row !== undefined) {
-      return { id: row.id, contactId: row.contact_id, to: row.to_address, ticketId: row.ticket_id };
+      const list = (json: string | null) => JSON.parse(json ?? '[]') as string[];
+      return {
+        id: row.id,
+        contactId: row.contact_id,
+        to: row.to_address,
+        ticketId: row.ticket_id,
+        copied: [...list(row.cc), ...list(row.bcc)],
+      };
     }
   }
   return null;
@@ -94,6 +117,20 @@ function originalMessage(
 export interface ReceiveEmailOptions {
   /** For a support mailbox: new emails (not replies) become tickets, from anyone. */
   newMailTickets?: boolean;
+  /**
+   * Whether someone new who writes becomes a contact. Left out: only when their email becomes
+   * a ticket. Newsletters, automatic senders and the team itself never do.
+   */
+  newMailContacts?: boolean;
+}
+
+/** Mail no customer wrote: a mailing list, an address nobody reads, or a colleague. */
+function notACustomer(ctx: Ctx, mail: IncomingEmail, from: string): boolean {
+  return (
+    mail.headers.list !== undefined ||
+    /^(no|do-?not|dont)[-_.]?reply\b|^(notifications?|newsletter|bounces?)[@+]/.test(from) ||
+    findUserByEmail(ctx, from) !== null
+  );
 }
 
 /**
@@ -119,17 +156,21 @@ export function receiveEmail(
     mail.at === undefined || Number.isNaN(mail.at.getTime())
       ? {}
       : { occurredAt: new Date(Math.min(mail.at.getTime(), ctx.now().getTime())).toISOString() };
-  const original = originalMessage(ctx, mail);
+  const found = originalMessage(ctx, mail);
   const from = normalizeEmail(mail.from);
+  const isCopy = (address: string | null) =>
+    address !== null && found?.copied.includes(address) === true;
 
   if (from !== null && DAEMON.test(from)) {
+    const original = found;
     // A bounce. The dead address comes from the report, or from the email we sent.
     const recipient =
       /Final-Recipient:\s*rfc822;\s*(\S+)/i.exec(mail.text)?.[1] ?? original?.to ?? null;
     const status = /^Status:\s*([245]\.\d{1,3}\.\d{1,3})/im.exec(mail.text)?.[1] ?? null;
     const address = recipient === null ? null : normalizeEmail(recipient);
     const contact = address === null ? null : findContactByEmail(ctx, address);
-    const contactId = original?.contactId ?? contact?.id ?? null;
+    // A colleague's dead address says nothing about the customer the email was for.
+    const contactId = (isCopy(address) ? null : original?.contactId) ?? contact?.id ?? null;
     if (address === null) return { action: 'unknown_sender', contactId: null };
     const hard = status === null || status.startsWith('5');
     ctx.db.transaction(() => {
@@ -148,11 +189,29 @@ export function receiveEmail(
     return { action: 'bounced', contactId };
   }
 
+  // Someone who only got a copy answers for themselves, never as the customer.
+  const copy = isCopy(from);
+  const original = copy ? null : found;
   let contactId =
     (from === null ? null : findContactByEmail(ctx, from)?.id) ?? original?.contactId ?? null;
   const auto = isAutoReply(mail);
-  if (contactId === null && from !== null && options.newMailTickets === true && !auto) {
-    contactId = contactForEmail(ctx, from, {}, 'email').id;
+  const tickets = options.newMailTickets === true;
+  const contacts = options.newMailContacts ?? tickets;
+  if (contactId === null && from !== null && !auto && !copy) {
+    if (contacts) {
+      if (tickets || !notACustomer(ctx, mail, from)) {
+        contactId = contactForEmail(ctx, from, {}, 'email').id;
+      }
+    } else if (tickets && original === null) {
+      if (findTicketBySource(ctx, key) !== null) return { action: 'duplicate', contactId: null };
+      const { id } = createTicket(ctx, {
+        subject: mail.subject.trim().slice(0, 300) || '(no subject)',
+        body: `From ${from}\n\n${replyText(mail.text)}`,
+        channel: 'email',
+        sourceRef: key,
+      });
+      return { action: 'unknown_sender', contactId: null, ticketId: id };
+    }
   }
   if (contactId === null) return { action: 'unknown_sender', contactId: null };
   const text = replyText(mail.text);
@@ -191,7 +250,7 @@ export function receiveEmail(
       addCustomerMessage(ctx, ticket, { body, externalId: key, ...when });
       return ticket;
     }
-    if (options.newMailTickets !== true || original !== null) return undefined;
+    if (!tickets || original !== null || copy) return undefined;
     const created = createTicket(ctx, {
       subject: mail.subject.trim().slice(0, 300) || '(no subject)',
       body,

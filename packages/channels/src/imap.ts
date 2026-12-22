@@ -118,6 +118,8 @@ export async function checkMailbox(
     client?: ImapClientFactory;
     /** For a support mailbox: new emails become tickets. */
     newMailTickets?: boolean;
+    /** Whether someone new who writes becomes a contact (see core's ReceiveEmailOptions). */
+    newMailContacts?: boolean;
   } = {},
 ): Promise<MailboxCheck> {
   const config = parseInput(imapConfigSchema, input, 'mailbox settings');
@@ -194,6 +196,8 @@ export async function checkMailbox(
           for (const [k, v] of parsed.headers) {
             if (typeof v === 'string') headers[k.toLowerCase()] = v;
           }
+          // The parser gathers the List-... headers of newsletters under one name.
+          if (parsed.headers.has('list')) headers.list = 'yes';
           const { action } = receiveEmail(
             ctx,
             {
@@ -205,7 +209,12 @@ export async function checkMailbox(
               headers,
               ...(parsed.date === undefined ? {} : { at: parsed.date }),
             },
-            { newMailTickets: options.newMailTickets === true },
+            {
+              newMailTickets: options.newMailTickets === true,
+              ...(options.newMailContacts === undefined
+                ? {}
+                : { newMailContacts: options.newMailContacts }),
+            },
           );
           result.counts[action]++;
         }

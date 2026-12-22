@@ -5,6 +5,7 @@ import { listCustomFields } from '../crm/customFields.js';
 import { parseInput } from '../crm/validation.js';
 import { looksSecret } from '../util/secretText.js';
 import type { ActionRegistry } from './actions.js';
+import { withReview } from './aiReview.js';
 import { definitionSchema, type WorkflowDefinition } from './definition.js';
 import { tablesUsed } from './lookupTables.js';
 import { missingShared, sharedTags } from './sharedValues.js';
@@ -83,7 +84,7 @@ export function duplicateWorkflow(ctx: Ctx, registry: ActionRegistry, id: string
   const wf = getWorkflow(ctx, id);
   return createWorkflow(ctx, registry, {
     name: freeName(ctx, `${wf.name.slice(0, 90)} copy`),
-    definition: wf.definition,
+    definition: withReview(wf.definition),
   });
 }
 
@@ -184,7 +185,7 @@ export function exportWorkflow(ctx: Ctx, registry: ActionRegistry, id: string): 
 }
 
 /** The contact fields an automation reads or writes, such as "renewal" for {{custom.renewal}}. */
-function customFieldsUsed(def: WorkflowDefinition): Set<string> {
+export function customFieldsUsed(def: WorkflowDefinition): Set<string> {
   const used = new Set<string>();
   mapTexts(def, (text, key) => {
     const whole = /^custom\.(\w+)$/.exec(text)?.[1];
@@ -268,7 +269,10 @@ export function importWorkflow(ctx: Ctx, registry: ActionRegistry, text: string)
       `This automation needs things this workspace doesn't have yet: ${[...new Set(missing)].join('; ')}. Add them, then import the file again.`,
     );
   }
-  const workflow = createWorkflow(ctx, registry, { name: freeName(ctx, file.name), definition });
+  const workflow = createWorkflow(ctx, registry, {
+    name: freeName(ctx, file.name),
+    definition: withReview(definition),
+  });
   return {
     workflow,
     notes: file.blanked.map((b) => `Fill in ${b}: it was left out of the file to keep it private.`),

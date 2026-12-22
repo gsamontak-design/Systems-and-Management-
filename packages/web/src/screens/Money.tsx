@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { call, day, money, ownMoney, toShown, type Invoice, type Quote } from '../api.js';
+import { call, day, money, ownMoney, toShown, when, type Invoice, type Quote } from '../api.js';
 import { ActionButton, CopyBox, SpecForm, Tabs, type FieldSpec } from '../kit.js';
 import {
   Badge,
@@ -15,7 +15,17 @@ import {
 } from '../ui.js';
 import { ContactPicker } from './Marketing.js';
 import { CurrencyInput } from '../currency.js';
+import {
+  AcceptWithChoices,
+  LateFeesCard,
+  QuoteTemplates,
+  RefundsCard,
+  SaveAsTemplate,
+  ShortageNote,
+  StagesCard,
+} from './MoneyExtras.js';
 import { CreditNotesCard, LinePrice, PdfButton, PriceListsCard } from './SalesDocs.js';
+import { RecordFieldsCard } from './Work.js';
 
 type Can = (op: string) => boolean;
 
@@ -33,6 +43,7 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
         { path: 'suppliers', label: 'Suppliers', show: can('suppliers') },
         { path: 'purchase-orders', label: 'Purchase orders', show: can('purchaseOrders') },
         { path: 'expenses', label: 'Expenses', show: can('expenses') },
+        { path: 'money-reports', label: 'Tax and profit', show: can('taxReport') },
       ]}
     />
   );
@@ -40,13 +51,19 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
 
 interface Line {
   id: string;
+  productId: string | null;
   name: string;
+  description: string | null;
   quantity: number;
   unitPriceCents: number;
   discountBp: number;
   taxRateBp: number;
   netCents: number;
   taxCents: number;
+  /** On a quote: the customer decides (core's LineItem). */
+  optional?: boolean;
+  picked?: boolean;
+  choice?: string | null;
 }
 
 interface Totals {
@@ -73,6 +90,7 @@ interface FullQuote extends Quote, Totals {
   sentAt: string | null;
   decidedBy: string | null;
   decisionNote: string | null;
+  openedAt: string | null;
   approvalStatus: 'needed' | 'pending' | 'approved' | 'rejected' | null;
   approvalReason: string | null;
   approvalRequestedByName: string | null;
@@ -95,6 +113,7 @@ interface Product {
   unitPriceCents: number;
   currency: string;
   taxRateBp: number;
+  costCents: number | null;
   active: boolean;
 }
 
@@ -141,6 +160,12 @@ interface LineDraft {
   unitPrice: string;
   discountPercent: string;
   taxPercent: string;
+  /** Kept as it is when a saved line is edited; undefined takes the product's. */
+  description?: string | null | undefined;
+  /** On a quote: part of it, an extra to add, or one package of a group. */
+  pick: 'included' | 'extra' | 'package';
+  group: string;
+  picked: boolean;
 }
 
 const blankLine = (): LineDraft => ({
@@ -150,6 +175,9 @@ const blankLine = (): LineDraft => ({
   unitPrice: '',
   discountPercent: '',
   taxPercent: '',
+  pick: 'included',
+  group: '',
+  picked: false,
 });
 
 function toLines(drafts: LineDraft[]) {
@@ -162,16 +190,29 @@ function toLines(drafts: LineDraft[]) {
       ...(d.unitPrice === '' ? {} : { unitPrice: Number(d.unitPrice) }),
       ...(d.discountPercent === '' ? {} : { discountPercent: Number(d.discountPercent) }),
       ...(d.taxPercent === '' ? {} : { taxPercent: Number(d.taxPercent) }),
+      ...(d.description === undefined ? {} : { description: d.description }),
+      ...(d.pick === 'included'
+        ? {}
+        : {
+            optional: true,
+            picked: d.picked,
+            ...(d.pick === 'package' ? { choice: d.group.trim() } : {}),
+          }),
     }));
 }
 
 const fromLine = (l: Line): LineDraft => ({
-  productId: '',
+  productId: l.productId ?? '',
   name: l.name,
   quantity: String(l.quantity),
   unitPrice: (l.unitPriceCents / 100).toFixed(2),
   discountPercent: l.discountBp === 0 ? '' : String(l.discountBp / 100),
-  taxPercent: l.taxRateBp === 0 ? '' : String(l.taxRateBp / 100),
+  // A product's own tax must not come back when this line has none.
+  taxPercent: l.taxRateBp === 0 && l.productId === null ? '' : String(l.taxRateBp / 100),
+  description: l.description,
+  pick: l.optional !== true ? 'included' : l.choice == null ? 'extra' : 'package',
+  group: l.choice ?? '',
+  picked: l.picked === true,
 });
 
 /** What is being sold: pick a product or type a line, with quantity, price and tax. */
@@ -179,12 +220,15 @@ function LinesEditor({
   lines,
   contactId = '',
   currency = '',
+  choices = false,
   onChange,
 }: {
   lines: LineDraft[];
   /** Who it is for and in what currency, to show the price they get. */
   contactId?: string;
   currency?: string;
+  /** A quote: each line can be left to the customer to pick. */
+  choices?: boolean;
   onChange: (lines: LineDraft[]) => void;
 }) {
   const products = useLoad<Product[]>('products');
@@ -202,6 +246,7 @@ function LinesEditor({
             <th>Price each</th>
             <th>Discount %</th>
             <th>Tax %</th>
+            {choices ? <th>Customer picks</th> : null}
             <th />
           </tr>
         </thead>
@@ -223,6 +268,7 @@ function LinesEditor({
                           : {
                               productId: p.id,
                               name: p.name,
+                              description: undefined,
                               // Empty: SAM uses this customer's price, shown beside it.
                               unitPrice: '',
                               taxPercent: p.taxRateBp === 0 ? '' : String(p.taxRateBp / 100),
@@ -298,6 +344,45 @@ function LinesEditor({
                     }}
                   />
                 </td>
+                {choices ? (
+                  <td>
+                    <select
+                      aria-label={`Line ${n} customer picks`}
+                      value={l.pick}
+                      onChange={(e) => {
+                        set(i, { pick: e.target.value as LineDraft['pick'] });
+                      }}
+                    >
+                      <option value="included">Always included</option>
+                      <option value="extra">Optional extra</option>
+                      <option value="package">One of a group</option>
+                    </select>
+                    {l.pick === 'package' ? (
+                      <input
+                        aria-label={`Line ${n} group`}
+                        placeholder="Group, e.g. Package"
+                        required
+                        value={l.group}
+                        onChange={(e) => {
+                          set(i, { group: e.target.value });
+                        }}
+                      />
+                    ) : null}
+                    {l.pick === 'included' ? null : (
+                      <label className="check small">
+                        <input
+                          type="checkbox"
+                          aria-label={`Line ${n} ticked to begin with`}
+                          checked={l.picked}
+                          onChange={(e) => {
+                            set(i, { picked: e.target.checked });
+                          }}
+                        />
+                        Ticked at first
+                      </label>
+                    )}
+                  </td>
+                ) : null}
                 <td>
                   {lines.length > 1 ? (
                     <button
@@ -345,7 +430,18 @@ function LinesTable({ doc }: { doc: Totals }) {
       <tbody>
         {doc.lines.map((l) => (
           <tr key={l.id}>
-            <td>{l.name}</td>
+            <td>
+              {l.name}
+              {l.optional !== true ? null : (
+                <>
+                  {' '}
+                  <Badge tone={l.picked === true ? 'good' : 'plain'}>
+                    {l.choice ?? 'extra'}
+                    {l.picked === true ? ', chosen' : ', not chosen'}
+                  </Badge>
+                </>
+              )}
+            </td>
             <td>{l.quantity}</td>
             <td>{ownMoney(l.unitPriceCents, doc.currency)}</td>
             <td>{l.taxRateBp === 0 ? '—' : `${String(l.taxRateBp / 100)}%`}</td>
@@ -463,6 +559,7 @@ function DocForm({
         lines={lines}
         contactId={contactId}
         currency={currency === '' ? (initial?.currency ?? '') : currency}
+        choices={kind === 'quote'}
         onChange={setLines}
       />
       <div className="wide">
@@ -708,6 +805,9 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
         ) : null}
         <PdfButton op="invoicePdf" id={id} name={label} />
       </div>
+      {inv.status === 'draft' && can('stockShortages') ? (
+        <ShortageNote invoiceId={id} version={JSON.stringify(inv.lines)} />
+      ) : null}
       {paying ? (
         <RecordPayment
           invoice={inv}
@@ -769,6 +869,7 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
         <LinesTable doc={inv} />
         {inv.notes === null ? null : <p className="muted">{inv.notes}</p>}
       </Card>
+      <RecordFieldsCard type="invoice" id={id} can={can} />
       <Card title="Payments">
         {one.data.payments.length === 0 ? (
           <Empty>No payments yet.</Empty>
@@ -784,8 +885,10 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
           </ul>
         )}
       </Card>
+      <RefundsCard invoice={inv} payments={one.data.payments} can={can} done={one.reload} />
+      {can('lateFees') ? <LateFeesCard invoiceId={id} currency={inv.currency} /> : null}
       {inv.status === 'open' || inv.status === 'paid' ? (
-        <CreditNotesCard invoice={inv} can={can} done={one.reload} />
+        <CreditNotesCard key={inv.creditedCents} invoice={inv} can={can} done={one.reload} />
       ) : null}
     </>
   );
@@ -914,6 +1017,7 @@ export function Quotes({ can }: { can: Can }) {
           />
         </Card>
       ) : null}
+      <QuoteTemplates can={can} />
       <ErrorNote error={quotes.error} />
       {quotes.data === null ? (
         <Loading what="quotes" />
@@ -964,6 +1068,8 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
   const blocked =
     q.status === 'draft' && q.approvalStatus !== null && q.approvalStatus !== 'approved';
   const label = `Q-${String(q.number)}`;
+  const choices = q.lines.some((l) => l.optional === true);
+  const token = one.data.link?.split('/q/')[1];
   const reload = (text: string) => () => {
     setNote(text);
     one.reload();
@@ -1018,11 +1124,13 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
         ) : null}
         {q.status === 'sent' && can('decideQuote') ? (
           <>
-            <ActionButton
-              label="Mark accepted"
-              run={() => call('decideQuote', { id, decision: 'accepted' })}
-              done={reload('Marked accepted.')}
-            />
+            {choices ? null : (
+              <ActionButton
+                label="Mark accepted"
+                run={() => call('decideQuote', { id, decision: 'accepted' })}
+                done={reload('Marked accepted.')}
+              />
+            )}
             <ActionButton
               label="Mark declined"
               run={() => call('decideQuote', { id, decision: 'declined' })}
@@ -1062,6 +1170,11 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
           />
         ) : null}
         <PdfButton op="quotePdf" id={id} name={label} />
+        {token === undefined ? null : (
+          <a href={`/q/${token}?preview=1`} target="_blank" rel="noreferrer">
+            Preview as the customer
+          </a>
+        )}
       </div>
       {blocked ? (
         <Card title="Approval">
@@ -1160,10 +1273,39 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
       ) : (
         <CopyBox label="Customer's accept link" value={one.data.link} />
       )}
+      {q.sentAt === null || one.data.link === null ? null : (
+        <p>
+          {q.openedAt === null
+            ? 'The customer has not opened it online yet.'
+            : `Opened by the customer on ${when(q.openedAt)}.`}{' '}
+          <span className="muted small">
+            To look at it yourself, use the preview: opening the customer’s link counts as them.
+          </span>
+        </p>
+      )}
       <Card title="What's included">
         <LinesTable doc={q} />
         {q.notes === null ? null : <p className="muted">{q.notes}</p>}
       </Card>
+      <RecordFieldsCard type="quote" id={id} can={can} />
+      {choices && q.status === 'sent' && can('decideQuote') ? (
+        <AcceptWithChoices
+          quoteId={id}
+          currency={q.currency}
+          lines={q.lines}
+          done={reload('Marked accepted.')}
+        />
+      ) : null}
+      {can('paymentStages') && one.data.orderId === null && q.status !== 'declined' ? (
+        <StagesCard
+          key={`${String(q.totalCents)}${q.status}`}
+          of={{ quoteId: id }}
+          currency={q.currency}
+          ready={q.status === 'accepted'}
+          can={can}
+        />
+      ) : null}
+      {can('saveQuoteAsTemplate') ? <SaveAsTemplate quoteId={id} title={q.title} /> : null}
     </>
   );
 }
@@ -1174,6 +1316,7 @@ const PRODUCT_FIELDS: FieldSpec[] = [
   { key: 'name', label: 'Name', required: true },
   { key: 'sku', label: 'Code (SKU)' },
   { key: 'unitPrice', label: 'Price', type: 'number', required: true },
+  { key: 'cost', label: 'What it costs you to buy (only you see this)', type: 'number' },
   { key: 'taxPercent', label: 'Tax %', type: 'number' },
   { key: 'currency', label: 'Currency (e.g. GBP)' },
   { key: 'description', label: 'Description', type: 'textarea' },
@@ -1235,6 +1378,7 @@ export function Products({ can }: { can: Can }) {
               name: editing.name,
               sku: editing.sku ?? '',
               unitPrice: (editing.unitPriceCents / 100).toFixed(2),
+              cost: editing.costCents === null ? '' : (editing.costCents / 100).toFixed(2),
               taxPercent: String(editing.taxRateBp / 100),
               currency: editing.currency,
               description: editing.description ?? '',
@@ -1244,7 +1388,7 @@ export function Products({ can }: { can: Can }) {
               setEditing(null);
             }}
             onSubmit={async (patch) => {
-              await call('updateProduct', { id: editing.id, patch });
+              await call('updateProduct', { id: editing.id, patch: { cost: null, ...patch } });
               setEditing(null);
               list.reload();
             }}
@@ -1263,6 +1407,7 @@ export function Products({ can }: { can: Can }) {
               <th>Product</th>
               <th>Code</th>
               <th>Price</th>
+              <th>Costs you</th>
               <th>Tax</th>
               <th />
             </tr>
@@ -1275,6 +1420,7 @@ export function Products({ can }: { can: Can }) {
                 </td>
                 <td>{p.sku ?? '—'}</td>
                 <td>{money(p.unitPriceCents, p.currency)}</td>
+                <td>{p.costCents === null ? '—' : money(p.costCents, p.currency)}</td>
                 <td>{p.taxRateBp === 0 ? '—' : `${String(p.taxRateBp / 100)}%`}</td>
                 <td className="row">
                   {can('updateProduct') ? (

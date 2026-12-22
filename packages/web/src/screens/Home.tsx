@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { call, money, type Kpi, type Page, type Task } from '../api.js';
+import { boxTime, call, money, type Kpi, type Page, type Task } from '../api.js';
 import { ChatPanel, suggestionsFor } from '../assistant.js';
 import { MarketingBento } from '../bento.js';
 import { MissingRates } from '../currency.js';
@@ -70,7 +70,8 @@ export function Home({ can, name }: { can: (op: string) => boolean; name?: strin
   const owed = useLoad<{ currency: string; openCents: number; overdueCents: number }[]>(
     can('receivables') ? 'receivables' : null,
   );
-  const now = new Date();
+  // The clock where they are, so the greeting and the date are right.
+  const now = new Date(boxTime(new Date()));
   const first = name?.split(/\s+/)[0];
   const open = tasks.data?.items.length ?? 0;
   return (

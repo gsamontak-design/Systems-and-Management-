@@ -21,6 +21,8 @@ export interface Product {
   currency: string;
   /** Tax in basis points: 2000 = 20%. */
   taxRateBp: number;
+  /** What one costs to buy, in the same currency; null when not known. */
+  costCents: number | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -34,6 +36,7 @@ interface ProductRow {
   unit_price_cents: number;
   currency: string;
   tax_rate_bp: number;
+  cost_cents: number | null;
   active: number;
   created_at: string;
   updated_at: string;
@@ -47,6 +50,7 @@ const fromRow = (r: ProductRow): Product => ({
   unitPriceCents: r.unit_price_cents,
   currency: r.currency,
   taxRateBp: r.tax_rate_bp,
+  costCents: r.cost_cents,
   active: r.active === 1,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -60,6 +64,8 @@ const productSchema = z
     unitPrice: moneyInput,
     currency: currencyInput.optional(),
     taxPercent: percentInput.optional(),
+    /** Buying cost of one, before tax. */
+    cost: moneyInput.nullable().optional(),
   })
   .strict();
 export type ProductInput = z.input<typeof productSchema>;
@@ -88,8 +94,8 @@ export function createProduct(ctx: Ctx, input: ProductInput): Product {
   const now = timestamp(ctx);
   ctx.db
     .prepare(
-      `INSERT INTO products (id, sku, name, description, unit_price_cents, currency, tax_rate_bp, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO products (id, sku, name, description, unit_price_cents, currency, tax_rate_bp, cost_cents, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -99,6 +105,7 @@ export function createProduct(ctx: Ctx, input: ProductInput): Product {
       toCents(v.unitPrice),
       v.currency ?? defaultCurrency(ctx),
       toBasisPoints(v.taxPercent ?? 0),
+      v.cost == null ? null : toCents(v.cost),
       now,
       now,
     );
@@ -121,7 +128,7 @@ export function updateProduct(
   ctx.db
     .prepare(
       `UPDATE products SET sku = ?, name = ?, description = ?, unit_price_cents = ?, currency = ?,
-         tax_rate_bp = ?, active = ?, updated_at = ? WHERE id = ?`,
+         tax_rate_bp = ?, cost_cents = ?, active = ?, updated_at = ? WHERE id = ?`,
     )
     .run(
       v.sku === undefined ? p.sku : v.sku,
@@ -130,6 +137,7 @@ export function updateProduct(
       v.unitPrice === undefined ? p.unitPriceCents : toCents(v.unitPrice),
       v.currency ?? p.currency,
       v.taxPercent === undefined ? p.taxRateBp : toBasisPoints(v.taxPercent),
+      v.cost === undefined ? p.costCents : v.cost === null ? null : toCents(v.cost),
       (active ?? p.active) ? 1 : 0,
       timestamp(ctx),
       p.id,

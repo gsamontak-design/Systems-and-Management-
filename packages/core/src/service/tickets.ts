@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { SamError } from '../errors.js';
+import { whoCoversName } from '../team/away.js';
 import { getCompany } from '../crm/companies.js';
 import { getContact } from '../crm/contacts.js';
 import { checkOwner, nextInTurn } from '../crm/owners.js';
 import { timestamp, type Ctx } from '../crm/context.js';
+import { madeByAi } from '../crm/history.js';
 import { DEFAULT_PAGE_SIZE, toPage, type Page } from '../crm/pagination.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { recordEvent } from '../events/events.js';
@@ -49,6 +51,8 @@ export interface Ticket {
   assetId: string | null;
   /** The main ticket for the same problem, when this one is a report of it. */
   problemId: string | null;
+  /** Which AI made it (and who approved that), or null when people did. */
+  madeByAi: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -86,6 +90,7 @@ interface TicketRow {
   merged_into: string | null;
   asset_id: string | null;
   problem_id: string | null;
+  made_by_ai: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -122,6 +127,7 @@ const fromRow = (r: TicketRow): Ticket => ({
   mergedInto: r.merged_into,
   assetId: r.asset_id,
   problemId: r.problem_id,
+  madeByAi: r.made_by_ai,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -359,8 +365,8 @@ export function createTicket(ctx: Ctx, input: CreateTicketInput): Ticket {
     ctx.db
       .prepare(
         `INSERT INTO tickets (id, number, subject, status, priority, channel, contact_id, company_id, assignee, tags,
-           source_ref, first_response_due_at, resolution_due_at, created_at, updated_at)
-         VALUES (?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           source_ref, first_response_due_at, resolution_due_at, made_by_ai, created_at, updated_at)
+         VALUES (?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -370,11 +376,12 @@ export function createTicket(ctx: Ctx, input: CreateTicketInput): Ticket {
         channel,
         contactId,
         companyId,
-        v.assignee ?? routed?.name ?? null,
+        v.assignee === undefined ? (routed?.name ?? null) : whoCoversName(ctx, v.assignee),
         JSON.stringify(v.tags ?? []),
         v.sourceRef ?? null,
         due.firstResponse,
         due.resolution,
+        madeByAi(ctx),
         at,
         at,
       );

@@ -68,6 +68,8 @@ const SCRIPT = String.raw`(function () {
     list.scrollTop = list.scrollHeight;
     email.hidden = !!state.email;
   }
+  var began = Date.now();
+  var busy = false;
   function isOpen() { return panel.classList.contains('o'); }
   function open(on) {
     panel.classList.toggle('o', on);
@@ -104,16 +106,22 @@ const SCRIPT = String.raw`(function () {
   root.querySelector('form').addEventListener('submit', function (ev) {
     ev.preventDefault();
     var t = text.value.trim();
-    if (!t) return;
+    if (!t || busy) return;
     var mail = state.email || email.value.trim();
     var body = { text: t, page: String(location.href).slice(0, 500) };
     if (mail) body.email = mail;
     if (state.chat) { body.chat = state.chat; body.secret = state.secret; }
     err.hidden = true;
-    fetch(base + '/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+    busy = true;
+    // The relay refuses a first message sent faster than a person types, so wait that out.
+    var wait = state.chat ? 0 : Math.max(0, 2100 - (Date.now() - began));
+    new Promise(function (go) { setTimeout(go, wait); }).then(function () {
+      if (!state.chat) body.took = Date.now() - began;
+      return fetch(base + '/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
     }).then(function (r) {
       return r.json().then(function (j) { return { ok: r.ok, j: j }; });
     }).then(function (res) {
@@ -129,7 +137,7 @@ const SCRIPT = String.raw`(function () {
     }).catch(function (e) {
       err.textContent = 'Message not sent: ' + e.message;
       err.hidden = false;
-    });
+    }).then(function () { busy = false; });
   });
 
   document.body.appendChild(host);

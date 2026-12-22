@@ -123,6 +123,11 @@ export function checkEntryRules<T extends keyof Target>(ctx: Ctx, type: T, r: Ta
   refuse(type, r, missingFields(ctx, type, needsOf(ctx, type, r), r));
 }
 
+/** What the rules need for a contact that is already saved and still empty, by plain names. */
+export function missingEntryDetails(ctx: Ctx, contact: Contact): string[] {
+  return missingFields(ctx, 'contact', needsOf(ctx, 'contact', contact), contact);
+}
+
 /**
  * The same for a change. A record made before the rule can still be edited; it is refused only
  * when it moves to a status with needs, or when the change empties something needed.

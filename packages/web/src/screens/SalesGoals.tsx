@@ -26,7 +26,7 @@ interface GoalReport {
 }
 
 /** A year back and a year ahead, by the same clock the forecast uses (UTC). */
-function months(): { value: string; label: string }[] {
+export function months(): { value: string; label: string }[] {
   const now = new Date();
   return Array.from({ length: 25 }, (_, i) => {
     const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i - 12, 1));

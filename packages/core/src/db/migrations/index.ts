@@ -2206,4 +2206,387 @@ export const migrations: readonly Migration[] = [
       DROP TABLE lookup_tables;
     `,
   },
+  {
+    version: 57,
+    name: 'email_extras',
+    up: `
+      -- A person's other email addresses; the main one stays in contacts.email. No address is
+      -- on two people (contacts.ts checks both tables). "marketing" marks the one that gets
+      -- marketing email instead of the main address.
+      CREATE TABLE contact_emails (
+        address TEXT PRIMARY KEY CHECK (address = lower(trim(address)) AND address <> ''),
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        label TEXT NOT NULL CHECK (label IN ('work', 'home', 'other')),
+        marketing INTEGER NOT NULL DEFAULT 0 CHECK (marketing IN (0, 1)),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX contact_emails_contact ON contact_emails(contact_id);
+      CREATE UNIQUE INDEX contact_emails_marketing ON contact_emails(contact_id) WHERE marketing = 1;
+      -- What kind of address the main one is.
+      ALTER TABLE contacts ADD COLUMN email_label TEXT CHECK (email_label IN ('work', 'home', 'other'));
+
+      -- Who else got a one-to-one email (lists of addresses), and the names of its files.
+      ALTER TABLE messages ADD COLUMN cc TEXT CHECK (json_valid(cc));
+      ALTER TABLE messages ADD COLUMN bcc TEXT CHECK (json_valid(bcc));
+      ALTER TABLE messages ADD COLUMN attachments TEXT CHECK (json_valid(attachments));
+
+      -- Files that go with every send of an email. The bytes are in the workspace's files folder.
+      CREATE TABLE template_files (
+        id TEXT PRIMARY KEY,
+        template_id TEXT NOT NULL REFERENCES email_templates(id) ON DELETE CASCADE,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        stored_as TEXT NOT NULL UNIQUE,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX template_files_template ON template_files(template_id);
+
+      -- Each team member's own ending for the emails they send to one person.
+      ALTER TABLE users ADD COLUMN email_signature TEXT;
+
+      -- The address typed on the form, which is the one that must confirm.
+      ALTER TABLE opt_in_requests ADD COLUMN email TEXT;
+    `,
+    down: `
+      ALTER TABLE opt_in_requests DROP COLUMN email;
+      ALTER TABLE users DROP COLUMN email_signature;
+      DROP TABLE template_files;
+      ALTER TABLE messages DROP COLUMN attachments;
+      ALTER TABLE messages DROP COLUMN bcc;
+      ALTER TABLE messages DROP COLUMN cc;
+      ALTER TABLE contacts DROP COLUMN email_label;
+      DROP TABLE contact_emails;
+    `,
+  },
+  {
+    version: 58,
+    name: 'data_care',
+    up: `
+      -- Which AI made the record (and who approved it), or NULL when people made it.
+      ALTER TABLE contacts ADD COLUMN made_by_ai TEXT;
+      ALTER TABLE companies ADD COLUMN made_by_ai TEXT;
+      ALTER TABLE deals ADD COLUMN made_by_ai TEXT;
+      ALTER TABLE tasks ADD COLUMN made_by_ai TEXT;
+      ALTER TABLE tickets ADD COLUMN made_by_ai TEXT;
+      ALTER TABLE contacts ADD COLUMN labels TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(labels));
+      ALTER TABLE companies ADD COLUMN labels TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(labels));
+      ALTER TABLE deals ADD COLUMN labels TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(labels));
+      -- "What did the AI change in this period" for the undo screen.
+      CREATE INDEX record_changes_by ON record_changes(changed_by, changed_at);
+      -- What the AI made before now is known from the activity log and the approved changes.
+      CREATE TEMP TABLE ai_made AS
+        SELECT json_extract(details, '$.tool') AS tool, json_extract(details, '$.result') AS id
+          FROM audit_log WHERE action = 'ai_change.applied'
+        UNION
+        SELECT tool, json_extract(result, '$') FROM pending_changes
+          WHERE status = 'applied' AND json_valid(result);
+      UPDATE contacts SET made_by_ai = 'AI'
+        WHERE source = 'assistant' OR id IN (SELECT id FROM ai_made WHERE tool = 'create_contact');
+      UPDATE deals SET made_by_ai = 'AI' WHERE id IN (SELECT id FROM ai_made WHERE tool = 'create_deal');
+      UPDATE tasks SET made_by_ai = 'AI' WHERE id IN (SELECT id FROM ai_made WHERE tool = 'create_task');
+      UPDATE tickets SET made_by_ai = 'AI'
+        WHERE id IN (SELECT id FROM ai_made WHERE tool = 'create_ticket');
+      DROP TABLE ai_made;
+    `,
+    down: `
+      DROP INDEX record_changes_by;
+      ALTER TABLE deals DROP COLUMN labels;
+      ALTER TABLE companies DROP COLUMN labels;
+      ALTER TABLE contacts DROP COLUMN labels;
+      ALTER TABLE tickets DROP COLUMN made_by_ai;
+      ALTER TABLE tasks DROP COLUMN made_by_ai;
+      ALTER TABLE deals DROP COLUMN made_by_ai;
+      ALTER TABLE companies DROP COLUMN made_by_ai;
+      ALTER TABLE contacts DROP COLUMN made_by_ai;
+    `,
+  },
+  {
+    version: 59,
+    name: 'money_extras',
+    up: `
+      -- What a product costs to buy, in the product's own currency; null means not known.
+      ALTER TABLE products ADD COLUMN cost_cents INTEGER CHECK (cost_cents >= 0);
+      -- The buying cost when an invoice was issued, in the invoice's currency.
+      CREATE TABLE invoice_costs (
+        invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        unit_cost_cents INTEGER NOT NULL CHECK (unit_cost_cents >= 0),
+        PRIMARY KEY (invoice_id, product_id)
+      ) STRICT;
+
+      -- Set when issuing, voiding or crediting an invoice moved the stock.
+      ALTER TABLE stock_movements ADD COLUMN invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL;
+      CREATE INDEX stock_movements_invoice ON stock_movements(invoice_id);
+      ALTER TABLE credit_notes ADD COLUMN restocked INTEGER NOT NULL DEFAULT 0 CHECK (restocked IN (0, 1));
+
+      -- Quote lines the customer picks: extras, and "choose one" groups (packages).
+      ALTER TABLE line_items ADD COLUMN optional INTEGER NOT NULL DEFAULT 0 CHECK (optional IN (0, 1));
+      ALTER TABLE line_items ADD COLUMN picked INTEGER NOT NULL DEFAULT 1 CHECK (picked IN (0, 1));
+      ALTER TABLE line_items ADD COLUMN choice_group TEXT;
+      -- The first time the customer opened the quote's page.
+      ALTER TABLE quotes ADD COLUMN opened_at TEXT;
+
+      CREATE TABLE quote_templates (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (length(trim(name)) > 0),
+        title TEXT NOT NULL,
+        currency TEXT NOT NULL,
+        valid_days INTEGER NOT NULL CHECK (valid_days BETWEEN 0 AND 365),
+        notes TEXT,
+        lines TEXT NOT NULL CHECK (json_valid(lines)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      -- A quote or an order invoiced in stages, such as 30% now and 70% on completion.
+      CREATE TABLE payment_stages (
+        id TEXT PRIMARY KEY,
+        quote_id TEXT REFERENCES quotes(id) ON DELETE CASCADE,
+        order_id TEXT REFERENCES sales_orders(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        share_bp INTEGER NOT NULL CHECK (share_bp BETWEEN 1 AND 10000),
+        invoice_id TEXT UNIQUE REFERENCES invoices(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        CHECK ((quote_id IS NULL) <> (order_id IS NULL))
+      ) STRICT;
+      CREATE INDEX payment_stages_quote ON payment_stages(quote_id, position);
+      CREATE INDEX payment_stages_order ON payment_stages(order_id, position);
+
+      -- One row for each overdue period that was charged for, so it is never charged twice.
+      CREATE TABLE late_fees (
+        id TEXT PRIMARY KEY,
+        invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+        period INTEGER NOT NULL CHECK (period >= 0),
+        charge_invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+        created_at TEXT NOT NULL,
+        UNIQUE (invoice_id, period)
+      ) STRICT;
+      CREATE INDEX late_fees_charge ON late_fees(charge_invoice_id);
+
+      -- The next deal SAM makes by itself: after a deal is won, or before a contract ends.
+      CREATE TABLE deal_renewals (
+        id TEXT PRIMARY KEY,
+        deal_id TEXT UNIQUE REFERENCES deals(id) ON DELETE CASCADE,
+        contract_id TEXT UNIQUE REFERENCES service_contracts(id) ON DELETE CASCADE,
+        months INTEGER CHECK (months BETWEEN 1 AND 120),
+        on_date TEXT,
+        days_before INTEGER CHECK (days_before BETWEEN 0 AND 365),
+        -- The date it was last made for, and the deal that came of it.
+        made_for TEXT,
+        made_deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK (
+          (deal_id IS NOT NULL AND contract_id IS NULL AND days_before IS NULL
+            AND (months IS NULL) <> (on_date IS NULL))
+          OR (contract_id IS NOT NULL AND deal_id IS NULL AND days_before IS NOT NULL
+            AND months IS NULL AND on_date IS NULL)
+        )
+      ) STRICT;
+
+      -- Money sent back to a card through Stripe. The id is Stripe's idempotency key.
+      CREATE TABLE refunds (
+        id TEXT PRIMARY KEY,
+        payment_id TEXT NOT NULL REFERENCES payments(id) ON DELETE CASCADE,
+        amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+        status TEXT NOT NULL CHECK (status IN ('sending', 'done', 'failed')),
+        stripe_id TEXT UNIQUE,
+        reason TEXT,
+        problem TEXT,
+        by_name TEXT,
+        created_at TEXT NOT NULL,
+        finished_at TEXT
+      ) STRICT;
+      CREATE INDEX refunds_payment ON refunds(payment_id);
+      -- Only one at a time, so two clicks can't both go out.
+      CREATE UNIQUE INDEX refunds_sending ON refunds(payment_id) WHERE status = 'sending';
+    `,
+    down: `
+      DROP TABLE refunds;
+      DROP TABLE deal_renewals;
+      DROP TABLE late_fees;
+      DROP TABLE payment_stages;
+      DROP TABLE quote_templates;
+      ALTER TABLE quotes DROP COLUMN opened_at;
+      ALTER TABLE line_items DROP COLUMN choice_group;
+      ALTER TABLE line_items DROP COLUMN picked;
+      ALTER TABLE line_items DROP COLUMN optional;
+      ALTER TABLE credit_notes DROP COLUMN restocked;
+      DROP INDEX stock_movements_invoice;
+      ALTER TABLE stock_movements DROP COLUMN invoice_id;
+      DROP TABLE invoice_costs;
+      ALTER TABLE products DROP COLUMN cost_cents;
+    `,
+  },
+  {
+    version: 60,
+    name: 'forms_and_bookings_extras',
+    up: `
+      -- Email addresses and whole domains whose form entries wait for a person.
+      CREATE TABLE blocked_senders (
+        address TEXT PRIMARY KEY CHECK (address = lower(trim(address)) AND address <> ''),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      -- Form entries that did not go straight in: nothing sent to the business is dropped, a
+      -- person adds each one or throws it away. Once decided, the answers are cleared.
+      CREATE TABLE held_entries (
+        id TEXT PRIMARY KEY,
+        form_id TEXT NOT NULL,
+        email TEXT,
+        reason TEXT NOT NULL CHECK (reason IN ('blocked', 'closed', 'too_fast', 'incomplete')),
+        detail TEXT,
+        fields TEXT NOT NULL CHECK (json_valid(fields)),
+        source_key TEXT NOT NULL UNIQUE,
+        received_at TEXT NOT NULL,
+        decision TEXT CHECK (decision IN ('added', 'thrown_away')),
+        decided_at TEXT,
+        CHECK ((decision IS NULL) = (decided_at IS NULL))
+      ) STRICT;
+      CREATE INDEX held_entries_waiting ON held_entries(received_at) WHERE decision IS NULL;
+      -- Most bookings a day, places in one time (a class), and when and how to remind people.
+      ALTER TABLE booking_pages ADD COLUMN daily_limit INTEGER CHECK (daily_limit IS NULL OR daily_limit BETWEEN 1 AND 500);
+      ALTER TABLE booking_pages ADD COLUMN capacity INTEGER NOT NULL DEFAULT 1 CHECK (capacity BETWEEN 1 AND 500);
+      ALTER TABLE booking_pages ADD COLUMN remind_minutes INTEGER CHECK (remind_minutes IS NULL OR remind_minutes BETWEEN 15 AND 20160);
+      ALTER TABLE booking_pages ADD COLUMN remind_by TEXT NOT NULL DEFAULT 'email' CHECK (remind_by IN ('email', 'text', 'both'));
+      -- The start time the person was last reminded of, so a moved booking is reminded again.
+      ALTER TABLE bookings ADD COLUMN reminded_start TEXT;
+      ALTER TABLE bookings ADD COLUMN remind_error TEXT;
+    `,
+    down: `
+      ALTER TABLE bookings DROP COLUMN remind_error;
+      ALTER TABLE bookings DROP COLUMN reminded_start;
+      ALTER TABLE booking_pages DROP COLUMN remind_by;
+      ALTER TABLE booking_pages DROP COLUMN remind_minutes;
+      ALTER TABLE booking_pages DROP COLUMN capacity;
+      ALTER TABLE booking_pages DROP COLUMN daily_limit;
+      DROP TABLE held_entries;
+      DROP TABLE blocked_senders;
+    `,
+  },
+  {
+    version: 61,
+    name: 'work_and_reports_extras',
+    up: `
+      -- Each person's own time zone, and when they are away and who covers for them.
+      ALTER TABLE users ADD COLUMN timezone TEXT;
+      ALTER TABLE users ADD COLUMN away_from TEXT;
+      ALTER TABLE users ADD COLUMN away_until TEXT;
+      ALTER TABLE users ADD COLUMN stand_in_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+
+      -- Tasks: who does it, what kind it is, own fields, smaller steps, and what it waits for.
+      ALTER TABLE tasks ADD COLUMN owner_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+      ALTER TABLE tasks ADD COLUMN type TEXT;
+      ALTER TABLE tasks ADD COLUMN custom TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(custom));
+      ALTER TABLE tasks ADD COLUMN parent_id TEXT REFERENCES tasks(id) ON DELETE CASCADE;
+      CREATE INDEX tasks_parent ON tasks(parent_id);
+      CREATE TABLE task_waits (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        waits_for_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        PRIMARY KEY (task_id, waits_for_id),
+        CHECK (task_id <> waits_for_id)
+      ) STRICT;
+      CREATE INDEX task_waits_for ON task_waits(waits_for_id);
+      CREATE TABLE project_templates (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+        tasks TEXT NOT NULL CHECK (json_valid(tasks)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      -- Own fields on more kinds of record.
+      ALTER TABLE tickets ADD COLUMN custom TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(custom));
+      ALTER TABLE quotes ADD COLUMN custom TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(custom));
+      ALTER TABLE invoices ADD COLUMN custom TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(custom));
+      CREATE TEMP TABLE field_defs_copy AS SELECT * FROM custom_field_defs;
+      DROP TABLE custom_field_defs;
+      CREATE TABLE custom_field_defs (
+        id TEXT PRIMARY KEY,
+        object_type TEXT NOT NULL CHECK (object_type IN (
+          'contact', 'company', 'deal', 'task', 'activity', 'ticket', 'quote', 'invoice'
+        )),
+        key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('text', 'number', 'boolean', 'date', 'select')),
+        options TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(options)),
+        required INTEGER NOT NULL DEFAULT 0 CHECK (required IN (0, 1)),
+        created_at TEXT NOT NULL,
+        formula TEXT,
+        UNIQUE (object_type, key)
+      ) STRICT;
+      INSERT INTO custom_field_defs
+        (id, object_type, key, label, type, options, required, created_at, formula)
+        SELECT id, object_type, key, label, type, options, required, created_at, formula
+        FROM field_defs_copy;
+      DROP TABLE field_defs_copy;
+
+      ALTER TABLE deals ADD COLUMN competitor TEXT;
+      -- Monthly goals that are a number of things done, not money.
+      CREATE TABLE activity_goals (
+        id TEXT PRIMARY KEY,
+        user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+        month TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('calls', 'meetings', 'tickets')),
+        target INTEGER NOT NULL CHECK (target > 0),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE UNIQUE INDEX activity_goals_one
+        ON activity_goals(coalesce(user_id, ''), month, kind);
+      -- Saved reports that are emailed to the team on a schedule.
+      CREATE TABLE report_schedules (
+        id TEXT PRIMARY KEY,
+        report_id TEXT NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+        every TEXT NOT NULL CHECK (every IN ('day', 'week', 'month')),
+        weekday INTEGER NOT NULL CHECK (weekday BETWEEN 0 AND 6),
+        day_of_month INTEGER NOT NULL CHECK (day_of_month BETWEEN 1 AND 28),
+        at TEXT NOT NULL,
+        user_ids TEXT NOT NULL CHECK (json_valid(user_ids)),
+        since TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX report_schedules_report ON report_schedules(report_id);
+    `,
+    down: `
+      DROP TABLE report_schedules;
+      DROP TABLE activity_goals;
+      ALTER TABLE deals DROP COLUMN competitor;
+      CREATE TEMP TABLE field_defs_copy AS SELECT * FROM custom_field_defs
+        WHERE object_type IN ('contact', 'company', 'deal');
+      DROP TABLE custom_field_defs;
+      CREATE TABLE custom_field_defs (
+        id TEXT PRIMARY KEY,
+        object_type TEXT NOT NULL CHECK (object_type IN ('contact', 'company', 'deal')),
+        key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('text', 'number', 'boolean', 'date', 'select')),
+        options TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(options)),
+        required INTEGER NOT NULL DEFAULT 0 CHECK (required IN (0, 1)),
+        created_at TEXT NOT NULL,
+        UNIQUE (object_type, key)
+      ) STRICT;
+      ALTER TABLE custom_field_defs ADD COLUMN formula TEXT;
+      INSERT INTO custom_field_defs
+        (id, object_type, key, label, type, options, required, created_at, formula)
+        SELECT id, object_type, key, label, type, options, required, created_at, formula
+        FROM field_defs_copy;
+      DROP TABLE field_defs_copy;
+      ALTER TABLE invoices DROP COLUMN custom;
+      ALTER TABLE quotes DROP COLUMN custom;
+      ALTER TABLE tickets DROP COLUMN custom;
+      DROP TABLE project_templates;
+      DROP TABLE task_waits;
+      DROP INDEX tasks_parent;
+      ALTER TABLE tasks DROP COLUMN parent_id;
+      ALTER TABLE tasks DROP COLUMN custom;
+      ALTER TABLE tasks DROP COLUMN type;
+      ALTER TABLE tasks DROP COLUMN owner_id;
+      ALTER TABLE users DROP COLUMN stand_in_id;
+      ALTER TABLE users DROP COLUMN away_until;
+      ALTER TABLE users DROP COLUMN away_from;
+      ALTER TABLE users DROP COLUMN timezone;
+    `,
+  },
 ];

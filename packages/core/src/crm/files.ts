@@ -58,17 +58,19 @@ const STORED = /^[A-Za-z0-9_-]{20,64}$/;
 /** base64 has 4 characters for every 3 bytes. */
 const MAX_BASE64 = Math.ceil(MAX_FILE_BYTES / 3) * 4;
 
+/** A file's bytes as people send them, base64 encoded. */
+export const fileData = z
+  .string()
+  .min(1, 'the file is empty')
+  .max(MAX_BASE64, 'the file is larger than 10 MB')
+  .regex(/^[A-Za-z0-9+/]*={0,2}$/, 'is not base64');
+
 const attachSchema = z
   .object({
     recordType: z.enum(FILE_RECORDS),
     recordId: z.string().min(1).max(100),
     name: z.string().max(1000),
-    /** The file's bytes, base64 encoded. */
-    data: z
-      .string()
-      .min(1, 'the file is empty')
-      .max(MAX_BASE64, 'the file is larger than 10 MB')
-      .regex(/^[A-Za-z0-9+/]*={0,2}$/, 'is not base64'),
+    data: fileData,
   })
   .strict();
 export type AttachFileInput = z.input<typeof attachSchema>;
@@ -122,6 +124,28 @@ function stored(
     : workspace.path('backups', 'files', row.stored_as);
 }
 
+/** Saves bytes in the files folder under a random name, which it returns. */
+export function storeFile(workspace: Workspace, bytes: Buffer): string {
+  const name = randomToken(24);
+  writeFileSync(stored(workspace, { stored_as: name }), bytes, { flag: 'wx' });
+  return name;
+}
+
+export function readStoredFile(
+  workspace: Workspace,
+  row: { stored_as: string; name: string },
+): Buffer {
+  const path = stored(workspace, row);
+  if (!existsSync(path)) {
+    throw new SamError('NOT_FOUND', `The file "${row.name}" is missing from the files folder`);
+  }
+  return readFileSync(path);
+}
+
+export function removeStoredFile(workspace: Workspace, row: { stored_as: string }): void {
+  rmSync(stored(workspace, row), { force: true });
+}
+
 function checkRecord(ctx: Ctx, type: FileRecord, id: string): void {
   if (type === 'contact') getContact(ctx, id);
   else if (type === 'company') getCompany(ctx, id);
@@ -170,7 +194,7 @@ export function attachFile(ctx: Ctx, workspace: Workspace, input: AttachFileInpu
   const row = {
     id: ctx.newId(),
     name: safeFileName(v.name),
-    stored_as: randomToken(24),
+    stored_as: storeFile(workspace, bytes),
     size_bytes: bytes.length,
     contact_id: null,
     company_id: null,
@@ -180,8 +204,6 @@ export function attachFile(ctx: Ctx, workspace: Workspace, input: AttachFileInpu
     uploaded_by: ctx.actor?.kind === 'user' ? ctx.actor.id : null,
     created_at: timestamp(ctx),
   };
-  const path = stored(workspace, row);
-  writeFileSync(path, bytes, { flag: 'wx' });
   try {
     ctx.db.transaction(() => {
       ctx.db
@@ -195,7 +217,7 @@ export function attachFile(ctx: Ctx, workspace: Workspace, input: AttachFileInpu
       fileEvent(ctx, getFile(ctx, row.id));
     })();
   } catch (error) {
-    rmSync(path, { force: true });
+    removeStoredFile(workspace, row);
     throw error;
   }
   return getFile(ctx, row.id);
@@ -229,11 +251,7 @@ export function readRecordFile(
   id: string,
 ): { file: RecordFile; bytes: Buffer } {
   const row = fileRow(ctx, id);
-  const path = stored(workspace, row);
-  if (!existsSync(path)) {
-    throw new SamError('NOT_FOUND', `The file "${row.name}" is missing from the files folder`);
-  }
-  return { file: fromRow(row), bytes: readFileSync(path) };
+  return { file: fromRow(row), bytes: readStoredFile(workspace, row) };
 }
 
 /** Owners and admins may delete any file; others only the files they added. */
@@ -256,7 +274,7 @@ export function deleteFile(
     throw new SamError('FORBIDDEN', 'Only the person who added a file, or an admin, can delete it');
   }
   ctx.db.prepare('DELETE FROM files WHERE id = ?').run(id);
-  rmSync(stored(workspace, row), { force: true });
+  removeStoredFile(workspace, row);
 }
 
 /** Every file of a person: on them and on their tickets (for privacy requests). */

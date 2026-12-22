@@ -13,6 +13,8 @@ import {
   type Quote,
   type Task,
 } from '../api.js';
+import { RenewalCard } from './MoneyExtras.js';
+import { AiBadge, BulkLabels, LabelChips, LabelFilter, RecordLabels } from '../care.js';
 import { ActionButton } from '../kit.js';
 import { cheer } from '../mobius.js';
 import {
@@ -42,6 +44,7 @@ import {
 } from './RecordCards.js';
 import { TimeCard } from './Time.js';
 import { ProjectsCard } from './Projects.js';
+import { CompetitorInput, DealCompetitor, NoNextStepCard, useNoNextStep } from './WorkReports.js';
 
 /** One board column's totals (core's StageSummary). */
 interface StageSummary {
@@ -72,6 +75,7 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
     limit: 500,
   });
   const stuck = useLoad<{ dealId: string; days: number }[]>('stuckDeals', {}, [deals.data]);
+  const noStep = useNoNextStep(deals.data);
   // Column totals in the home currency, converted on the server with each deal's rate.
   const summary = useLoad<StageSummary[]>(
     pipeline === undefined ? null : 'pipelineSummary',
@@ -82,6 +86,7 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
   const [over, setOver] = useState<string | null>(null);
   const [losing, setLosing] = useState<{ deal: Deal; stageId: string } | null>(null);
   const [peopleOf, setPeopleOf] = useState<Deal | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
   const action = useAction();
   const movable = can('moveDeal');
 
@@ -107,6 +112,7 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
         {can('exportCsv') ? (
           <ActionButton label="Export" run={() => downloadExport('deals')} />
         ) : null}
+        {can('renewals') ? <a href="#/renewals">Renewals</a> : null}
         {(pipelines.data?.length ?? 0) > 1 ? (
           <select
             aria-label="Pipeline"
@@ -129,6 +135,14 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
             setSettings(changeSettings(settings, { ownerId }));
           }}
         />
+        <LabelFilter
+          type="deal"
+          value={settings.label ?? ''}
+          version={deals.data}
+          onChange={(label) => {
+            setSettings(changeSettings(settings, { label }));
+          }}
+        />
         {can('createDeal') ? (
           <button
             type="button"
@@ -142,6 +156,7 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
         ) : null}
       </Header>
       <DealViews settings={settings} onChange={setSettings} can={can} />
+      <NoNextStepCard deals={noStep} />
       {adding ? (
         <NewDeal
           pipeline={pipeline}
@@ -172,6 +187,11 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
         />
       )}
       <ErrorNote error={action.error ?? deals.error} />
+      {picked.length > 0 ? (
+        <Card title={`${String(picked.length)} picked`}>
+          <BulkLabels type="deal" ids={picked} done={deals.reload} />
+        </Card>
+      ) : null}
       <div className="board">
         {pipeline.stages.map((s) => {
           const here = deals.data?.items.filter((d) => d.stageId === s.id) ?? [];
@@ -218,13 +238,36 @@ export function Deals({ can }: { can: (op: string) => boolean }) {
                     e.dataTransfer.setData('text/deal', d.id);
                   }}
                 >
-                  <a href={`#/deals/${d.id}`}>
-                    <strong>{d.name}</strong>
-                  </a>
+                  <span className="row">
+                    {can('changeLabels') ? (
+                      <input
+                        type="checkbox"
+                        aria-label={`Pick ${d.name}`}
+                        checked={picked.includes(d.id)}
+                        onChange={(e) => {
+                          setPicked(
+                            e.target.checked ? [...picked, d.id] : picked.filter((x) => x !== d.id),
+                          );
+                        }}
+                      />
+                    ) : null}
+                    <a href={`#/deals/${d.id}`}>
+                      <strong>{d.name}</strong>
+                    </a>
+                  </span>
+                  {d.madeByAi == null && (d.labels ?? []).length === 0 ? null : (
+                    <span className="row">
+                      <AiBadge by={d.madeByAi} />
+                      <LabelChips labels={d.labels} />
+                    </span>
+                  )}
                   <span>{money(d.amountCents, d.currency)}</span>
                   {stuckFor(d.id) === null ? null : (
                     <Badge tone="warn">stuck {String(stuckFor(d.id))} days</Badge>
                   )}
+                  {noStep.some((x) => x.dealId === d.id) ? (
+                    <Badge tone="warn">no next step</Badge>
+                  ) : null}
                   {d.closeDate === null ? null : (
                     <span className="muted small">closes {day(d.closeDate)}</span>
                   )}
@@ -381,6 +424,7 @@ function LostReason({
   const reasons = useLoad<string[]>('lostReasons');
   const [pick, setPick] = useState('');
   const [own, setOwn] = useState('');
+  const [competitor, setCompetitor] = useState(deal.competitor ?? '');
   const { busy, error, run } = useAction();
   const reason = pick === 'other' ? own.trim() : pick;
   return (
@@ -389,7 +433,14 @@ function LostReason({
         className="form-grid"
         onSubmit={(e) => {
           e.preventDefault();
-          void run(() => call('moveDeal', { id: deal.id, stageId, reason })).then((ok) => {
+          void run(() =>
+            call('moveDeal', {
+              id: deal.id,
+              stageId,
+              reason,
+              ...(competitor.trim() === '' ? {} : { competitor: competitor.trim() }),
+            }),
+          ).then((ok) => {
             if (ok) onDone();
           });
         }}
@@ -423,6 +474,11 @@ function LostReason({
             />
           </Field>
         ) : null}
+        <CompetitorInput
+          label="Who did they choose instead? (optional)"
+          value={competitor}
+          onChange={setCompetitor}
+        />
         <ErrorNote error={error ?? reasons.error} />
         <div className="row">
           <button type="submit" className="primary" disabled={busy || reason === ''}>
@@ -567,6 +623,7 @@ interface DealPageData {
 /** One deal on its own page: details, stage, people, notes, tasks, money and what happened. */
 export function DealPage({ id, can }: { id: string; can: (op: string) => boolean }) {
   const data = useLoad<DealPageData>('dealPage', { id });
+  const noStep = useNoNextStep(data.data).some((x) => x.dealId === id);
   const [losing, setLosing] = useState<string | null>(null);
   const team = useTeam();
   const action = useAction();
@@ -595,8 +652,10 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
   return (
     <>
       <Header title={d.name}>
+        <AiBadge by={d.madeByAi} full />
         <Badge>{stage?.name ?? 'stage'}</Badge>
         <Badge tone="good">{money(d.amountCents, d.currency)}</Badge>
+        {noStep ? <Badge tone="warn">no next step</Badge> : null}
         {can('moveDeal') ? (
           <select
             aria-label="Change stage"
@@ -626,6 +685,7 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
       <p>
         <a href="#/deals">← All deals</a>
       </p>
+      <RecordLabels type="deal" id={id} labels={d.labels} can={can} saved={data.reload} />
       {losing === null ? null : (
         <LostReason
           deal={d}
@@ -679,12 +739,22 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
             </dd>
             <dt>Owner</dt>
             <dd>{ownerName(team, d.ownerId)}</dd>
+            {d.competitor == null || can('updateDeal') ? null : (
+              <>
+                <dt>Competitor</dt>
+                <dd>{d.competitor}</dd>
+              </>
+            )}
             <OwnFields objectType="deal" custom={d.custom} />
           </dl>
+          {can('updateDeal') ? (
+            <DealCompetitor key={d.competitor} deal={d} done={data.reload} />
+          ) : null}
           {can('updateDeal') ? <DealFields deal={d} done={data.reload} /> : null}
         </Card>
         {can('dealScore') ? <DealScoreCard key={d.updatedAt} id={id} /> : null}
         {can('dealSplit') ? <DealCreditCard key={d.ownerId} deal={d} can={can} /> : null}
+        <RenewalCard key={`renew ${d.updatedAt}`} of={{ dealId: id }} can={can} />
         <DealPeople deal={d} can={can} />
         <NotesCard link={{ dealId: id }} notes={notes} can={can} saved={data.reload} />
         <TasksCard link={{ dealId: id }} tasks={tasks} can={can} saved={data.reload} />
@@ -712,7 +782,13 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
       </div>
       <TimelineCard items={timeline.items} error={null} />
       {can('history') ? (
-        <HistoryCard recordType="deal" recordId={id} version={d.updatedAt} />
+        <HistoryCard
+          recordType="deal"
+          recordId={id}
+          version={d.updatedAt}
+          can={can}
+          undone={data.reload}
+        />
       ) : null}
     </>
   );

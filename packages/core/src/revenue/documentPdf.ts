@@ -4,10 +4,11 @@ import type { Ctx } from '../crm/context.js';
 import { creditNoteLabel, getCreditNote } from './creditNotes.js';
 import { businessDate, formatDate, needSettings } from './documents.js';
 import { getInvoice, invoiceLabel } from './invoices.js';
-import type { NewLine, Totals } from './lines.js';
+import { EXTRAS, extraName, type NewLine, type Totals } from './lines.js';
 import { formatMoney } from './money.js';
 import { PAGE, PdfWriter, printable, textWidth, wrapText } from './pdf.js';
 import { getQuote, quoteLabel } from './quotes.js';
+import { stagesInWords } from './stages.js';
 
 /** Quotes, invoices and credit notes as PDF files, with the same numbers as on the screen. */
 export interface DocumentFile {
@@ -30,16 +31,18 @@ interface Doc extends Totals {
   notes: string[];
 }
 
-const LEFT = 48;
-const RIGHT = PAGE.width - 48;
-const BOTTOM = PAGE.height - 64;
+export const LEFT = 48;
+export const RIGHT = PAGE.width - 48;
+export const BOTTOM = PAGE.height - 64;
 const percent = (bp: number) => (bp === 0 ? '' : `${String(bp / 100)}%`);
 
-function build(ctx: Ctx, doc: Doc): DocumentFile {
+/** The top of a document: who it is from, what it is, and who it is for. Returns where it ends. */
+export function letterhead(
+  ctx: Ctx,
+  pdf: PdfWriter,
+  doc: Pick<Doc, 'kind' | 'label' | 'facts' | 'contactId' | 'companyId'>,
+): number {
   const settings = needSettings(ctx);
-  const money = (cents: number) => printable(formatMoney(cents, doc.currency), 'an amount');
-  const pdf = new PdfWriter();
-  pdf.addPage();
   let y = 64;
 
   // Who it is from, and what it is.
@@ -86,6 +89,23 @@ function build(ctx: Ctx, doc: Doc): DocumentFile {
     }
     y += 12;
   }
+  return y;
+}
+
+/** "INV-1001 · page 1 of 2" at the foot of every page. */
+export function pageNumbers(pdf: PdfWriter, label: string): void {
+  const pages = pdf.pageCount;
+  for (let p = 0; p < pages; p += 1) {
+    const foot = `${label}${pages === 1 ? '' : ` · page ${String(p + 1)} of ${String(pages)}`}`;
+    pdf.text(foot, RIGHT, PAGE.height - 32, { size: 8, gray: 0.45, right: true, page: p });
+  }
+}
+
+function build(ctx: Ctx, doc: Doc): DocumentFile {
+  const money = (cents: number) => printable(formatMoney(cents, doc.currency), 'an amount');
+  const pdf = new PdfWriter();
+  pdf.addPage();
+  let y = letterhead(ctx, pdf, doc);
   if (doc.title !== undefined) {
     for (const l of wrapText(printable(doc.title, 'the title'), RIGHT - LEFT, 12, true)) {
       pdf.text(l, LEFT, y, { size: 12, bold: true });
@@ -182,18 +202,17 @@ function build(ctx: Ctx, doc: Doc): DocumentFile {
     y += 8;
   }
 
-  const pages = pdf.pageCount;
-  for (let p = 0; p < pages; p += 1) {
-    const foot = `${doc.label}${pages === 1 ? '' : ` · page ${String(p + 1)} of ${String(pages)}`}`;
-    pdf.text(foot, RIGHT, PAGE.height - 32, { size: 8, gray: 0.45, right: true, page: p });
-  }
+  pageNumbers(pdf, doc.label);
   return { name: `${doc.label}.pdf`, bytes: pdf.finish(`${doc.kind} ${doc.label}`) };
 }
 
 export function quotePdf(ctx: Ctx, id: string): DocumentFile {
   const q = getQuote(ctx, id);
+  const extras = q.lines.filter((l) => l.picked === false);
+  const stages = stagesInWords(ctx, q.id);
   return build(ctx, {
     ...q,
+    lines: q.lines.filter((l) => l.picked !== false),
     kind: 'Quote',
     label: quoteLabel(q),
     facts: [
@@ -204,7 +223,20 @@ export function quotePdf(ctx: Ctx, id: string): DocumentFile {
       ...(q.status === 'draft' ? [['Status', 'draft'] satisfies [string, string]] : []),
     ],
     after: [],
-    notes: q.notes === null ? [] : [q.notes],
+    notes: [
+      ...(extras.length === 0 || q.status === 'accepted'
+        ? []
+        : [
+            [
+              EXTRAS,
+              ...extras.map(
+                (l) => `- ${extraName(l)}: ${formatMoney(l.netCents + l.taxCents, q.currency)}`,
+              ),
+            ].join('\n'),
+          ]),
+      ...(stages === null ? [] : [stages]),
+      ...(q.notes === null ? [] : [q.notes]),
+    ],
   });
 }
 

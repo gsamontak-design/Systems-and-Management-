@@ -39,7 +39,7 @@ export function EntryRulesCard({ type }: { type: 'contact' | 'company' }) {
     <Card title="What must be filled in">
       <p className="muted">
         {type === 'contact'
-          ? 'A contact can’t be saved with a status until these are filled in. People who reach you by themselves, through a form, a booking or an email, are always let in.'
+          ? 'A contact can’t be saved with a status until these are filled in. People who reach you by themselves, through a form, a booking or an email, are always let in, and you get a task to fill in what is missing.'
           : 'A company can’t be saved until these are filled in.'}{' '}
         Records you already have can still be changed. For deals, open Settings and choose what each
         stage needs.

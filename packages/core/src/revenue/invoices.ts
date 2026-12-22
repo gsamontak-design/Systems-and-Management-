@@ -23,6 +23,8 @@ import {
   type LineItem,
 } from './lines.js';
 import { currencyInput, defaultCurrency, formatMoney, moneyInput, toCents } from './money.js';
+import { chosenLines } from './choices.js';
+import { returnSold, takeSold } from './invoiceStock.js';
 import { getQuote, quoteLabel } from './quotes.js';
 import { getCompany } from '../crm/companies.js';
 import { getDeal } from '../crm/deals.js';
@@ -249,6 +251,12 @@ export function invoiceFromQuote(
   options: { dueDays?: number; notes?: string | null } = {},
 ): Invoice {
   const q = getQuote(ctx, quoteId);
+  if (ctx.db.prepare('SELECT 1 FROM payment_stages WHERE quote_id = ?').get(q.id)) {
+    throw new SamError(
+      'CONFLICT',
+      `${quoteLabel(q)} is invoiced in stages; make the invoice from its stages`,
+    );
+  }
   const existing = ctx.db.prepare('SELECT id FROM invoices WHERE quote_id = ?').get(q.id) as
     { id: string } | undefined;
   if (existing !== undefined) return getInvoice(ctx, existing.id);
@@ -288,7 +296,7 @@ export function invoiceFromQuote(
     currency: q.currency,
     dueDays: o.dueDays ?? 14,
     notes: o.notes === undefined ? q.notes : o.notes,
-    lines: q.lines.map((l) => ({ ...l })),
+    lines: chosenLines(q.lines),
   });
 }
 
@@ -317,6 +325,32 @@ function keepOrderLines(ctx: Ctx, inv: Invoice, lines: Omit<LineItem, 'id'>[]): 
   }
 }
 
+/**
+ * A draft for a payment stage keeps its amounts, so the stages still add up to the whole. Its
+ * wording may change. Returns the lines to save, or null when the draft isn't for a stage.
+ */
+function stageLines(
+  ctx: Ctx,
+  inv: Invoice,
+  currency: string,
+  lines: Omit<LineItem, 'id'>[],
+): Omit<LineItem, 'id'>[] | null {
+  if (!ctx.db.prepare('SELECT 1 FROM payment_stages WHERE invoice_id = ?').get(inv.id)) return null;
+  const amounts = (all: Omit<LineItem, 'id'>[]) =>
+    all.map((l) => [l.quantity, l.unitPriceCents, l.discountBp, l.taxRateBp].join()).join(' ');
+  if (currency !== inv.currency || amounts(lines) !== amounts(inv.lines)) {
+    throw new SamError(
+      'CONFLICT',
+      'This draft is one stage of a payment plan, so its amounts stay as they are. To change them, delete the draft and change the stages.',
+    );
+  }
+  return inv.lines.map((l, i) => ({
+    ...l,
+    name: lines[i]?.name ?? l.name,
+    description: lines[i]?.description ?? null,
+  }));
+}
+
 /** Changes a draft invoice. Issued invoices can't change: void and make a new one. */
 export function updateInvoice(ctx: Ctx, id: string, patch: Partial<InvoiceInput>): Invoice {
   const v = parseInput(invoiceSchema.partial(), patch, 'invoice change');
@@ -337,10 +371,11 @@ export function updateInvoice(ctx: Ctx, id: string, patch: Partial<InvoiceInput>
   if (currency !== inv.currency && v.lines === undefined) {
     throw new SamError('VALIDATION', 'Give the lines again when changing the currency');
   }
-  const lines =
+  const asked =
     v.lines === undefined
       ? inv.lines
       : buildLines(ctx, v.lines, currency, { companyId, contactId });
+  const lines = stageLines(ctx, inv, currency, asked) ?? asked;
   if (v.lines !== undefined) keepOrderLines(ctx, inv, lines);
   const totals = totalsOf(lines);
   ctx.db.transaction(() => {
@@ -386,6 +421,7 @@ export function issueInvoice(ctx: Ctx, id: string): Invoice {
         "UPDATE invoices SET status = 'open', issue_date = ?, due_date = ?, updated_at = ? WHERE id = ?",
       )
       .run(today, addDays(today, inv.dueDays), timestamp(ctx), inv.id);
+    takeSold(ctx, inv.id, inv.currency);
     if (inv.contactId !== null) {
       recordEvent(ctx, {
         type: 'invoice.issued',
@@ -607,9 +643,12 @@ export function voidInvoice(ctx: Ctx, id: string): Invoice {
   if (inv.status === 'draft')
     throw new SamError('CONFLICT', 'Delete a draft instead of voiding it');
   const now = timestamp(ctx);
-  ctx.db
-    .prepare("UPDATE invoices SET status = 'void', voided_at = ?, updated_at = ? WHERE id = ?")
-    .run(now, now, inv.id);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare("UPDATE invoices SET status = 'void', voided_at = ?, updated_at = ? WHERE id = ?")
+      .run(now, now, inv.id);
+    returnSold(ctx, inv.id);
+  })();
   return getInvoice(ctx, inv.id);
 }
 

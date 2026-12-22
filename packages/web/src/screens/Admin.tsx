@@ -24,6 +24,7 @@ export function SettingsTabs({ current, can }: { current: string; can: Can }) {
         { path: 'settings', label: 'Business and connections' },
         { path: 'pipelines', label: 'Pipelines', show: can('createPipeline') },
         { path: 'scoring', label: 'Lead scoring', show: can('createScoreRule') },
+        { path: 'ai', label: 'AI control', show: can('aiStopped') },
         { path: 'keys', label: 'API keys', show: can('apiKeys') },
         { path: 'hooks', label: 'Webhooks', show: can('inboundWebhooks') },
       ]}

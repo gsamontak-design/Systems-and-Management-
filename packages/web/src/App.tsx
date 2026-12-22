@@ -27,7 +27,7 @@ import { JumpTo } from './jump.js';
 import { ShowIn } from './currency.js';
 import { Logo } from './logo.js';
 import { Mobius } from './mobius.js';
-import { ApiError, call, type User } from './api.js';
+import { ApiError, call, setZone, type User } from './api.js';
 import { ErrorNote, Field, useAction, useLoad } from './ui.js';
 import { Home } from './screens/Home.js';
 import { Ask } from './screens/Ask.js';
@@ -41,7 +41,9 @@ import {
   ListPage,
   Lists,
 } from './screens/ContactTools.js';
+import { AddressCheckPage } from './screens/EmailExtras.js';
 import { DealPage, Deals } from './screens/Deals.js';
+import { MoneyReports, Renewals } from './screens/MoneyExtras.js';
 import {
   ArticlePage,
   BookingPageView,
@@ -63,6 +65,7 @@ import {
   Surveys,
   TrackingLinks,
 } from './screens/Marketing.js';
+import { Reviews, WebsiteVisits } from './screens/Website.js';
 import { Playbooks } from './screens/Playbooks.js';
 import { Snippets } from './screens/Snippets.js';
 import { ChangePage, Changes } from './screens/Changes.js';
@@ -89,6 +92,8 @@ import { SalesOrderPage, SalesOrders } from './screens/SalesOrders.js';
 import { Reports } from './screens/Reports.js';
 import { Automations, AutomationEditor } from './screens/Automations.js';
 import { LookupTablePage, LookupTables, SharedValues } from './screens/AutomationData.js';
+import { AiControl, AiStoppedNote } from './screens/AiControl.js';
+import { DataQuality } from './screens/DataQuality.js';
 import { Approvals } from './screens/Approvals.js';
 import { GatheringPage, Gatherings } from './screens/Gatherings.js';
 import { Records } from './screens/Records.js';
@@ -101,6 +106,8 @@ import { Notifications, type NotificationList } from './screens/Notifications.js
 
 export interface Me {
   user: User;
+  /** The time zone their screens use: their own, or the business's. */
+  zone?: string;
   operations: string[];
   /** The business requires two-step sign-in and this person hasn't set it up yet. */
   twoStepSetupNeeded?: boolean;
@@ -171,6 +178,20 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'lists', label: 'Lists', needs: 'segments', hidden: true, group: 'contacts' },
   { path: 'import', label: 'Import', needs: 'importContacts', hidden: true, group: 'contacts' },
   { path: 'duplicates', label: 'Duplicates', needs: 'duplicates', hidden: true, group: 'contacts' },
+  {
+    path: 'quality',
+    label: 'Data quality',
+    needs: 'dataQuality',
+    hidden: true,
+    group: 'contacts',
+  },
+  {
+    path: 'email-check',
+    label: 'Email check',
+    needs: 'checkAddresses',
+    hidden: true,
+    group: 'contacts',
+  },
   { path: 'fields', label: 'Fields', needs: 'defineCustomField', hidden: true, group: 'contacts' },
   { path: 'scripts', label: 'Call scripts', needs: 'playbooks', hidden: true, group: 'contacts' },
   { path: 'health', label: 'Health', needs: 'customersHealth', hidden: true, group: 'contacts' },
@@ -179,6 +200,8 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'pages', label: 'Pages', needs: 'landingPages', hidden: true, group: 'emails' },
   { path: 'gatherings', label: 'Events', needs: 'gatherings', hidden: true, group: 'emails' },
   { path: 'surveys', label: 'Surveys', needs: 'surveyResults', hidden: true, group: 'emails' },
+  { path: 'reviews', label: 'Reviews', needs: 'reviewRequests', hidden: true, group: 'emails' },
+  { path: 'website', label: 'Website', needs: 'websiteTracking', hidden: true, group: 'emails' },
   {
     path: 'calendar',
     label: 'Calendar',
@@ -201,6 +224,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'emails',
   },
   { path: 'deals', label: 'Deals', needs: 'deals' },
+  { path: 'renewals', label: 'Renewals', needs: 'renewals', hidden: true, group: 'deals' },
   { path: 'tasks', label: 'Tasks', needs: 'tasks' },
   { path: 'projects', label: 'Projects', needs: 'projects' },
   { path: 'tickets', label: 'Support', needs: 'tickets' },
@@ -242,6 +266,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'money',
   },
   { path: 'expenses', label: 'Expenses', needs: 'expenses', hidden: true, group: 'money' },
+  {
+    path: 'money-reports',
+    label: 'Tax and profit',
+    needs: 'taxReport',
+    hidden: true,
+    group: 'money',
+  },
   { path: 'reports', label: 'Reports', needs: 'report' },
   { path: 'automations', label: 'Automations', needs: 'workflows' },
   { path: 'tables', label: 'Tables', needs: 'lookupTables', hidden: true, group: 'automations' },
@@ -271,6 +302,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     hidden: true,
     group: 'settings',
   },
+  { path: 'ai', label: 'AI control', needs: 'aiStopped', hidden: true, group: 'settings' },
   { path: 'keys', label: 'API keys', needs: 'apiKeys', hidden: true, group: 'settings' },
   { path: 'hooks', label: 'Webhooks', needs: 'inboundWebhooks', hidden: true, group: 'settings' },
   { path: 'activity', label: 'Activity', needs: 'activity' },
@@ -305,7 +337,9 @@ export function App() {
 
   const refresh = useCallback(async () => {
     try {
-      setMe(await call<Me>('me'));
+      const signedIn = await call<Me>('me');
+      setZone(signedIn.zone);
+      setMe(signedIn);
       setState('in');
     } catch (e) {
       if (!(e instanceof ApiError) || e.status !== 401) throw e;
@@ -356,6 +390,12 @@ export function App() {
     case 'import':
       page = <Import can={can} />;
       break;
+    case 'email-check':
+      page = <AddressCheckPage can={can} />;
+      break;
+    case 'quality':
+      page = <DataQuality can={can} />;
+      break;
     case 'duplicates':
       page = <Duplicates can={can} />;
       break;
@@ -393,6 +433,12 @@ export function App() {
       page =
         id === undefined ? <PurchaseOrders can={can} /> : <PurchaseOrderPage id={id} can={can} />;
       break;
+    case 'money-reports':
+      page = <MoneyReports can={can} />;
+      break;
+    case 'renewals':
+      page = <Renewals can={can} />;
+      break;
     case 'expenses':
       page = <Expenses can={can} />;
       break;
@@ -407,6 +453,12 @@ export function App() {
       break;
     case 'surveys':
       page = <Surveys can={can} />;
+      break;
+    case 'reviews':
+      page = <Reviews can={can} />;
+      break;
+    case 'website':
+      page = <WebsiteVisits can={can} />;
       break;
     case 'calendar':
       page = <MarketingCalendar can={can} />;
@@ -487,16 +539,19 @@ export function App() {
       page = <Team me={me.user} />;
       break;
     case 'signin':
-      page = <YourSignIn mustSetUp={mustSetUp} onChange={() => void refresh()} />;
+      page = <YourSignIn can={can} mustSetUp={mustSetUp} onChange={() => void refresh()} />;
       break;
     case 'settings':
-      page = <Settings can={can} />;
+      page = <Settings can={can} aiChanged={reshow} />;
       break;
     case 'pipelines':
       page = <Pipelines can={can} />;
       break;
     case 'scoring':
       page = <Scoring can={can} />;
+      break;
+    case 'ai':
+      page = <AiControl can={can} changed={reshow} />;
       break;
     case 'keys':
       page = <ApiKeys can={can} />;
@@ -621,6 +676,7 @@ export function App() {
           </div>
         </div>
         <main className="main" key={`${screen} ${String(shown)}`}>
+          <AiStoppedNote place={parts.join('/')} />
           {page}
         </main>
       </div>

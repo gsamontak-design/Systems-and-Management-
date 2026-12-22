@@ -33,6 +33,9 @@ export interface StockMovement {
   note: string | null;
   orderId: string | null;
   orderNumber: number | null;
+  /** The invoice that sold it or brought it back. */
+  invoiceId: string | null;
+  invoiceNumber: number | null;
   byName: string | null;
   createdAt: string;
 }
@@ -132,7 +135,7 @@ const movementSchema = z
   .strict();
 export type StockMovementInput = z.input<typeof movementSchema>;
 
-/** Adds one movement. Only this and receiving a purchase order change stock. */
+/** Adds one movement. Everything that changes stock comes through here. */
 export function insertMovement(
   ctx: Ctx,
   m: {
@@ -141,12 +144,13 @@ export function insertMovement(
     reason: StockMovement['reason'];
     note?: string | null;
     orderId?: string;
+    invoiceId?: string;
   },
 ): void {
   ctx.db
     .prepare(
-      `INSERT INTO stock_movements (id, product_id, quantity, reason, note, order_id, by_name, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO stock_movements (id, product_id, quantity, reason, note, order_id, invoice_id, by_name, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       ctx.newId(),
@@ -155,6 +159,7 @@ export function insertMovement(
       m.reason,
       m.note ?? null,
       m.orderId ?? null,
+      m.invoiceId ?? null,
       ctx.actor?.name ?? null,
       timestamp(ctx),
     );
@@ -175,8 +180,12 @@ export function recordStockMovement(ctx: Ctx, input: StockMovementInput): Produc
   if (v.reason !== 'counted' && quantity === 0) {
     throw new SamError('VALIDATION', 'Say how many');
   }
-  if (s.onHand + quantity < 0) {
-    throw new SamError('CONFLICT', `There are only ${String(s.onHand)} of ${s.name} in stock`);
+  // Invoices may have sold more than was counted, so putting some back is always fine.
+  if (quantity < 0 && s.onHand + quantity < 0) {
+    throw new SamError(
+      'CONFLICT',
+      `There are only ${String(Math.max(0, s.onHand))} of ${s.name} in stock`,
+    );
   }
   if (quantity === 0) return s; // Counted, and it was right.
   return changeStock(ctx, s.productId, () => {
@@ -193,8 +202,8 @@ export function recordStockMovement(ctx: Ctx, input: StockMovementInput): Produc
 export function stockMovements(ctx: Ctx, productId: string): StockMovement[] {
   const rows = ctx.db
     .prepare(
-      `SELECT m.*, o.number AS order_number FROM stock_movements m
-       LEFT JOIN purchase_orders o ON o.id = m.order_id
+      `SELECT m.*, o.number AS order_number, i.number AS invoice_number FROM stock_movements m
+       LEFT JOIN purchase_orders o ON o.id = m.order_id LEFT JOIN invoices i ON i.id = m.invoice_id
        WHERE m.product_id = ? ORDER BY m.created_at DESC, m.id DESC LIMIT 200`,
     )
     .all(getProduct(ctx, productId).id) as {
@@ -205,6 +214,8 @@ export function stockMovements(ctx: Ctx, productId: string): StockMovement[] {
     note: string | null;
     order_id: string | null;
     order_number: number | null;
+    invoice_id: string | null;
+    invoice_number: number | null;
     by_name: string | null;
     created_at: string;
   }[];
@@ -216,6 +227,8 @@ export function stockMovements(ctx: Ctx, productId: string): StockMovement[] {
     note: r.note,
     orderId: r.order_id,
     orderNumber: r.order_number,
+    invoiceId: r.invoice_id,
+    invoiceNumber: r.invoice_number,
     byName: r.by_name,
     createdAt: r.created_at,
   }));

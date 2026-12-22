@@ -13,7 +13,9 @@ import { listCustomFields } from '../crm/customFields.js';
 import { getSettings } from '../settings/settings.js';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
-import type { ActionRegistry } from './actions.js';
+import { aiStopped, AI_STOPPED } from '../ai/aiSwitch.js';
+import { RetryLater, type ActionRegistry } from './actions.js';
+import { AI_DETAIL } from './aiReview.js';
 import { stepValues } from './values.js';
 
 /**
@@ -38,7 +40,17 @@ export type ModelSource = () => ChatModel | null;
 const MAX_INPUT = 8000;
 const text = z.string().trim().min(1).max(MAX_INPUT);
 
-function modelOrThrow(getModel: ModelSource): ChatModel {
+/** How long a run waits before looking again whether AI is back on. */
+const STOPPED_MINUTES = 15;
+
+/** The model for a step. While all AI is stopped the run waits, and carries on after. */
+export function modelOrThrow(ctx: Ctx, getModel: ModelSource): ChatModel {
+  if (aiStopped(ctx) !== null) {
+    throw new RetryLater(
+      'All AI is switched off. This run carries on after it is turned back on.',
+      new Date(ctx.now().getTime() + STOPPED_MINUTES * 60_000),
+    );
+  }
   const model = getModel();
   if (model === null) {
     // Thrown as an ordinary error so the step is tried again before it counts as failed.
@@ -124,7 +136,7 @@ function saveToField(ctx: Ctx, contactId: string, field: string | undefined, val
   if (!known) {
     throw new SamError('VALIDATION', `There is no contact field "${field}" to save to`);
   }
-  updateContact(ctx, contactId, { custom: { [field]: value } });
+  updateContact({ ...ctx, ai: ctx.ai ?? AI_DETAIL }, contactId, { custom: { [field]: value } });
 }
 
 const fieldKey = z
@@ -146,7 +158,7 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
         })
         .strict(),
       run: async (ac, p) => {
-        const model = modelOrThrow(getModel);
+        const model = modelOrThrow(ac.ctx, getModel);
         const words = p.maxWords ?? 120;
         const out = await writeGuarded(
           ac.ctx,
@@ -172,7 +184,7 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
         })
         .strict(),
       run: async (ac, p) => {
-        const model = modelOrThrow(getModel);
+        const model = modelOrThrow(ac.ctx, getModel);
         const raw = await ask(
           model,
           `You sort messages for ${business(ac.ctx)}. Answer with JSON {"category": one of ${JSON.stringify(p.categories)}}. ${p.guidance ?? ''} ${DATA_RULE}`,
@@ -215,7 +227,7 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
         })
         .strict(),
       run: async (ac, p) => {
-        const model = modelOrThrow(getModel);
+        const model = modelOrThrow(ac.ctx, getModel);
         const wanted = p.fields
           .map((f) => `- ${f.name}${f.description === undefined ? '' : `: ${f.description}`}`)
           .join('\n');
@@ -255,7 +267,7 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
         })
         .strict(),
       run: async (ac, p) => {
-        const model = modelOrThrow(getModel);
+        const model = modelOrThrow(ac.ctx, getModel);
         const words = p.maxWords ?? 60;
         const out = await writeGuarded(
           ac.ctx,
@@ -271,6 +283,11 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
 }
 
 /** AI steps need the local AI turned on. */
-export function aiNeed(getModel: ModelSource): () => string | null {
-  return () => (getModel() === null ? 'Turn on the local AI in Settings > Connections' : null);
+export function aiNeed(getModel: ModelSource): (ctx: Ctx) => string | null {
+  return (ctx) =>
+    aiStopped(ctx) !== null
+      ? AI_STOPPED
+      : getModel() === null
+        ? 'Turn on the local AI in Settings > Connections'
+        : null;
 }

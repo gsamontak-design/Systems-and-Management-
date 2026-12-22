@@ -116,6 +116,11 @@ export function createSmtpTransport(input: SmtpConfig): SmtpTransport {
           from: { name: email.from.name, address: email.from.address },
           ...(email.replyTo === undefined ? {} : { replyTo: email.replyTo }),
           to: email.to,
+          ...(email.cc === undefined ? {} : { cc: email.cc }),
+          // Who gets it is said to the mail server only, so hidden copies are never in the email.
+          ...(email.deliverTo === undefined
+            ? {}
+            : { envelope: { from: email.from.address, to: email.deliverTo } }),
           subject: email.subject,
           text: email.text,
           html: email.html,
@@ -124,7 +129,7 @@ export function createSmtpTransport(input: SmtpConfig): SmtpTransport {
           ...(email.calendar === undefined
             ? {}
             : { icalEvent: { method: email.calendar.method, content: email.calendar.content } }),
-          ...(email.inline === undefined ? {} : { attachments: email.inline }),
+          attachments: [...(email.inline ?? []), ...(email.attachments ?? [])],
         });
         return { providerMessageId: info.messageId };
       } catch (error) {

@@ -100,6 +100,13 @@ import { AutomationTabs, LookupFields } from './AutomationData.js';
 
 type Can = (op: string) => boolean;
 
+/** A step that sends words the AI wrote (core's ReviewedStep). */
+interface ReviewedStep {
+  nodeId: string;
+  /** False when an owner lets it send without anyone reading first. */
+  waits: boolean;
+}
+
 const STEP_KINDS: { type: StepType; label: string; hint: string }[] = [
   { type: 'wait', label: 'Wait', hint: 'Pause for a while' },
   { type: 'wait_until', label: 'Wait until a date', hint: 'A set day, or a date in their record' },
@@ -316,6 +323,11 @@ function StepBox({ data, selected }: NodeProps<Box>) {
         <span className="box-kind">{KIND_NAMES[data.kind] ?? data.kind}</span>
       </span>
       <span className="box-title">{data.title}</span>
+      {data.review === undefined ? null : (
+        <span className="box-note">
+          {data.review ? 'AI text: waits for your OK' : 'AI text: sent unread'}
+        </span>
+      )}
       <div className="box-outs">
         {data.outs.map((o, i) => (
           <span
@@ -339,6 +351,7 @@ function boxes(
   startAt: XY,
   prev: Box[],
   ran?: Map<string, RunMark>,
+  review?: ReviewedStep[],
 ): Box[] {
   const old = new Map(prev.map((n) => [n.id, n]));
   return toCanvas(def, startAt).nodes.map((n) => {
@@ -364,6 +377,7 @@ function boxes(
               outs: outlets(n.step).map((o) => ({ handle: o.handle, label: o.label })),
               start: false,
               ran: ran?.get(n.id),
+              review: review?.find((r) => r.nodeId === n.id)?.waits,
             },
     };
   });
@@ -394,6 +408,8 @@ interface CanvasProps {
   toolbar?: ReactNode | undefined;
   /** How each step went in the last run. */
   ran?: Map<string, RunMark> | undefined;
+  /** The steps that send words the AI wrote. */
+  review?: ReviewedStep[] | undefined;
 }
 
 function Canvas({
@@ -406,14 +422,15 @@ function Canvas({
   onStartMoved,
   toolbar,
   ran,
+  review,
 }: CanvasProps) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Box>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const flow = useReactFlow();
   useEffect(() => {
-    setNodes((prev) => boxes(def, labels, startAt, prev, ran));
+    setNodes((prev) => boxes(def, labels, startAt, prev, ran, review));
     setEdges((prev) => arrows(def, prev));
-  }, [def, labels, startAt, ran, setNodes, setEdges]);
+  }, [def, labels, startAt, ran, review, setNodes, setEdges]);
   // Keep every step in view as steps are added or drawn, so none hide under the map.
   const count = def.nodes.length;
   useEffect(() => {
@@ -622,6 +639,7 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
     [actions.data],
   );
   const step = def.nodes.find((n) => n.id === selected) ?? null;
+  const review = useLoad<ReviewedStep[]>('aiReviewSteps', { definition: def });
   const issues = problems(def);
   const workflow = loaded.data?.workflow;
 
@@ -862,6 +880,7 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
             startAt={startAt}
             onStartMoved={setStartAt}
             ran={ran}
+            review={review.data ?? undefined}
             toolbar={
               <>
                 <button
@@ -1017,6 +1036,8 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
           ) : (
             <StepEditor
               key={step.id}
+              review={review.data?.find((r) => r.nodeId === step.id)}
+              owner={can('createUser')}
               step={step}
               actions={actions.data ?? []}
               events={events.data ?? []}
@@ -1359,6 +1380,8 @@ function DurationInput({
 
 function StepEditor({
   step,
+  review,
+  owner,
   actions,
   events,
   disabled,
@@ -1367,6 +1390,10 @@ function StepEditor({
   onClose,
 }: {
   step: Step;
+  /** Set when this step sends words the AI wrote. */
+  review: ReviewedStep | undefined;
+  /** Only an owner may switch the check off. */
+  owner: boolean;
   actions: ActionInfo[];
   events: string[];
   disabled: boolean;
@@ -1413,6 +1440,26 @@ function StepEditor({
             </select>
           </Field>
           <p className="muted small">{actions.find((a) => a.name === step.action)?.description}</p>
+          {review === undefined ? null : (
+            <div className="ai-review" role="note">
+              <p>
+                {review.waits
+                  ? 'The AI writes part of this message, so it waits under Approvals until someone reads it and says yes. After 7 days without an answer it is not sent.'
+                  : 'The AI writes part of this message, and it is sent without anyone reading it first.'}
+              </p>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  disabled={disabled || (!owner && step.aiReview !== false)}
+                  checked={step.aiReview === false}
+                  onChange={(e) => {
+                    onChange({ aiReview: e.target.checked ? false : undefined });
+                  }}
+                />
+                Send without a person reading it{owner ? '' : ' (only an owner can choose this)'}
+              </label>
+            </div>
+          )}
           <p className="muted small">
             Text can use {'{{firstName}}'} and other contact fields, {'{{trigger.…}}'} for what
             started the run (e.g. {'{{trigger.answers.message}}'}), and {'{{steps.<step id>.…}}'}{' '}

@@ -18,6 +18,7 @@ interface PopupField {
   type: string;
   required?: boolean;
   options?: string[];
+  newPage?: boolean;
   showIf?: { field: string; is: string };
 }
 
@@ -35,6 +36,7 @@ function isField(v: unknown): v is PopupField {
     isText(f.label, 200) &&
     isText(f.type, 20) &&
     (f.required === undefined || typeof f.required === 'boolean') &&
+    (f.newPage === undefined || typeof f.newPage === 'boolean') &&
     (f.options === undefined ||
       (Array.isArray(f.options) &&
         f.options.length <= 50 &&
@@ -92,7 +94,21 @@ const SCRIPT = String.raw`(function () {
     return n;
   }
   var TYPES = { email: 'email', phone: 'tel', number: 'number', date: 'date', checkbox: 'checkbox' };
+  function choices(f) {
+    var kids = [el('legend', { text: f.label + (f.required ? ' *' : '') })].concat((f.options || []).map(function (o) {
+      var box = el('input', { type: 'checkbox', name: f.key + '[]', value: o });
+      return el('label', { 'class': 'c' }, [box, el('span', { text: o })]);
+    }));
+    var row = el('fieldset', { 'class': 'q' }, kids);
+    if (f.required) row.setAttribute('data-sam-any', '');
+    return row;
+  }
+  function when(row, f) {
+    if (f.showIf) { row.setAttribute('data-sam-if', f.showIf.field); row.setAttribute('data-sam-is', f.showIf.is); }
+    return row;
+  }
   function question(f) {
+    if (f.type === 'choices') return when(choices(f), f);
     var id = 'q-' + f.key;
     var need = f.required ? (f.showIf ? { 'data-sam-required': '' } : { required: '' }) : {};
     var input;
@@ -109,8 +125,7 @@ const SCRIPT = String.raw`(function () {
     for (var k in need) input.setAttribute(k, need[k]);
     var label = el('label', { 'for': id, text: f.label + (f.required ? ' *' : '') });
     var row = el('div', { 'class': f.type === 'checkbox' ? 'c' : 'q' }, f.type === 'checkbox' ? [input, label] : [label, input]);
-    if (f.showIf) { row.setAttribute('data-sam-if', f.showIf.field); row.setAttribute('data-sam-is', f.showIf.is); }
-    return row;
+    return when(row, f);
   }
   var shown = false;
   function show() {
@@ -124,6 +139,15 @@ const SCRIPT = String.raw`(function () {
     var send = el('button', { type: 'submit', text: P.submitLabel });
     var rows = P.fields.map(question);
     if (P.consentLabel) rows.push(question({ key: '_consent', type: 'checkbox', label: P.consentLabel }));
+    var steps = [];
+    rows.forEach(function (row, i) {
+      if (i === 0 || (P.fields[i] && P.fields[i].newPage)) steps.push(el('div'));
+      steps[steps.length - 1].appendChild(row);
+    });
+    if (steps.length > 1) {
+      steps.forEach(function (s) { s.setAttribute('data-sam-step', ''); });
+      rows = steps;
+    }
     var form = el('form', {}, rows.concat([el('div', { 'class': 'h', 'aria-hidden': 'true' }, [trap]), error, send]));
     var dialog = el('dialog', { 'aria-labelledby': 't', tabindex: '-1' }, [close, el('h2', { id: 't', text: P.title }), form]);
     root.appendChild(el('style', { text:
@@ -132,7 +156,8 @@ const SCRIPT = String.raw`(function () {
       'dialog:focus{outline:none}dialog::backdrop{background:rgba(0,0,0,.45)}' +
       'h2{font-size:22px;font-weight:700;margin:0 32px 14px 0}.x{position:absolute;top:12px;right:12px;width:36px;height:36px;padding:0;background:none;color:#444;font-size:26px;line-height:1}' +
       '.q,.c{margin:0 0 12px}.q label{display:block;margin-bottom:4px}.c{display:flex;gap:8px;align-items:flex-start}.c input{margin-top:4px}' +
-      '.q input,textarea,select{width:100%;padding:9px;border:1px solid #767676;border-radius:8px;background:#fff;color:#111}' +
+      'fieldset{border:0;padding:0}legend{padding:0;margin-bottom:4px}fieldset .c{margin:0 0 6px}' +
+      '.q input:not([type=checkbox]),textarea,select{width:100%;padding:9px;border:1px solid #767676;border-radius:8px;background:#fff;color:#111}' +
       'button{border:0;border-radius:8px;padding:11px 20px;background:#1f2937;color:#fff;cursor:pointer}' +
       '.h{position:absolute;left:-9999px}.e{color:#b91c1c;margin:0 0 10px}.e:empty{display:none}' }));
     root.appendChild(dialog);
@@ -144,8 +169,12 @@ const SCRIPT = String.raw`(function () {
       ev.preventDefault();
       var fields = {};
       form.querySelectorAll('[name]').forEach(function (i) {
-        if (!i.disabled && (i.type !== 'checkbox' || i.checked)) fields[i.name] = i.value;
+        if (i.disabled || (i.type === 'checkbox' && !i.checked)) return;
+        var many = /\[\]$/.test(i.name) && fields[i.name];
+        fields[i.name] = many ? many + '\n' + i.value : i.value;
       });
+      // Only there when the visitor agreed to be remembered (see track.ts).
+      try { var v = localStorage.getItem('sam-visitor:' + base); if (v && v !== 'no') fields._visitor = v; } catch (e) {}
       send.disabled = true;
       error.textContent = '';
       fetch(base + '/f/' + P.formId, {
@@ -153,13 +182,16 @@ const SCRIPT = String.raw`(function () {
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(fields)
       }).then(function (r) {
-        if (!r.ok) throw new Error('not sent');
+        if (r.status === 410 || r.status === 429) {
+          return r.json().then(function (j) { throw new Error(j.error.message); });
+        }
+        if (!r.ok) throw new Error('That was not sent. Please try again.');
         rest();
         form.replaceWith(el('p', { role: 'status', text: P.thankYou }));
         close.focus();
-      }).catch(function () {
+      }).catch(function (e) {
         send.disabled = false;
-        error.textContent = 'That was not sent. Please try again.';
+        error.textContent = e instanceof TypeError ? 'That was not sent. Please try again.' : e.message;
       });
     });
     dialog.showModal();

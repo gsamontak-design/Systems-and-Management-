@@ -6,6 +6,7 @@ import { AssetPicker } from './Equipment.js';
 import { CoverageNote } from './Contracts.js';
 import { TicketChanges } from './Changes.js';
 import { TimeCard } from './Time.js';
+import { RecordFieldsCard } from './Work.js';
 import { ChecklistCard, LinkedCard } from './TicketCards.js';
 import {
   call,
@@ -18,6 +19,7 @@ import {
   type TicketStep,
   type TicketTemplate,
 } from '../api.js';
+import { AiBadge } from '../care.js';
 import {
   Badge,
   Card,
@@ -147,7 +149,10 @@ export function Tickets({ can }: { can: (op: string) => boolean }) {
               <tr key={t.id}>
                 <td>{t.number}</td>
                 <td>
-                  <a href={`#/tickets/${t.id}`}>{t.subject}</a>
+                  <span className="row">
+                    <a href={`#/tickets/${t.id}`}>{t.subject}</a>
+                    <AiBadge by={t.madeByAi} />
+                  </span>
                 </td>
                 <td>
                   <Badge tone={tone(t.status)}>{t.status}</Badge>
@@ -186,6 +191,7 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
   return (
     <>
       <Header title={`#${String(t.number)} ${t.subject}`}>
+        <AiBadge by={t.madeByAi} full />
         <Badge tone={tone(t.status)}>{t.status}</Badge>
         <Badge>{t.priority}</Badge>
         {t.assignee === null ? null : <Badge>{t.assignee}</Badge>}
@@ -339,6 +345,7 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
         saved={data.reload}
       />
       <TicketChanges changes={data.data.changes} />
+      <RecordFieldsCard type="ticket" id={id} can={can} />
       <TimeCard ticketId={id} can={can} />
       <FilesCard recordType="ticket" recordId={id} can={can} />
     </>

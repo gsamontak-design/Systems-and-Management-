@@ -155,8 +155,16 @@ export function portalView(ctx: Ctx, contactId: string): PortalView {
 }
 
 /** Encrypts a portal page with a key only the link's holder can make. */
-export function sealPortal(token: string, view: PortalView): { iv: string; ct: string } {
-  const key = Buffer.from(hkdfSync('sha256', Buffer.from(token), Buffer.alloc(0), PORTAL_INFO, 32));
+export const sealPortal = (token: string, view: PortalView) =>
+  sealForLink(token, PORTAL_INFO, view);
+
+/** Encrypts something with a key made from a link's secret; `info` says what it is for. */
+export function sealForLink(
+  token: string,
+  info: string,
+  view: unknown,
+): { iv: string; ct: string } {
+  const key = Buffer.from(hkdfSync('sha256', Buffer.from(token), Buffer.alloc(0), info, 32));
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   const ct = Buffer.concat([

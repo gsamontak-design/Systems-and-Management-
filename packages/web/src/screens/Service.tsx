@@ -545,6 +545,10 @@ interface BookingPage {
   location: string | null;
   active: boolean;
   hostIds: string[];
+  dailyLimit: number | null;
+  capacity: number;
+  remindMinutes: number | null;
+  remindBy: 'email' | 'text' | 'both';
 }
 
 interface Booking {
@@ -558,6 +562,7 @@ interface Booking {
   status: 'confirmed' | 'cancelled';
   clash: boolean;
   notifyError: string | null;
+  remindError: string | null;
   contactId: string | null;
   hostId: string | null;
 }
@@ -586,6 +591,39 @@ function BookingPageForm({
         { key: 'bufferMinutes', label: 'Break between meetings (minutes)', type: 'number' },
         { key: 'noticeMinutes', label: 'Earliest booking, minutes from now', type: 'number' },
         { key: 'daysAhead', label: 'Bookable up to (days ahead)', type: 'number' },
+        {
+          key: 'capacity',
+          label: 'People who can book the same time (1, or more for a class)',
+          type: 'number',
+        },
+        {
+          key: 'dailyLimit',
+          label: 'Most bookings in one day (empty for no limit)',
+          type: 'number',
+        },
+        {
+          key: 'remindMinutes',
+          label: 'Remind people',
+          type: 'select',
+          options: [
+            { value: '60', label: '1 hour before' },
+            { value: '120', label: '2 hours before' },
+            { value: '1440', label: '1 day before' },
+            { value: '2880', label: '2 days before' },
+            { value: '10080', label: '1 week before' },
+          ],
+        },
+        {
+          key: 'remindBy',
+          label: 'Send the reminder by',
+          type: 'select',
+          required: true,
+          options: [
+            { value: 'email', label: 'Email' },
+            { value: 'text', label: 'Text, or email if a text can’t go' },
+            { value: 'both', label: 'Email and text' },
+          ],
+        },
         { key: 'location', label: 'Where (address or video link)' },
         { key: 'description', label: 'Description', type: 'textarea' },
       ]}
@@ -595,6 +633,10 @@ function BookingPageForm({
         bufferMinutes: String(initial?.bufferMinutes ?? 0),
         noticeMinutes: String(initial?.noticeMinutes ?? 240),
         daysAhead: String(initial?.daysAhead ?? 30),
+        capacity: String(initial?.capacity ?? 1),
+        dailyLimit: String(initial?.dailyLimit ?? ''),
+        remindMinutes: String(initial === undefined ? 1440 : (initial.remindMinutes ?? '')),
+        remindBy: initial?.remindBy ?? 'email',
         location: initial?.location ?? '',
         description: initial?.description ?? '',
       }}
@@ -605,11 +647,17 @@ function BookingPageForm({
           ...v,
           location: v.location ?? null,
           description: v.description ?? null,
+          dailyLimit: v.dailyLimit ?? null,
+          remindMinutes: v.remindMinutes === undefined ? null : Number(v.remindMinutes),
           availability: { days: [...days].sort(), start, end },
           hostIds: hosts,
         })
       }
     >
+      <p className="muted wide">
+        In a class, each person counts as one booking. Reminders by text go only to people who
+        agreed to texts, once Twilio is connected in Settings.
+      </p>
       {team.members.length < 2 ? null : (
         <div className="wide">
           <span>Who takes these bookings (shared out in turn; none means anyone)</span>
@@ -726,6 +774,9 @@ export function Bookings({ can }: { can: Can }) {
                       <span className="muted"> · {ownerName(team, b.hostId)}</span>
                     )}
                     {b.clash ? <Badge tone="bad">clashes with your calendar</Badge> : null}
+                    {b.remindError === null ? null : (
+                      <Badge tone="warn">reminder not sent: {b.remindError}</Badge>
+                    )}
                   </td>
                   <td>
                     {can('cancelBooking') ? (
@@ -753,6 +804,8 @@ export function Bookings({ can }: { can: Can }) {
                 <a href={`#/bookings/${p.id}`}>{p.title}</a>{' '}
                 <span className="muted">
                   {p.durationMinutes} min · /{p.slug}
+                  {p.capacity > 1 ? ` · class of ${String(p.capacity)}` : ''}
+                  {p.dailyLimit === null ? '' : ` · at most ${String(p.dailyLimit)} a day`}
                 </span>{' '}
                 {p.active ? null : <Badge>off</Badge>}
               </li>
@@ -807,7 +860,7 @@ export function Bookings({ can }: { can: Can }) {
 export function BookingPageView({ id, can }: { id: string; can: Can }) {
   const data = useLoad<{
     page: BookingPage;
-    slots: { start: string; end: string }[];
+    slots: { start: string; end: string; left?: number }[];
     address: string | null;
   }>('bookingPage', { id });
   const [editing, setEditing] = useState(false);
@@ -886,6 +939,7 @@ export function BookingPageView({ id, can }: { id: string; can: Can }) {
                 }}
               >
                 {when(s.start)}
+                {s.left === undefined ? null : ` · ${String(s.left)} left`}
               </button>
             ))}
           </div>

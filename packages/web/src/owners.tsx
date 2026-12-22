@@ -2,7 +2,7 @@ import { useLoad } from './ui.js';
 
 /** The people who can own contacts, companies and deals, and which of them is signed in. */
 export interface Team {
-  members: { id: string; name: string }[];
+  members: { id: string; name: string; away?: boolean }[];
   meId: string | null;
 }
 
@@ -22,12 +22,15 @@ export function OwnerSelect({
   value,
   onChange,
   label = 'Owner',
+  nobody = 'No owner',
   disabled = false,
 }: {
   team: Team;
   value: string | null;
   onChange: (id: string | null) => void;
   label?: string;
+  /** What the empty choice is called. */
+  nobody?: string;
   disabled?: boolean;
 }) {
   return (
@@ -39,13 +42,14 @@ export function OwnerSelect({
         onChange(e.target.value === '' ? null : e.target.value);
       }}
     >
-      <option value="">No owner</option>
+      <option value="">{nobody}</option>
       {value !== null && !team.members.some((m) => m.id === value) ? (
         <option value={value}>{ownerName(team, value)}</option>
       ) : null}
       {team.members.map((m) => (
         <option key={m.id} value={m.id}>
           {m.id === team.meId ? `${m.name} (me)` : m.name}
+          {m.away === true ? ' (away)' : ''}
         </option>
       ))}
     </select>

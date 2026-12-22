@@ -86,6 +86,11 @@ export function convertedSql(ctx: Ctx, amount: string, cur: string, day: string,
 export const DEAL_DAY = (t: string) =>
   `coalesce(${t}.close_date, substr(${t}.closed_at, 1, 10), substr(${t}.created_at, 1, 10))`;
 
+/** SQL for what was kept of a payment (table alias `p`): the amount, less what was refunded. */
+export const PAYMENT_KEPT = (p: string) =>
+  `(${p}.amount_cents - (SELECT coalesce(sum(b.amount_cents), 0) FROM refunds b
+     WHERE b.payment_id = ${p}.id AND b.status = 'done'))`;
+
 /**
  * Converts whole cents from one currency to another with the rate in effect on `day`
  * (default today). Null when either currency has no rate.

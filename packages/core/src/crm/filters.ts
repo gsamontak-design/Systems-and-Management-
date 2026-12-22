@@ -5,6 +5,10 @@ import { LIFECYCLE_STAGES } from './contacts.js';
 import { listCustomFields, type FieldType } from './customFields.js';
 import { STAGE_OUTCOMES } from './pipelines.js';
 import { parseInput } from './validation.js';
+import { addDays, businessToday } from '../revenue/documents.js';
+import { zonedTime } from '../service/calendar.js';
+import { getSettings } from '../settings/settings.js';
+import { DATE_RANGES, dateRange, type DateRangeName } from '../util/dateRange.js';
 
 /**
  * A contact filter is plain JSON, so people, the canvas and the local AI can all write one.
@@ -32,6 +36,8 @@ export const FILTER_OPS = [
   'before',
   'after',
   'within_last_days',
+  /** In a named stretch of days, such as next_month, where the business is. */
+  'in_period',
 ] as const;
 export type FilterOp = (typeof FILTER_OPS)[number];
 
@@ -39,6 +45,8 @@ export interface Condition {
   field: string;
   op: FilterOp;
   value?: unknown;
+  /** Compares with another of the contact's fields instead of a value. */
+  otherField?: string | undefined;
 }
 export interface HasDeal {
   hasDeal: {
@@ -62,6 +70,7 @@ const conditionSchema = z
     field: z.string().min(1).max(100),
     op: z.enum(FILTER_OPS),
     value: z.unknown().optional(),
+    otherField: z.string().min(1).max(100).optional(),
   })
   .strict();
 const hasDealSchema = z
@@ -86,7 +95,7 @@ const filterSchema: z.ZodType<Filter> = z.lazy(() =>
   ]),
 );
 
-type Kind = 'text' | 'enum' | 'id' | 'datetime' | FieldType;
+type Kind = 'labels' | 'text' | 'enum' | 'id' | 'datetime' | FieldType;
 
 interface FieldInfo {
   kind: Kind;
@@ -106,6 +115,8 @@ const BUILT_IN: Record<string, FieldInfo> = {
   /** The team member who looks after the contact. */
   ownerId: { kind: 'id', sql: 'c.owner_id' },
   'owner.name': { kind: 'text', sql: '(SELECT u.name FROM users u WHERE u.id = c.owner_id)' },
+  /** "eq" is "has this label". */
+  labels: { kind: 'labels', sql: 'c.labels' },
   createdAt: { kind: 'datetime', sql: 'c.created_at' },
   updatedAt: { kind: 'datetime', sql: 'c.updated_at' },
   /** The lead score (0 until scored). */
@@ -139,13 +150,34 @@ const OPS_BY_KIND: Record<Kind, readonly FilterOp[]> = {
     'is_empty',
     'is_not_empty',
   ],
+  labels: ['eq', 'neq', 'is_empty', 'is_not_empty'],
   enum: ['eq', 'neq', 'in'],
   id: ['eq', 'neq', 'in', 'is_empty', 'is_not_empty'],
-  datetime: ['before', 'after', 'within_last_days'],
+  datetime: ['before', 'after', 'within_last_days', 'in_period'],
   number: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'is_empty', 'is_not_empty'],
   boolean: ['eq', 'is_empty', 'is_not_empty'],
-  date: ['eq', 'before', 'after', 'within_last_days', 'is_empty', 'is_not_empty'],
+  date: ['eq', 'before', 'after', 'within_last_days', 'in_period', 'is_empty', 'is_not_empty'],
   select: ['eq', 'neq', 'in', 'is_empty', 'is_not_empty'],
+};
+
+/** Fields that can be compared with each other: numbers, moments and words. */
+const FAMILY: Partial<Record<Kind, string>> = {
+  number: 'number',
+  date: 'date',
+  datetime: 'date',
+  text: 'text',
+  select: 'text',
+  enum: 'text',
+};
+const COMPARE: Partial<Record<FilterOp, string>> = {
+  eq: '=',
+  neq: 'IS NOT',
+  gt: '>',
+  gte: '>=',
+  lt: '<',
+  lte: '<=',
+  before: '<',
+  after: '>',
 };
 
 export interface CompiledFilter {
@@ -159,6 +191,16 @@ function bad(message: string): SamError {
 
 function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+/** The moments the business's first day starts and its last day ends. */
+export function businessDays(ctx: Ctx, from: string, to: string): [string, string] {
+  const zone = getSettings(ctx)?.timezone ?? 'UTC';
+  const midnight = (day: string) => {
+    const [y = 0, m = 1, d = 1] = day.split('-').map(Number);
+    return zonedTime({ y, m, d, h: 0, mi: 0 }, zone).toISOString();
+  };
+  return [midnight(from), midnight(addDays(to, 1))];
 }
 
 class Compiler {
@@ -208,17 +250,48 @@ class Compiler {
     return `EXISTS (SELECT 1 FROM segment_members lm WHERE lm.contact_id = c.id AND lm.segment_id = ${this.p(id)})`;
   }
 
+  private field(name: string): FieldInfo {
+    const info = BUILT_IN[name] ?? this.custom.get(name);
+    if (info === undefined) throw bad(`unknown field "${name}"`);
+    return info;
+  }
+
+  /** One field against another. When either is empty there is nothing to compare, so no match. */
+  private compare(c: Condition, info: FieldInfo, other: string): string {
+    const with_ = this.field(other);
+    const sym = COMPARE[c.op];
+    const family = FAMILY[info.kind];
+    if (c.value !== undefined) throw bad(`${c.field} ${c.op} takes a value or a field, not both`);
+    if (sym === undefined || family === undefined || family !== FAMILY[with_.kind]) {
+      throw bad(`${c.field} ${c.op} can't be compared with ${other}`);
+    }
+    const side = (f: FieldInfo) => {
+      if (family === 'text') return `lower(nullif(${f.sql}, ''))`;
+      // A day against a moment: the moment counts as its day.
+      return family === 'date' && info.kind !== with_.kind ? `substr(${f.sql}, 1, 10)` : f.sql;
+    };
+    const [a, b] = [side(info), side(with_)];
+    return `(${a} IS NOT NULL AND ${b} IS NOT NULL AND ${a} ${sym} ${b})`;
+  }
+
   private condition(c: Condition): string {
-    const info = BUILT_IN[c.field] ?? this.custom.get(c.field);
-    if (info === undefined) throw bad(`unknown field "${c.field}"`);
+    const info = this.field(c.field);
     if (!OPS_BY_KIND[info.kind].includes(c.op)) {
       throw bad(`"${c.op}" can't be used with ${c.field} (${info.kind})`);
     }
+    if (c.otherField !== undefined) return this.compare(c, info, c.otherField);
     const col = info.sql;
     const v = c.value;
     const needs = (ok: boolean, what: string) => {
       if (!ok) throw bad(`${c.field} ${c.op} needs ${what}`);
     };
+    if (info.kind === 'labels') {
+      if (c.op === 'is_empty') return `${col} = '[]'`;
+      if (c.op === 'is_not_empty') return `${col} <> '[]'`;
+      needs(typeof v === 'string' && v !== '', 'a label');
+      const has = `EXISTS (SELECT 1 FROM json_each(${col}) l WHERE lower(l.value) = lower(${this.p(v)}))`;
+      return c.op === 'eq' ? has : `(NOT ${has})`;
+    }
     switch (c.op) {
       case 'is_empty':
         return info.kind === 'text' ? `(${col} IS NULL OR ${col} = '')` : `${col} IS NULL`;
@@ -264,6 +337,13 @@ class Compiler {
         );
         const since = new Date(this.ctx.now().getTime() - (v as number) * 86_400_000).toISOString();
         return `${col} >= ${this.p(info.kind === 'date' ? since.slice(0, 10) : since)}`;
+      }
+      case 'in_period': {
+        needs((DATE_RANGES as readonly unknown[]).includes(v), 'a period such as next_month');
+        const { from, to } = dateRange(v as DateRangeName, businessToday(this.ctx));
+        if (info.kind === 'date') return `${col} BETWEEN ${this.p(from)} AND ${this.p(to)}`;
+        const [start, end] = businessDays(this.ctx, from, to);
+        return `(${col} >= ${this.p(start)} AND ${col} < ${this.p(end)})`;
       }
     }
   }

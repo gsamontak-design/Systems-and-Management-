@@ -16,6 +16,8 @@ interface WorkflowApproval {
   workflowName: string;
   contactId: string;
   question: string;
+  /** The message as the customer would get it, when it holds words the AI wrote. */
+  preview?: string;
   deadline: string;
 }
 
@@ -90,6 +92,11 @@ export function Approvals({ can }: { can: (op: string) => boolean }) {
                     {a.workflowName} · <a href={`#/contacts/${a.contactId}`}>contact</a> · answer by{' '}
                     {when(a.deadline)}
                   </span>
+                  {a.preview === undefined ? null : (
+                    <blockquote className="pre ai-preview" aria-label="The message">
+                      {a.preview}
+                    </blockquote>
+                  )}
                 </span>
                 {can('decideApproval') ? (
                   <span className="row">

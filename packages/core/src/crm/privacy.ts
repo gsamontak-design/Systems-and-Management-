@@ -1,10 +1,11 @@
 import { SamError } from '../errors.js';
-import { suppressErased, suppressionReason } from '../channels/consent.js';
+import { marketingSuppression, suppressErased, suppressionReason } from '../channels/consent.js';
 import type { Workspace } from '../config/workspace.js';
+import { eraseHeldEntries, heldEntriesOf } from '../forms/heldEntries.js';
 import { forgetGuest } from '../marketing/gatherings.js';
 import { audit } from '../team/audit.js';
 import { getCompany } from './companies.js';
-import { getContact, type Contact } from './contacts.js';
+import { allEmails, getContact, type Contact } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
 import { eraseFiles, exportPersonFiles } from './files.js';
 import { eraseHistory } from './history.js';
@@ -19,7 +20,8 @@ import { lookupRowsAbout } from '../workflows/lookupTables.js';
 type Row = Record<string, unknown>;
 
 /** What a row of a lookup table about this person holds. */
-const addresses = (c: Contact) => [c.email, c.phone].filter((x) => x !== null);
+const addresses = (ctx: Ctx, c: Contact) =>
+  [...allEmails(ctx, c), c.phone].filter((x) => x !== null);
 
 function rows(ctx: Ctx, sql: string, ...params: unknown[]): Row[] {
   return ctx.db.prepare(sql).all(...params) as Row[];
@@ -41,11 +43,12 @@ export function exportContactData(
   const quotes = of('quotes');
   const invoices = of('invoices');
   const orders = of('sales_orders');
+  const emails = JSON.stringify(allEmails(ctx, contact));
   const chats = rows(
     ctx,
-    'SELECT * FROM chats WHERE contact_id = ? OR lower(visitor_email) = ?',
+    'SELECT * FROM chats WHERE contact_id = ? OR lower(visitor_email) IN (SELECT value FROM json_each(?))',
     id,
-    contact.email,
+    emails,
   );
   const children = (sql: string, parents: Row[]) => parents.flatMap((p) => rows(ctx, sql, p.id));
   const timeline = of('events').map((e): Row => ({
@@ -55,6 +58,7 @@ export function exportContactData(
   return {
     exportedAt: timestamp(ctx),
     contact,
+    otherEmails: of('contact_emails'),
     company: contact.companyId === null ? null : getCompany(ctx, contact.companyId),
     deals: of('deals'),
     dealRoles: of('deal_contacts'),
@@ -63,7 +67,8 @@ export function exportContactData(
     ticketMessages: children('SELECT * FROM ticket_messages WHERE ticket_id = ?', tickets),
     ticketSteps: children('SELECT * FROM ticket_steps WHERE ticket_id = ?', tickets),
     repeatTickets: of('recurring_tickets'),
-    messages: of('messages'),
+    // Who was copied in secret is not theirs to know.
+    messages: of('messages').map(({ bcc: _bcc, ...m }) => m),
     chats,
     chatMessages: children('SELECT * FROM chat_messages WHERE chat_id = ?', chats),
     notes: of('notes'),
@@ -87,16 +92,17 @@ export function exportContactData(
       subscriptions: of('subscriptions'),
       topicOptOuts: of('topic_optouts'),
       doNotSend: {
-        email: contact.email === null ? null : suppressionReason(ctx, 'email', contact.email),
+        email: marketingSuppression(ctx, contact),
         sms: contact.phone === null ? null : suppressionReason(ctx, 'sms', contact.phone),
       },
     },
     formEntries: timeline.filter((e) => e.type === 'form.submitted'),
+    formEntriesWaiting: heldEntriesOf(ctx, allEmails(ctx, contact)),
     bookings: rows(
       ctx,
-      'SELECT * FROM bookings WHERE contact_id = ? OR lower(email) = ?',
+      'SELECT * FROM bookings WHERE contact_id = ? OR lower(email) IN (SELECT value FROM json_each(?))',
       id,
-      contact.email,
+      emails,
     ),
     quotes,
     invoices,
@@ -105,6 +111,16 @@ export function exportContactData(
       ...children('SELECT * FROM line_items WHERE invoice_id = ?', invoices),
     ],
     payments: children('SELECT * FROM payments WHERE invoice_id = ?', invoices),
+    refunds: children(
+      `SELECT r.id, r.amount_cents, r.status, r.reason, r.created_at, r.finished_at FROM refunds r
+       JOIN payments p ON p.id = r.payment_id WHERE p.invoice_id = ?`,
+      invoices,
+    ),
+    lateFees: children('SELECT * FROM late_fees WHERE invoice_id = ?', invoices),
+    paymentStages: [
+      ...children('SELECT * FROM payment_stages WHERE quote_id = ?', quotes),
+      ...children('SELECT * FROM payment_stages WHERE order_id = ?', orders),
+    ],
     creditNotes: children('SELECT * FROM credit_notes WHERE invoice_id = ?', invoices),
     orders,
     orderLines: children('SELECT * FROM sales_order_lines WHERE order_id = ?', orders),
@@ -131,7 +147,7 @@ export function exportContactData(
       id,
       id,
     ),
-    tableRows: lookupRowsAbout(ctx, addresses(contact)),
+    tableRows: lookupRowsAbout(ctx, addresses(ctx, contact)),
     timeline,
   };
 }
@@ -167,6 +183,9 @@ export function eraseContact(
     );
   }
   const id = contactId;
+  const about = addresses(ctx, contact);
+  const emailList = allEmails(ctx, contact);
+  const emails = JSON.stringify(emailList);
   const run = (sql: string, ...params: unknown[]) => ctx.db.prepare(sql).run(...params);
   const removeFileBytes = ctx.db.transaction(() => {
     const removeBytes = eraseFiles(ctx, workspace, id);
@@ -179,7 +198,11 @@ export function eraseContact(
       id,
       id,
     );
-    run("UPDATE messages SET contact_id = NULL, to_address = 'erased' WHERE contact_id = ?", id);
+    run(
+      `UPDATE messages SET contact_id = NULL, to_address = 'erased', cc = NULL, bcc = NULL,
+         attachments = NULL WHERE contact_id = ?`,
+      id,
+    );
     run(
       'DELETE FROM ticket_messages WHERE ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)',
       id,
@@ -195,12 +218,26 @@ export function eraseContact(
       id,
     );
     run("UPDATE tickets SET subject = '(erased)', contact_id = NULL WHERE contact_id = ?", id);
-    run('DELETE FROM chats WHERE contact_id = ? OR lower(visitor_email) = ?', id, contact.email);
-    run('DELETE FROM bookings WHERE contact_id = ? OR lower(email) = ?', id, contact.email);
+    run(
+      'DELETE FROM chats WHERE contact_id = ? OR lower(visitor_email) IN (SELECT value FROM json_each(?))',
+      id,
+      emails,
+    );
+    run(
+      'DELETE FROM bookings WHERE contact_id = ? OR lower(email) IN (SELECT value FROM json_each(?))',
+      id,
+      emails,
+    );
     run('UPDATE survey_responses SET contact_id = NULL, comment = NULL WHERE contact_id = ?', id);
     run('UPDATE quotes SET decided_by = NULL WHERE contact_id = ?', id);
+    run(
+      `UPDATE refunds SET reason = NULL WHERE payment_id IN (SELECT p.id FROM payments p
+         JOIN invoices i ON i.id = p.invoice_id WHERE i.contact_id = ?)`,
+      id,
+    );
     forgetGuest(ctx, id);
-    if (contact.email !== null) suppressErased(ctx, 'email', contact.email);
+    eraseHeldEntries(ctx, allEmails(ctx, contact));
+    for (const email of emailList) suppressErased(ctx, 'email', email);
     if (contact.phone !== null) suppressErased(ctx, 'sms', contact.phone);
     // Notes, tasks, consent, scores, automation runs and visitor ids go with the contact;
     // deals, quotes, invoices, custom records, equipment,
@@ -208,12 +245,12 @@ export function eraseContact(
     // the files.
     run('DELETE FROM contacts WHERE id = ?', id);
     eraseHistory(ctx, 'contact', id);
-    for (const row of lookupRowsAbout(ctx, addresses(contact))) {
+    for (const row of lookupRowsAbout(ctx, about)) {
       run('DELETE FROM lookup_rows WHERE id = ?', row.id);
     }
     // The activity log keeps who did what and when, but entries about the person lose their
     // details; changes the AI asked for about them lose theirs too (and no longer wait).
-    const needles = [id, contact.email, contact.phone].filter((n): n is string => n !== null);
+    const needles = [id, ...about];
     const names = (column: string) =>
       needles.map(() => `instr(lower(${column}), lower(?)) > 0`).join(' OR ');
     run(

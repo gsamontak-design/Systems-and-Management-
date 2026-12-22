@@ -125,7 +125,7 @@ describe('app API: service area', () => {
     expect((await call('saveCalendarFeeds', { urls: 'x' })).status).toBe(400);
     saveRelayConnection(ctx, relay);
     expect((await ok<{ address: string }>('bookingPage', { id: page.id })).address).toContain(
-      `/b/${page.slug}`,
+      `/book/${page.slug}`,
     );
     await ok('deleteBookingPage', { id: page.id });
   });

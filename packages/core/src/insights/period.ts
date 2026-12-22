@@ -46,6 +46,35 @@ export interface Period {
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const utc = (y: number, m: number, dd = 1) => new Date(Date.UTC(y, m, dd));
 
+/**
+ * The period to put next to one that ends today or earlier: the calendar one before it (as far
+ * into it as this one has got), or as many days just before. Null for all time.
+ */
+export function periodBefore(input: PeriodInput, now: Period): Period | null {
+  const name = input.period;
+  if (name === 'all_time' || (name === undefined && input.from === undefined)) return null;
+  const start = new Date(now.start);
+  const y = start.getUTCFullYear();
+  const m = start.getUTCMonth();
+  const months: Partial<Record<PeriodName, number>> = {
+    this_month: 1,
+    last_month: 1,
+    this_quarter: 3,
+    this_year: 12,
+    last_year: 12,
+  };
+  const length = Date.parse(now.end) - start.getTime();
+  const back = name === undefined ? undefined : months[name];
+  const from = back === undefined ? new Date(start.getTime() - length) : utc(y, m - back);
+  const whole = name === 'last_month' || name === 'last_year';
+  const to = whole ? start : new Date(Math.min(from.getTime() + length, start.getTime()));
+  return {
+    start: from.toISOString(),
+    end: to.toISOString(),
+    label: `${day(from)} to ${day(new Date(to.getTime() - 86_400_000))}`,
+  };
+}
+
 /** Turns a named period or from/to days (both inclusive) into exact start and end times. */
 export function resolvePeriod(
   ctx: Ctx,

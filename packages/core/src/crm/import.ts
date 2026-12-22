@@ -356,6 +356,8 @@ function importContactRow(
   const companyId = resolveCompany(ctx, values.company, values.companyDomain, companies);
   if (companyId !== undefined) patch.companyId = companyId;
   if (existing !== null) {
+    // Found by another of their addresses: that must not change which one is the main.
+    delete patch.email;
     updateContact(ctx, existing.id, patch);
     return 'updated';
   }

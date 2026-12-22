@@ -50,6 +50,12 @@ export interface User {
   disabledAt: string | null;
   /** Signs in with a code from an authenticator app as well as the password. */
   twoStepOn: boolean;
+  /** Their own time zone; null follows the business's. */
+  timezone: string | null;
+  /** The days away, both included, and who takes new work meanwhile (see away.ts). */
+  awayFrom: string | null;
+  awayUntil: string | null;
+  standInId: string | null;
 }
 
 interface UserRow {
@@ -66,6 +72,10 @@ interface UserRow {
   two_step_on_at?: string | null;
   two_step_used_step?: number | null;
   two_step_recovery?: string | null;
+  timezone?: string | null;
+  away_from?: string | null;
+  away_until?: string | null;
+  stand_in_id?: string | null;
 }
 
 function fromRow(r: UserRow): User {
@@ -79,6 +89,10 @@ function fromRow(r: UserRow): User {
     lastLoginAt: r.last_login_at,
     disabledAt: r.disabled_at,
     twoStepOn: r.two_step_on_at != null,
+    timezone: r.timezone ?? null,
+    awayFrom: r.away_from ?? null,
+    awayUntil: r.away_until ?? null,
+    standInId: r.stand_in_id ?? null,
   };
 }
 

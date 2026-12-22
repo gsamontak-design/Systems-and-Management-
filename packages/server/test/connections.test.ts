@@ -161,6 +161,7 @@ describe('background work and connections', () => {
       server: 'Gmail / Google Workspace',
       readsReplies: true,
       newMailTickets: false,
+      newMailContacts: false,
     });
     await bg.email.send(EMAIL);
     await bg.email.send(EMAIL);

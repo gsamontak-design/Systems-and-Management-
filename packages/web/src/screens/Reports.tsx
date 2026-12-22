@@ -5,6 +5,14 @@ import { PeriodPicker } from './Home.js';
 import { MissingRates } from '../currency.js';
 import { SalesGoals, WhatChanged } from './SalesGoals.js';
 import { FunnelCard } from './Funnel.js';
+import {
+  ActivityGoals,
+  CompetitorsCard,
+  Leaderboard,
+  ReportEmails,
+  ReportFiles,
+  SideBySide,
+} from './WorkReports.js';
 
 interface SavedReport {
   id: string;
@@ -17,6 +25,8 @@ interface Definition {
   field?: string;
   groupBy?: string;
   period?: string;
+  /** Puts the period before next to it. */
+  compare?: boolean;
 }
 interface DashboardRun {
   dashboard: { id: string; name: string };
@@ -74,6 +84,8 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
     period: 'this_month',
   });
   const [result, setResult] = useState<ReportResult | null>(null);
+  // What the result on screen was made from, which is what its files hold.
+  const [ran, setRan] = useState<Definition | null>(null);
   const [name, setName] = useState('');
   const [board, setBoard] = useState<DashboardRun | null>(null);
   const action = useAction();
@@ -83,6 +95,7 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
     setDef(d);
     void action.run(async () => {
       setResult(await call<ReportResult>('report', { definition: d }));
+      setRan(d);
     });
   };
 
@@ -96,7 +109,11 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
               <select
                 value={def.object}
                 onChange={(e) => {
-                  setDef({ object: e.target.value, period: def.period ?? 'this_month' });
+                  setDef({
+                    object: e.target.value,
+                    period: def.period ?? 'this_month',
+                    ...(def.compare === true ? { compare: true } : {}),
+                  });
                 }}
               >
                 {Object.entries(OBJECTS).map(([k, v]) => (
@@ -154,10 +171,25 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
               <PeriodPicker
                 value={def.period ?? 'this_month'}
                 onChange={(p) => {
-                  setDef({ ...def, period: p });
+                  const { compare: _c, ...rest } = def;
+                  // There is nothing before all time.
+                  setDef({ ...(p === 'all_time' ? rest : def), period: p });
                 }}
               />
             </Field>
+            {def.period === 'all_time' ? null : (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={def.compare === true}
+                  onChange={(e) => {
+                    const { compare: _c, ...rest } = def;
+                    setDef(e.target.checked ? { ...rest, compare: true } : rest);
+                  }}
+                />
+                Compare with the period before
+              </label>
+            )}
           </div>
           <div className="row">
             <button
@@ -176,6 +208,12 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
             <>
               <h3>{result.title}</h3>
               <Bars result={result} />
+              <SideBySide result={result} />
+              {ran === null ? null : (
+                <p>
+                  <ReportFiles name={result.title} of={{ definition: ran }} />
+                </p>
+              )}
               {can('saveReport') ? (
                 <form
                   className="row"
@@ -281,6 +319,7 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
           ) : null}
         </Card>
       </div>
+      <ReportEmails reports={saved.data ?? []} can={can} />
       {board === null ? null : (
         <Card title={board.dashboard.name}>
           <div className="grid2">
@@ -288,6 +327,7 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
               <div key={i}>
                 <h3>{r.title}</h3>
                 <Bars result={r} />
+                <SideBySide result={r} />
               </div>
             ))}
           </div>
@@ -297,6 +337,10 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
         <SalesGoals can={can} />
         <WhatChanged />
       </div>
+      <div className="grid2">
+        <ActivityGoals can={can} />
+        <Leaderboard />
+      </div>
       {can('funnelReport') ? <FunnelCard /> : null}
       <div className="grid2">
         <Forecast />
@@ -304,6 +348,7 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
       </div>
       <SalesActivity />
       <LostReasons />
+      <CompetitorsCard />
     </>
   );
 }

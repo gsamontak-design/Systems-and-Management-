@@ -45,10 +45,12 @@ import {
   updateQuote,
   updateRecurringInvoice,
   voidInvoice,
+  hasChoices,
+  publishQuotePages,
   type EmailTransport,
 } from '@sam/core';
 import type { AppOptions } from '../api.js';
-import { as, bool, checked, obj, optStr, str, type Operation } from '../opkit.js';
+import { as, bool, checked, goLive, obj, optStr, str, type Operation } from '../opkit.js';
 
 const id = z.string().min(1).max(100);
 const invoiceFilter = z
@@ -68,7 +70,7 @@ const quoteFilter = z
 const decision = z.enum(['accepted', 'declined']);
 const repeatStatus = z.enum(['active', 'paused', 'cancelled', 'ended']);
 
-function mailbox(options: AppOptions): EmailTransport {
+export function mailbox(options: AppOptions): EmailTransport {
   const email = options.channels?.email;
   if (email === undefined) {
     throw new SamError('CONFLICT', 'Connect your mailbox in Settings > Connections first');
@@ -122,7 +124,14 @@ export const moneyOps: Record<string, Operation> = {
   },
   sendQuote: {
     permission: 'write',
-    run: (c, a, { options }) => sendQuote(c, mailbox(options), str(a, 'id')),
+    run: async (c, a, { options }) => {
+      const message = await sendQuote(c, mailbox(options), str(a, 'id'));
+      // Put the choices online now; the publish job tries again if this fails.
+      if (hasChoices(getQuote(c, str(a, 'id')).lines)) {
+        await goLive(c, (x) => publishQuotePages(x, options.fetch ?? globalThis.fetch));
+      }
+      return message;
+    },
   },
   decideQuote: {
     permission: 'write',
@@ -131,6 +140,9 @@ export const moneyOps: Record<string, Operation> = {
       return decideQuote(c, str(a, 'id'), {
         decision: checked(decision, a.decision, 'decision'),
         by: user.name,
+        ...(a.picks === undefined
+          ? {}
+          : { picks: checked(z.array(id).max(200), a.picks, 'choices') }),
         ...(note === undefined || note.trim() === '' ? {} : { note }),
       });
     },

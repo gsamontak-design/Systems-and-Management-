@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { call } from '../api.js';
-import { ActionButton } from '../kit.js';
+import { ActionButton, DATE_RANGES } from '../kit.js';
 import { ErrorNote, Field, useAction, useLoad } from '../ui.js';
 
 /** What the Deals board shows (core's saved view settings). */
@@ -11,8 +11,10 @@ export interface DealSettings {
   amountMax?: number;
   closeFrom?: string;
   closeTo?: string;
-  closing?: 'this_month';
+  /** A stretch of days, such as next_quarter (core's DATE_RANGES). */
+  closing?: string;
   sort?: 'amount' | 'close_date';
+  label?: string;
 }
 
 interface SavedView {
@@ -53,7 +55,7 @@ export function DealViews({
   const change = (patch: Parameters<typeof changeSettings>[1]) => {
     onChange(changeSettings(settings, patch));
   };
-  const { pipelineId, ownerId, ...narrowed } = settings;
+  const { pipelineId, ownerId, label: _label, ...narrowed } = settings;
   const active = Object.keys(narrowed).length;
   const amount = (key: 'amountMin' | 'amountMax', label: string) => (
     <Field label={label}>
@@ -106,7 +108,7 @@ export function DealViews({
             done={views.reload}
           />
         ) : null}
-        {active > 0 || ownerId !== undefined ? (
+        {active > 0 || ownerId !== undefined || settings.label !== undefined ? (
           <button
             type="button"
             className="link"
@@ -131,20 +133,21 @@ export function DealViews({
               {amount('amountMax', 'Amount at most')}
               {date('closeFrom', 'Closing from')}
               {date('closeTo', 'Closing up to')}
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={settings.closing !== undefined}
+              <Field label="Closing in">
+                <select
+                  value={settings.closing ?? ''}
                   onChange={(e) => {
-                    change(
-                      e.target.checked
-                        ? { closing: 'this_month', closeFrom: '', closeTo: '' }
-                        : { closing: '' },
-                    );
+                    change({ closing: e.target.value, closeFrom: '', closeTo: '' });
                   }}
-                />
-                Closing this month
-              </label>
+                >
+                  <option value="">Any time</option>
+                  {Object.entries(DATE_RANGES).map(([k, label]) => (
+                    <option key={k} value={k}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
               <Field label="Order">
                 <select
                   value={settings.sort ?? ''}

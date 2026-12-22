@@ -6,7 +6,10 @@ import { getCompany } from './companies.js';
 import { getContact } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
 import { recordEvent } from '../events/events.js';
-import { logChanges } from './history.js';
+import { businessToday } from '../revenue/documents.js';
+import { DATE_RANGES, dateRange } from '../util/dateRange.js';
+import { logChanges, madeByAi } from './history.js';
+import { hasLabelSql } from './labels.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
 import {
@@ -33,7 +36,12 @@ export interface Deal {
   closeDate: string | null;
   /** The team member who looks after this deal, or null. */
   ownerId: string | null;
+  /** Who else the customer is looking at, or who the deal was lost to. */
+  competitor: string | null;
   custom: CustomValues;
+  labels: string[];
+  /** Which AI made it (and who approved that), or null when people did. */
+  madeByAi: string | null;
   createdAt: string;
   updatedAt: string;
   closedAt: string | null;
@@ -53,7 +61,10 @@ interface DealRow {
   company_id: string | null;
   close_date: string | null;
   owner_id: string | null;
+  competitor: string | null;
   custom: string;
+  labels: string;
+  made_by_ai: string | null;
   created_at: string;
   updated_at: string;
   closed_at: string | null;
@@ -92,6 +103,7 @@ const createSchema = z
     companyId: z.string().min(1).nullish(),
     closeDate: isoDate.nullish(),
     ownerId: z.string().min(1).nullish(),
+    competitor: z.string().trim().max(100).nullish(),
     custom: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
@@ -113,7 +125,10 @@ function fromRow(r: DealRow): Deal {
     companyId: r.company_id,
     closeDate: r.close_date,
     ownerId: r.owner_id,
+    competitor: r.competitor,
     custom: JSON.parse(r.custom) as CustomValues,
+    labels: JSON.parse(r.labels) as string[],
+    madeByAi: r.made_by_ai,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     closedAt: r.closed_at,
@@ -124,6 +139,9 @@ function fromRow(r: DealRow): Deal {
 
 const toCents = (n: number | null | undefined): number | null =>
   n === undefined || n === null ? null : Math.round(n * 100);
+
+/** A cleared box is nobody. */
+const named = (s: string | null | undefined) => (s === undefined || s === '' ? null : s);
 
 /** What a lost deal says when nobody gave a reason (automations and older callers). */
 export const NO_REASON = 'No reason given';
@@ -185,7 +203,10 @@ export function createDeal(ctx: Ctx, input: DealInput): Deal {
     company_id: v.companyId ?? null,
     close_date: v.closeDate ?? null,
     owner_id: v.ownerId ?? null,
+    competitor: named(v.competitor),
     custom: JSON.stringify(applyCustomValues(ctx, 'deal', {}, v.custom, toCents(v.amount))),
+    labels: '[]',
+    made_by_ai: madeByAi(ctx),
     created_at: at,
     updated_at: at,
     closed_at: closedAtFor(stage, at),
@@ -198,10 +219,10 @@ export function createDeal(ctx: Ctx, input: DealInput): Deal {
       .prepare(
         `INSERT INTO deals (id, name, pipeline_id, stage_id, amount_cents, currency, contact_id,
            company_id, close_date, owner_id, custom, created_at, updated_at, closed_at, archived_at,
-           reason)
+           reason, made_by_ai, competitor)
          VALUES (@id, @name, @pipeline_id, @stage_id, @amount_cents, @currency, @contact_id,
            @company_id, @close_date, @owner_id, @custom, @created_at, @updated_at, @closed_at,
-           @archived_at, @reason)`,
+           @archived_at, @reason, @made_by_ai, @competitor)`,
       )
       .run(row);
     recordStage(ctx, row.id, null, stage.id, at);
@@ -232,7 +253,7 @@ export function updateDeal(ctx: Ctx, id: string, patch: DealPatch): Deal {
   const save = ctx.db.prepare(
     `UPDATE deals SET name = @name, amount_cents = @amount_cents, currency = @currency,
          contact_id = @contact_id, company_id = @company_id, close_date = @close_date,
-         owner_id = @owner_id, custom = @custom, updated_at = @updated_at
+         owner_id = @owner_id, competitor = @competitor, custom = @custom, updated_at = @updated_at
        WHERE id = @id`,
   );
   const amountCents = v.amount === undefined ? d.amountCents : toCents(v.amount);
@@ -246,6 +267,7 @@ export function updateDeal(ctx: Ctx, id: string, patch: DealPatch): Deal {
       company_id: v.companyId === undefined ? d.companyId : v.companyId,
       close_date: v.closeDate === undefined ? d.closeDate : v.closeDate,
       owner_id: v.ownerId === undefined ? d.ownerId : v.ownerId,
+      competitor: v.competitor === undefined ? d.competitor : named(v.competitor),
       custom: JSON.stringify(applyCustomValues(ctx, 'deal', d.custom, v.custom, amountCents)),
       updated_at: timestamp(ctx),
     });
@@ -262,6 +284,7 @@ const HISTORY_FIELDS = [
   'companyId',
   'closeDate',
   'ownerId',
+  'competitor',
   'pipelineId',
   'stageId',
   'reason',
@@ -370,8 +393,9 @@ export const dealFilterFields = {
   /** Close dates, both ends included. */
   closeFrom: isoDate.optional(),
   closeTo: isoDate.optional(),
-  /** Whatever month it is when the list is opened. */
-  closing: z.enum(['this_month']).optional(),
+  /** This month, next quarter and so on, counted from the day the list is opened. */
+  closing: z.enum(DATE_RANGES).optional(),
+  label: z.string().min(1).optional(),
 };
 const filterSchema = z.object(dealFilterFields).strict();
 export type DealFilters = z.input<typeof filterSchema>;
@@ -379,12 +403,15 @@ export type DealFilters = z.input<typeof filterSchema>;
 /** SQL conditions (on `deals d`) for deal filters, and their values. */
 function filterSql(ctx: Ctx, v: z.output<typeof filterSchema>): [string, unknown][] {
   const home = convertedSql(ctx, 'd.amount_cents', 'd.currency', DEAL_DAY('d'));
+  const closing = v.closing && dateRange(v.closing, businessToday(ctx));
   const conditions: [string, unknown][] = [
     ['round(' + home + ') >= ?', v.amountMin === undefined ? undefined : toCents(v.amountMin)],
     ['round(' + home + ') <= ?', v.amountMax === undefined ? undefined : toCents(v.amountMax)],
     ['d.close_date >= ?', v.closeFrom],
     ['d.close_date <= ?', v.closeTo],
-    ['substr(d.close_date, 1, 7) = ?', v.closing && timestamp(ctx).slice(0, 7)],
+    [hasLabelSql('d.labels'), v.label],
+    ['d.close_date >= ?', closing?.from],
+    ['d.close_date <= ?', closing?.to],
     v.ownerId === 'none'
       ? ["(d.owner_id IS NULL AND ? = 'none')", v.ownerId]
       : ['d.owner_id = ?', v.ownerId],

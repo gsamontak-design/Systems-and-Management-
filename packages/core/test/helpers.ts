@@ -1,6 +1,7 @@
 import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
-import { openDatabase } from '../src/db/database.js';
+import Database from 'better-sqlite3';
+import { openDatabase, type Db } from '../src/db/database.js';
 import { migrateUp } from '../src/db/migrate.js';
 import { migrations } from '../src/db/migrations/index.js';
 import { createCtx, type Ctx } from '../src/crm/context.js';
@@ -23,10 +24,24 @@ export interface TestCtx extends Ctx {
   advance: (ms: number) => void;
 }
 
+/** One migrated database per test file; each test gets its own copy, which is much quicker. */
+let migrated: Buffer | undefined;
+function migratedDatabase(): Db {
+  if (migrated === undefined) {
+    const first = openDatabase(':memory:');
+    migrateUp(first, migrations);
+    migrated = first.serialize();
+    first.close();
+  }
+  const db = new Database(migrated);
+  db.pragma('foreign_keys = ON');
+  db.pragma('busy_timeout = 5000');
+  return db;
+}
+
 /** A fully migrated in-memory database with a controllable clock. */
 export function makeCtx(): TestCtx {
-  const db = openDatabase(':memory:');
-  migrateUp(db, migrations);
+  const db = migratedDatabase();
   let ms = Date.parse('2026-12-03T00:00:00.000Z');
   const ctx = createCtx(db, {
     now: () => new Date(ms),

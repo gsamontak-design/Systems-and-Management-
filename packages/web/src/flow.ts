@@ -30,6 +30,8 @@ export type Step =
       next: string | null;
       /** The "if it fails" path; left out, a failure ends the run. */
       onError?: string | null | undefined;
+      /** False: an owner lets words the AI wrote go out without a person reading them first. */
+      aiReview?: false | undefined;
     })
   | (Base & { type: 'wait'; duration: Duration; next: string | null })
   | (Base & {
