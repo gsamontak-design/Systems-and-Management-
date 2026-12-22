@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../src/db/database.js';
@@ -281,6 +283,15 @@ describe('barcodes', () => {
     expect(() =>
       macBarcodeReader(tempDir('scan'), { platform: 'linux' })(Buffer.from('x')),
     ).toThrow(/Type the number/);
+  });
+
+  it('takes no notice of what macOS itself says before the answer', async () => {
+    const program = join(tempDir('mac'), 'noisy');
+    writeFileSync(program, `#!/bin/sh\necho 'E5RT encountered an error'\necho '["222"]'\n`, {
+      mode: 0o755,
+    });
+    const read = macBarcodeReader(tempDir('scan'), { platform: 'darwin', program });
+    expect(await read(Buffer.from('x'))).toEqual(['222']);
   });
 
   it.runIf(process.platform === 'darwin')('reads the stripes with the Mac itself', async () => {

@@ -246,7 +246,8 @@ export function runMacScript<T>(
           return;
         }
         try {
-          resolve(JSON.parse(stdout) as T);
+          // macOS may print notes of its own first; the script's answer is the last line.
+          resolve(JSON.parse(stdout.trimEnd().split('\n').at(-1) ?? '') as T);
         } catch (cause) {
           fail(cause);
         }
