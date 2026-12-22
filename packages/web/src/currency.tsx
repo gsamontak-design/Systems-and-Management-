@@ -72,6 +72,22 @@ export function ShowIn({ canFetch, onChange }: { canFetch: boolean; onChange: ()
         // No rates to read (e.g. signed out): amounts stay in their own currency.
       });
   }, [onChange]);
+  // SAM is often open for days: amounts drawn from now on use the newest rates.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void call<CurrencySetup>('currencies')
+        .then((s) => {
+          setSetup(s);
+          setShowIn(shownCurrency(), s);
+        })
+        .catch(() => {
+          // Signed out or SAM is closing: the rates it has stay.
+        });
+    }, 30 * 60_000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, []);
   if (setup === null) return null;
   const rated = [setup.home, ...setup.rates.map((r) => r.currency)];
   const pick = async (code: string) => {
@@ -152,7 +168,7 @@ export function CurrenciesCard({ canChange }: { canChange: boolean }) {
   const [note, setNote] = useState<string | null>(null);
   const { busy, error, run } = useAction();
   if (loaded.data === null) return <ErrorNote error={loaded.error} />;
-  const { home, rates, missing, autoUpdate } = loaded.data;
+  const { home, rates, missing, autoUpdate, checkedAt } = loaded.data;
   const fetchRates = (extra: string[] = []) =>
     call<{ day: string; updated: string[]; unavailable: string[] }>('fetchExchangeRates', {
       extra,
@@ -184,9 +200,13 @@ export function CurrenciesCard({ canChange }: { canChange: boolean }) {
         Deals, products, quotes and invoices can each be in their own currency. Reports, the
         forecast and the deal board add everything up in your home currency, <strong>{home}</strong>
         , using the rate on each record&apos;s date. Change the home currency under Your business.
-        Updating rates asks the free European Central Bank service for exchange rates only; none of
-        your data is sent.
       </p>
+      <p className="muted">
+        Rates come from the free Frankfurter service, which puts together what central banks publish
+        each day. Only currency codes and dates are sent, none of your data. For tax, use the rates
+        your tax office asks for.
+      </p>
+      {checkedAt === null ? null : <p className="muted">Last checked {day(checkedAt)}.</p>}
       {missing.length === 0 ? null : (
         <p role="alert" className="error">
           No rate yet for {missing.join(', ')}, so those are left out of totals.

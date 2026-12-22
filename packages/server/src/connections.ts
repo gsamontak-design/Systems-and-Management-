@@ -382,7 +382,7 @@ const JOBS = {
   safeCopy: { label: 'Copy to another place', everyMs: 3_600_000 },
   webhooks: { label: 'Outgoing webhooks', everyMs: 15_000 },
   logs: { label: 'Sending logs to your monitoring tool', everyMs: 60_000 },
-  rates: { label: 'Daily exchange rates', everyMs: 3_600_000 },
+  rates: { label: 'Exchange rates', everyMs: 600_000 },
   feeds: { label: 'Feeds that start automations', everyMs: 60_000 },
   shops: { label: 'Online shops', everyMs: 600_000 },
   discord: { label: 'Discord messages that start automations', everyMs: 60_000 },

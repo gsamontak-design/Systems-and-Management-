@@ -89,6 +89,7 @@ describe('show amounts in one currency', () => {
       ],
       missing: [],
       autoUpdate: false,
+      checkedAt: null,
     };
     setShowIn('JPY', setup); // no rate: stays off
     expect([shownCurrency(), savedShowIn()]).toEqual([null, null]);

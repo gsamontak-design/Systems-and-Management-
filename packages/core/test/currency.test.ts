@@ -120,47 +120,122 @@ describe('exchange rates', () => {
     expect(currencySetup(ctx).rates).toEqual([]);
   });
 
-  it('fetches free central bank rates, keeps rates typed by hand, and updates daily', async () => {
-    const ctx = setup();
-    createDeal(ctx, { name: 'A', amount: 10, currency: 'EUR' });
-    createDeal(ctx, { name: 'B', amount: 10, currency: 'XAF' });
-    setExchangeRate(ctx, { currency: 'USD', rate: 1.4, day: '2026-12-02' });
-    let asked = '';
-    const ok: typeof fetch = ((url: string) => {
-      asked = url;
+  /** A stand-in for the rates service: `days` maps a day to its rates; it knows no XYZ. */
+  function service(base: string, days: Record<string, Record<string, number>>, age?: number) {
+    const asked: string[] = [];
+    const fetchImpl = ((address: string) => {
+      const url = new URL(address);
+      const quotes = (url.searchParams.get('quotes') ?? '').split(',');
+      const from = url.searchParams.get('from') ?? '';
+      asked.push(`${quotes.join(',')} from ${from}`);
+      expect(url.origin + url.pathname).toBe('https://api.frankfurter.dev/v2/rates');
+      expect(url.searchParams.get('base')).toBe(base);
+      if (quotes.includes('XYZ')) {
+        return reply({ status: 422, message: 'invalid currency: XYZ' }, 422)(address);
+      }
+      const rows = Object.entries(days)
+        .filter(([date]) => date >= from)
+        .flatMap(([date, rates]) =>
+          Object.entries(rates)
+            .filter(([quote]) => quotes.includes(quote))
+            .map(([quote, rate]) => ({ date, base, quote, rate })),
+        );
       return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            amount: 1,
-            base: 'GBP',
-            date: '2026-12-02',
-            rates: { EUR: 1.16, USD: 1.27, JPY: 190 },
-          }),
-        ),
+        new Response(JSON.stringify(rows), {
+          headers: age === undefined ? {} : { 'Cache-Control': `public, max-age=${String(age)}` },
+        }),
       );
     }) as typeof fetch;
-    const got = await fetchExchangeRates(ctx, { extra: ['jpy'], fetchImpl: ok });
-    expect(asked).toBe('https://api.frankfurter.dev/v1/latest?base=GBP');
-    expect(got).toEqual({ day: '2026-12-02', updated: ['EUR', 'JPY'], unavailable: ['XAF'] });
-    expect(rateHistory(ctx, 'USD')[0]).toMatchObject({ rate: 1.4, source: 'manual' });
-    expect(rateHistory(ctx, 'EUR')[0]).toMatchObject({ rate: 1.16, source: 'fetched' });
+    return { asked, fetchImpl };
+  }
 
-    await expect(
-      fetchExchangeRates(ctx, { fetchImpl: reply({ message: 'not found' }, 404) }),
-    ).rejects.toThrow('type the rates in by hand');
-    await expect(fetchExchangeRates(ctx, { fetchImpl: reply({ base: 'USD' }) })).rejects.toThrow(
-      'unexpected',
-    );
-    const down = (() => Promise.reject(new Error('offline'))) as typeof fetch;
-    await expect(fetchExchangeRates(ctx, { fetchImpl: down })).rejects.toThrow('Could not reach');
+  it('fetches every day back to the first record, and keeps rates typed by hand', async () => {
+    const ctx = setup();
+    createDeal(ctx, { name: 'A', amount: 100, currency: 'EUR', closeDate: '2026-11-10' });
+    createDeal(ctx, { name: 'B', amount: 10, currency: 'XYZ' });
+    setExchangeRate(ctx, { currency: 'USD', rate: 1.4, day: '2026-12-02' });
+    const s = service('GBP', {
+      '2026-11-09': { EUR: 1.1 },
+      '2026-11-10': { EUR: 1.25 },
+      '2026-12-02': { EUR: 1.16, USD: 1.27, JPY: 190 },
+      '2026-12-03': { EUR: 1.2, JPY: 200 },
+    });
+    const got = await fetchExchangeRates(ctx, { extra: ['jpy'], fetchImpl: s.fetchImpl });
+    // One question for all; a second only because the service doesn't know XYZ.
+    expect(s.asked).toEqual(['EUR,JPY,USD,XYZ from 2026-11-10', 'EUR,JPY,USD from 2026-11-10']);
+    expect(got).toEqual({
+      day: '2026-12-03',
+      updated: ['EUR', 'JPY'],
+      unavailable: ['USD', 'XYZ'],
+    });
+    expect(rateHistory(ctx, 'USD')).toMatchObject([{ rate: 1.4, source: 'manual' }]);
+    // Each record at the rate of its own day; a day without one uses the last before it.
+    expect(toHomeCents(ctx, 10_000, 'EUR', '2026-11-10')).toBe(8000);
+    expect(toHomeCents(ctx, 10_000, 'EUR', '2026-11-20')).toBe(8000);
+    expect(toHomeCents(ctx, 12_000, 'EUR')).toBe(10_000);
+  });
 
-    expect(await refreshRatesIfDue(ctx, ok)).toBe(false);
-    setRatesAutoUpdate(ctx, true);
-    expect(currencySetup(ctx).autoUpdate).toBe(true);
-    // Fetched today already.
-    expect(await refreshRatesIfDue(ctx, ok)).toBe(false);
+  it('asks again only when there can be something new, and then only for the last days', async () => {
+    const ctx = setup();
+    const days: Record<string, Record<string, number>> = { '2026-12-03': { EUR: 1.2, CHF: 1.1 } };
+    const s = service('GBP', days, 4 * 3600);
+    // On by itself, but with everything in the home currency there is nothing to ask.
+    expect(currencySetup(ctx)).toMatchObject({ autoUpdate: true, checkedAt: null });
+    expect(await refreshRatesIfDue(ctx, s.fetchImpl)).toBe(false);
+    createDeal(ctx, { name: 'A', amount: 10, currency: 'EUR' });
+    expect(await refreshRatesIfDue(ctx, s.fetchImpl)).toBe(true);
+    expect(currencySetup(ctx).checkedAt).toBe(ctx.now().toISOString());
+    // The service said its answer stays the newest for four hours.
+    ctx.advance(3 * 3_600_000);
+    expect(await refreshRatesIfDue(ctx, s.fetchImpl)).toBe(false);
+    // A record in a new currency doesn't wait.
+    createDeal(ctx, { name: 'B', amount: 10, currency: 'CHF' });
+    expect(await refreshRatesIfDue(ctx, s.fetchImpl)).toBe(true);
+    // Back after five days off: the days between are filled in, and a corrected rate is taken.
+    ctx.advance(5 * DAY);
+    Object.assign(days, { '2026-12-03': { EUR: 1.21 }, '2026-12-06': { EUR: 1.3 } });
+    expect(await refreshRatesIfDue(ctx, s.fetchImpl)).toBe(true);
+    expect(rateHistory(ctx, 'EUR').map((r) => [r.day, r.rate])).toEqual([
+      ['2026-12-06', 1.3],
+      ['2026-12-03', 1.21],
+    ]);
+    // An earlier record needs the days before, too.
+    createDeal(ctx, { name: 'C', amount: 10, currency: 'EUR', closeDate: '2026-01-05' });
+    expect(await refreshRatesIfDue(ctx, s.fetchImpl)).toBe(true);
+    expect(s.asked).toEqual([
+      'EUR from 2026-12-03',
+      'EUR from 2026-11-30',
+      'CHF from 2026-12-03',
+      'CHF,EUR from 2026-11-30',
+      'CHF from 2026-11-30',
+      'EUR from 2026-01-05',
+    ]);
+    setRatesAutoUpdate(ctx, false);
     ctx.advance(DAY);
-    expect(await refreshRatesIfDue(ctx, ok)).toBe(true);
+    expect(currencySetup(ctx).autoUpdate).toBe(false);
+    expect(await refreshRatesIfDue(ctx, s.fetchImpl)).toBe(false);
+  });
+
+  it('asks afresh after the home currency changed, and says plainly what went wrong', async () => {
+    const ctx = setup();
+    createDeal(ctx, { name: 'A', amount: 10, currency: 'EUR' });
+    await fetchExchangeRates(ctx, {
+      fetchImpl: service('GBP', { '2026-12-03': { EUR: 1.2 } }).fetchImpl,
+    });
+    saveSettings(ctx, { defaultCurrency: 'EUR' });
+    const s = service('EUR', { '2026-12-03': { GBP: 0.83 } });
+    expect(await refreshRatesIfDue(ctx, s.fetchImpl)).toBe(true);
+    expect(rateHistory(ctx, 'GBP')).toMatchObject([{ rate: 0.83 }]);
+    const fails = (fetchImpl: typeof fetch, words: string) =>
+      expect(fetchExchangeRates(ctx, { fetchImpl })).rejects.toThrow(words);
+    await fails(reply({ message: 'invalid currency: EUR' }, 422), 'type the rates in by hand');
+    await fails(reply({ message: 'odd' }, 422), 'answered 422');
+    await fails(reply({}, 503), 'answered 503');
+    await fails(reply({ base: 'USD' }), 'unexpected');
+    await fails(reply([{ date: '2026-12-03', base: 'USD', quote: 'GBP', rate: 1 }]), 'unexpected');
+    await fails(() => Promise.reject(new Error('offline')), 'Could not reach');
+    // Nothing it could not read has changed a rate.
+    expect(rateHistory(ctx, 'GBP')).toMatchObject([{ rate: 0.83 }]);
   });
 
   it('does not fetch when nothing needs a rate', async () => {

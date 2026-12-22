@@ -225,7 +225,9 @@ describe('app API: money area', () => {
   it('currencies: rates by hand or fetched, deal board and deal page in the home currency', async () => {
     const rates = (() =>
       Promise.resolve(
-        new Response(JSON.stringify({ base: 'GBP', date: '2026-12-02', rates: { EUR: 0.8 } })),
+        new Response(
+          JSON.stringify([{ date: '2026-12-02', base: 'GBP', quote: 'EUR', rate: 0.8 }]),
+        ),
       )) as typeof fetch;
     const { ok, call } = await owner({ fetch: rates });
     expect(await ok('currencies')).toMatchObject({ home: 'GBP', rates: [], missing: [] });

@@ -29,8 +29,10 @@ export interface CurrencySetup {
   rates: ExchangeRate[];
   /** Currencies used by records that have no rate yet, so they can't be converted. */
   missing: string[];
-  /** Whether SAM fetches new rates once a day. */
+  /** Whether SAM fetches new rates by itself. */
   autoUpdate: boolean;
+  /** When the rates service was last asked; null if never. */
+  checkedAt: string | null;
 }
 
 interface RateRow {
@@ -51,6 +53,7 @@ const fromRow = (r: RateRow): ExchangeRate => ({
 
 const today = (ctx: Ctx) => ctx.now().toISOString().slice(0, 10);
 const AUTO_KEY = 'currency_auto_update';
+const STATE_KEY = 'currency_rates_state';
 const dayInput = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'must be a date like 2026-12-31');
 const rateInput = z.number().positive().max(1e9);
 
@@ -66,8 +69,9 @@ function code(c: string): string {
  * today still converts older records. NULL when the currency has no rate.
  */
 const rateSql = (cur: string, day: string) =>
-  `(SELECT r.rate FROM exchange_rates r WHERE r.currency = ${cur}
-    ORDER BY r.day <= ${day} DESC, CASE WHEN r.day <= ${day} THEN r.day END DESC, r.day LIMIT 1)`;
+  `coalesce((SELECT r.rate FROM exchange_rates r WHERE r.currency = ${cur} AND r.day <= ${day}
+      ORDER BY r.day DESC LIMIT 1),
+    (SELECT r.rate FROM exchange_rates r WHERE r.currency = ${cur} ORDER BY r.day LIMIT 1))`;
 
 /**
  * SQL that turns `amount` in currency `cur` on `day` into currency `to` (all SQL expressions
@@ -122,23 +126,27 @@ export function convertCents(
 export const toHomeCents = (ctx: Ctx, cents: number, from: string, day?: string) =>
   convertCents(ctx, cents, from, defaultCurrency(ctx), day);
 
+/** Every currency records use, with the first day one needs a rate for (null: only today's). */
+const USED = `SELECT currency, min(day) AS day FROM (
+    SELECT currency, min(${DEAL_DAY('d')}, substr(d.created_at, 1, 10)) AS day FROM deals d
+      WHERE d.archived_at IS NULL AND d.amount_cents IS NOT NULL
+    UNION ALL SELECT currency, coalesce(issue_date, substr(created_at, 1, 10)) FROM invoices
+    UNION ALL SELECT currency, substr(min(ordered_at, coalesce(paid_at, ordered_at)), 1, 10) FROM shop_orders
+    UNION ALL SELECT currency, NULL FROM quotes
+    UNION ALL SELECT currency, NULL FROM products
+    UNION ALL SELECT currency, NULL FROM price_lists
+    UNION ALL SELECT currency, NULL FROM recurring_invoices)
+  GROUP BY currency`;
+
 /** Currencies that records use but that have no exchange rate, so totals leave them out. */
 export function missingRates(ctx: Ctx): string[] {
-  const rows = ctx.db
+  return ctx.db
     .prepare(
-      `SELECT DISTINCT currency FROM (
-         SELECT currency FROM deals WHERE archived_at IS NULL AND amount_cents IS NOT NULL
-         UNION SELECT currency FROM products
-         UNION SELECT currency FROM quotes
-         UNION SELECT currency FROM invoices
-         UNION SELECT currency FROM price_lists
-         UNION SELECT currency FROM shop_orders
-         UNION SELECT currency FROM recurring_invoices)
-       WHERE currency <> ? AND currency NOT IN (SELECT currency FROM exchange_rates)
-       ORDER BY currency`,
+      `SELECT currency FROM (${USED}) WHERE currency <> ?
+         AND currency NOT IN (SELECT currency FROM exchange_rates) ORDER BY currency`,
     )
-    .all(defaultCurrency(ctx)) as { currency: string }[];
-  return rows.map((r) => r.currency);
+    .pluck()
+    .all(defaultCurrency(ctx)) as string[];
 }
 
 export function currencySetup(ctx: Ctx): CurrencySetup {
@@ -154,6 +162,7 @@ export function currencySetup(ctx: Ctx): CurrencySetup {
     rates: rows.map(fromRow),
     missing: missingRates(ctx),
     autoUpdate: ratesAutoUpdate(ctx),
+    checkedAt: readState(ctx)?.checkedAt ?? null,
   };
 }
 
@@ -175,7 +184,8 @@ function upsert(ctx: Ctx, r: Omit<RateRow, 'updated_at'>, keepManual: boolean): 
       `INSERT INTO exchange_rates (currency, day, rate, source, updated_at) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(currency, day) DO UPDATE SET rate = excluded.rate, source = excluded.source,
          updated_at = excluded.updated_at
-       WHERE NOT (? AND exchange_rates.source = 'manual')`,
+       WHERE NOT (? AND exchange_rates.source = 'manual')
+         AND (excluded.source = 'manual' OR excluded.rate <> exchange_rates.rate)`,
     )
     .run(r.currency, r.day, r.rate, r.source, timestamp(ctx), keepManual ? 1 : 0);
   return res.changes > 0;
@@ -211,10 +221,11 @@ export function removeExchangeRate(ctx: Ctx, currency: string): void {
   audit(ctx, { action: 'currency.rate_removed', summary: `Removed exchange rates for ${c}` });
 }
 
+/** On unless somebody switched it off; it asks nothing while every record is in the home currency. */
 export function ratesAutoUpdate(ctx: Ctx): boolean {
   const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(AUTO_KEY) as
     { value: string } | undefined;
-  return row?.value === 'on';
+  return row?.value !== 'off';
 }
 
 export function setRatesAutoUpdate(ctx: Ctx, on: boolean): void {
@@ -225,7 +236,7 @@ export function setRatesAutoUpdate(ctx: Ctx, on: boolean): void {
     .run(AUTO_KEY, on ? 'on' : 'off');
   audit(ctx, {
     action: 'currency.auto_update',
-    summary: on ? 'Exchange rates update daily' : 'Exchange rates are set by hand',
+    summary: on ? 'Exchange rates update by themselves' : 'Exchange rates are set by hand',
   });
 }
 
@@ -239,6 +250,8 @@ export function rebaseRates(ctx: Ctx, oldHome: string, newHome: string): void {
   const rows = ctx.db.prepare('SELECT * FROM exchange_rates').all() as RateRow[];
   if (rows.length === 0) return;
   ctx.db.transaction(() => {
+    // The service is asked again, for rates against the new home currency.
+    ctx.db.prepare('DELETE FROM workspace_meta WHERE key = ?').run(STATE_KEY);
     if (!rows.some((r) => r.currency === newHome)) {
       ctx.db.prepare('DELETE FROM exchange_rates').run();
       return;
@@ -265,19 +278,107 @@ export function rebaseRates(ctx: Ctx, oldHome: string, newHome: string): void {
   });
 }
 
-/** The free European Central Bank rates service (no key, no account). */
-export const RATES_URL = 'https://api.frankfurter.dev/v1/latest';
+/**
+ * The free Frankfurter service (no key, no account): one rate a day for each currency, put
+ * together from what central banks publish. https://frankfurter.dev
+ */
+export const RATES_URL = 'https://api.frankfurter.dev/v2/rates';
 
-const ratesReply = z.object({
-  base: z.string(),
-  date: dayInput,
-  rates: z.record(z.string(), z.number().positive()),
-});
+const ratesReply = z.array(
+  z.object({ date: dayInput, base: z.string(), quote: z.string(), rate: rateInput }),
+);
+
+interface RatesState {
+  checkedAt: string;
+  /** Before this the service has nothing newer, by its own word. */
+  nextAt: string;
+  /** For each currency asked about: from which day on. */
+  since: Record<string, string>;
+}
+
+function readState(ctx: Ctx): RatesState | null {
+  const saved = ctx.db
+    .prepare('SELECT value FROM workspace_meta WHERE key = ?')
+    .pluck()
+    .get(STATE_KEY) as string | undefined;
+  return saved === undefined ? null : (JSON.parse(saved) as RatesState);
+}
+
+const HOUR_MS = 3_600_000;
+/** A day's rate can still change a little for some days, as more banks publish theirs. */
+const SETTLING_DAYS = 3;
+// shortcut: older records use the first rate SAM has; go further back if a business needs it.
+const HISTORY_DAYS = 3653;
+const daysBefore = (day: string, n: number) =>
+  new Date(Date.parse(day) - n * 24 * HOUR_MS).toISOString().slice(0, 10);
+
+/** The currencies to have rates for, each with the first day that needs one. */
+function wantedRates(ctx: Ctx, extra: readonly string[] = []): Map<string, string> {
+  const now = today(ctx);
+  const oldest = daysBefore(now, HISTORY_DAYS);
+  const used = ctx.db
+    .prepare(`${USED} UNION ALL SELECT DISTINCT currency, NULL FROM exchange_rates`)
+    .all() as { currency: string; day: string | null }[];
+  const out = new Map<string, string>();
+  for (const { currency, day } of [...extra.map((c) => ({ currency: c, day: null })), ...used]) {
+    const first = [out.get(currency) ?? now, day ?? now].sort()[0] ?? now;
+    out.set(currency, first < oldest ? oldest : first);
+  }
+  out.delete(defaultCurrency(ctx));
+  return out;
+}
+
+type Reply = z.infer<typeof ratesReply>;
+
+/** Asks once for all of `currencies`; again only when the service doesn't know one of them. */
+async function askRates(
+  home: string,
+  currencies: string[],
+  from: string,
+  fetchImpl: typeof fetch,
+): Promise<{ rows: Reply; freshMs: number }> {
+  let res: Response;
+  let body: unknown;
+  try {
+    res = await fetchImpl(`${RATES_URL}?base=${home}&quotes=${currencies.join(',')}&from=${from}`, {
+      // Ten years of days take the service some 20 seconds; a few days, less than one.
+      signal: AbortSignal.timeout(
+        from < daysBefore(new Date().toISOString().slice(0, 10), 90) ? 90_000 : 15_000,
+      ),
+    });
+    body = await res.json().catch(() => null);
+  } catch (cause) {
+    throw new SamError('CONFLICT', 'Could not reach the exchange rates service', { cause });
+  }
+  if (res.status === 422) {
+    // "invalid currency: ZZZ,QQQ"
+    const said = String((body as { message?: unknown } | null)?.message).match(/\b[A-Z]{3}\b/g);
+    if (said?.includes(home) === true) {
+      throw new SamError(
+        'CONFLICT',
+        `The free rates service has no rates for ${home}; type the rates in by hand`,
+      );
+    }
+    const known = currencies.filter((c) => said?.includes(c) !== true);
+    if (known.length === 0) return { rows: [], freshMs: 0 };
+    if (known.length < currencies.length) return askRates(home, known, from, fetchImpl);
+  }
+  if (!res.ok) {
+    throw new SamError('CONFLICT', `The rates service answered ${String(res.status)}`);
+  }
+  const parsed = ratesReply.safeParse(body);
+  if (!parsed.success || parsed.data.some((r) => r.base !== home)) {
+    throw new SamError('CONFLICT', 'The exchange rates service sent something unexpected');
+  }
+  const age = /max-age=(\d+)/.exec(res.headers.get('cache-control') ?? '')?.[1];
+  return { rows: parsed.data, freshMs: Number(age ?? 0) * 1000 };
+}
 
 /**
- * Fetches today's European Central Bank rates for the home currency and saves them for every
- * currency already in use or with a rate, plus `extra`. A rate typed by hand for the same day
- * is kept. Only exchange rates are sent and received: no business data leaves the device.
+ * Fetches the rates that are missing or may have changed, for every currency already in use or
+ * with a rate, plus `extra`: the days since the last time, and for a currency that is new here
+ * every day back to its first record. A rate typed by hand for a day is kept. Only currency
+ * codes and a date are sent: no business data leaves the device.
  */
 export async function fetchExchangeRates(
   ctx: Ctx,
@@ -285,65 +386,84 @@ export async function fetchExchangeRates(
 ): Promise<{ day: string; updated: string[]; unavailable: string[] }> {
   const home = defaultCurrency(ctx);
   const extra = parseInput(z.array(currencyInput).max(50), options.extra ?? [], 'currencies');
-  const wanted = new Set([
-    ...missingRates(ctx),
-    ...(
-      ctx.db.prepare('SELECT DISTINCT currency FROM exchange_rates').all() as {
-        currency: string;
-      }[]
-    ).map((r) => r.currency),
-    ...extra,
-  ]);
-  wanted.delete(home);
+  const wanted = wantedRates(ctx, extra);
   if (wanted.size === 0) return { day: today(ctx), updated: [], unavailable: [] };
-  let body: unknown;
-  try {
-    const res = await (options.fetchImpl ?? fetch)(`${RATES_URL}?base=${home}`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) {
-      throw new SamError(
-        'CONFLICT',
-        res.status === 404
-          ? `The free rates service has no rates for ${home}; type the rates in by hand`
-          : `The rates service answered ${String(res.status)}`,
-      );
-    }
-    body = await res.json();
-  } catch (cause) {
-    if (cause instanceof SamError) throw cause;
-    throw new SamError('CONFLICT', 'Could not reach the exchange rates service', { cause });
+  const since = { ...readState(ctx)?.since };
+  const latest = ctx.db
+    .prepare("SELECT max(day) FROM exchange_rates WHERE currency = ? AND source = 'fetched'")
+    .pluck();
+  // At most two questions: the last days of what is known, and the whole past of what is new.
+  const recent = new Map<string, string>();
+  const whole = new Map<string, string>();
+  for (const [c, first] of wanted) {
+    const last = latest.get(c) as string | null;
+    if (last !== null && since[c] !== undefined && since[c] <= first) {
+      recent.set(c, daysBefore(last, SETTLING_DAYS));
+    } else whole.set(c, first);
+    since[c] = [since[c] ?? first, first].sort()[0] ?? first;
   }
-  const parsed = ratesReply.safeParse(body);
-  if (!parsed.success || parsed.data.base !== home) {
-    throw new SamError('CONFLICT', 'The exchange rates service sent something unexpected');
+  const replies = await Promise.all(
+    [recent, whole]
+      .filter((g) => g.size > 0)
+      .map((g) =>
+        askRates(
+          home,
+          [...g.keys()].sort(),
+          [...g.values()].sort()[0] ?? today(ctx),
+          options.fetchImpl ?? fetch,
+        ),
+      ),
+  );
+  if (defaultCurrency(ctx) !== home) {
+    throw new SamError('CONFLICT', 'The home currency was just changed; update the rates again');
   }
-  const { date, rates } = parsed.data;
-  const updated: string[] = [];
-  const unavailable: string[] = [];
+  const rows = replies.flatMap((r) => r.rows).filter((r) => wanted.has(r.quote));
+  const updated = new Set<string>();
+  // The service says how long its answer stays the newest; without a word, a few hours.
+  const fresh = Math.min(...replies.map((r) => r.freshMs).filter((ms) => ms > 0), 24 * HOUR_MS);
+  const wait = replies.some((r) => r.freshMs > 0) ? Math.max(fresh, HOUR_MS) : 6 * HOUR_MS;
+  const state: RatesState = {
+    checkedAt: timestamp(ctx),
+    nextAt: new Date(ctx.now().getTime() + wait).toISOString(),
+    since,
+  };
   ctx.db.transaction(() => {
-    for (const c of [...wanted].sort()) {
-      const rate = rates[c];
-      if (rate === undefined) unavailable.push(c);
-      else if (upsert(ctx, { currency: c, day: date, rate, source: 'fetched' }, true)) {
-        updated.push(c);
-      }
+    for (const r of rows) {
+      const { quote: currency, date: day, rate } = r;
+      if (upsert(ctx, { currency, day, rate, source: 'fetched' }, true)) updated.add(currency);
     }
+    ctx.db
+      .prepare(
+        'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      )
+      .run(STATE_KEY, JSON.stringify(state));
   })();
-  audit(ctx, {
-    action: 'currency.rates_fetched',
-    summary: `Fetched exchange rates for ${date}: ${updated.join(', ') || 'none changed'}`,
-  });
-  return { day: date, updated, unavailable };
+  const day =
+    rows
+      .map((r) => r.date)
+      .sort()
+      .at(-1) ?? today(ctx);
+  if (updated.size > 0) {
+    audit(ctx, {
+      action: 'currency.rates_fetched',
+      summary: `Fetched exchange rates for ${day}: ${[...updated].sort().join(', ')}`,
+    });
+  }
+  return {
+    day,
+    updated: [...updated].sort(),
+    unavailable: [...wanted.keys()].filter((c) => latest.get(c) === null).sort(),
+  };
 }
 
-/** Background job: once a day when switched on, fetch new rates. */
+/** Background job: fetches when the service has something newer, or a record needs a new rate. */
 export async function refreshRatesIfDue(ctx: Ctx, fetchImpl?: typeof fetch): Promise<boolean> {
   if (!ratesAutoUpdate(ctx)) return false;
-  const last = ctx.db
-    .prepare("SELECT max(updated_at) AS v FROM exchange_rates WHERE source = 'fetched'")
-    .get() as { v: string | null };
-  if (last.v !== null && last.v.slice(0, 10) === today(ctx)) return false;
+  const wanted = wantedRates(ctx);
+  if (wanted.size === 0) return false;
+  const state = readState(ctx);
+  const covered = [...wanted].every(([c, first]) => (state?.since[c] ?? '9') <= first);
+  if (state !== null && covered && timestamp(ctx) < state.nextAt) return false;
   await fetchExchangeRates(ctx, fetchImpl === undefined ? {} : { fetchImpl });
   return true;
 }

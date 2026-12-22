@@ -12,6 +12,7 @@ export default defineConfig({
   test: {
     include: ['packages/*/test/**/*.test.ts'],
     globalSetup: ['./scripts/test-global-setup.ts'],
+    setupFiles: ['./scripts/test-no-network.ts'],
     restoreMocks: true,
     coverage: {
       provider: 'v8',

@@ -164,7 +164,13 @@ function settlePoints(ctx: Ctx, inv: Paid, kept: number): void {
     const s = loyaltySettings(ctx);
     if (s?.on === true && (inv.paid_at ?? '') >= s.since) {
       // Without an exchange rate nobody knows what it is worth, so it earns nothing.
-      const home = convertCents(ctx, kept, inv.currency, defaultCurrency(ctx));
+      const home = convertCents(
+        ctx,
+        kept,
+        inv.currency,
+        defaultCurrency(ctx),
+        inv.paid_at?.slice(0, 10),
+      );
       const points = Math.floor(((home ?? 0) * s.pointsPerUnit) / 100);
       if (points > 0) {
         addPoints(ctx, {

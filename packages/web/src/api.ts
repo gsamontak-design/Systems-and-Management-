@@ -710,6 +710,7 @@ export interface CurrencySetup {
   rates: ExchangeRate[];
   missing: string[];
   autoUpdate: boolean;
+  checkedAt: string | null;
 }
 
 /** One kind of record found by the search box (see `searchRecords` in core). */
