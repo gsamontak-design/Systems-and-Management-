@@ -16,6 +16,8 @@ import type { Ctx } from '../crm/context.js';
 import { aiStopped, AI_STOPPED } from '../ai/aiSwitch.js';
 import { RetryLater, type ActionRegistry } from './actions.js';
 import { AI_DETAIL } from './aiReview.js';
+import { hideInTags } from '../ai/private.js';
+import { styleNote } from '../ai/style.js';
 import { stepValues } from './values.js';
 
 /**
@@ -35,6 +37,10 @@ import { stepValues } from './values.js';
  * chance for the AI to fix it), so nothing made up or slipped in by a customer goes out.
  * Details pulled out of a message that appear nowhere in it are left empty.
  */
+/** The {{tags}} for a text the AI reads: the contact's private fields are blanked out. */
+export const aiValues = (ac: Parameters<typeof stepValues>[0]) =>
+  hideInTags(ac.ctx, stepValues(ac));
+
 export type ModelSource = () => ChatModel | null;
 
 const MAX_INPUT = 8000;
@@ -163,9 +169,9 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
         const out = await writeGuarded(
           ac.ctx,
           model,
-          `You write for ${business(ac.ctx)}. Reply with only the text asked for, at most ${String(words)} words, no notes, headings or placeholders such as [Name]. Never make up links, prices, codes or phone numbers. ${DATA_RULE}`,
+          `You write for ${business(ac.ctx)}. Reply with only the text asked for, at most ${String(words)} words, no notes, headings or placeholders such as [Name]. Never make up links, prices, codes or phone numbers. ${DATA_RULE}\n${styleNote(ac.ctx)}`.trim(),
           p.instructions,
-          fillFields(p.instructions, stepValues(ac)),
+          fillFields(p.instructions, aiValues(ac)),
         );
         return { text: out.split(/\s+/).slice(0, words).join(' ') };
       },
@@ -188,7 +194,7 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
         const raw = await ask(
           model,
           `You sort messages for ${business(ac.ctx)}. Answer with JSON {"category": one of ${JSON.stringify(p.categories)}}. ${p.guidance ?? ''} ${DATA_RULE}`,
-          wrap(fillFields(p.text, stepValues(ac))),
+          wrap(fillFields(p.text, aiValues(ac))),
           {
             type: 'object',
             properties: { category: { type: 'string', enum: p.categories } },
@@ -231,7 +237,7 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
         const wanted = p.fields
           .map((f) => `- ${f.name}${f.description === undefined ? '' : `: ${f.description}`}`)
           .join('\n');
-        const source = fillFields(p.text, stepValues(ac));
+        const source = fillFields(p.text, aiValues(ac));
         const raw = await ask(
           model,
           `You pull details out of messages for ${business(ac.ctx)}. Answer with JSON whose keys are exactly the names below, each a short text, or "" when the message doesn't say. Never guess.\n${wanted}\n${DATA_RULE}`,
@@ -274,7 +280,7 @@ export function registerAiActions(registry: ActionRegistry, getModel: ModelSourc
           model,
           `You summarise for the team at ${business(ac.ctx)}. Reply with only the summary, at most ${String(words)} words. Use only what the text says. ${DATA_RULE}`,
           p.text,
-          fillFields(p.text, stepValues(ac)),
+          fillFields(p.text, aiValues(ac)),
         );
         return { summary: out.split(/\s+/).slice(0, words).join(' ') };
       },

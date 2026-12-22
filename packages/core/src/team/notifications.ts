@@ -141,7 +141,8 @@ export function listNotifications(
   const mine = `(CASE WHEN e.type = 'team.mentioned'
       THEN EXISTS (SELECT 1 FROM json_each(e.properties, '$.userIds') WHERE value = @me)
       WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested')
-      THEN EXISTS (SELECT 1 FROM users WHERE id = @me AND role IN ('owner', 'admin'))
+      THEN EXISTS (SELECT 1 FROM users u LEFT JOIN roles r ON r.id = u.custom_role_id
+        WHERE u.id = @me AND (u.role IN ('owner', 'admin') OR r.permissions LIKE '%"configure"%'))
       WHEN e.type IN ('quote.approval_decided', 'marketing.approval_decided', 'change.approval_decided')
       THEN json_extract(e.properties, '$.requestedBy') IS @me
       WHEN e.type = 'task.reminder' AND json_extract(e.properties, '$.userId') IS NOT NULL

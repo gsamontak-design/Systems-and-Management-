@@ -14,7 +14,9 @@ import { getSettings } from '../settings/settings.js';
 import { assertAiOn } from './aiSwitch.js';
 import { asData } from './assistant.js';
 import { businessFacts, checkWriting, describeProblems, writeChecked } from './guard.js';
+import { memoryNote } from './memory.js';
 import type { ChatModel } from './model.js';
+import { styleNote } from './style.js';
 
 /**
  * Small AI helpers for everyday jobs: draft a reply, sum up a customer, write an email.
@@ -52,13 +54,19 @@ async function write(
     [
       {
         role: 'system',
-        content: `You write for a small business in SAM, its customer app. ${RULES}`,
+        content: [
+          `You write for a small business in SAM, its customer app. ${RULES}`,
+          memoryNote(ctx),
+          styleNote(ctx),
+        ]
+          .filter((part) => part !== '')
+          .join('\n'),
       },
       { role: 'user', content: `${task}\n${wrapped}` },
     ],
     (t) =>
       checkWriting(t, {
-        trusted: [task, businessFacts(ctx), ...trusted],
+        trusted: [task, businessFacts(ctx), memoryNote(ctx), ...trusted],
         context: [JSON.stringify(data)],
         tags,
       }),

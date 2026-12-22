@@ -1,10 +1,12 @@
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   createReadStream,
   createWriteStream,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -18,7 +20,12 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { SamError } from '../errors.js';
 import { randomToken } from '../security/secrets.js';
-import { createOpenAiCompatibleModel, type ChatModel } from './model.js';
+import {
+  createOpenAiCompatibleModel,
+  type AiMessage,
+  type ChatModel,
+  type ChatOptions,
+} from './model.js';
 import { GRANITE_MODELS, recommendedModel, type PullProgress } from './setup.js';
 
 /**
@@ -66,6 +73,9 @@ export function modelFile(model: string): ModelFile {
 
 export const modelUrl = (f: ModelFile) =>
   `https://huggingface.co/${f.repo}/resolve/${f.revision}/${f.file}`;
+
+/** Kept free on the disk when saving what the engine has read (about 1 GB). */
+const READ_SPARE = 5 * 1024 ** 3;
 
 /** Spare room left on the disk after the model is in. */
 const DISK_SPARE = 1024 ** 3;
@@ -237,6 +247,8 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
   const modelPath = join(modelsDir, f.file);
   const pidFile = join(options.dir, 'engine.pid');
   const keyFile = join(options.dir, 'engine.key');
+  /** What the engine has read of SAM's instructions, kept for the next start. */
+  const readDir = join(options.dir, 'read');
   const spawnImpl = options.spawn ?? nodeSpawn;
   const fetchImpl = options.fetch ?? fetch;
   const idleMs = options.idleMs ?? 15 * 60_000;
@@ -286,7 +298,7 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
     stopLeftover();
     const port = await freePort();
     const key = randomToken(24);
-    mkdirSync(options.dir, { recursive: true });
+    mkdirSync(readDir, { recursive: true, mode: 0o700 });
     writeFileSync(keyFile, `${key}\n`, { mode: 0o600 });
     const proc = spawnImpl(
       options.serverPath,
@@ -295,6 +307,8 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
         ...['--ctx-size', String(contextTokens), '--parallel', '1', '--n-gpu-layers', '999'],
         // 8-bit memory for the text read so far: half the memory, same answers in practice.
         ...['--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0', '--flash-attn', 'on'],
+        // Other prompts it has read stay in memory up to 1.5 GB (the engine's own limit is 8).
+        ...['--slot-save-path', readDir, '--cache-ram', '1536'],
         ...['--jinja', '--reasoning', 'off', '--no-webui', '--api-key-file', keyFile],
       ],
       { stdio: ['ignore', 'ignore', 'pipe'] },
@@ -374,13 +388,55 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
     clearTimeout(timer);
   }
 
+  /** The file for what the engine reads first: SAM's instructions and tools. */
+  const readFile = (messages: AiMessage[], tools: ChatOptions['tools']) =>
+    `${createHash('sha256')
+      .update(JSON.stringify([f.sha256, contextTokens, messages[0]?.content, tools ?? []]))
+      .digest('hex')
+      .slice(0, 24)}.bin`;
+
+  /** Saves or brings back what the engine has read. Only ever a shortcut: false if it fails. */
+  async function slot(
+    at: { baseUrl: string; key: string },
+    action: 'save' | 'restore',
+    filename: string,
+  ): Promise<boolean> {
+    try {
+      const res = await fetchImpl(`${at.baseUrl}/slots/0?action=${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${at.key}` },
+        body: JSON.stringify({ filename }),
+        signal: AbortSignal.timeout(60_000),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Keeps the newest one only; a copy that can't be read back is removed. */
+  async function keepRead(at: { baseUrl: string; key: string }, filename: string) {
+    const path = join(readDir, filename);
+    if (existsSync(path)) return;
+    for (const old of readdirSync(readDir)) rmSync(join(readDir, old), { force: true });
+    const { bavail, bsize } = statfsSync(readDir);
+    if (bavail * bsize < READ_SPARE) return;
+    if (!(await slot(at, 'save', filename))) rmSync(path, { force: true });
+    else if (existsSync(path)) chmodSync(path, 0o600);
+  }
+
   const chatModel: ChatModel = {
     name: options.model,
     chat: async (messages, chatOptions) => {
       busy += 1;
       if (idleTimer !== null) clearTimeout(idleTimer);
       try {
-        const { baseUrl, key } = await ensure();
+        const at = await ensure();
+        const { baseUrl, key } = at;
+        const read = readFile(messages, chatOptions?.tools);
+        if (cold && existsSync(join(readDir, read)) && !(await slot(at, 'restore', read))) {
+          rmSync(join(readDir, read), { force: true });
+        }
         const reply = await createOpenAiCompatibleModel({
           baseUrl,
           model: options.model,
@@ -391,6 +447,7 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
           ...(cold ? { timeoutMs: options.firstAnswerTimeoutMs ?? 300_000 } : {}),
         }).chat(messages, chatOptions);
         cold = false;
+        if (chatOptions?.keep === true) await keepRead(at, read);
         return reply;
       } finally {
         busy -= 1;

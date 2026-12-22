@@ -46,10 +46,21 @@ import {
   pullModel,
   pullRelay,
   pushChatReplies,
+  aiStopped,
+  answerChats,
+  collectChatFiles,
+  getAiAnswers,
+  publishChatAi,
+  translateChats,
+  readSecret,
   recomputeScores,
   runOutgoingWebhooks,
   checkAssetRenewals,
+  clearOldAiQuestions,
   checkContracts,
+  awayBackupStatus,
+  copyAwayIfDue,
+  retentionIfDue,
   checkStuckDeals,
   sendDigest,
   sendDueReports,
@@ -57,12 +68,16 @@ import {
   registerEmailActions,
   registerAiActions,
   registerAgentAction,
+  closeBrokenRuns,
+  hasScheduledAgents,
+  runDueAgents,
   registerAppActions,
   createOllamaModel,
   type ChatModel,
   type Dns,
   registerSmsActions,
   registerWebRequestAction,
+  saveSecret,
   saveSmsAccount,
   saveStripeAccount,
   SamError,
@@ -83,8 +98,8 @@ import {
 
 /**
  * The business's own accounts (mailbox, Twilio, Stripe), the local AI's setup, and the work
- * SAM does in the background while it is open. Passwords and keys are kept in the
- * workspace database and never sent back to the screens.
+ * SAM does in the background while it is open. Passwords and keys are kept encrypted in the
+ * workspace database (see core/src/security/secretBox.ts) and never sent back to the screens.
  */
 
 const MAILBOX_KEY = 'mailbox_account';
@@ -154,9 +169,8 @@ export function mailboxFromInput(input: MailboxInput): StoredMailbox {
 }
 
 function readMailbox(ctx: Ctx): StoredMailbox | null {
-  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(MAILBOX_KEY) as
-    { value: string } | undefined;
-  return row === undefined ? null : (JSON.parse(row.value) as StoredMailbox);
+  const saved = readSecret(ctx, MAILBOX_KEY);
+  return saved === null ? null : (JSON.parse(saved) as StoredMailbox);
 }
 
 function writeMailbox(ctx: Ctx, value: StoredMailbox | null): void {
@@ -164,11 +178,7 @@ function writeMailbox(ctx: Ctx, value: StoredMailbox | null): void {
     ctx.db.prepare('DELETE FROM workspace_meta WHERE key = ?').run(MAILBOX_KEY);
     return;
   }
-  ctx.db
-    .prepare(
-      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    )
-    .run(MAILBOX_KEY, JSON.stringify(value));
+  saveSecret(ctx, MAILBOX_KEY, JSON.stringify(value));
 }
 
 export interface JobState {
@@ -275,9 +285,12 @@ const JOBS = {
   },
   digest: { label: 'Weekly summary and scheduled reports', everyMs: 300_000 },
   backup: { label: 'Daily backup', everyMs: 3_600_000 },
+  safeCopy: { label: 'Copy to another place', everyMs: 3_600_000 },
   webhooks: { label: 'Outgoing webhooks', everyMs: 15_000 },
   rates: { label: 'Daily exchange rates', everyMs: 3_600_000 },
   feeds: { label: 'Feeds that start automations', everyMs: 60_000 },
+  agents: { label: 'AI agents with a schedule', everyMs: 60_000 },
+  answers: { label: 'AI answers, files and translations in website chat', everyMs: 15_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -352,7 +365,9 @@ export function createBackground(
         ? null
         : createOllamaModel({ model: options.model });
   registerAiActions(registry, () => chatModel);
-  registerAgentAction(registry, () => chatModel);
+  const mcp = deps.fetch === undefined ? {} : { fetch: deps.fetch };
+  registerAgentAction(registry, () => chatModel, mcp);
+  closeBrokenRuns(ctx);
   registerAppActions(registry, deps.fetch === undefined ? {} : { fetch: deps.fetch });
   registry
     .addNeed(
@@ -386,9 +401,22 @@ export function createBackground(
     publish: () => getRelayConnection(ctx) !== null,
     digest: () => readMailbox(ctx) !== null,
     backup: () => options.workspace !== undefined,
+    safeCopy: () =>
+      options.workspace !== undefined && awayBackupStatus(ctx, options.workspace) !== null,
     webhooks: () => true,
     rates: () => ratesAutoUpdate(ctx),
     feeds: () => hasFeeds(ctx),
+    agents: () => hasScheduledAgents(ctx),
+    answers: () => getRelayConnection(ctx) !== null,
+  };
+
+  // Two jobs send chat replies; one after the other, so none goes out twice.
+  let sending: Promise<unknown> = Promise.resolve();
+  const sendReplies = () => {
+    const push = () => pushChatReplies(ctx, fetchImpl, options.workspace);
+    const next = sending.then(push, push);
+    sending = next;
+    return next;
   };
 
   const work: Record<JobName, () => Promise<unknown>> = {
@@ -405,7 +433,8 @@ export function createBackground(
     },
     relay: async () => {
       await pullRelay(ctx, fetchImpl);
-      await pushChatReplies(ctx, fetchImpl);
+      await sendReplies();
+      void runJob('answers'); // Visitors who just wrote don't wait for its next turn.
       // Form entries just collected may be waiting for their confirm email (double opt-in).
       if (readMailbox(ctx) !== null) await sendOptInEmails(ctx, email);
     },
@@ -417,7 +446,7 @@ export function createBackground(
       chargeLateFees(ctx);
     },
     bookings: async () => {
-      if (getCalendarFeeds(ctx).length > 0) await syncBusyTimes(ctx, fetchImpl);
+      if (getCalendarFeeds(ctx).length > 0) await syncBusyTimes(ctx, deps.fetch);
       const mail = readMailbox(ctx) === null ? null : email;
       if (mail !== null) await sendBookingEmails(ctx, mail);
       await sendBookingReminders(ctx, {
@@ -431,6 +460,7 @@ export function createBackground(
       remindGuests(ctx);
       checkServiceTargets(ctx);
       takeDueReminders(ctx);
+      clearOldAiQuestions(ctx);
       return Promise.resolve();
     },
     publish: async () => {
@@ -438,6 +468,7 @@ export function createBackground(
       await publishPopups(ctx, fetchImpl);
       await publishFormStates(ctx, fetchImpl);
       await publishHelpCentre(ctx, fetchImpl);
+      await publishChatAi(ctx, fetchImpl);
       await publishBookingPages(ctx, fetchImpl);
       await publishPortal(ctx, fetchImpl);
       await publishStatusPage(ctx, fetchImpl);
@@ -462,12 +493,30 @@ export function createBackground(
       }
     },
     backup: () => {
-      if (options.workspace !== undefined) autoBackup(ctx, options.workspace);
+      if (options.workspace !== undefined) {
+        autoBackup(ctx, options.workspace);
+        retentionIfDue(ctx, options.workspace);
+      }
+      return Promise.resolve();
+    },
+    safeCopy: () => {
+      if (options.workspace !== undefined) copyAwayIfDue(ctx, options.workspace);
       return Promise.resolve();
     },
     webhooks: () => runOutgoingWebhooks(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     rates: () => refreshRatesIfDue(ctx, fetchImpl),
     feeds: () => checkFeeds(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    agents: () => runDueAgents(ctx, { model: chatModel, registry, mcp }),
+    answers: async () => {
+      await answerChats(ctx, chatModel);
+      await sendReplies();
+      if (options.workspace !== undefined) {
+        await collectChatFiles(ctx, options.workspace, fetchImpl);
+      }
+      if (chatModel !== null && getAiAnswers(ctx).translate && aiStopped(ctx) === null) {
+        await translateChats(ctx, chatModel);
+      }
+    },
   };
 
   const report =

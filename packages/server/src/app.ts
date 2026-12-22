@@ -9,15 +9,20 @@ import {
   createOllamaModel,
   initWorkspace,
   openWorkspaceDatabase,
+  protectSecrets,
   recommendedModel,
   resolveWorkspaceRoot,
   SamError,
+  privately,
   stoppable,
   type ActionRegistry,
   type ChatModel,
   type Ctx,
+  type KeyStore,
 } from '@sam/core';
 import { createBackground, type Background, type ConnectionDeps } from './connections.js';
+import type { ReadFileVault } from './diskEncryption.js';
+import { createPractice, type Practice } from './practice.js';
 import { createSamServer } from './server.js';
 
 /**
@@ -69,6 +74,7 @@ export interface RunningApp {
   /** The open workspace (for tests and tools running in the same process). */
   ctx: Ctx;
   background: Background;
+  practice: Practice;
   /** Stops the server and the background work, and closes the database. */
   stop: () => Promise<void>;
 }
@@ -111,10 +117,19 @@ export async function startApp(
      * default the workspace's "ai" folder. Left out: the AI is reached through Ollama.
      */
     localAi?: { serverPath: string; dir?: string; memoryBytes?: number };
+    /** Where the key that encrypts the connections' secrets is kept. Left out: not encrypted. */
+    keyStore?: (workspaceId: string) => KeyStore;
+    /** Asks the Mac whether FileVault is on. */
+    fileVault?: ReadFileVault;
+    /** How an AI app outside SAM starts SAM's connector. */
+    aiApp?: { node: string; script: string };
   },
 ): Promise<RunningApp> {
   const workspace = initWorkspace(options.workspace, { name: 'SAM' });
   const db = openWorkspaceDatabase(workspace, { restore: true });
+  if (options.keyStore !== undefined) {
+    protectSecrets(db, options.keyStore(workspace.manifest.id));
+  }
   const ctx = createCtx(db);
   const engine =
     options.model === null || options.localAi === undefined
@@ -143,8 +158,9 @@ export async function startApp(
     options.chatModel ??
     engine?.chatModel ??
     (options.model === null ? null : createOllamaModel({ model: options.model }));
-  // Whatever asks it, the AI answers nothing while all AI is switched off.
-  const model = localModel === null ? null : stoppable(ctx, localModel);
+  // Whatever asks it, the AI answers nothing while all AI is switched off, and never sees
+  // private details.
+  const model = localModel === null ? null : stoppable(ctx, privately(ctx, localModel));
   const background = createBackground(ctx, {
     model: options.model,
     chatModel: model,
@@ -154,14 +170,25 @@ export async function startApp(
     workspace,
   });
   const registry = options.registry ?? background.registry;
+  const practice = createPractice({
+    ctx,
+    workspace,
+    model: options.model,
+    chatModel: localModel === null ? null : stoppable(ctx, localModel),
+    ...(options.tickMs === undefined ? {} : { tickMs: options.tickMs }),
+    ...(options.onError === undefined ? {} : { onError: options.onError }),
+  });
   const server = createSamServer({
     ctx,
     app: {
+      practice,
       model,
       registry,
       channels: { email: background.email, sms: background.sms },
       connections: background.connections,
       workspace,
+      ...(options.fileVault === undefined ? {} : { fileVault: options.fileVault }),
+      ...(options.aiApp === undefined ? {} : { aiApp: options.aiApp }),
       ...(options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch }),
       ...(options.deps?.dns === undefined ? {} : { dns: options.deps.dns }),
     },
@@ -193,10 +220,12 @@ export async function startApp(
     server,
     ctx,
     background,
+    practice,
     stop: () =>
       new Promise<void>((resolve) => {
         if (retry !== null) clearInterval(retry);
         background.stop();
+        practice.close();
         server.closeAllConnections();
         server.close(() => {
           db.close();

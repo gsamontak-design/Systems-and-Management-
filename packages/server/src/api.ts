@@ -2,12 +2,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import {
   actorFor,
+  passkeyLogin,
+  startPasskeyLogin,
   activityCounts,
   addNote,
   logActivity,
   addObjectField,
   applyChanges,
-  askAssistant,
+  askLogged,
   warmAssistant,
   attributeRevenue,
   audit,
@@ -29,7 +31,6 @@ import {
   createUser,
   createWorkflow,
   decideApproval,
-  decideChange,
   defineObject,
   deleteDashboard,
   deleteReport,
@@ -149,12 +150,26 @@ import {
   type ChatModel,
   type Dns,
   type Ctx,
+  type PdfReader,
   type Session,
   type User,
   type Workspace,
 } from '@sam/core';
 import type { Connections } from './connections.js';
-import { as, bool, checked, Download, num, obj, optStr, str, type Operation } from './opkit.js';
+import type { ReadFileVault } from './diskEncryption.js';
+import {
+  as,
+  bool,
+  checked,
+  Download,
+  modelOf,
+  num,
+  obj,
+  optStr,
+  str,
+  type Operation,
+} from './opkit.js';
+import { mayUse, roleAllows, runFor } from './limited.js';
 import { careOps } from './ops/care.js';
 import { crmOps } from './ops/crm.js';
 import { marketingOps } from './ops/marketing.js';
@@ -164,11 +179,17 @@ import { moneyOps } from './ops/money.js';
 import { moneyExtraOps } from './ops/moneyExtras.js';
 import { salesOps } from './ops/sales.js';
 import { serviceOps } from './ops/service.js';
+import { answerOps } from './ops/answers.js';
 import { officeOps } from './ops/office.js';
 import { automationDataOps } from './ops/automationData.js';
 import { emailOps } from './ops/email.js';
 import { workOps } from './ops/work.js';
-import { HttpError, parseJsonObject, sendJson, sendRaw } from './http.js';
+import { safetyOps } from './ops/safety.js';
+import { agentOps } from './ops/agents.js';
+import { startOps } from './ops/start.js';
+import { aiChatOps } from './ops/aiChat.js';
+import { NOT_IN_PRACTICE, type Practice } from './practice.js';
+import { HttpError, parseJsonObject, sendInPieces, sendJson, sendRaw } from './http.js';
 
 /**
  * The app's own API, used by SAM's screens. Each operation is a named, checked door into
@@ -193,6 +214,16 @@ export interface AppOptions {
   dns?: Dns;
   /** The open workspace folder, for backups (only in the running app). */
   workspace?: Workspace;
+  /** Asks the Mac whether FileVault is on (only in the running app). */
+  fileVault?: ReadFileVault;
+  /** How an AI app outside SAM starts SAM's connector (only in the running app). */
+  aiApp?: { node: string; script: string };
+  /** Makes, opens and throws away the practice copy (only in the running app). */
+  practice?: Practice;
+  /** Set in the practice copy: the real SAM, whose sign-ins count. */
+  practiceOf?: Ctx;
+  /** How the words in a PDF are read (tests swap it). */
+  readPdf?: PdfReader;
 }
 
 const COOKIE = 'sam_session';
@@ -260,12 +291,7 @@ function settingsSchema(params: z.ZodType): unknown {
   }
 }
 
-function model(options: AppOptions): ChatModel {
-  if (options.model === undefined || options.model === null) {
-    throw new SamError('CONFLICT', 'The local AI is not set up yet');
-  }
-  return options.model;
-}
+const model = modelOf;
 
 function connections(options: AppOptions): Connections {
   if (options.connections === undefined) {
@@ -274,12 +300,13 @@ function connections(options: AppOptions): Connections {
   return options.connections;
 }
 
-const OPERATIONS: Record<string, Operation> = {
+export const OPERATIONS: Record<string, Operation> = {
   ...crmOps,
   ...careOps,
   ...marketingOps,
   ...websiteOps,
   ...serviceOps,
+  ...answerOps,
   ...officeOps,
   ...automationDataOps,
   ...emailOps,
@@ -288,6 +315,10 @@ const OPERATIONS: Record<string, Operation> = {
   ...moneyExtraOps,
   ...salesOps,
   ...adminOps,
+  ...safetyOps,
+  ...aiChatOps,
+  ...agentOps,
+  ...startOps,
   // ---- You and the business ----
   me: {
     permission: 'read',
@@ -697,11 +728,13 @@ const OPERATIONS: Record<string, Operation> = {
   ask: {
     permission: 'read',
     reads: true,
-    run: (c, a, { options, registry }) => {
+    run: (c, a, { options, registry, whole, progress, signal }) => {
       const v = checked(askInput, a, 'question');
-      return askAssistant(c, model(options), v.request, {
+      return askLogged(c, whole ?? c, model(options), v.request, {
         registry,
         ...(v.history === undefined ? {} : { history: v.history }),
+        ...(progress === undefined ? {} : { onProgress: progress }),
+        ...(signal === undefined ? {} : { signal }),
       });
     },
   },
@@ -721,8 +754,11 @@ const OPERATIONS: Record<string, Operation> = {
     permission: 'write',
     run: (c, a, { user, registry }) => {
       const changes = checked(changesInput, a.changes, 'changes');
-      if (changes.some((x) => x.tool === 'draft_workflow') && !can(user.role, 'automate')) {
-        throw new SamError('FORBIDDEN', `${user.name} (${user.role}) may not create automations`);
+      if (changes.some((x) => x.tool === 'draft_workflow') && !can(user, 'automate')) {
+        throw new SamError(
+          'FORBIDDEN',
+          `${user.name} (${user.roleName}) may not create automations`,
+        );
       }
       return applyChanges(c, changes, { registry });
     },
@@ -779,11 +815,6 @@ const OPERATIONS: Record<string, Operation> = {
     permission: 'read',
     reads: true,
     run: (c, a) => listPendingChanges(c, as(checked(pendingFilter, a, 'filter'))),
-  },
-  decideChange: {
-    permission: 'write',
-    run: (c, a, { user, registry }) =>
-      decideChange(c, registry, str(a, 'id'), { approve: bool(a, 'approve'), by: user }),
   },
 
   // ---- Team ----
@@ -896,7 +927,7 @@ const OPERATIONS: Record<string, Operation> = {
 /** The operations a role may use (the screens hide the rest). */
 export function operationsFor(user: User): string[] {
   return Object.entries(OPERATIONS)
-    .filter(([, op]) => can(user.role, op.permission))
+    .filter(([name, op]) => mayUse(user, name, op))
     .map(([name]) => name)
     .sort();
 }
@@ -940,7 +971,7 @@ const SETUP_OPS = new Set([
   'changePassword',
 ]);
 
-const SECRET_KEYS = /password|token|secret|key|confirmation/i;
+const SECRET_KEYS = /pass(?:word|phrase)|token|secret|key|confirmation/i;
 
 function redact(value: unknown, depth = 0): unknown {
   if (depth > 4 || value === null || typeof value !== 'object') return value;
@@ -973,27 +1004,28 @@ export async function handleApi(
   checkBrowserSafety(req);
   const args = body.length === 0 ? {} : parseJsonObject(body);
   const registry = options.registry ?? builtInActions();
+  const home = options.practiceOf ?? ctx;
 
   // Signing in and first-time setup are the only calls without a session.
   if (name === 'setup') {
-    const owner = createFirstOwner(ctx, {
+    const owner = createFirstOwner(home, {
       email: str(args, 'email'),
       name: str(args, 'name'),
       password: str(args, 'password'),
     });
-    const s = login(ctx, owner.email, str(args, 'password'));
+    const s = login(home, owner.email, str(args, 'password'));
     res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
     sendJson(res, 200, { user: s.user });
     return;
   }
   if (name === 'needsSetup') {
-    sendJson(res, 200, { needsSetup: listUsersCount(ctx) === 0 });
+    sendJson(res, 200, { needsSetup: listUsersCount(home) === 0 });
     return;
   }
   if (name === 'login') {
     let s: Session;
     try {
-      s = login(ctx, str(args, 'email'), str(args, 'password'), optStr(args, 'code'));
+      s = login(home, str(args, 'email'), str(args, 'password'), optStr(args, 'code'));
     } catch (error) {
       // Right password, two-step sign-in on: the screen asks for the code next.
       if (!isSamError(error, 'UNAUTHORIZED') || error.details?.needsCode !== true) throw error;
@@ -1004,32 +1036,68 @@ export async function handleApi(
     sendJson(res, 200, {
       user: s.user,
       operations: operationsFor(s.user),
-      twoStepSetupNeeded: twoStepSetupNeeded(ctx, s.user),
+      twoStepSetupNeeded: twoStepSetupNeeded(home, s.user),
     });
+    return;
+  }
+  const origin = `http://${req.headers.host ?? ''}`;
+  if (name === 'startPasskeyLogin') {
+    sendJson(res, 200, startPasskeyLogin(home));
+    return;
+  }
+  if (name === 'passkeyLogin') {
+    const s = passkeyLogin(home, args as never, origin);
+    res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
+    sendJson(res, 200, { user: s.user });
     return;
   }
   const token = cookieToken(req);
   if (name === 'logout') {
-    if (token !== undefined) logout(ctx, token);
+    if (token !== undefined) logout(home, token);
     res.setHeader('Set-Cookie', sessionCookie('', 0));
     sendJson(res, 200, { ok: true });
     return;
   }
 
-  const user = authenticateSession(ctx, token);
+  const user = authenticateSession(home, token);
+  if (options.practiceOf !== undefined && NOT_IN_PRACTICE.has(name)) {
+    throw new SamError('CONFLICT', 'This is a practice copy. Do that in the real SAM.');
+  }
   const op = Object.hasOwn(OPERATIONS, name) ? OPERATIONS[name] : undefined;
   if (op === undefined) throw new HttpError(404, `No operation called ${name}`);
-  if (!can(user.role, op.permission)) {
-    throw new SamError('FORBIDDEN', `${user.name} (${user.role}) is not allowed to do that`);
+  if (!roleAllows(user, name, op)) {
+    throw new SamError('FORBIDDEN', `${user.name} (${user.roleName}) is not allowed to do that`);
   }
-  if (!SETUP_OPS.has(name) && twoStepSetupNeeded(ctx, user)) {
+  if (!SETUP_OPS.has(name) && twoStepSetupNeeded(home, user)) {
     throw new SamError(
       'FORBIDDEN',
       'Your business asks everyone to use two-step sign-in. Set it up first, under Your sign-in.',
     );
   }
   const acting: Ctx = { ...ctx, actor: actorFor(user) };
-  const result = await op.run(acting, args, { user, options, registry });
+  if (req.headers.accept === 'application/x-ndjson' && op.reads === true) {
+    const closed = new AbortController();
+    res.once('close', () => {
+      closed.abort();
+    });
+    await sendInPieces(res, async (progress) =>
+      runFor(acting, user, name, op, args, registry, (c, a) =>
+        op.run(c, a, {
+          user,
+          options,
+          registry,
+          origin,
+          whole: acting,
+          progress,
+          signal: closed.signal,
+        }),
+      ),
+    );
+    return;
+  }
+  const result = await runFor(acting, user, name, op, args, registry, (c, a) =>
+    op.run(c, a, { user, options, registry, origin, whole: acting }),
+  );
   if (op.reads !== true) {
     audit(acting, {
       action: `app.${name}`,
@@ -1056,8 +1124,10 @@ export async function handleApi(
         ? {
             user,
             zone: zoneOf(ctx, user.id),
-            operations: operationsFor(user),
-            twoStepSetupNeeded: twoStepSetupNeeded(ctx, user),
+            operations: operationsFor(user).filter(
+              (op) => options.practiceOf === undefined || !NOT_IN_PRACTICE.has(op),
+            ),
+            twoStepSetupNeeded: twoStepSetupNeeded(home, user),
           }
         : (result ?? null),
   });

@@ -104,7 +104,10 @@ function follow(ctx: Ctx, def: WorkflowDefinition, steps: Set<string>, all: Spre
         if (f.saveTo !== undefined) all.fields.add(`custom.${f.saveTo}`);
       }
     }
-    if (action === 'ai_agent' && ((params.allow ?? []) as string[]).includes('update_contact')) {
+    if (
+      action === 'ai_agent' &&
+      (params.agent !== undefined || ((params.allow ?? []) as string[]).includes('update_contact'))
+    ) {
       for (const f of ['firstName', 'lastName', 'phone']) all.fields.add(f);
     }
     if (action === 'save_row') all.tables.add(table(params.table));
@@ -173,7 +176,11 @@ export function aiReviewSteps(ctx: Ctx, definition: unknown): ReviewedStep[] {
   );
 }
 
-/** Whether a contact's field was last written by the AI in an automation. */
+/** Whether the AI wrote this by itself: in an automation, or as a named agent nobody approved. */
+const unread = (by: string | null | undefined) =>
+  by === AI_TEXT || /^AI agent “.*”$/s.test(by ?? '');
+
+/** Whether a contact's field was last written by the AI by itself. */
 function fieldIsAi(ctx: Ctx, contactId: string, field: string): boolean {
   const last = ctx.db
     .prepare(
@@ -181,7 +188,12 @@ function fieldIsAi(ctx: Ctx, contactId: string, field: string): boolean {
        WHERE record_type = 'contact' AND record_id = ? AND field = ? ORDER BY id DESC LIMIT 1`,
     )
     .get(contactId, field) as { changed_by: string; changed_by_name: string } | undefined;
-  return last?.changed_by === 'ai' && last.changed_by_name === AI_TEXT;
+  if (last !== undefined) return last.changed_by === 'ai' && unread(last.changed_by_name);
+  // Never changed since it was added: then it matters who added the contact.
+  return unread(
+    ctx.db.prepare('SELECT made_by_ai FROM contacts WHERE id = ?').pluck().get(contactId) as
+      string | null,
+  );
 }
 
 /** Whether a step makes or passes on words the AI wrote, for this contact. */

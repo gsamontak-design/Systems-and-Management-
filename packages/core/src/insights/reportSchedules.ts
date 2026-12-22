@@ -6,6 +6,7 @@ import { canSignIn } from '../crm/owners.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { SamError } from '../errors.js';
 import { getSettings } from '../settings/settings.js';
+import { seenByNow } from '../team/access.js';
 import { getUser } from '../team/users.js';
 import { describeSchedule, nextRun, type ScheduleTrigger } from '../workflows/schedule.js';
 import { reportTable } from './reportFiles.js';
@@ -133,30 +134,33 @@ export async function sendDueReports(
       .run(ctx.now().toISOString(), r.id);
     try {
       const report = getReport(ctx, r.report_id);
-      const t = reportTable(runReport(ctx, report.definition, report.name));
-      const subject = `${settings.businessName}: ${report.name}`;
-      const text = [
-        report.name,
-        t.period,
-        '',
-        ...t.rows.map(([key, ...cells]) => `${key ?? ''}: ${cells.filter(Boolean).join(' | ')}`),
-        '',
-        'Open SAM for the details.',
-      ].join('\n');
-      const line = (cells: string[], tag: 'th' | 'td') =>
-        `<tr>${cells
-          .map(
-            (c, i) =>
-              `<${tag} style="${CELL}${i === 0 ? 'left' : 'right'}">${escapeHtml(c)}</${tag}>`,
-          )
-          .join('')}</tr>`;
-      const html =
-        `<!doctype html><html><body style="font-family:system-ui,sans-serif;color:#222">` +
-        `<h2>${escapeHtml(report.name)}</h2><p>${escapeHtml(t.period)}</p>` +
-        `<table style="border-collapse:collapse">${line(t.head, 'th')}` +
-        `${t.rows.map((cells) => line(cells, 'td')).join('')}</table>` +
-        `<p>Open SAM for the details.</p></body></html>`;
       for (const u of readers(ctx, r)) {
+        // Someone who sees only part of the records gets the report on that part.
+        const t = reportTable(
+          seenByNow(ctx, u, (c) => runReport(c, report.definition, report.name)),
+        );
+        const subject = `${settings.businessName}: ${report.name}`;
+        const text = [
+          report.name,
+          t.period,
+          '',
+          ...t.rows.map(([key, ...cells]) => `${key ?? ''}: ${cells.filter(Boolean).join(' | ')}`),
+          '',
+          'Open SAM for the details.',
+        ].join('\n');
+        const line = (cells: string[], tag: 'th' | 'td') =>
+          `<tr>${cells
+            .map(
+              (c, i) =>
+                `<${tag} style="${CELL}${i === 0 ? 'left' : 'right'}">${escapeHtml(c)}</${tag}>`,
+            )
+            .join('')}</tr>`;
+        const html =
+          `<!doctype html><html><body style="font-family:system-ui,sans-serif;color:#222">` +
+          `<h2>${escapeHtml(report.name)}</h2><p>${escapeHtml(t.period)}</p>` +
+          `<table style="border-collapse:collapse">${line(t.head, 'th')}` +
+          `${t.rows.map((cells) => line(cells, 'td')).join('')}</table>` +
+          `<p>Open SAM for the details.</p></body></html>`;
         const messageId = `${ctx.newId()}@sam.report`;
         await transport.send({
           from: { name: settings.fromName, address: settings.fromEmail },

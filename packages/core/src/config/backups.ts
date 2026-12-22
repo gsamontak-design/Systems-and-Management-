@@ -48,6 +48,9 @@ const PREFIX: Record<BackupKind, string> = {
 const NAME =
   /^sam-(auto|manual|before-restore)-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})Z\.sqlite$/;
 
+export const backupName = (kind: BackupKind, second: string): string =>
+  `sam-${PREFIX[kind]}-${second.replaceAll(':', '-')}Z.sqlite`;
+
 function dir(workspace: Workspace, ...parts: string[]): string {
   return workspace.path('backups', ...parts);
 }
@@ -60,7 +63,7 @@ function parseName(name: string): { kind: BackupKind; createdAt: string } | null
 }
 
 /** Copies an open database to `file` in one consistent step (safe while SAM is running). */
-function copyDatabase(db: Db, file: string): void {
+export function copyDatabase(db: Db, file: string): void {
   const partial = `${file}.partial`;
   rmSync(partial, { force: true });
   db.prepare('VACUUM INTO ?').run(partial);
@@ -68,7 +71,7 @@ function copyDatabase(db: Db, file: string): void {
 }
 
 /** Copies each file in `from` that `to` does not have yet. */
-function copyNewFiles(from: string, to: string): void {
+export function copyNewFiles(from: string, to: string): void {
   if (!existsSync(from)) return;
   mkdirSync(to, { recursive: true });
   for (const name of readdirSync(from)) {
@@ -78,7 +81,7 @@ function copyNewFiles(from: string, to: string): void {
 
 function writeBackup(db: Db, workspace: Workspace, kind: BackupKind, at: Date): Backup {
   const second = at.toISOString().slice(0, 19);
-  const name = `sam-${PREFIX[kind]}-${second.replaceAll(':', '-')}Z.sqlite`;
+  const name = backupName(kind, second);
   const file = dir(workspace, name);
   if (existsSync(file)) {
     throw new SamError('CONFLICT', 'A backup was made a moment ago. Try again in a second.');
@@ -132,6 +135,12 @@ function checkBackup(workspace: Workspace, name: string): string {
   if (parseName(name) === null || !existsSync(file) || !statSync(file).isFile()) {
     throw new SamError('NOT_FOUND', `There is no backup called "${name}"`);
   }
+  checkCopy(file);
+  return file;
+}
+
+/** Opens a copy of the database and checks it from end to end. */
+export function checkCopy(file: string): void {
   let db: Db | null = null;
   try {
     db = openDatabase(file, { readonly: true });
@@ -152,7 +161,6 @@ function checkBackup(workspace: Workspace, name: string): string {
   } finally {
     db?.close();
   }
-  return file;
 }
 
 /** The backup that will be put back when SAM next starts, if one was chosen. */

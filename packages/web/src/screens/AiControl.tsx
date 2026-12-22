@@ -70,7 +70,7 @@ export function AiStopCard({ can, changed }: { can: Can; changed: () => void }) 
       <ErrorNote error={stop.error} />
       <p>
         {stop.data === null
-          ? 'AI is on. One button stops all of it: the AI on this computer, AI steps in automations, and AI apps outside SAM such as Claude or Codex, which can then no longer read or change anything.'
+          ? 'AI is on. One button stops all of it: the AI on this computer, AI steps in automations, your AI agents and the apps connected to them, and AI apps outside SAM such as Claude or Codex, which can then no longer read or change anything.'
           : stoppedText(stop.data)}
       </p>
       <p className="muted">

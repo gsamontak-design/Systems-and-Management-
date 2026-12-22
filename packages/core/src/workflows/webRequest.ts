@@ -1,56 +1,18 @@
-import { lookup as dnsLookup } from 'node:dns/promises';
-import { BlockList, isIP } from 'node:net';
 import { z } from 'zod';
 import { SamError } from '../errors.js';
+import { publicFetch, type PublicFetchDeps } from '../security/publicFetch.js';
 import { fillFields } from '../channels/templates.js';
 import { fillDeep, stepValues } from './values.js';
 import { htmlToText, pageTitle } from './pageText.js';
 import type { ActionRegistry } from './actions.js';
+export { isPrivateAddress } from '../security/publicFetch.js';
 
 /**
  * The "Send to a web address" workflow step (like n8n's HTTP Request node): calls another
  * app's API with details of the contact. To keep the client's own network safe it only
  * calls public https addresses, never their router, printer or other local machines.
  */
-export interface WebRequestDeps {
-  fetch?: typeof fetch;
-  /** Looks up the IP addresses of a host name. */
-  lookup?: (host: string) => Promise<string[]>;
-}
-
-const PRIVATE = new BlockList();
-for (const [net, bits] of [
-  ['0.0.0.0', 8],
-  ['10.0.0.0', 8],
-  ['100.64.0.0', 10],
-  ['127.0.0.0', 8],
-  ['169.254.0.0', 16],
-  ['172.16.0.0', 12],
-  ['192.168.0.0', 16],
-  ['224.0.0.0', 3],
-] as const) {
-  PRIVATE.addSubnet(net, bits, 'ipv4');
-}
-for (const [net, bits] of [
-  ['::', 127],
-  ['fc00::', 7],
-  ['fe80::', 10],
-  ['ff00::', 8],
-] as const) {
-  PRIVATE.addSubnet(net, bits, 'ipv6');
-}
-
-/** True for loopback, private, link-local and other addresses that aren't the public internet. */
-export function isPrivateAddress(ip: string): boolean {
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip)?.[1];
-  if (mapped !== undefined) return isPrivateAddress(mapped);
-  const family = isIP(ip);
-  if (family === 0) return true;
-  return PRIVATE.check(ip, family === 4 ? 'ipv4' : 'ipv6');
-}
-
-const defaultLookup = async (host: string) =>
-  (await dnsLookup(host, { all: true })).map((a) => a.address);
+export type WebRequestDeps = PublicFetchDeps;
 
 const FORBIDDEN_HEADERS = new Set([
   'host',
@@ -65,17 +27,6 @@ const TIMEOUT_MS = 15_000;
 const MAX_PAGE_TEXT = 20_000;
 /** How many times a page may send us on to another address (each one is checked again). */
 const MAX_HOPS = 3;
-
-type Lookup = NonNullable<WebRequestDeps['lookup']>;
-
-/** Refuses any address that isn't on the public internet. */
-async function assertPublic(url: URL, lookup: Lookup): Promise<void> {
-  const host = url.hostname.replace(/^\[|\]$/g, '');
-  const addresses = isIP(host) === 0 ? await lookup(host) : [host];
-  if (addresses.length === 0 || addresses.some(isPrivateAddress)) {
-    throw new SamError('VALIDATION', `${url.hostname} is not a public internet address`);
-  }
-}
 
 /** The start of an answer, at most `max` bytes; the rest is never downloaded. */
 async function readBytes(res: Response, max: number): Promise<Buffer> {
@@ -98,25 +49,20 @@ async function readText(res: Response): Promise<string> {
  * Opens a public web address, following at most a few redirects and checking each address on
  * the way, all within the time limit. Throws when the site answers with an error.
  */
-async function openPublic(
+export async function openPublic(
   start: URL,
   accept: string,
   deps: WebRequestDeps,
+  timeoutMs = TIMEOUT_MS,
 ): Promise<{ res: Response; url: URL }> {
-  const doFetch = deps.fetch ?? fetch;
   let url = start;
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const signal = AbortSignal.timeout(timeoutMs);
   for (let hop = 0; hop <= MAX_HOPS; hop += 1) {
-    if (!/^https?:$/.test(url.protocol)) {
-      throw new SamError('VALIDATION', 'Only http:// and https:// addresses');
-    }
-    await assertPublic(url, deps.lookup ?? defaultLookup);
-    const res = await doFetch(url, {
-      method: 'GET',
-      redirect: 'manual',
-      signal,
-      headers: { 'User-Agent': 'SAM-Workflow/1', Accept: accept },
-    });
+    const res = await publicFetch(
+      url,
+      { signal, headers: { 'User-Agent': 'SAM-Workflow/1', Accept: accept } },
+      deps,
+    );
     const next = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
     if (next !== null) {
       await res.body?.cancel();
@@ -193,8 +139,6 @@ export function registerWebRequestAction(
   registry: ActionRegistry,
   deps: WebRequestDeps = {},
 ): ActionRegistry {
-  const doFetch = deps.fetch ?? fetch;
-  const lookup = deps.lookup ?? defaultLookup;
   registry.register({
     name: 'read_web_page',
     label: 'Read a web page',
@@ -242,11 +186,9 @@ export function registerWebRequestAction(
       const values = stepValues(ac);
       const url = fillUrl(p.url, values);
       if (url.protocol !== 'https:') throw new SamError('VALIDATION', 'Only https:// addresses');
-      await assertPublic(url, lookup);
       const method = p.method ?? (p.body === undefined ? 'GET' : 'POST');
-      const res = await doFetch(url, {
+      const request = {
         method,
-        redirect: 'manual',
         signal: AbortSignal.timeout(TIMEOUT_MS),
         headers: {
           'User-Agent': 'SAM-Workflow/1',
@@ -257,7 +199,8 @@ export function registerWebRequestAction(
         ...(p.body === undefined || method === 'GET'
           ? {}
           : { body: JSON.stringify(fillDeep(p.body, values)) }),
-      });
+      };
+      const res = await publicFetch(url, request, deps);
       const text = await readText(res);
       if (res.status >= 300) {
         // Thrown so the step is retried (1 and 10 minutes later) before it counts as failed.

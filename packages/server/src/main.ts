@@ -2,8 +2,9 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { isSamError } from '@sam/core';
+import { isSamError, keychainStore } from '@sam/core';
 import { parseAppArgs, startApp } from './app.js';
+import { readFileVault } from './diskEncryption.js';
 
 try {
   const options = parseAppArgs(process.argv.slice(2), process.env, homedir(), process.platform);
@@ -21,11 +22,23 @@ try {
         }
       : undefined;
   // If another program already uses the port, take one of the next ten.
+  // The connector for Claude and Codex: beside this file in SAM.app, else where it is built.
+  const bundled = fileURLToPath(new URL('./mcp.mjs', import.meta.url));
+  const aiApp = {
+    node: process.execPath,
+    script: existsSync(bundled)
+      ? bundled
+      : fileURLToPath(new URL('../../mcp/dist/main.js', import.meta.url)),
+  };
   const app = await startApp({
     ...options,
     webDir,
     portTries: 10,
+    aiApp,
     ...(localAi === undefined ? {} : { localAi }),
+    ...(process.platform === 'darwin'
+      ? { keyStore: (id: string) => keychainStore(id), fileVault: readFileVault }
+      : {}),
   });
   process.stdout.write(`SAM is open at ${app.url}\n`);
   const stop = () => {

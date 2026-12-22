@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   Bell,
+  CircleHelp,
   ChartNoAxesColumn,
   Database,
   Handshake,
@@ -30,6 +31,7 @@ import { Mobius } from './mobius.js';
 import { ApiError, call, setZone, type User } from './api.js';
 import { ErrorNote, Field, useAction, useLoad } from './ui.js';
 import { Home } from './screens/Home.js';
+import { AiChat } from './screens/AiChat.js';
 import { Ask } from './screens/Ask.js';
 import { Contacts, ContactPage } from './screens/Contacts.js';
 import {
@@ -53,6 +55,7 @@ import {
   HelpCentre,
   Targets,
 } from './screens/Service.js';
+import { AiAnswers } from './screens/Answers.js';
 import {
   CampaignPage,
   Campaigns,
@@ -90,6 +93,8 @@ import {
 } from './screens/Money.js';
 import { SalesOrderPage, SalesOrders } from './screens/SalesOrders.js';
 import { Reports } from './screens/Reports.js';
+import { AgentPage, Agents } from './screens/Agents.js';
+import { AiRules, AiSkills, ConnectedApps } from './screens/AgentTools.js';
 import { Automations, AutomationEditor } from './screens/Automations.js';
 import { LookupTablePage, LookupTables, SharedValues } from './screens/AutomationData.js';
 import { AiControl, AiStoppedNote } from './screens/AiControl.js';
@@ -97,9 +102,12 @@ import { DataQuality } from './screens/DataQuality.js';
 import { Approvals } from './screens/Approvals.js';
 import { GatheringPage, Gatherings } from './screens/Gatherings.js';
 import { Records } from './screens/Records.js';
+import { PasskeySignIn } from './screens/Safety.js';
 import { Team, YourSignIn } from './screens/Team.js';
 import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
 import { Settings } from './screens/Settings.js';
+import { PracticeBanner, SafeCopies } from './screens/SafeCopies.js';
+import { GuidePage } from './screens/Guide.js';
 import { Activity } from './screens/Activity.js';
 import { MarketingCalendar } from './screens/Calendar.js';
 import { Notifications, type NotificationList } from './screens/Notifications.js';
@@ -230,6 +238,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'tickets', label: 'Support', needs: 'tickets' },
   { path: 'chats', label: 'Chat', needs: 'chats', hidden: true, group: 'tickets' },
   { path: 'help', label: 'Help centre', needs: 'articles', hidden: true, group: 'tickets' },
+  { path: 'ai-answers', label: 'AI answers', needs: 'aiAnswers', hidden: true, group: 'tickets' },
   { path: 'bookings', label: 'Bookings', needs: 'bookingPages', hidden: true, group: 'tickets' },
   { path: 'targets', label: 'Targets', needs: 'servicePolicy', hidden: true, group: 'tickets' },
   {
@@ -275,6 +284,34 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   },
   { path: 'reports', label: 'Reports', needs: 'report' },
   { path: 'automations', label: 'Automations', needs: 'workflows' },
+  {
+    path: 'agents',
+    label: 'AI agents',
+    needs: 'aiAgents',
+    hidden: true,
+    group: 'automations',
+  },
+  {
+    path: 'ai-skills',
+    label: 'AI skills',
+    needs: 'aiSkills',
+    hidden: true,
+    group: 'automations',
+  },
+  {
+    path: 'ai-rules',
+    label: 'What the AI may do',
+    needs: 'aiToolRules',
+    hidden: true,
+    group: 'automations',
+  },
+  {
+    path: 'ai-apps',
+    label: 'Connected apps',
+    needs: 'connectedApps',
+    hidden: true,
+    group: 'automations',
+  },
   { path: 'tables', label: 'Tables', needs: 'lookupTables', hidden: true, group: 'automations' },
   {
     path: 'shared',
@@ -288,6 +325,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'team', label: 'Team', needs: 'users' },
   { path: 'signin', label: 'Your sign-in', needs: 'twoStepStatus', hidden: true },
   { path: 'settings', label: 'Settings', needs: 'settings' },
+  {
+    path: 'copies',
+    label: 'Copies and old data',
+    needs: 'awayBackup',
+    hidden: true,
+    group: 'settings',
+  },
   {
     path: 'pipelines',
     label: 'Pipelines',
@@ -303,9 +347,11 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'settings',
   },
   { path: 'ai', label: 'AI control', needs: 'aiStopped', hidden: true, group: 'settings' },
+  { path: 'ai-chat', label: 'AI chat', needs: 'aiMemories', hidden: true, group: 'settings' },
   { path: 'keys', label: 'API keys', needs: 'apiKeys', hidden: true, group: 'settings' },
   { path: 'hooks', label: 'Webhooks', needs: 'inboundWebhooks', hidden: true, group: 'settings' },
   { path: 'activity', label: 'Activity', needs: 'activity' },
+  { path: 'guide', label: 'Guide', needs: 'overview', hidden: true },
 ];
 
 function useHash(): string[] {
@@ -363,7 +409,12 @@ export function App() {
 
   if (state === 'loading') return <p className="muted center">Opening SAM…</p>;
   if (state !== 'in' || me === null) {
-    return <SignIn setup={state === 'setup'} onDone={() => void refresh()} />;
+    return (
+      <>
+        <PracticeBanner />
+        <SignIn setup={state === 'setup'} onDone={() => void refresh()} />
+      </>
+    );
   }
 
   const allowed = MENU.filter((m) => me.operations.includes(m.needs));
@@ -490,6 +541,9 @@ export function App() {
     case 'chats':
       page = id === undefined ? <Chats can={can} /> : <ChatPage id={id} can={can} />;
       break;
+    case 'ai-answers':
+      page = <AiAnswers can={can} />;
+      break;
     case 'help':
       page = id === undefined ? <HelpCentre can={can} /> : <ArticlePage id={id} can={can} />;
       break;
@@ -523,6 +577,18 @@ export function App() {
     case 'automations':
       page = id === undefined ? <Automations can={can} /> : <AutomationEditor id={id} can={can} />;
       break;
+    case 'agents':
+      page = id === undefined ? <Agents can={can} /> : <AgentPage id={id} can={can} />;
+      break;
+    case 'ai-skills':
+      page = <AiSkills can={can} />;
+      break;
+    case 'ai-rules':
+      page = <AiRules can={can} />;
+      break;
+    case 'ai-apps':
+      page = <ConnectedApps can={can} />;
+      break;
     case 'tables':
       page = id === undefined ? <LookupTables can={can} /> : <LookupTablePage id={id} can={can} />;
       break;
@@ -550,6 +616,9 @@ export function App() {
     case 'scoring':
       page = <Scoring can={can} />;
       break;
+    case 'ai-chat':
+      page = <AiChat can={can} />;
+      break;
     case 'ai':
       page = <AiControl can={can} changed={reshow} />;
       break;
@@ -558,6 +627,12 @@ export function App() {
       break;
     case 'hooks':
       page = <Webhooks can={can} />;
+      break;
+    case 'copies':
+      page = <SafeCopies can={can} />;
+      break;
+    case 'guide':
+      page = <GuidePage about={id} allowed={new Set(allowed.map((m) => m.path))} key={id} />;
       break;
     case 'activity':
       page = <Activity />;
@@ -623,7 +698,7 @@ export function App() {
           </span>
           <span className="me-text">
             <a href={can('users') ? '#/team' : '#/signin'}>{me.user.name}</a>
-            <span className="muted"> · {me.user.role}</span>
+            <span className="muted"> · {me.user.roleName ?? me.user.role}</span>
           </span>
           <button
             type="button"
@@ -642,12 +717,21 @@ export function App() {
         </div>
       </nav>
       <div className="stage">
+        <PracticeBanner />
         <div className="topbar">
           <JumpTo pages={allowed.map((m) => ({ path: m.path, label: m.label }))} />
           <div className="topbar-actions">
             {can('currencies') ? (
               <ShowIn canFetch={can('fetchExchangeRates')} onChange={reshow} />
             ) : null}
+            <a
+              className="icon-button"
+              href={screen === 'guide' ? '#/guide' : `#/guide/${screen}`}
+              aria-label="How this screen works"
+              title="How this screen works"
+            >
+              <CircleHelp aria-hidden="true" size={18} />
+            </a>
             <button
               type="button"
               className="icon-button"
@@ -776,6 +860,7 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
         <button type="submit" className="primary" disabled={busy}>
           {setup ? 'Create account' : 'Sign in'}
         </button>
+        {setup ? null : <PasskeySignIn onDone={onDone} />}
       </form>
     </div>
   );

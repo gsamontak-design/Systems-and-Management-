@@ -5,6 +5,7 @@ import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
 import { SamError } from '../errors.js';
 import { getSettings } from '../settings/settings.js';
+import { seenByNow } from '../team/access.js';
 import { listUsers } from '../team/users.js';
 import { nextRun } from '../workflows/schedule.js';
 import { overview } from './reports.js';
@@ -145,10 +146,11 @@ export async function sendDigest(
   if (settings === null) throw new SamError('VALIDATION', 'Fill in your business details first');
   const team = listUsers(ctx).filter((u) => s.userIds.includes(u.id) && u.disabledAt === null);
   if (team.length === 0) throw new SamError('VALIDATION', 'Choose who gets the weekly summary');
-  const digest = buildDigest(ctx);
   // Marked first, so a failure does not send it again every few minutes.
   if (!options.now) store(ctx, { ...s, since: ctx.now().toISOString() });
   for (const u of team) {
+    // Someone who sees only part of the records gets a summary of that part.
+    const digest = seenByNow(ctx, u, buildDigest);
     const messageId = `${ctx.newId()}@sam.digest`;
     await transport.send({
       from: { name: settings.fromName, address: settings.fromEmail },

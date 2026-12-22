@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
+import { readSecret, saveSecret } from '../security/secretBox.js';
 import { getSettings } from '../settings/settings.js';
 import {
   getInvoice,
@@ -40,11 +41,7 @@ export type StripeAccount = z.infer<typeof accountSchema>;
 
 export function saveStripeAccount(ctx: Ctx, input: StripeAccount): { live: boolean } {
   const v = parseInput(accountSchema, input, 'Stripe key');
-  ctx.db
-    .prepare(
-      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    )
-    .run(ACCOUNT_KEY, JSON.stringify(v));
+  saveSecret(ctx, ACCOUNT_KEY, JSON.stringify(v));
   return { live: v.secretKey.includes('_live_') };
 }
 
@@ -55,9 +52,8 @@ export function stripeStatus(ctx: Ctx): { connected: false } | { connected: true
 }
 
 function stripeKey(ctx: Ctx): string | null {
-  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(ACCOUNT_KEY) as
-    { value: string } | undefined;
-  return row === undefined ? null : (JSON.parse(row.value) as StripeAccount).secretKey;
+  const saved = readSecret(ctx, ACCOUNT_KEY);
+  return saved === null ? null : (JSON.parse(saved) as StripeAccount).secretKey;
 }
 
 /** Currencies Stripe counts in whole units (no cents). */

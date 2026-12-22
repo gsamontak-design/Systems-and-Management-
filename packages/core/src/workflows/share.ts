@@ -29,6 +29,7 @@ const KINDS = {
     FROM pipeline_stages s JOIN pipelines p ON p.id = s.pipeline_id`,
   'team member': 'SELECT id, name FROM users',
   automation: 'SELECT id, name FROM workflows',
+  'AI agent': 'SELECT id, name FROM ai_agents',
   // These two are used by name, so they are found in the steps themselves (see exportWorkflow).
   table: 'SELECT id, name FROM lookup_tables',
   'shared value': 'SELECT name AS id, name FROM shared_values',

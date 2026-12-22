@@ -3,6 +3,7 @@ import {
   getRelayConnection,
   SamError,
   type ActionRegistry,
+  type ChatModel,
   type Ctx,
   type Permission,
   type User,
@@ -20,7 +21,19 @@ export interface Operation {
   run: (
     ctx: Ctx,
     a: Args,
-    env: { user: User; options: AppOptions; registry: ActionRegistry },
+    env: {
+      user: User;
+      options: AppOptions;
+      registry: ActionRegistry;
+      /** The address SAM is open at in this browser (checked against the page that asks). */
+      origin?: string;
+      /** The ordinary connection, for SAM's own log when someone sees only part of the records. */
+      whole?: Ctx;
+      /** Set when the screen asked to hear how it is going before the answer is ready. */
+      progress?: (p: unknown) => void;
+      /** Ends when the screen that asked is closed. */
+      signal?: AbortSignal;
+    },
   ) => unknown;
 }
 
@@ -102,6 +115,14 @@ export function workspaceOf(options: AppOptions, what = 'Backups can only be mad
     throw new SamError('CONFLICT', `${what} in the SAM app`);
   }
   return options.workspace;
+}
+
+/** The local AI, or a plain error while there is none. */
+export function modelOf(options: AppOptions): ChatModel {
+  if (options.model === undefined || options.model === null) {
+    throw new SamError('CONFLICT', 'The local AI is not set up yet');
+  }
+  return options.model;
 }
 
 /** An operation's answer that is sent as a file download instead of JSON. */

@@ -55,7 +55,7 @@ function fromRow(r: ViewRow, user: Viewer): SavedView {
     name: r.name,
     settings,
     shared: r.user_id === null,
-    canDelete: madeBy === user.id || (r.user_id === null && can(user.role, 'configure')),
+    canDelete: madeBy === user.id || (r.user_id === null && can(user, 'configure')),
   };
 }
 

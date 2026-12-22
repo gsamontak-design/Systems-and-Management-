@@ -1,10 +1,10 @@
 import {
   createCtx,
-  findUserByEmail,
   openWorkspace,
   openWorkspaceDatabase,
   resolveWorkspaceRoot,
   SamError,
+  userForAiKey,
   type Ctx,
   type User,
 } from '@sam/core';
@@ -12,17 +12,19 @@ import type { WriteMode } from './server.js';
 
 /**
  * What `sam-mcp` needs from its command line:
- *   sam-mcp --user sam@bloom.example [--workspace /path/to/SAM] [--writes approve|off] [--client "Claude Desktop"]
+ *   SAM_KEY=<key> sam-mcp [--workspace /path/to/SAM] [--writes approve|off] [--client "Claude Desktop"]
+ * The key comes from SAM and says whose connection it is. It is read from the environment, not
+ * the command line, where every program on the computer could see it.
  */
 export interface CliOptions {
   workspace: string;
-  userEmail: string;
+  key: string;
   writes: WriteMode;
   clientName: string;
 }
 
 const USAGE =
-  'Usage: sam-mcp --user <your SAM login email> [--workspace <folder>] [--writes approve|off] [--client <name>]';
+  'Usage: SAM_KEY=<key from SAM> sam-mcp [--workspace <folder>] [--writes approve|off] [--client <name>]';
 
 export function parseArgs(
   argv: readonly string[],
@@ -43,28 +45,42 @@ export function parseArgs(
     values.set(flag, value);
     i++;
   }
-  const userEmail = values.get('--user') ?? env.SAM_USER ?? '';
-  if (userEmail === '') throw new SamError('VALIDATION', `Say which SAM user to act as. ${USAGE}`);
+  const key = (env.SAM_KEY ?? '').trim();
+  if (key === '') {
+    throw new SamError(
+      'UNAUTHORIZED',
+      `${values.has('--user') || env.SAM_USER !== undefined ? 'An email address is no longer enough to connect to SAM: each AI app now has its own key. ' : 'This AI app has no key for SAM yet. '}In SAM, open Your sign-in, press “Connect an AI app” and put the new setup in place of the old one. ${USAGE}`,
+    );
+  }
   const writes = values.get('--writes') ?? 'approve';
   if (writes !== 'approve' && writes !== 'off') {
     throw new SamError('VALIDATION', `--writes must be approve or off. ${USAGE}`);
   }
   return {
     workspace: values.get('--workspace') ?? resolveWorkspaceRoot(env, home, platform),
-    userEmail,
+    key,
     writes,
     clientName: (values.get('--client') ?? 'Claude or Codex').slice(0, 60),
   };
 }
 
-/** Opens the workspace and finds the user the outside AI will act for. */
-export function openForMcp(options: CliOptions): { ctx: Ctx; user: User; close: () => void } {
+/**
+ * Opens the workspace and finds the user the key belongs to. `check` finds them again, so a
+ * key that is stopped, or a person whose role changes, counts at once.
+ */
+export function openForMcp(options: CliOptions): {
+  ctx: Ctx;
+  user: User;
+  check: () => User;
+  close: () => void;
+} {
   const db = openWorkspaceDatabase(openWorkspace(options.workspace));
   const ctx = createCtx(db);
-  const user = findUserByEmail(ctx, options.userEmail);
-  if (user?.disabledAt !== null) {
+  const check = () => userForAiKey(ctx, options.key);
+  try {
+    return { ctx, user: check(), check, close: () => db.close() };
+  } catch (error) {
     db.close();
-    throw new SamError('UNAUTHORIZED', `${options.userEmail} is not an active SAM user`);
+    throw error;
   }
-  return { ctx, user, close: () => db.close() };
 }

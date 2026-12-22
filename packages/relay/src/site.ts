@@ -22,6 +22,8 @@ import {
   type SiteStore,
   type StatusPageData,
 } from './store.js';
+import { downloadHeaders, fileKind, fileName, MAX_CHAT_FILE_BYTES, toBase64 } from './chatFiles.js';
+import { ownName, pickLanguage, putRight } from './helpWords.js';
 import { FORM_LOGIC } from './formLogic.js';
 import { choicesHtml, pickedCents, pickedIds, type QuotePage } from './quoteChoices.js';
 import { escapeHtml } from './html.js';
@@ -62,7 +64,7 @@ const MAX_CHAT_TEXT = 2000;
 const CHAT_CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, x-chat-secret',
+  'Access-Control-Allow-Headers': 'Content-Type, x-chat-secret, x-file-name',
   'Access-Control-Max-Age': '86400',
 };
 const CORS = {
@@ -110,9 +112,9 @@ const HELP_STYLE =
  * Help centre pages. The article HTML comes from the client's app; these pages may run no
  * scripts at all and are sandboxed, so even a tampered article can't harm visitors.
  */
-function helpPage(status: number, title: string, inner: string): Response {
+function helpPage(status: number, title: string, inner: string, language = 'en'): Response {
   const html =
-    `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+    `<!doctype html><html lang="${language}"><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>` +
     `${HELP_STYLE}</head><body>${inner}</body></html>`;
   return new Response(html, {
@@ -120,6 +122,7 @@ function helpPage(status: number, title: string, inner: string): Response {
     headers: {
       ...BASE_HEADERS,
       'Cache-Control': 'public, max-age=60',
+      Vary: 'Accept-Language',
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Security-Policy':
         "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; form-action 'self'; frame-ancestors 'none'; sandbox allow-forms",
@@ -333,8 +336,10 @@ function statusHtml(p: StatusPageData): string {
 
 /** Simple word matching over the published articles, best first. */
 function searchHelp(articles: HelpArticle[], query: string): HelpArticle[] {
-  const words = (query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 12);
-  if (words.length === 0) return [];
+  const typed = (query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 12);
+  if (typed.length === 0) return [];
+  const long = typed.filter((w) => w.length > 3);
+  const words = putRight(articles, long.length === 0 ? typed : long);
   return articles
     .map((a) => {
       const title = a.title.toLowerCase();
@@ -350,6 +355,31 @@ function searchHelp(articles: HelpArticle[], query: string): HelpArticle[] {
     .slice(0, 20)
     .map((x) => x.a);
 }
+
+/** The other languages a help page can be read in, each by its own name. */
+function languageLinks(now: string, all: string[], page: string): string {
+  if (all.length < 2) return '';
+  return `<p class="m">${all
+    .map((l) =>
+      l === now
+        ? `<strong lang="${l}">${escapeHtml(ownName(l))}</strong>`
+        : `<a href="${escapeHtml(page)}?lang=${l}" lang="${l}" hreflang="${l}">${escapeHtml(ownName(l))}</a>`,
+    )
+    .join(' · ')}</p>`;
+}
+
+const LANGUAGE = /^[a-z]{2}$/;
+const areVersions = (v: unknown): boolean =>
+  Array.isArray(v) &&
+  v.length <= 30 &&
+  (v as Record<string, unknown>[]).every(
+    (x) =>
+      LANGUAGE.test(String(x.language)) &&
+      typeof x.title === 'string' &&
+      typeof x.html === 'string' &&
+      typeof x.text === 'string' &&
+      typeof x.old === 'boolean',
+  );
 
 const MAX_HELP_BYTES = 3 * 1024 * 1024;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -624,7 +654,7 @@ const TOO_MANY = 'That was a lot in a short time. Please try again in an hour.';
 /** Cloudflare sets this header itself, so a visitor can't choose it. */
 const allowed = (
   { request, store, now }: SiteRequest,
-  what: 'form' | 'chat' | 'booking' | 'visit',
+  what: 'form' | 'chat' | 'booking' | 'visit' | 'file' | 'live',
 ) => store.allowVisitor(request.headers.get('cf-connecting-ip'), what, now());
 
 /** The time a page was shown, signed, to tell how long filling it in took. */
@@ -841,9 +871,9 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
   {
     method: 'GET',
     pattern: /^\/chat\.js$/,
-    run: (_req, config) =>
+    run: ({ store }, config) =>
       Promise.resolve(
-        new Response(chatWidgetScript(config.businessName), {
+        new Response(chatWidgetScript(config.businessName, store.choice('chat_ai') === 'yes'), {
           status: 200,
           headers: {
             ...BASE_HEADERS,
@@ -891,7 +921,7 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
   },
   {
     method: 'OPTIONS',
-    pattern: /^\/visit$/,
+    pattern: /^\/(?:visit|live)$/,
     run: () =>
       Promise.resolve(new Response(null, { status: 204, headers: { ...BASE_HEADERS, ...CORS } })),
   },
@@ -913,8 +943,29 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
     },
   },
   {
+    // The same visitor is still on a page, or has just left it. Kept for a few minutes only.
+    method: 'POST',
+    pattern: /^\/live$/,
+    run: async (req, config) => {
+      const { request, store, now } = req;
+      const raw = await readLimited(request, 8 * 1024);
+      const visit = cleanVisit(raw);
+      if (visit === null) return fail(400, 'Not a page visit', CORS);
+      if (request.headers.get('dnt') !== '1' && request.headers.get('sec-gpc') !== '1') {
+        if (!(await allowed(req, 'live'))) return fail(429, TOO_MANY, CORS);
+        const id = await hmacSha256Hex(config.trackingKey, `live:${visit.visitor}`);
+        if ((JSON.parse(raw ?? '') as { gone?: unknown }).gone === true) store.leftLive(id);
+        else {
+          const sealed = await seal(config.publicKey, JSON.stringify(visit));
+          store.seenLive(id, JSON.stringify(sealed), now());
+        }
+      }
+      return json(202, { ok: true }, CORS);
+    },
+  },
+  {
     method: 'OPTIONS',
-    pattern: /^\/chat(?:\/[A-Za-z0-9_-]{1,64})?$/,
+    pattern: /^\/chat(?:\/[A-Za-z0-9_-]{1,64}(?:\/file(?:\/[A-Za-z0-9_-]{1,64})?)?)?$/,
     run: () =>
       Promise.resolve(
         new Response(null, { status: 204, headers: { ...BASE_HEADERS, ...CHAT_CORS } }),
@@ -939,7 +990,9 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         return fail(400, 'The message could not be read', CHAT_CORS);
       }
       const text = typeof body.text === 'string' ? body.text.trim() : '';
-      if (text === '' || text.length > MAX_CHAT_TEXT) {
+      // "Yes, that helped" has no words of its own.
+      const solved = body.solved === true && typeof body.chat === 'string';
+      if ((text === '' && !solved) || text.length > MAX_CHAT_TEXT) {
         return fail(400, `Messages are 1 to ${String(MAX_CHAT_TEXT)} characters`, CHAT_CORS);
       }
       const short = (v: unknown, max: number) =>
@@ -979,6 +1032,10 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
           email: short(body.email, 320),
           name: short(body.name, 100),
           page: short(body.page, 500),
+          // The app encrypts files for this visitor with it; the relay keeps only its hash.
+          secret: secret ?? body.secret,
+          ...(solved ? { solved } : {}),
+          ...(body.person === true ? { person: true } : {}),
         }),
       );
       if (!store.push('chat', JSON.stringify(sealed), at)) {
@@ -1007,6 +1064,88 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         Number.parseInt(new URL(request.url).searchParams.get('after') ?? '0', 10) || 0,
       );
       return json(200, { replies: store.replies(chat, after) }, CHAT_CORS);
+    },
+  },
+  {
+    // A picture or PDF from the visitor: checked by its contents, sealed to the app, and
+    // forgotten once the app has collected it.
+    method: 'POST',
+    pattern: /^\/chat\/([A-Za-z0-9_-]{1,64})\/file$/,
+    run: async (req, config, chat) => {
+      const { request, store, now } = req;
+      const known = store.getChat(chat);
+      const secret = request.headers.get('x-chat-secret');
+      if (
+        known === null ||
+        secret === null ||
+        !safeEqual(await sha256Hex(secret), known.secretHash)
+      ) {
+        return fail(404, 'This chat has ended. Please start a new one.', CHAT_CORS);
+      }
+      if (known.messages >= MAX_CHAT_MESSAGES) {
+        return fail(429, 'This chat is full. Please email us instead.', CHAT_CORS);
+      }
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      if (bytes.length > MAX_CHAT_FILE_BYTES) {
+        return fail(413, 'The file is larger than 5 MB', CHAT_CORS);
+      }
+      if (fileKind(bytes) === null) {
+        return fail(
+          415,
+          'Only pictures (JPG, PNG, GIF, WebP) and PDF files can be sent',
+          CHAT_CORS,
+        );
+      }
+      if (!(await allowed(req, 'file'))) return fail(429, TOO_MANY, CHAT_CORS);
+      const name = fileName(request.headers.get('x-file-name')) ?? 'file';
+      const at = now().toISOString();
+      const id = randomToken(18);
+      const inside = JSON.stringify({ name, data: toBase64(bytes) });
+      const box = new TextEncoder().encode(
+        JSON.stringify(await seal(config.publicKey, inside)),
+      ).buffer;
+      const note = {
+        chat,
+        text: `Sent a file: ${name}`,
+        secret,
+        file: { id, name, size: bytes.length },
+      };
+      const sealed = await seal(
+        config.publicKey,
+        JSON.stringify({ ...note, email: null, name: null, page: null }),
+      );
+      if (!store.addChatFile(id, chat, box)) {
+        return fail(503, 'Too many files are waiting. Please try again later.', CHAT_CORS);
+      }
+      if (!store.push('chat', JSON.stringify(sealed), at)) {
+        store.dropChatFile(id);
+        return fail(503, 'Chat is busy. Please try again later.', CHAT_CORS);
+      }
+      store.touchChat(chat, at);
+      return json(202, { ok: true }, CHAT_CORS);
+    },
+  },
+  {
+    // A file from the business. It is encrypted with the visitor's secret, so the relay can
+    // read it only while handing it over.
+    method: 'GET',
+    pattern: /^\/chat\/([A-Za-z0-9_-]{1,64})\/file\/([A-Za-z0-9_-]{1,64})$/,
+    run: async ({ request, store, path }, _config, chat) => {
+      const known = store.getChat(chat);
+      const secret = request.headers.get('x-chat-secret');
+      const kept = store.chatFile(path.slice(path.lastIndexOf('/') + 1));
+      const file =
+        known !== null &&
+        secret !== null &&
+        kept?.chatId === chat &&
+        safeEqual(await sha256Hex(secret), known.secretHash)
+          ? await openFile(secret, kept.bytes)
+          : null;
+      if (file === null) return fail(404, 'This file is no longer here', CHAT_CORS);
+      return new Response(file.bytes, {
+        status: 200,
+        headers: { ...BASE_HEADERS, ...CHAT_CORS, ...downloadHeaders(file.name) },
+      });
     },
   },
   {
@@ -1402,11 +1541,7 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         status: 200,
         headers: {
           ...BASE_HEADERS,
-          'Content-Type': 'application/octet-stream',
-          'Content-Security-Policy': "default-src 'none'; sandbox",
-          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(
-            file.name,
-          ).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`,
+          ...downloadHeaders(file.name),
         },
       });
     },
@@ -1418,9 +1553,12 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       const title = store.helpTitle();
       if (title === null) return Promise.resolve(fail(404, 'Not found'));
       const q = new URL(request.url).searchParams.get('q')?.slice(0, 200) ?? '';
-      const all = store.helpArticles();
+      const main = store.choice('help_language') ?? 'en';
+      const offered = store.helpLanguages();
+      const lang = pickLanguage(request, offered, main);
+      const all = store.helpArticlesIn(lang);
       const link = (a: HelpArticle) =>
-        `<li><a href="help/${escapeHtml(a.slug)}">${escapeHtml(a.title)}</a></li>`;
+        `<li><a href="help/${escapeHtml(a.slug)}${offered.length === 0 ? '' : `?lang=${lang}`}">${escapeHtml(a.title)}</a></li>`;
       let body: string;
       if (q.trim() !== '') {
         const found = searchHelp(all, q);
@@ -1448,7 +1586,10 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
           title,
           `<h1>${escapeHtml(title)}</h1><form method="get" action="help" role="search">` +
             `<input type="search" name="q" value="${escapeHtml(q)}" placeholder="Search for answers" aria-label="Search">` +
-            ` <button type="submit">Search</button></form>${body}`,
+            (offered.length === 0 ? '' : `<input type="hidden" name="lang" value="${lang}">`) +
+            ` <button type="submit">Search</button></form>` +
+            `${languageLinks(lang, [main, ...offered], 'help')}${body}`,
+          lang,
         ),
       );
     },
@@ -1456,9 +1597,19 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
   {
     method: 'GET',
     pattern: /^\/help\/([a-z0-9-]{1,100})$/,
-    run: ({ store }, _config, slug) => {
+    run: ({ request, store }, _config, slug) => {
       const title = store.helpTitle();
-      const a = store.helpArticles().find((x) => x.slug === slug);
+      const main = store.choice('help_language') ?? 'en';
+      const versions = store.helpVersions(slug);
+      const lang = pickLanguage(
+        request,
+        versions.map((v) => v.language),
+        main,
+      );
+      const version = versions.find((v) => v.language === lang);
+      const article = store.helpArticles().find((x) => x.slug === slug);
+      const a = article === undefined ? undefined : { ...article, ...version };
+      const back = versions.length === 0 ? '../help' : `../help?lang=${lang}`;
       if (title === null || a === undefined) {
         return Promise.resolve(
           helpPage(
@@ -1472,10 +1623,15 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         helpPage(
           200,
           a.title,
-          `<p class="m"><a href="../help">${escapeHtml(title)}</a>${a.category === null ? '' : ` › ${escapeHtml(a.category)}`}</p>` +
+          `<p class="m"><a href="${back}">${escapeHtml(title)}</a>${a.category === null ? '' : ` › ${escapeHtml(a.category)}`}</p>` +
+            languageLinks(lang, [main, ...versions.map((v) => v.language)], slug) +
+            (version?.old === true
+              ? `<p class="m" lang="en">This translation may be older than the <a href="${escapeHtml(slug)}?lang=${main}">original article</a>.</p>`
+              : '') +
             `<h1>${escapeHtml(a.title)}</h1>${a.html}` +
             `<form method="post" action="${escapeHtml(slug)}/vote"><p>Was this helpful? ` +
             `<button name="helpful" value="yes">Yes</button><button name="helpful" value="no">No</button></p></form>`,
+          lang,
         ),
       );
     },
@@ -1552,14 +1708,49 @@ async function ownerRoute(
     const known = store.getChat(chat);
     if (known === null) return fail(404, 'The visitor has left this chat');
     if (known.messages >= MAX_CHAT_MESSAGES) return fail(429, 'This chat is full');
-    return json(201, { id: store.addReply(chat, text, now().toISOString()) });
+    const file = body?.file as { id?: unknown; name?: unknown; size?: unknown } | undefined;
+    const sent =
+      typeof file?.id === 'string' && typeof file.name === 'string' && typeof file.size === 'number'
+        ? { id: file.id, name: file.name.slice(0, 200), size: file.size }
+        : undefined;
+    return json(201, { id: store.addReply(chat, text, now().toISOString(), sent) });
   }
+  if (request.method === 'PUT' && path === '/chat') {
+    const body = (await request.json().catch(() => null)) as { ai?: unknown } | null;
+    if (typeof body?.ai !== 'boolean') return fail(400, 'Needs ai: true or false');
+    store.setChoice('chat_ai', body.ai ? 'yes' : 'no');
+    return json(200, { ok: true });
+  }
+  if (path.startsWith('/chat/files/')) {
+    const id = path.slice('/chat/files/'.length);
+    if (request.method === 'PUT') {
+      const chat = request.headers.get('x-chat') ?? '';
+      if (store.getChat(chat) === null) return fail(404, 'The visitor has left this chat');
+      const bytes = await request.arrayBuffer();
+      if (bytes.byteLength > MAX_CHAT_FILE_BYTES + 4096) return fail(413, 'Larger than 5 MB');
+      return store.addChatFile(id, chat, bytes)
+        ? json(200, { ok: true })
+        : fail(429, 'Too many files are waiting');
+    }
+    if (request.method === 'DELETE') {
+      store.dropChatFile(id);
+      return json(200, { ok: true });
+    }
+    const file = store.chatFile(id);
+    return file === null
+      ? fail(404, 'This file is no longer here')
+      : new Response(file.bytes, {
+          headers: { ...BASE_HEADERS, 'Content-Type': 'application/json; charset=utf-8' },
+        });
+  }
+  if (request.method === 'GET' && path === '/live')
+    return json(200, { visitors: store.live(now()) });
   if (request.method === 'PUT' && path === '/help') {
     const raw = await readLimited(request, MAX_HELP_BYTES);
     if (raw === null) return fail(413, 'The help centre is too big (3 MB at most)');
     const body = (() => {
       try {
-        return JSON.parse(raw) as { title?: unknown; articles?: unknown };
+        return JSON.parse(raw) as { title?: unknown; articles?: unknown; language?: unknown };
       } catch {
         return null;
       }
@@ -1582,10 +1773,16 @@ async function ownerRoute(
           typeof x.html === 'string' &&
           typeof x.text === 'string' &&
           typeof x.updatedAt === 'string' &&
-          (x.category === null || typeof x.category === 'string')
+          (x.category === null || typeof x.category === 'string') &&
+          (x.versions === undefined || areVersions(x.versions))
         );
       });
     if (!valid) return fail(400, 'Needs a title and up to 500 articles');
+    const language = body?.language;
+    store.setChoice(
+      'help_language',
+      typeof language === 'string' && LANGUAGE.test(language) ? language : 'en',
+    );
     store.replaceHelp(title.trim(), articles as HelpArticle[]);
     return json(200, { ok: true, articles: articles.length });
   }

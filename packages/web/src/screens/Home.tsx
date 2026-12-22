@@ -3,6 +3,7 @@ import { boxTime, call, money, type Kpi, type Page, type Task } from '../api.js'
 import { ChatPanel, suggestionsFor } from '../assistant.js';
 import { MarketingBento } from '../bento.js';
 import { MissingRates } from '../currency.js';
+import { HomeStart } from './Start.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, useLoad } from '../ui.js';
 
 export const PERIOD_LABELS: Record<string, string> = {
@@ -95,6 +96,7 @@ export function Home({ can, name }: { can: (op: string) => boolean; name?: strin
           </p>
         </div>
       </section>
+      <HomeStart can={can} />
       <div className="home-grid">
         {can('ask') ? (
           <section className="card ai-card home-chat" aria-label="AI chat">

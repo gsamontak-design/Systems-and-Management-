@@ -1,19 +1,45 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowUp, Check, Sparkles, X } from 'lucide-react';
-import { call, type PlannedChange } from './api.js';
+import { call, callWithProgress, type PlannedChange } from './api.js';
 import type { Definition } from './flow.js';
 import { ErrorNote, useAction } from './ui.js';
+import { Proof } from './proof.js';
 import { FlowPreview } from './screens/Automations.js';
 import { AiSetup } from './screens/Connections.js';
 import { Mobius, type Mood } from './mobius.js';
+
+export interface WorkStep {
+  what: string;
+  note: string | null;
+  ok: boolean;
+  ms: number;
+}
 
 interface Turn {
   role: 'user' | 'assistant';
   content: string;
   changes?: PlannedChange[];
   done?: string[];
+  work?: WorkStep[];
+  ms?: number;
+  warning?: string;
 }
+
+interface Answer {
+  reply: string;
+  changes: PlannedChange[];
+  work: WorkStep[];
+  ms: number;
+  warning?: string;
+}
+
+/** The answer being made: its words so far and what the AI did last. */
+interface Live {
+  text: string;
+  step: WorkStep | null;
+}
+type Progress = { kind: 'text'; text: string } | { kind: 'work'; step: WorkStep };
 
 /** Strong ease-out (Emil Kowalski's UI curve): starts fast, so it feels instant. */
 export const EASE_OUT = [0.23, 1, 0.32, 1] as const;
@@ -66,22 +92,47 @@ export function suggestionsFor(screen: string): string[] {
 /** One conversation with the local AI. It looks things up freely; changes wait for "Do it". */
 export function useChat() {
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [live, setLive] = useState<Live>({ text: '', step: null });
   const { busy, error, run } = useAction();
   const send = (request: string) => {
     const history = turns.slice(-10).map((t) => ({ role: t.role, content: t.content }));
     setTurns((t) => [...t, { role: 'user', content: request }]);
+    setLive({ text: '', step: null });
     void run(async () => {
-      const a = await call<{ reply: string; changes: PlannedChange[] }>('ask', {
-        request,
-        history,
+      const a = await callWithProgress<Answer, Progress>('ask', { request, history }, (p) => {
+        setLive((l) => (p.kind === 'text' ? { ...l, text: p.text } : { ...l, step: p.step }));
       });
-      setTurns((t) => [...t, { role: 'assistant', content: a.reply, changes: a.changes }]);
+      const { reply, ...rest } = a;
+      setTurns((t) => [...t, { role: 'assistant', content: reply, ...rest }]);
     });
   };
   const markDone = (i: number, done: string[]) => {
     setTurns((all) => all.map((x, n) => (n === i ? { ...x, done } : x)));
   };
-  return { turns, busy, error, send, markDone };
+  return { turns, live, busy, error, send, markDone };
+}
+
+const seconds = (ms: number) =>
+  ms < 100 ? 'under 0.1 seconds' : `${(ms / 1000).toFixed(1)} seconds`;
+
+/** What the AI did to get an answer, step by step, folded away until someone wants to look. */
+export function Working({ work, ms }: { work: WorkStep[]; ms: number }) {
+  return (
+    <details className="ai-working">
+      <summary>How the AI got this ({seconds(ms)})</summary>
+      <ol>
+        {work.map((w, i) => (
+          <li key={i}>
+            {w.what}
+            <span className="muted">
+              {w.note === null ? '' : ` · ${w.ok ? '' : 'did not work: '}${w.note}`} ·{' '}
+              {seconds(w.ms)}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
 }
 
 /** The AI strip's mood follows the conversation: thinking while busy, happy once changes are done. */
@@ -130,7 +181,7 @@ export function ChatPanel({
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
-  }, [chat.turns.length, chat.busy, reduce]);
+  }, [chat.turns.length, chat.busy, chat.live.text, reduce]);
 
   // Get the AI ready while the person types, so the first answer comes sooner.
   const canAsk = can('ask');
@@ -153,11 +204,11 @@ export function ChatPanel({
           <p className="muted small">
             {chat.busy
               ? 'Thinking…'
-              : 'I run on this computer. I can look anything up; changes wait for you to press Do it.'}
+              : 'I run on this computer. I can look anything up; changes wait for you to press Do it. The owner and admins can see what was asked.'}
           </p>
         </div>
       </div>
-      <div className="chat" aria-live="polite">
+      <div className="chat" aria-live="polite" aria-busy={chat.busy}>
         {chat.turns.length === 0 ? (
           <div className="examples">
             {suggestions.map((e) => (
@@ -178,6 +229,11 @@ export function ChatPanel({
         {chat.turns.map((t, i) => (
           <div key={i} className={`bubble ${t.role}`}>
             <p>{t.content}</p>
+            {t.warning === undefined ? null : (
+              <p className="ai-review" role="note">
+                {t.warning}
+              </p>
+            )}
             {t.changes !== undefined && t.changes.length > 0 ? (
               <Changes
                 changes={t.changes}
@@ -188,14 +244,23 @@ export function ChatPanel({
                 done={t.done}
               />
             ) : null}
+            {t.work === undefined ? null : <Working work={t.work} ms={t.ms ?? 0} />}
           </div>
         ))}
-        {chat.busy ? (
+        {chat.busy && chat.live.text !== '' ? (
+          <div className="bubble assistant">
+            <p>{chat.live.text}</p>
+          </div>
+        ) : null}
+        {chat.busy && chat.live.text === '' ? (
           <div className="bubble assistant typing" aria-label="Thinking">
             <span />
             <span />
             <span />
           </div>
+        ) : null}
+        {chat.busy && chat.live.step !== null && chat.live.text === '' ? (
+          <p className="muted small">{chat.live.step.what}…</p>
         ) : null}
         <div ref={end} />
       </div>
@@ -293,6 +358,7 @@ export function Changes({
                 Show it on the canvas
               </button>
             ) : null}
+            <Proof tool={c.tool} args={c.args} />
           </li>
         ))}
       </ul>

@@ -4,6 +4,8 @@ import { parseInput } from '../crm/validation.js';
 import { SamError } from '../errors.js';
 import { getRelayConnection, relayPublicBaseUrl } from '../relay/relay.js';
 import { getBookingPage } from '../service/booking.js';
+import { BOT_MARK, CHECKED_MARK } from './chatMarks.js';
+import { inLanguage, searchArticleVersions } from '../service/articleVersions.js';
 import { searchArticles } from '../service/knowledge.js';
 import { getSettings } from '../settings/settings.js';
 import { chatMessages, getChat, replyToChat, type ChatMessage } from './chat.js';
@@ -47,10 +49,14 @@ export function saveChatBot(ctx: Ctx, input: ChatBotSettings): ChatBotSettings {
 
 const MEETING = /\b(book|booking|appointment|meet|meeting|call|consultation|visit|slot)\b/i;
 const QUIET_MS = 30 * 60_000;
-export const BOT_MARK = '🤖 ';
 
 /** The words the helper would answer a message with, or null to stay quiet. */
-export function botReply(ctx: Ctx, text: string, firstMessage: boolean): string | null {
+export function botReply(
+  ctx: Ctx,
+  text: string,
+  firstMessage: boolean,
+  language: string | null = null,
+): string | null {
   const bot = getChatBot(ctx);
   if (!bot.on) return null;
   const conn = getRelayConnection(ctx);
@@ -64,16 +70,23 @@ export function botReply(ctx: Ctx, text: string, firstMessage: boolean): string 
       if (!(error instanceof SamError)) throw error;
     }
   }
-  const matches = searchArticles(ctx, text.slice(0, 500), { publishedOnly: true, limit: 3 });
+  const theirs = searchArticleVersions(ctx, text.slice(0, 500), 3);
+  const found =
+    theirs.length > 0
+      ? theirs
+      : searchArticles(ctx, text.slice(0, 500), { publishedOnly: true, limit: 3 });
+  const matches = language === null ? found : inLanguage(ctx, found, language);
   if (matches.length > 0) {
     parts.push(
       'These might help:\n' +
         matches
-          .map((m) =>
-            base === null
-              ? `- ${m.article.title}`
-              : `- ${m.article.title}: ${base}/help/${m.article.slug}`,
-          )
+          .map((m) => {
+            const title = m.version?.title ?? m.article.title;
+            const lang = m.version === undefined ? '' : `?lang=${m.version.language}`;
+            return base === null
+              ? `- ${title}`
+              : `- ${title}: ${base}/help/${m.article.slug}${lang}`;
+          })
           .join('\n'),
     );
   }
@@ -95,6 +108,10 @@ export function answerVisitor(ctx: Ctx, message: ChatMessage): ChatMessage | nul
   if (message.direction !== 'in') return null;
   const chat = getChat(ctx, message.chatId);
   if (chat.status !== 'open') return null;
+  const { language, handed_over_at: handedOver } = ctx.db
+    .prepare('SELECT language, handed_over_at FROM chats WHERE id = ?')
+    .get(chat.id) as { language: string | null; handed_over_at: string | null };
+  if (handedOver !== null) return null;
   const all = chatMessages(ctx, chat.id);
   // Already answered this message (a repeat delivery).
   const after = all.slice(all.findIndex((m) => m.id === message.id) + 1);
@@ -103,12 +120,12 @@ export function answerVisitor(ctx: Ctx, message: ChatMessage): ChatMessage | nul
   const person = all.some(
     (m) =>
       m.direction === 'out' &&
-      !m.text.startsWith(BOT_MARK) &&
+      (!m.text.startsWith(BOT_MARK) || m.text.startsWith(CHECKED_MARK)) &&
       new Date(m.createdAt).getTime() > since,
   );
   if (person) return null;
   const first = all.filter((m) => m.direction === 'in').length === 1;
-  const text = botReply(ctx, message.text, first);
+  const text = botReply(ctx, message.text, first, language);
   if (text === null) return null;
   const reply = replyToChat(ctx, chat.id, text);
   // The team still needs to see the message: the helper's answer doesn't count as read.

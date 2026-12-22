@@ -212,7 +212,8 @@ describe('marketing extras', () => {
       });
       await dialog.waitFor();
       await dialog.getByRole('button', { name: 'Close' }).click();
-      await dialog.waitFor({ state: 'hidden' });
+      // Gone altogether: only then has it noted not to come back, which the next round clears.
+      await page.locator('[data-sam-popup]').waitFor({ state: 'detached' });
     }
 
     await pullRelay(h.app.ctx);

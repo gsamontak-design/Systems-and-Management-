@@ -19,19 +19,30 @@ const SCRIPT = String.raw`(function () {
   function read() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
   function write(v) { try { localStorage.setItem(KEY, v); } catch (e) {} }
   function visitor() { var v = read(); return v && v !== 'no' ? v : null; }
-  function visit() {
+  function send(path, gone) {
     var v = visitor();
     if (!v || refused()) return;
-    fetch(base + '/visit', {
+    fetch(base + path, {
       method: 'POST',
       keepalive: true,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ visitor: v, url: location.origin + location.pathname, title: document.title.slice(0, 200) })
+      body: JSON.stringify({ visitor: v, url: location.origin + location.pathname, title: document.title.slice(0, 200), gone: gone })
     }).catch(function () {});
   }
+  // Says once a minute that the page is still being looked at, with the same consent as a visit.
+  function here() { if (document.visibilityState === 'visible') send('/live'); }
+  var timer = null;
+  function visit() {
+    if (!visitor() || refused()) return;
+    send('/visit');
+    here();
+    if (!timer) timer = setInterval(here, 60000);
+  }
+  document.addEventListener('visibilitychange', here);
+  window.addEventListener('pagehide', function () { send('/live', true); });
   function choose(yes) {
     if (refused()) return;
-    if (!yes) { write('no'); return; }
+    if (!yes) { send('/live', true); write('no'); return; }
     if (visitor()) return;
     var b = crypto.getRandomValues(new Uint8Array(16)), id = '';
     for (var i = 0; i < b.length; i++) id += ('0' + b[i].toString(16)).slice(-2);
@@ -81,7 +92,9 @@ export const trackScript = (): string => SCRIPT;
 const VISITOR = /^[A-Za-z0-9_-]{16,64}$/;
 
 /** One visit with only the fields it may have, or null if it isn't one. */
-export function cleanVisit(raw: string | null): object | null {
+export function cleanVisit(
+  raw: string | null,
+): { visitor: string; url: string; title: string } | null {
   let v: Record<string, unknown> | null;
   try {
     v = JSON.parse(raw ?? '') as Record<string, unknown> | null;

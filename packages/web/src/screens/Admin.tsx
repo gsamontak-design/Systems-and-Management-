@@ -22,9 +22,11 @@ export function SettingsTabs({ current, can }: { current: string; can: Can }) {
       current={current}
       tabs={[
         { path: 'settings', label: 'Business and connections' },
+        { path: 'copies', label: 'Copies and old data', show: can('awayBackup') },
         { path: 'pipelines', label: 'Pipelines', show: can('createPipeline') },
         { path: 'scoring', label: 'Lead scoring', show: can('createScoreRule') },
         { path: 'ai', label: 'AI control', show: can('aiStopped') },
+        { path: 'ai-chat', label: 'AI chat', show: can('aiMemories') },
         { path: 'keys', label: 'API keys', show: can('apiKeys') },
         { path: 'hooks', label: 'Webhooks', show: can('inboundWebhooks') },
       ]}

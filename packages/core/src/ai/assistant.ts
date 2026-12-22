@@ -16,9 +16,20 @@ import {
   recipeSchema,
   recipeToWorkflow,
 } from './recipes.js';
+import { skillsFor, skillText } from './skills.js';
+import { assertToolOn, toolsOn } from './toolRules.js';
 import { aiTools, checkToolArgs, toolSpecs, type AiTool, type PreparedWrite } from './tools.js';
 import { templateFields } from '../channels/templates.js';
-import { businessFacts, checkWriting, claimsDone, describeProblems } from './guard.js';
+import {
+  businessFacts,
+  checkWriting,
+  claimsDone,
+  describeProblems,
+  type ProblemKind,
+} from './guard.js';
+import { memoryNote, rememberTool, saidByUser } from './memory.js';
+import { styleNote } from './style.js';
+import { describeWork, type WorkStep } from './working.js';
 
 /**
  * The chat assistant: the person types what they want ("remind me to call Ann on Friday"),
@@ -45,7 +56,18 @@ export interface AssistantAnswer {
   reply: string;
   changes: PlannedChange[];
   steps: AssistantStep[];
+  /** What it did, in plain words, with how long each part took. */
+  work: WorkStep[];
+  /** How long the whole answer took. */
+  ms: number;
+  /** Set when the answer has a link, address, number or code SAM knows nothing about. */
+  warning?: string;
 }
+
+/** What can be shown while an answer is being made. */
+export type AskProgress =
+  /** The answer so far, to show in place of what was there ('' clears it). */
+  { kind: 'text'; text: string } | { kind: 'work'; step: WorkStep };
 
 export interface AssistantOptions {
   /** Earlier turns of this conversation (text only). */
@@ -55,6 +77,8 @@ export interface AssistantOptions {
   /** Most tool rounds per request. Default 6. */
   maxSteps?: number;
   signal?: AbortSignal;
+  /** Called while the answer is being made. Text that fails the checks is never passed on. */
+  onProgress?: (p: AskProgress) => void;
 }
 
 const MAX_RESULT_CHARS = 6000;
@@ -70,10 +94,8 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
 
 export function systemPrompt(ctx: Ctx, registry: ActionRegistry): string {
   const settings = getSettings(ctx);
-  const now = ctx.now();
   return [
     `You are Systems and Management AI, the assistant inside SAM, the customer and marketing app of ${settings?.businessName ?? 'this business'}.`,
-    `Today is ${WEEKDAYS[now.getUTCDay()] ?? ''} ${now.toISOString().slice(0, 10)}.`,
     'Use the tools to look things up and to prepare changes.',
     'When the user asks for a change, call the write tool straight away. Do not ask "shall I?" first: the app shows each prepared change with an OK button, and nothing happens until the user presses it. Then say what you have prepared, never that it is done.',
     'Put every detail the user gave into the change, including who it is for (as contact). Leave out only details the user did not give, and never ask for them.',
@@ -92,10 +114,26 @@ export function systemPrompt(ctx: Ctx, registry: ActionRegistry): string {
     'You write marketing: "write an email or newsletter about..." or "email my customers about..." is draft_email, and "a post for Instagram about..." is draft_social_post. Write the words yourself from what the user said, straight away, and say it is saved as a draft for them to check. Use only facts the user gave: if an email needs a price, date, link or code the user did not give, leave it out. Example: "Write a newsletter about our spring tulips" -> draft_email {"subject": "Spring tulips are here", "body": "Hi {{firstName | there}},\\n\\nOur spring tulips have arrived...\\n\\nBloom"}.',
     'You never send anything yourself: emails go out from Marketing > Emails > Send to list, and posts are posted by the user. You cannot text people, give refunds or move money: when asked to, prepare nothing at all (no task, note, list, invoice or quote in its place) and say where it is done (refunds on the invoice in SAM, or in the payment provider). A question about what customers can do (such as "can customers get their money back?") is a question about the business\'s rules: answer it from search_help.',
     'A note about someone ("Note for Bo: wants mornings", "Note: Jo rang about roses") is add_note, not a to-do and not a call, even when the note mentions a call. A customer\'s problem or support request is create_ticket, not a call or a note. Tickets have priority low, normal, high or urgent, so an urgent complaint is priority "urgent". Write amounts as plain numbers: "1,000" is 1000 and "£250" is 250. A sale or deal to track is create_deal straight away; it does not need a contact.',
-    'Answer in short, plain sentences.',
+    'Answer in short, plain sentences, two or three at most unless the user asks for more. After preparing changes, say so in one short sentence: the app shows the user every detail, so do not repeat them.',
     'For automations ("when X happens, do Y", "if X, do Y", "every time X, Y"), use draft_workflow straight away, whatever the event (bookings, tickets, chats, payments...): do not search help or ask first. Its steps act on whoever started it (the person who filled in the form, chatted, paid...), so never ask who it is for, never put a contact in their settings, and use only the setting names listed here:',
     actionGuide(registry),
   ].join('\n');
+}
+
+/**
+ * What changes from day to day or question to question. A message of its own after the long
+ * instructions and the tools, so those stay the same and the engine need not read them again.
+ */
+export function todayPrompt(ctx: Ctx, how = ''): string {
+  const now = ctx.now();
+  return [
+    `Today is ${WEEKDAYS[now.getUTCDay()] ?? ''} ${now.toISOString().slice(0, 10)}.`,
+    memoryNote(ctx),
+    styleNote(ctx),
+    how.trim(),
+  ]
+    .filter((part) => part !== '')
+    .join('\n');
 }
 
 function draftWorkflowTool(registry: ActionRegistry): AiTool {
@@ -132,7 +170,7 @@ function draftWorkflowTool(registry: ActionRegistry): AiTool {
 
 /** Every tool the AI can use, including draft_workflow for this workspace's actions. */
 export function toolbox(registry: ActionRegistry): Map<string, AiTool> {
-  return new Map([...aiTools(), draftWorkflowTool(registry)].map((t) => [t.name, t]));
+  return new Map([...aiTools(), rememberTool, draftWorkflowTool(registry)].map((t) => [t.name, t]));
 }
 
 /**
@@ -152,8 +190,22 @@ export async function warmAssistant(
       { role: 'system', content: systemPrompt(ctx, registry) },
       { role: 'user', content: 'Hello' },
     ],
-    { tools: toolSpecs([...toolbox(registry).values()]), maxTokens: 1 },
+    { tools: toolSpecs([...toolsOn(ctx, toolbox(registry)).values()]), maxTokens: 1, keep: true },
   );
+}
+
+/** Kinds of made-up detail that would send the reader somewhere wrong. */
+const MISLEADING: readonly ProblemKind[] = ['link', 'email', 'phone', 'code'];
+
+/**
+ * The part of a half-written answer that is fine to show: whole words only, and '' once it
+ * is a tool call or fails a check (the finished answer then says what is wrong with it).
+ */
+export function showable(soFar: string, isFine: (text: string) => boolean): string {
+  const text = soFar.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, '').trimStart();
+  if (/^[<{[]/.test(text)) return '';
+  const whole = text.slice(0, Math.max(text.search(/\s\S*$/), 0));
+  return isFine(whole) ? whole : '';
 }
 
 /** Answers one request. Makes no changes: see `applyChanges`. */
@@ -169,10 +221,13 @@ export async function askAssistant(
   if (text.length > 4000)
     throw new SamError('VALIDATION', 'That is too long; keep it under 4000 characters');
   const registry = options.registry ?? builtInActions();
-  const tools = toolbox(registry);
+  const tools = toolsOn(ctx, toolbox(registry));
+  // The owner's way of doing this kind of job, where one fits.
+  const how = skillText(skillsFor(ctx, text));
   const specs = toolSpecs([...tools.values()]);
   const messages: AiMessage[] = [
     { role: 'system', content: systemPrompt(ctx, registry) },
+    { role: 'system', content: todayPrompt(ctx, how) },
     ...(options.history ?? [])
       .slice(-10)
       .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) })),
@@ -184,32 +239,85 @@ export async function askAssistant(
   /** Everything read from records in this request, to catch changes copied from it. */
   const dataSeen: string[] = [];
   const maxSteps = options.maxSteps ?? 6;
+  const started = performance.now();
+  const work: WorkStep[] = [];
+  const { onProgress } = options;
+  const did = (step: WorkStep) => {
+    work.push(step);
+    onProgress?.({ kind: 'work', step });
+  };
+  const finish = (reply: string, warning?: string): AssistantAnswer => ({
+    reply,
+    changes,
+    steps,
+    work,
+    ms: performance.now() - started,
+    ...(warning === undefined ? {} : { warning }),
+  });
+  /** Links, addresses, numbers and codes that neither the user nor the records gave. */
+  const madeUp = (reply: string) =>
+    checkWriting(reply, {
+      trusted: [
+        ...messages.filter((m) => m.role === 'user').map((m) => m.content),
+        businessFacts(ctx),
+        memoryNote(ctx),
+        ...dataSeen,
+        ...changes.map((c) => c.summary),
+      ],
+    }).filter((p) => MISLEADING.includes(p.kind));
+  let shown = '';
+  const show = (text: string) => {
+    if (text !== shown) onProgress?.({ kind: 'text', text });
+    shown = text;
+  };
   for (let round = 0; round < maxSteps; round++) {
+    const asked = performance.now();
+    let failed = false;
     const reply = await model.chat(messages, {
       tools: specs,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
+      ...(onProgress === undefined
+        ? {}
+        : {
+            onText: (soFar) => {
+              if (failed) return;
+              show(
+                showable(soFar, (t) => {
+                  failed = claimsDone(t) || madeUp(t).length > 0;
+                  return !failed;
+                }),
+              );
+            },
+          }),
+    });
+    did({
+      what: round === 0 ? 'Read the question and thought about it' : 'Thought about what it found',
+      note: null,
+      ok: true,
+      ms: performance.now() - asked,
     });
     if (reply.toolCalls.length === 0) {
       // The AI only prepares changes, so a reply that says something was sent is wrong.
       if (claimsDone(reply.content)) {
-        return {
-          reply:
-            changes.length > 0
-              ? fallbackReply(changes)
-              : 'Nothing has been sent or changed: I can only prepare drafts and changes for you to check in SAM.',
-          changes,
-          steps,
-        };
+        return finish(
+          changes.length > 0
+            ? fallbackReply(changes)
+            : 'Nothing has been sent or changed: I can only prepare drafts and changes for you to check in SAM.',
+        );
       }
-      return {
-        reply: namingFiles(reply.content || fallbackReply(changes), steps),
-        changes,
-        steps,
-      };
+      const problems = madeUp(reply.content);
+      return finish(
+        namingFiles(reply.content || fallbackReply(changes), steps),
+        problems.length === 0
+          ? undefined
+          : `Check this before you use it: the answer has ${describeProblems(problems)}, which SAM could not find in your records.`,
+      );
     }
+    show('');
     messages.push({ role: 'assistant', content: reply.content, toolCalls: reply.toolCalls });
     for (const call of reply.toolCalls.slice(0, 8)) {
       const tool = tools.get(call.name);
+      const began = performance.now();
       let answer: string;
       if (tool === undefined) {
         answer = `Error: there is no tool called ${call.name}`;
@@ -229,12 +337,33 @@ export async function askAssistant(
                 'The user asked to send something, which you cannot do. Prepare nothing; say that emails to a list are sent from Marketing > Emails > Send to list.',
               );
             }
-            const invented = inventedInWriting(ctx, tool.name, args, text, dataSeen);
+            if (/^\s*(?:please\s+)?(?:text|sms|whatsapp)\b/i.test(text) && WRITTEN[tool.name]) {
+              throw new SamError(
+                'VALIDATION',
+                'The user asked for a text message, which you cannot send, and an email or post is not the same. Prepare nothing; say so.',
+              );
+            }
+            const invented = inventedInWriting(ctx, tool.name, args, text + how, dataSeen);
             if (invented !== null) {
               throw new SamError(
                 'VALIDATION',
                 `The text has ${invented}, which the user did not give. Write it again without them (or ask the user for them).`,
               );
+            }
+            if (tool.name === 'remember') {
+              const history = options.history ?? [];
+              const said = history.filter((m) => m.role === 'user').map((m) => m.content);
+              const told = history.filter((m) => m.role === 'assistant');
+              const own = saidByUser((args as { text: string }).text, [text, ...said].join('\n'), [
+                ...dataSeen,
+                ...told.map((m) => m.content.toLowerCase()),
+              ]);
+              if (!own) {
+                throw new SamError(
+                  'VALIDATION',
+                  'Only what the user says can be remembered, never something read in records. Leave it out.',
+                );
+              }
             }
             const copied = copiedFromData(args, text, dataSeen);
             if (copied !== null) {
@@ -268,18 +397,29 @@ export async function askAssistant(
           steps.push({ tool: tool.name, args: call.arguments, ok: false, result: error.message });
         }
       }
+      const last = steps.at(-1);
+      if (last !== undefined) did(describeWork(last, tool?.kind, performance.now() - began));
       messages.push({ role: 'tool', content: answer, toolCallId: call.id, toolName: call.name });
     }
+    // One plain request, now prepared: asking the AI to say so would only take its time.
+    const now = steps.slice(-reply.toolCalls.length);
+    if (asksOneThing(text) && now.every((s) => s.ok && tools.get(s.tool)?.kind === 'write')) {
+      return finish(fallbackReply(changes));
+    }
   }
-  return {
-    reply:
-      changes.length > 0
-        ? fallbackReply(changes)
-        : 'Sorry, I could not finish that. Could you say it another way?',
-    changes,
-    steps,
-  };
+  return finish(
+    changes.length > 0
+      ? fallbackReply(changes)
+      : 'Sorry, I could not finish that. Could you say it another way?',
+  );
 }
+
+/** Whether a message plainly asks for a single thing; when in doubt, no. */
+const asksOneThing = (text: string): boolean =>
+  text.length <= 160 &&
+  !/\b(?:and|also|then|plus|both|each|every|all|two|three|as well)\b|[,&;?\n]|[.!]\s+\S/i.test(
+    text,
+  );
 
 /** Says which of the business's files were read, unless the answer names one itself. */
 function namingFiles(reply: string, steps: readonly AssistantStep[]): string {
@@ -394,7 +534,7 @@ function planAfter<T>(
 const fallbackReply = (changes: PlannedChange[]) =>
   changes.length === 0
     ? 'Done looking.'
-    : `I've prepared ${changes.length === 1 ? 'this' : 'these'}: ${changes.map((c) => c.summary).join('; ')}. Press OK to go ahead.`;
+    : `I've prepared ${changes.length === 1 ? 'this' : 'these'}: ${changes.map((c) => c.summary).join('; ')}. Press Do it to go ahead.`;
 
 /**
  * Makes the changes the person agreed to. Each is checked again first (things may have
@@ -411,6 +551,7 @@ export function applyChanges(
     changes.map((c) => {
       const tool = tools.get(c.tool);
       if (tool?.kind !== 'write') throw new SamError('VALIDATION', `Unknown change "${c.tool}"`);
+      assertToolOn(ctx, tool.name);
       const args = checkToolArgs(tool, c.args);
       const prepared = tool.run(ctx, args) as PreparedWrite;
       const id = prepared.apply(approvedAi(ctx));

@@ -5,58 +5,56 @@ look things up in SAM and ask for changes, all on your own computer.
 
 ## How it keeps you safe
 
-- It acts as one SAM user, and can only do what that user's role allows (owner, admin, staff
-  or viewer).
+- Each connection has its own private key, made in SAM for one person. It can only see and do
+  what that person may, hidden records and fields included.
+- You can stop a connection at any time in SAM, and it stops at its very next request.
 - It never changes anything by itself. Each change it asks for waits in SAM until a person
-  approves it. To make it look-only, start it with `--writes off`.
+  approves it. To make it look-only, add `--writes off`.
 - Customer text it reads is marked as data, so the AI is told never to follow instructions
   hidden in an email or a chat.
 - Every request, approval and refusal goes into SAM's activity log.
 
 ## Set up
 
-Build SAM first (`npm run typecheck`). The server is `packages/mcp/dist/main.js` inside the
-SAM folder. In the examples below, replace `/path/to/sam` with that folder, and use your own
-SAM login email.
+1. In SAM, click your name, then **Your sign-in**, and find **AI apps outside SAM**.
+2. Choose the app and press **Connect an AI app**. SAM shows what to paste, already filled in,
+   with a private key. It is shown only once.
+3. Paste it where SAM says, and restart the app.
 
-**Claude Desktop:** open Settings, then Developer, then Edit Config, and add:
+What SAM shows looks like this for Claude Desktop (Settings, Developer, Edit Config):
 
 ```json
 {
   "mcpServers": {
     "sam": {
-      "command": "node",
+      "command": "/Applications/SAM.app/Contents/Resources/node",
       "args": [
-        "/path/to/sam/packages/mcp/dist/main.js",
-        "--user",
-        "you@yourbusiness.example",
+        "/Applications/SAM.app/Contents/Resources/app/mcp.mjs",
+        "--workspace",
+        "/Users/you/Library/Application Support/SAM",
         "--client",
         "Claude Desktop"
-      ]
+      ],
+      "env": { "SAM_KEY": "samai_..." }
     }
   }
 }
 ```
 
-**Claude Code:**
+Anyone with the key can read what you can read in SAM, so don't share that text. If it leaks,
+press **Stop** next to the connection and make a new one.
 
-```sh
-claude mcp add sam -- node /path/to/sam/packages/mcp/dist/main.js --user you@yourbusiness.example --client "Claude Code"
-```
+## If it worked before and now asks for a key
 
-**Codex:** add this to `~/.codex/config.toml`:
-
-```toml
-[mcp_servers.sam]
-command = "node"
-args = ["/path/to/sam/packages/mcp/dist/main.js", "--user", "you@yourbusiness.example", "--client", "Codex"]
-```
+Older versions of SAM only asked for your email address (`--user`). Any program could give
+that, so it no longer works. Follow the steps above and put the new text in place of the old
+one. Nothing else changes.
 
 ## Options
 
 | Option             | Meaning                                                                           |
 | ------------------ | --------------------------------------------------------------------------------- |
-| `--user`           | The SAM login it acts as (or set `SAM_USER`). Required.                           |
+| `SAM_KEY`          | The private key from SAM, in the environment. Required.                           |
 | `--workspace`      | The SAM data folder. By default it uses `SAM_HOME`, or the usual app-data folder. |
 | `--writes approve` | Changes wait for approval in SAM. This is the default.                            |
 | `--writes off`     | Look-only: no change tools are offered.                                           |

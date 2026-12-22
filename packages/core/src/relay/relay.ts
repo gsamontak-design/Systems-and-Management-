@@ -12,13 +12,13 @@ import { SamError, isSamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
 import { getSettings } from '../settings/settings.js';
+import { readSecret, saveSecret, secretMayReturn } from '../security/secretBox.js';
 import { workspaceSecret } from '../security/secrets.js';
 import { receiveWebhook, recordTrackingHit } from '../inbound/inbound.js';
 import { receiveFormEntry } from '../forms/heldEntries.js';
 import { receiveVisit } from '../marketing/websiteVisits.js';
 import { receiveTwilioSms } from '../channels/smsAccount.js';
-import { receiveChatMessage } from '../channels/chat.js';
-import { answerVisitor } from '../channels/chatBot.js';
+import { receiveFromVisitor } from '../channels/chatAnswers.js';
 import { recordSurveyAnswer } from '../service/surveys.js';
 import { recordArticleFeedback } from '../service/knowledge.js';
 import { receiveRelayBooking } from '../service/booking.js';
@@ -40,14 +40,18 @@ const CONNECTION_KEY = 'relay_connection';
 const SEAL_INFO = 'sam-relay-seal-v1';
 
 function privateKeyJwk(ctx: Ctx): JsonWebKey {
-  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(PRIVATE_KEY) as
-    { value: string } | undefined;
-  if (row !== undefined) return JSON.parse(row.value) as JsonWebKey;
+  const saved = readSecret(ctx, PRIVATE_KEY);
+  if (saved !== null) return JSON.parse(saved) as JsonWebKey;
+  // A new key would make everything already sealed to the old one unreadable for good.
+  if (secretMayReturn(ctx, PRIVATE_KEY)) {
+    throw new SamError(
+      'CONFLICT',
+      "SAM can't open the relay's key in your Mac's Keychain. Unlock the Keychain and open SAM again.",
+    );
+  }
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const jwk = privateKey.export({ format: 'jwk' });
-  ctx.db
-    .prepare('INSERT INTO workspace_meta (key, value) VALUES (?, ?)')
-    .run(PRIVATE_KEY, JSON.stringify(jwk));
+  saveSecret(ctx, PRIVATE_KEY, JSON.stringify(jwk));
   return jwk;
 }
 
@@ -114,19 +118,13 @@ export type RelayConnection = z.infer<typeof connectionSchema>;
 export function saveRelayConnection(ctx: Ctx, input: RelayConnection): RelayConnection {
   const v = parseInput(connectionSchema, input, 'relay connection');
   const clean = { ...v, url: v.url.replace(/\/+$/, '') };
-  ctx.db
-    .prepare(
-      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    )
-    .run(CONNECTION_KEY, JSON.stringify(clean));
+  saveSecret(ctx, CONNECTION_KEY, JSON.stringify(clean));
   return clean;
 }
 
 export function getRelayConnection(ctx: Ctx): RelayConnection | null {
-  const row = ctx.db
-    .prepare('SELECT value FROM workspace_meta WHERE key = ?')
-    .get(CONNECTION_KEY) as { value: string } | undefined;
-  return row === undefined ? null : connectionSchema.parse(JSON.parse(row.value));
+  const saved = readSecret(ctx, CONNECTION_KEY);
+  return saved === null ? null : connectionSchema.parse(JSON.parse(saved));
 }
 
 /** The public address emails should use for tracking and unsubscribe links. */
@@ -216,14 +214,7 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
       return;
     }
     case 'chat': {
-      const chat = parseJson(openSealed(ctx, parseJson(item.data))) as {
-        chat: string;
-        text: string;
-        email: string | null;
-        name: string | null;
-        page: string | null;
-      };
-      answerVisitor(ctx, receiveChatMessage(ctx, { ...chat, key, at }));
+      receiveFromVisitor(ctx, parseJson(openSealed(ctx, parseJson(item.data))), { key, at });
       return;
     }
     case 'survey': {

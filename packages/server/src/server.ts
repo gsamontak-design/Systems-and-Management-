@@ -674,21 +674,34 @@ export function createSamServer(options: SamServerOptions): Server {
   return createServer((req, res) => {
     void (async () => {
       try {
-        const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+        const asked = new URL(req.url ?? '/', 'http://localhost').pathname;
+        // The practice copy: the same screens, on data of its own (see practice.ts).
+        const practising = asked.startsWith('/practice/');
+        const path = practising ? asked.slice('/practice'.length) : asked;
         const api = /^\/api\/([A-Za-z]{1,40})$/.exec(path);
         if (api !== null) {
           if (!isLocalHost(req.headers.host)) {
             throw new HttpError(403, 'Open SAM at http://127.0.0.1');
           }
           // A file up to 10 MB arrives base64 encoded (a third larger) in attachFile.
-          const limit = ['attachFile', 'addTemplateFile'].includes(api[1] ?? '')
+          const limit = [
+            'attachFile',
+            'addTemplateFile',
+            'sendChatFile',
+            'addKnowledgeDocument',
+          ].includes(api[1] ?? '')
             ? 14 * 1024 * 1024 + 4096
             : 1024 * 1024;
           const body = req.method === 'POST' ? await readBody(req, limit) : Buffer.alloc(0);
-          await handleApi(options.ctx, req, res, api[1] ?? '', body, options.app ?? {});
+          const copy = practising ? (options.app?.practice?.open() ?? null) : null;
+          if (practising && copy === null) {
+            throw new HttpError(409, 'The practice copy was thrown away. Go back to the real SAM.');
+          }
+          const { ctx, app } = copy ?? options;
+          await handleApi(ctx, req, res, api[1] ?? '', body, app ?? {});
           return;
         }
-        const matches = routes.filter((r) => r.pattern.test(path));
+        const matches = practising ? [] : routes.filter((r) => r.pattern.test(path));
         if (matches.length === 0) {
           const isRead = req.method === 'GET' || req.method === 'HEAD';
           if (

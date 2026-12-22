@@ -5,6 +5,7 @@ import { normalizeEmail, normalizePhone } from '../crm/normalize.js';
 import { parseInput } from '../crm/validation.js';
 import { recordEvent } from '../events/events.js';
 import { hmacSha256, workspaceSecret } from '../security/secrets.js';
+import { isSampleContact } from '../start/sampleContact.js';
 
 /**
  * Who may be messaged. Two layers:
@@ -265,6 +266,7 @@ export function sendBlocker(
 ): string | null {
   const contact = getContact(ctx, contactId);
   if (contact.archivedAt !== null) return 'the contact is archived';
+  if (isSampleContact(ctx, contactId)) return 'this is a sample contact, not a real person';
   const main = kind === 'marketing' ? marketingEmail(ctx, contact) : contact.email;
   const address = to ?? (channel === 'email' ? main : contact.phone);
   if (address === null)

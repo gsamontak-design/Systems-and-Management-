@@ -238,7 +238,9 @@ export function createQuote(ctx: Ctx, input: QuoteInput): Quote {
   const now = timestamp(ctx);
   return ctx.db.transaction(() => {
     const next = (
-      ctx.db.prepare('SELECT max(number) AS n FROM quotes').get() as { n: number | null }
+      ctx.db.prepare('SELECT max(number) AS n FROM quotes WHERE number > 1000').get() as {
+        n: number | null;
+      }
     ).n;
     ctx.db
       .prepare(

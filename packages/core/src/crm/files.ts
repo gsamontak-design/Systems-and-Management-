@@ -256,7 +256,7 @@ export function readRecordFile(
 
 /** Owners and admins may delete any file; others only the files they added. */
 export function canDeleteFile(file: RecordFile, by: Pick<User, 'id' | 'role'>): boolean {
-  return can(by.role, 'delete') || file.uploadedBy === by.id;
+  return can(by, 'delete') || file.uploadedBy === by.id;
 }
 
 /**
@@ -323,9 +323,14 @@ export function eraseFiles(
     .prepare(`DELETE FROM files WHERE id IN (${rows.map(() => '?').join(', ')})`)
     .run(...rows.map((r) => r.id));
   return () => {
-    for (const row of rows) {
-      rmSync(stored(workspace, row), { force: true });
-      rmSync(stored(workspace, row, 'backups'), { force: true });
-    }
+    eraseStored(workspace, rows);
   };
+}
+
+/** Deletes files' bytes for good, also the copies kept for backups. */
+export function eraseStored(workspace: Workspace, rows: { stored_as: string }[]): void {
+  for (const row of rows) {
+    rmSync(stored(workspace, row), { force: true });
+    rmSync(stored(workspace, row, 'backups'), { force: true });
+  }
 }

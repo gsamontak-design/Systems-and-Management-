@@ -32,6 +32,7 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { Proof } from '../proof.js';
 
 const OPEN = ['new', 'open', 'pending'];
 const tone = (status: string) =>
@@ -181,6 +182,7 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
   }>('ticket', { id });
   const [body, setBody] = useState('');
   const [draftFiles, setDraftFiles] = useState<string[]>([]);
+  const [draft, setDraft] = useState('');
   const [internal, setInternal] = useState(false);
   const [status, setStatus] = useState('pending');
   const [sent, setSent] = useState<string | null>(null);
@@ -307,6 +309,7 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
                       });
                       setBody(r.draft);
                       setDraftFiles(r.files);
+                      setDraft(r.draft);
                     });
                   }}
                 >
@@ -321,6 +324,9 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
                 {internal ? 'Save note' : 'Send answer'}
               </button>
             </div>
+            {draft === '' || body === '' ? null : (
+              <Proof text={draft} contactId={data.data.ticket.contactId} />
+            )}
             {draftFiles.length === 0 || body === '' ? null : (
               <p className="muted small">The draft used your files: {draftFiles.join(', ')}</p>
             )}

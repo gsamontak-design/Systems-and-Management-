@@ -11,7 +11,7 @@ import { getRelayConnection, relayPublicBaseUrl } from '../relay/relay.js';
  */
 const VISITOR = /^[A-Za-z0-9_-]{16,64}$/;
 /** Keeps website visitors apart from every other kind of anonymous id. */
-const visitorId = (id: string) => `web:${id}`;
+export const visitorId = (id: string) => `web:${id}`;
 
 /** Ties a visitor's page visits to the person whose form they just sent. */
 export function linkVisitor(ctx: Ctx, visitor: string | undefined, contactId: string): void {

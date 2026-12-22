@@ -17,7 +17,10 @@ export interface Locator {
   selectOption: (value: string | { label: string }) => Promise<unknown>;
   textContent: () => Promise<string | null>;
   inputValue: () => Promise<string>;
-  waitFor: (o?: { state?: 'visible' | 'hidden' | 'attached'; timeout?: number }) => Promise<void>;
+  waitFor: (o?: {
+    state?: 'visible' | 'hidden' | 'attached' | 'detached';
+    timeout?: number;
+  }) => Promise<void>;
   count: () => Promise<number>;
   first: () => Locator;
   nth: (i: number) => Locator;
@@ -88,6 +91,8 @@ export async function startHarness(
   options: {
     model?: ChatModel;
     deps?: ConnectionDeps;
+    aiApp?: { node: string; script: string };
+    fileVault?: () => Promise<string>;
   } = {},
 ): Promise<Harness> {
   const vite = join(
@@ -108,6 +113,8 @@ export async function startHarness(
     port: 0,
     model: null,
     ...(options.model === undefined ? {} : { chatModel: options.model }),
+    ...(options.fileVault === undefined ? {} : { fileVault: options.fileVault }),
+    ...(options.aiApp === undefined ? {} : { aiApp: options.aiApp }),
     webDir: outDir,
     tickMs: 200,
     deps: {

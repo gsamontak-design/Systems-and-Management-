@@ -36,6 +36,13 @@ export interface ChatOptions {
   signal?: AbortSignal;
   /** Longest answer, in tokens. Default 700. */
   maxTokens?: number;
+  /** Called as the model writes, each time with all of its text so far. */
+  onText?: (soFar: string) => void;
+  /**
+   * These are only SAM's own instructions, nothing about customers: the engine may keep what
+   * it read on disk, so the next start need not read it again.
+   */
+  keep?: boolean;
 }
 
 export interface ChatReply {
@@ -124,6 +131,24 @@ function parseArguments(raw: unknown): unknown {
   }
 }
 
+type Json = Record<string, unknown>;
+
+/** Reads an answer sent in pieces: a line of JSON each (Ollama) or "data: {...}" lines (OpenAI). */
+async function readPieces(res: Response, onPiece: (piece: Json) => void): Promise<void> {
+  const decoder = new TextDecoder();
+  let rest = '';
+  const take = (line: string) => {
+    const json = line.replace(/^data:/, '').trim();
+    if (json.startsWith('{')) onPiece(JSON.parse(json) as Json);
+  };
+  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+    const lines = (rest + decoder.decode(chunk, { stream: true })).split('\n');
+    rest = lines.pop() ?? '';
+    lines.forEach(take);
+  }
+  take(rest);
+}
+
 async function post(
   fetchImpl: typeof fetch,
   url: string,
@@ -131,8 +156,24 @@ async function post(
   timeoutMs: number,
   signal: AbortSignal | undefined,
   apiKey?: string,
-): Promise<Record<string, unknown>> {
+  /** Set when the answer comes in pieces; the last thing returned is then empty. */
+  onPiece?: (piece: Json) => void,
+): Promise<Json> {
   const timeout = AbortSignal.timeout(timeoutMs);
+  const failed = (error: unknown) => {
+    if (timeout.aborted) {
+      return new SamError(
+        'CONFLICT',
+        `The local AI took longer than ${String(Math.round(timeoutMs / 1000))} seconds to answer. Try a shorter request, or close other busy apps.`,
+        { cause: error },
+      );
+    }
+    return new SamError(
+      'CONFLICT',
+      'The local AI is not running. Open Ollama (or your AI app) and try again.',
+      { cause: error },
+    );
+  };
   let res: Response;
   try {
     res = await fetchImpl(url, {
@@ -145,24 +186,26 @@ async function post(
       signal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]),
     });
   } catch (error) {
-    if (timeout.aborted) {
-      throw new SamError(
-        'CONFLICT',
-        `The local AI took longer than ${String(Math.round(timeoutMs / 1000))} seconds to answer. Try a shorter request, or close other busy apps.`,
-        { cause: error },
-      );
+    throw failed(error);
+  }
+  if (res.ok && onPiece !== undefined) {
+    let problem: unknown;
+    try {
+      await readPieces(res, (piece) => {
+        problem ??= piece.error;
+        onPiece(piece);
+      });
+    } catch (error) {
+      throw failed(error);
     }
-    throw new SamError(
-      'CONFLICT',
-      'The local AI is not running. Open Ollama (or your AI app) and try again.',
-      { cause: error },
-    );
+    if (problem !== undefined) {
+      throw new SamError('CONFLICT', `The local AI stopped: ${errorText(problem)}`);
+    }
+    return {};
   }
   const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    const e = json.error;
-    const message =
-      typeof e === 'string' ? e : ((e as { message?: string } | undefined)?.message ?? '');
+    const message = errorText(json.error);
     if (res.status === 404 && /model/i.test(message)) {
       throw new SamError('CONFLICT', `The AI model isn't downloaded yet (${message})`);
     }
@@ -173,6 +216,9 @@ async function post(
   }
   return json;
 }
+
+const errorText = (e: unknown) =>
+  typeof e === 'string' ? e : ((e as { message?: string } | undefined)?.message ?? '');
 
 const toolsFormat = (tools: ToolSpec[] | undefined) =>
   tools === undefined || tools.length === 0
@@ -190,12 +236,18 @@ export function createOllamaModel(config: LocalModelConfig): ChatModel {
     name: config.model,
     chat: async (messages, options = {}) => {
       const tools = toolsFormat(options.tools);
+      interface Message {
+        content?: string;
+        tool_calls?: { function?: { name?: string; arguments?: unknown } }[];
+      }
+      const { onText } = options;
+      const whole = { content: '', tool_calls: [] as NonNullable<Message['tool_calls']> };
       const json = await post(
         fetchImpl,
         `${base}/api/chat`,
         {
           model: config.model,
-          stream: false,
+          stream: onText !== undefined,
           think: false,
           keep_alive: '15m',
           // A cap on each answer, so a model that starts repeating itself stops.
@@ -221,11 +273,18 @@ export function createOllamaModel(config: LocalModelConfig): ChatModel {
         },
         config.timeoutMs ?? 120_000,
         options.signal,
+        undefined,
+        onText === undefined
+          ? undefined
+          : (piece) => {
+              const part = (piece.message ?? {}) as Message;
+              whole.tool_calls.push(...(part.tool_calls ?? []));
+              if ((part.content ?? '') === '') return;
+              whole.content += part.content ?? '';
+              onText(whole.content);
+            },
       );
-      const message = (json.message ?? {}) as {
-        content?: string;
-        tool_calls?: { function?: { name?: string; arguments?: unknown } }[];
-      };
+      const message = onText === undefined ? ((json.message ?? {}) as Message) : whole;
       const content = stripThinking(message.content ?? '');
       const toolCalls = (message.tool_calls ?? [])
         .filter((c) => typeof c.function?.name === 'string')
@@ -243,6 +302,16 @@ export function createOllamaModel(config: LocalModelConfig): ChatModel {
   };
 }
 
+/** One piece of an answer in the OpenAI format. */
+interface Delta {
+  content?: string | null;
+  tool_calls?: {
+    index?: number;
+    id?: string;
+    function?: { name?: string; arguments?: string };
+  }[];
+}
+
 /** Any local server with the OpenAI chat format, e.g. llama.cpp's llama-server. */
 export function createOpenAiCompatibleModel(config: LocalModelConfig): ChatModel {
   const base = assertLocalUrl(config.baseUrl ?? 'http://127.0.0.1:8080');
@@ -251,12 +320,19 @@ export function createOpenAiCompatibleModel(config: LocalModelConfig): ChatModel
     name: config.model,
     chat: async (messages, options = {}) => {
       const tools = toolsFormat(options.tools);
+      const { onText } = options;
+      /** The answer put together from its pieces; a tool call's settings come in pieces too. */
+      const whole = {
+        content: '',
+        tool_calls: [] as { id?: string; function: { name: string; arguments: string } }[],
+      };
       const json = await post(
         fetchImpl,
         `${base}/v1/chat/completions`,
         {
           model: config.model,
           temperature: 0,
+          ...(onText === undefined ? {} : { stream: true }),
           // A cap on each answer, so a model that starts repeating itself stops (as with Ollama).
           max_tokens: options.maxTokens ?? 700,
           messages: messages.map((m) => ({
@@ -286,13 +362,32 @@ export function createOpenAiCompatibleModel(config: LocalModelConfig): ChatModel
         config.timeoutMs ?? 120_000,
         options.signal,
         config.apiKey,
+        onText === undefined
+          ? undefined
+          : (piece) => {
+              const delta = (piece.choices as { delta?: Delta }[] | undefined)?.[0]?.delta;
+              for (const c of delta?.tool_calls ?? []) {
+                const at = (whole.tool_calls[c.index ?? 0] ??= {
+                  function: { name: '', arguments: '' },
+                });
+                if (c.id !== undefined) at.id = c.id;
+                at.function.name += c.function?.name ?? '';
+                at.function.arguments += c.function?.arguments ?? '';
+              }
+              if ((delta?.content ?? '') === '') return;
+              whole.content += delta?.content ?? '';
+              onText(whole.content);
+            },
       );
-      const choice = (json.choices as { message?: unknown }[] | undefined)?.[0]?.message as
-        | {
-            content?: string | null;
-            tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[];
-          }
-        | undefined;
+      const choice =
+        onText === undefined
+          ? ((json.choices as { message?: unknown }[] | undefined)?.[0]?.message as
+              | {
+                  content?: string | null;
+                  tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[];
+                }
+              | undefined)
+          : whole;
       const content = stripThinking(choice?.content ?? '');
       const toolCalls = (choice?.tool_calls ?? [])
         .filter((c) => typeof c.function?.name === 'string')

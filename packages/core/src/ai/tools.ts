@@ -191,7 +191,7 @@ function findObject(ctx: Ctx, ref: string) {
 }
 
 /** A product by code or name: an exact match wins, else the one product whose name has the words. */
-function findProduct(ctx: Ctx, ref: string): Product | null {
+export function findProduct(ctx: Ctx, ref: string): Product | null {
   const r = ref.trim().toLowerCase();
   const all = listProducts(ctx);
   const exact = all.filter((p) => p.sku?.toLowerCase() === r || p.name.toLowerCase() === r);

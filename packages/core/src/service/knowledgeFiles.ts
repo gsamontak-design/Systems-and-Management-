@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
+import { fileData } from '../crm/files.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { parseCsv } from '../util/csv.js';
 import { searchWords } from './knowledge.js';
+import { readExcel, readPdf, readWord, type PdfReader } from './readDocuments.js';
 
 /**
  * Files the local AI can answer from, next to the help articles: price lists, policies,
@@ -37,9 +39,8 @@ const fileInput = z
   })
   .strict();
 
-/** Each line of a CSV with its column names, so a passage makes sense on its own. */
-function csvLines(text: string): string[] {
-  const [header = [], ...rows] = parseCsv(text);
+/** Each row of a table with its column names, so a passage makes sense on its own. */
+function tableLines([header = [], ...rows]: string[][]): string[] {
   return rows.map((r) =>
     r
       .map((v, i) => (v.trim() === '' ? '' : `${header[i] ?? ''}: ${v.trim()}`))
@@ -83,15 +84,55 @@ export function addKnowledgeFile(ctx: Ctx, input: z.input<typeof fileInput>): Kn
   if (kind === undefined) {
     throw new SamError(
       'VALIDATION',
-      'SAM can read text (.txt), Markdown (.md) and CSV files. Save a PDF or Word file as text first.',
+      'SAM can read text (.txt), Markdown (.md), CSV, Word (.docx), Excel (.xlsx) and PDF files.',
     );
   }
-  const size = Buffer.byteLength(v.data);
-  if (size > MAX_KNOWLEDGE_BYTES) {
+  if (v.data.includes('\0')) throw new SamError('VALIDATION', 'This is not a text file');
+  return saveFile(
+    ctx,
+    v,
+    Buffer.byteLength(v.data),
+    kind === 'csv' ? tableLines(parseCsv(v.data)) : v.data.split(/\r?\n/),
+  );
+}
+
+const documentInput = fileInput.extend({ data: fileData }).strict();
+
+/** Adds a Word, Excel or PDF file (its bytes in base64). Only its words are kept. */
+export async function addKnowledgeDocument(
+  ctx: Ctx,
+  input: z.input<typeof documentInput>,
+  pdf: PdfReader,
+): Promise<KnowledgeFile> {
+  const v = parseInput(documentInput, input, 'file');
+  const bytes = Buffer.from(v.data, 'base64');
+  const kind = /\.(docx|xlsx|pdf|doc|xls)$/i.exec(v.name)?.[1]?.toLowerCase();
+  let lines: string[];
+  if (kind === 'docx') lines = readWord(bytes);
+  else if (kind === 'xlsx') {
+    lines = readExcel(bytes).flatMap((s) => tableLines(s.rows).map((l) => `${s.name}: ${l}`));
+  } else if (kind === 'pdf') lines = await readPdf(bytes, pdf);
+  else {
+    throw new SamError(
+      'VALIDATION',
+      kind === undefined
+        ? 'SAM can read text (.txt), Markdown (.md), CSV, Word (.docx), Excel (.xlsx) and PDF files.'
+        : `This is an old ${kind === 'doc' ? 'Word' : 'Excel'} file. Open it and save it as .${kind}x first.`,
+    );
+  }
+  return saveFile(ctx, v, bytes.length, lines);
+}
+
+function saveFile(
+  ctx: Ctx,
+  v: { name: string; audience: FileAudience },
+  size: number,
+  lines: string[],
+): KnowledgeFile {
+  if (lines.reduce((n, l) => n + Buffer.byteLength(l) + 1, -1) > MAX_KNOWLEDGE_BYTES) {
     throw new SamError('VALIDATION', 'A file can be at most 500 KB of text');
   }
-  if (v.data.includes('\0')) throw new SamError('VALIDATION', 'This is not a text file');
-  const parts = passages(kind === 'csv' ? csvLines(v.data) : v.data.split(/\r?\n/));
+  const parts = passages(lines);
   if (parts.length === 0) throw new SamError('VALIDATION', 'There is no text in this file');
   const files = listKnowledgeFiles(ctx);
   if (files.some((f) => f.name.toLowerCase() === v.name.toLowerCase())) {
@@ -140,7 +181,9 @@ export function searchFiles(
   limit: number,
 ): { file: string; text: string }[] {
   return searchWords(
+    ctx,
     text,
+    'knowledge_words',
     (q) =>
       ctx.db
         .prepare(

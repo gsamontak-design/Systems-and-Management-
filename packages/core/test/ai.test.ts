@@ -12,6 +12,7 @@ import {
   copiedFromData,
   asksToSend,
   systemPrompt,
+  todayPrompt,
 } from '../src/ai/assistant.js';
 import { EVAL_CASES, judge, runEvals, seedEvalWorkspace } from '../src/ai/evals.js';
 import {
@@ -479,6 +480,7 @@ describe('the assistant', () => {
     expect(answer.steps).toMatchObject([{ tool: 'get_contact', ok: true }]);
     const second = seen[1] ?? [];
     expect(second.map((m) => m.role)).toEqual([
+      'system',
       'system',
       'user',
       'assistant',
@@ -983,7 +985,9 @@ describe('automations from plain English', () => {
     expect(guide).toContain('title: string');
     expect(guide).toContain('priority?: low|normal|high|urgent');
     const { ctx } = workspace();
-    expect(systemPrompt(ctx, registry)).toContain('Today is Thursday 2026-12-03.');
+    expect(todayPrompt(ctx)).toContain('Today is Thursday 2026-12-03.');
+    // The long part has no date, so the engine can keep what it read of it.
+    expect(systemPrompt(ctx, registry)).not.toContain('Today is');
   });
 });
 

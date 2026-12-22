@@ -68,6 +68,16 @@ export interface HelpArticle {
   html: string;
   text: string;
   updatedAt: string;
+  /** The article in other languages; `old` when the article has changed since. */
+  versions?: HelpVersion[];
+}
+
+export interface HelpVersion {
+  language: string;
+  title: string;
+  html: string;
+  text: string;
+  old: boolean;
 }
 
 export interface BookingSlot {
@@ -103,7 +113,14 @@ export interface FormStateData {
  * How often one visitor may do each thing in an hour. Far more than a person needs (an office
  * shares one address), far less than a program wants.
  */
-export const VISITOR_LIMITS = { form: 20, chat: 60, booking: 10, visit: 300 } as const;
+export const VISITOR_LIMITS = {
+  form: 20,
+  chat: 60,
+  booking: 10,
+  visit: 300,
+  file: 20,
+  live: 600,
+} as const;
 
 export interface LandingPageData {
   slug: string;
@@ -153,7 +170,15 @@ export interface ChatReply {
   id: number;
   at: string;
   text: string;
+  /** A file that came with it, encrypted with the visitor's own secret. */
+  file?: { id: string; name: string; size: number };
 }
+
+/** Files waiting: from visitors until the app collects them, to visitors until the chat ends. */
+export const MAX_CHAT_FILES = 40;
+/** How long someone counts as being on the website after their browser last said so. */
+export const LIVE_MS = 150_000;
+const MAX_LIVE = 500;
 
 export class SiteStore {
   constructor(private readonly sql: SqlLike) {
@@ -190,6 +215,80 @@ export class SiteStore {
     sql.exec(
       `CREATE TABLE IF NOT EXISTS chat_out (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, at TEXT NOT NULL, text TEXT NOT NULL)`,
     );
+    // The bytes are in document_parts under "chat:<id>", sealed to the app or to the visitor.
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS chat_files (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, reply_id INTEGER, name TEXT, size INTEGER)`,
+    );
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS help_versions (slug TEXT NOT NULL, language TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (slug, language))`,
+    );
+    // Who is on the website now, sealed to the app; id is a keyed hash of the visitor's number.
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS live (id TEXT PRIMARY KEY, since TEXT NOT NULL, at TEXT NOT NULL, data TEXT NOT NULL)`,
+    );
+  }
+
+  /** Saves a small choice the app made, or reads it. */
+  setChoice(key: 'chat_ai' | 'help_language', value: string): void {
+    this.sql.exec(
+      'INSERT INTO config (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v',
+      key,
+      value,
+    );
+  }
+
+  choice(key: 'chat_ai' | 'help_language'): string | null {
+    const row = this.sql.exec('SELECT v FROM config WHERE k = ?', key).toArray()[0];
+    return row === undefined ? null : String(row.v);
+  }
+
+  /** Someone who agreed to it is on a page of the website. */
+  seenLive(id: string, data: string, now: Date): void {
+    const gone = new Date(now.getTime() - LIVE_MS).toISOString();
+    this.sql.exec('DELETE FROM live WHERE at < ?', gone);
+    const n = Number(this.sql.exec('SELECT count(*) AS n FROM live').toArray()[0]?.n);
+    if (n >= MAX_LIVE) return;
+    const at = now.toISOString();
+    this.sql.exec(
+      'INSERT INTO live (id, since, at, data) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET at = excluded.at, data = excluded.data',
+      id,
+      at,
+      at,
+      data,
+    );
+  }
+
+  leftLive(id: string): void {
+    this.sql.exec('DELETE FROM live WHERE id = ?', id);
+  }
+
+  live(now: Date): { since: string; at: string; data: string }[] {
+    this.sql.exec('DELETE FROM live WHERE at < ?', new Date(now.getTime() - LIVE_MS).toISOString());
+    return this.sql
+      .exec('SELECT since, at, data FROM live ORDER BY since DESC')
+      .toArray()
+      .map((r) => ({ since: String(r.since), at: String(r.at), data: String(r.data) }));
+  }
+
+  /** Keeps a chat file (already sealed). False when too many are waiting. */
+  addChatFile(id: string, chatId: string, bytes: ArrayBuffer): boolean {
+    const n = Number(this.sql.exec('SELECT count(*) AS n FROM chat_files').toArray()[0]?.n);
+    if (n >= MAX_CHAT_FILES) return false;
+    this.sql.exec('INSERT OR REPLACE INTO chat_files (id, chat_id) VALUES (?, ?)', id, chatId);
+    this.saveParts(`chat:${id}`, bytes);
+    return true;
+  }
+
+  chatFile(id: string): { chatId: string; bytes: Uint8Array<ArrayBuffer> } | null {
+    const row = this.sql.exec('SELECT chat_id FROM chat_files WHERE id = ?', id).toArray()[0];
+    return row === undefined
+      ? null
+      : { chatId: String(row.chat_id), bytes: this.documentBytes(`chat:${id}`) };
+  }
+
+  dropChatFile(id: string): void {
+    this.sql.exec('DELETE FROM document_parts WHERE id = ?', `chat:${id}`);
+    this.sql.exec('DELETE FROM chat_files WHERE id = ?', id);
   }
 
   /**
@@ -263,6 +362,7 @@ export class SiteStore {
   /** Replaces the whole help centre with what the app published. */
   replaceHelp(title: string, articles: HelpArticle[]): void {
     this.sql.exec('DELETE FROM help');
+    this.sql.exec('DELETE FROM help_versions');
     for (const a of articles) {
       this.sql.exec(
         'INSERT INTO help (slug, title, category, html, text, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -273,6 +373,14 @@ export class SiteStore {
         a.text,
         a.updatedAt,
       );
+      for (const v of a.versions ?? []) {
+        this.sql.exec(
+          'INSERT INTO help_versions (slug, language, data) VALUES (?, ?, ?)',
+          a.slug,
+          v.language,
+          JSON.stringify(v),
+        );
+      }
     }
     this.sql.exec(
       `INSERT INTO config (k, v) VALUES ('help_title', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
@@ -340,14 +448,18 @@ export class SiteStore {
   /** Saves a shared file's (encrypted) contents. False if its link isn't on. */
   saveDocument(id: string, bytes: ArrayBuffer): boolean {
     if (this.document(id) === null) return false;
+    this.saveParts(id, bytes);
+    this.sql.exec('UPDATE documents SET ready = 1 WHERE id = ?', id);
+    return true;
+  }
+
+  private saveParts(id: string, bytes: ArrayBuffer): void {
     this.sql.exec('DELETE FROM document_parts WHERE id = ?', id);
     for (let n = 0; n * PIECE_BYTES < bytes.byteLength; n++) {
       // The storage also takes and returns blobs as ArrayBuffers; only this table has them.
       const part = bytes.slice(n * PIECE_BYTES, (n + 1) * PIECE_BYTES) as unknown as SqlValue;
       this.sql.exec('INSERT INTO document_parts (id, n, bytes) VALUES (?, ?, ?)', id, n, part);
     }
-    this.sql.exec('UPDATE documents SET ready = 1 WHERE id = ?', id);
-    return true;
   }
 
   document(id: string): { expiresAt: string; ready: boolean } | null {
@@ -454,6 +566,34 @@ export class SiteStore {
     return row === undefined ? null : String(row.v);
   }
 
+  helpLanguages(): string[] {
+    return this.sql
+      .exec('SELECT DISTINCT language FROM help_versions ORDER BY language')
+      .toArray()
+      .map((r) => String(r.language));
+  }
+
+  helpVersions(slug: string): HelpVersion[] {
+    return this.sql
+      .exec('SELECT data FROM help_versions WHERE slug = ? ORDER BY language', slug)
+      .toArray()
+      .map((r) => JSON.parse(String(r.data)) as HelpVersion);
+  }
+
+  /** The articles, each in `language` where it has a version in it. */
+  helpArticlesIn(language: string): HelpArticle[] {
+    const versions = new Map(
+      this.sql
+        .exec('SELECT slug, data FROM help_versions WHERE language = ?', language)
+        .toArray()
+        .map((r) => [String(r.slug), JSON.parse(String(r.data)) as HelpVersion]),
+    );
+    return this.helpArticles().map((a) => {
+      const v = versions.get(a.slug);
+      return v === undefined ? a : { ...a, title: v.title, html: v.html, text: v.text };
+    });
+  }
+
   helpArticles(): HelpArticle[] {
     return this.sql
       .exec(
@@ -478,6 +618,11 @@ export class SiteStore {
       cutoff,
     );
     this.sql.exec('DELETE FROM chats WHERE last_at < ?', cutoff);
+    for (const { id: file } of this.sql
+      .exec('SELECT id FROM chat_files WHERE chat_id NOT IN (SELECT id FROM chats)')
+      .toArray()) {
+      this.dropChatFile(String(file));
+    }
     const n = Number(this.sql.exec('SELECT count(*) AS n FROM chats').toArray()[0]?.n ?? 0);
     if (n >= MAX_CHATS) return false;
     this.sql.exec(
@@ -504,21 +649,41 @@ export class SiteStore {
     this.sql.exec('UPDATE chats SET last_at = ?, messages = messages + 1 WHERE id = ?', at, id);
   }
 
-  addReply(chatId: string, text: string, at: string): number {
+  addReply(chatId: string, text: string, at: string, file?: ChatReply['file']): number {
     this.sql.exec('INSERT INTO chat_out (chat_id, at, text) VALUES (?, ?, ?)', chatId, at, text);
+    const id = Number(this.sql.exec('SELECT last_insert_rowid() AS id').toArray()[0]?.id ?? 0);
     this.touchChat(chatId, at);
-    return Number(this.sql.exec('SELECT last_insert_rowid() AS id').toArray()[0]?.id ?? 0);
+    if (file !== undefined) {
+      this.sql.exec(
+        'UPDATE chat_files SET reply_id = ?, name = ?, size = ? WHERE id = ? AND chat_id = ?',
+        id,
+        file.name,
+        file.size,
+        file.id,
+        chatId,
+      );
+    }
+    return id;
   }
 
   replies(chatId: string, after: number): ChatReply[] {
     return this.sql
       .exec(
-        'SELECT id, at, text FROM chat_out WHERE chat_id = ? AND id > ? ORDER BY id LIMIT 100',
+        `SELECT o.id, o.at, o.text, f.id AS file, f.name, f.size FROM chat_out o
+         LEFT JOIN chat_files f ON f.reply_id = o.id
+         WHERE o.chat_id = ? AND o.id > ? ORDER BY o.id LIMIT 100`,
         chatId,
         after,
       )
       .toArray()
-      .map((r) => ({ id: Number(r.id), at: String(r.at), text: String(r.text) }));
+      .map((r) => ({
+        id: Number(r.id),
+        at: String(r.at),
+        text: String(r.text),
+        ...(r.file === null
+          ? {}
+          : { file: { id: String(r.file), name: String(r.name), size: Number(r.size) } }),
+      }));
   }
 
   getConfig(): SiteConfig | null {

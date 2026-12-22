@@ -2589,4 +2589,298 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE users DROP COLUMN timezone;
     `,
   },
+  {
+    version: 62,
+    name: 'agents',
+    up: `
+      CREATE TABLE ai_agents (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0),
+        goal TEXT NOT NULL CHECK (length(trim(goal)) > 0),
+        tools TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(tools)),
+        helpers TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(helpers)),
+        memory TEXT NOT NULL DEFAULT '',
+        max_rounds INTEGER NOT NULL CHECK (max_rounds BETWEEN 1 AND 30),
+        max_changes INTEGER NOT NULL CHECK (max_changes BETWEEN 0 AND 50),
+        max_minutes INTEGER NOT NULL CHECK (max_minutes BETWEEN 1 AND 60),
+        max_records INTEGER NOT NULL CHECK (max_records BETWEEN 1 AND 50),
+        schedule TEXT CHECK (schedule IS NULL OR json_valid(schedule)),
+        next_run_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE ai_agent_runs (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL REFERENCES ai_agents(id) ON DELETE CASCADE,
+        parent_id TEXT REFERENCES ai_agent_runs(id) ON DELETE CASCADE,
+        started_by TEXT NOT NULL
+          CHECK (started_by IN ('person', 'schedule', 'automation', 'agent')),
+        started_by_name TEXT,
+        -- The automation step that waits for this run, so the step never starts it twice.
+        for_step TEXT UNIQUE,
+        status TEXT NOT NULL CHECK (status IN ('running', 'done', 'stopped', 'failed')),
+        answer TEXT,
+        steps TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(steps)),
+        started_at TEXT NOT NULL,
+        finished_at TEXT
+      ) STRICT;
+      CREATE INDEX ai_agent_runs_agent ON ai_agent_runs(agent_id, started_at);
+      CREATE INDEX ai_agent_runs_parent ON ai_agent_runs(parent_id);
+      CREATE UNIQUE INDEX ai_agent_runs_one ON ai_agent_runs(agent_id) WHERE status = 'running';
+      CREATE TABLE ai_skills (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0),
+        use_when TEXT NOT NULL,
+        instructions TEXT NOT NULL CHECK (length(trim(instructions)) > 0),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE ai_tool_rules (
+        tool TEXT PRIMARY KEY,
+        rule TEXT NOT NULL CHECK (rule IN ('ask', 'allow', 'never')),
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE connected_apps (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0),
+        command TEXT,
+        args TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(args)),
+        url TEXT,
+        checked_at TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        CHECK ((command IS NULL) <> (url IS NULL))
+      ) STRICT;
+      CREATE TABLE connected_app_tools (
+        app_id TEXT NOT NULL REFERENCES connected_apps(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        parameters TEXT NOT NULL CHECK (json_valid(parameters)),
+        only_reads INTEGER NOT NULL CHECK (only_reads IN (0, 1)),
+        PRIMARY KEY (app_id, name)
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE connected_app_tools;
+      DROP TABLE connected_apps;
+      DROP TABLE ai_tool_rules;
+      DROP TABLE ai_skills;
+      DROP TABLE ai_agent_runs;
+      DROP TABLE ai_agents;
+    `,
+  },
+  {
+    version: 63,
+    name: 'ai_chat',
+    up: `
+      -- Who asked the AI what, and what it answered. Kept only for the time the owner picked.
+      CREATE TABLE ai_questions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        user_name TEXT NOT NULL,
+        question TEXT NOT NULL,
+        -- Empty when the AI could not answer; "problem" then says why.
+        answer TEXT NOT NULL,
+        problem TEXT,
+        -- What it did, in plain words, with how long each part took.
+        work TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(work)),
+        -- The changes it prepared, in words (made only if someone then pressed Do it).
+        changes TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(changes)),
+        took_ms INTEGER NOT NULL CHECK (took_ms >= 0),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX ai_questions_at ON ai_questions(created_at, id);
+
+      -- The owner's own test questions for the AI, with how the last run went.
+      CREATE TABLE ai_tests (
+        id TEXT PRIMARY KEY,
+        question TEXT NOT NULL CHECK (length(trim(question)) > 0),
+        expects TEXT NOT NULL CHECK (json_valid(expects)),
+        created_at TEXT NOT NULL,
+        last_run_at TEXT,
+        last_passed INTEGER CHECK (last_passed IN (0, 1)),
+        last_missing TEXT CHECK (json_valid(last_missing)),
+        last_answer TEXT,
+        last_ms INTEGER
+      ) STRICT;
+
+      -- Facts and preferences the AI is told each time. Only a person saves one.
+      CREATE TABLE ai_memories (
+        id TEXT PRIMARY KEY,
+        text TEXT NOT NULL UNIQUE CHECK (length(trim(text)) > 0),
+        suggested INTEGER NOT NULL DEFAULT 0 CHECK (suggested IN (0, 1)),
+        saved_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE ai_memories;
+      DROP TABLE ai_tests;
+      DROP TABLE ai_questions;
+    `,
+  },
+  {
+    version: 64,
+    name: 'ai_answers',
+    up: `
+      -- What a visitor writes in, and the secret that opens files sent to them.
+      ALTER TABLE chats ADD COLUMN language TEXT;
+      ALTER TABLE chats ADD COLUMN secret TEXT;
+      -- From here on a person answers and the AI stays quiet.
+      ALTER TABLE chats ADD COLUMN handed_over_at TEXT;
+      ALTER TABLE chats ADD COLUMN handed_over_why TEXT
+        CHECK (handed_over_why IN ('visitor', 'team', 'ai'));
+      -- The message in the team's language, when the visitor writes in another one.
+      ALTER TABLE chat_messages ADD COLUMN team_text TEXT;
+
+      CREATE TABLE chat_files (
+        id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL UNIQUE REFERENCES chat_messages(id) ON DELETE CASCADE,
+        -- Where a visitor's file waits on the relay.
+        relay_id TEXT,
+        name TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+        stored_as TEXT,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'ready', 'refused')),
+        created_at TEXT NOT NULL,
+        CHECK ((status = 'ready') = (stored_as IS NOT NULL))
+      ) STRICT;
+      CREATE INDEX chat_files_waiting ON chat_files(status) WHERE status = 'waiting';
+
+      -- One row for each question the AI looked at.
+      CREATE TABLE ai_answers (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL UNIQUE REFERENCES chat_messages(id) ON DELETE CASCADE,
+        question TEXT NOT NULL,
+        answer TEXT,
+        team_answer TEXT,
+        sources TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(sources)),
+        status TEXT NOT NULL
+          CHECK (status IN ('waiting', 'suggested', 'sent', 'dismissed', 'no_article', 'skipped')),
+        result TEXT CHECK (result IN ('solved', 'handed_over', 'wrong')),
+        reply_id TEXT REFERENCES chat_messages(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        CHECK (status NOT IN ('suggested', 'sent') OR answer IS NOT NULL)
+      ) STRICT;
+      CREATE INDEX ai_answers_chat ON ai_answers(chat_id, created_at);
+      CREATE INDEX ai_answers_status ON ai_answers(status, created_at);
+
+      -- One help article in other languages.
+      CREATE TABLE article_versions (
+        article_id TEXT NOT NULL REFERENCES kb_articles(id) ON DELETE CASCADE,
+        language TEXT NOT NULL,
+        title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+        body TEXT NOT NULL,
+        -- The article as it was when this version was written; it is out of date once they differ.
+        written_for TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (article_id, language)
+      ) STRICT;
+
+      -- Every word in the articles and files, to put right what someone mistyped.
+      CREATE VIRTUAL TABLE kb_words USING fts5vocab('kb_fts', 'row');
+      CREATE VIRTUAL TABLE knowledge_words USING fts5vocab('knowledge_fts', 'row');
+    `,
+    down: `
+      DROP TABLE knowledge_words;
+      DROP TABLE kb_words;
+      DROP TABLE article_versions;
+      DROP TABLE ai_answers;
+      DROP TABLE chat_files;
+      ALTER TABLE chat_messages DROP COLUMN team_text;
+      ALTER TABLE chats DROP COLUMN handed_over_why;
+      ALTER TABLE chats DROP COLUMN handed_over_at;
+      ALTER TABLE chats DROP COLUMN secret;
+      ALTER TABLE chats DROP COLUMN language;
+    `,
+  },
+  {
+    version: 65,
+    name: 'safety',
+    up: `
+      -- What each role may do and see. Owners and admins always see everything, so they have
+      -- no row. The rows "staff" and "viewer" are SAM's own roles; the rest are the business's.
+      CREATE TABLE roles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (length(trim(name)) > 0),
+        permissions TEXT NOT NULL CHECK (json_valid(permissions)),
+        sees TEXT NOT NULL DEFAULT 'all' CHECK (sees IN ('own', 'team', 'all')),
+        hidden_fields TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(hidden_fields)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO roles (id, name, permissions, created_at, updated_at) VALUES
+        ('staff', 'Staff', '["read","write"]', '2026-12-22T00:00:00.000Z', '2026-12-22T00:00:00.000Z'),
+        ('viewer', 'Viewer', '["read"]', '2026-12-22T00:00:00.000Z', '2026-12-22T00:00:00.000Z');
+
+      -- Someone with a role of the business's own keeps role = 'viewer', the least there is, so
+      -- anything that only knows SAM's own roles gives them too little, never too much.
+      ALTER TABLE users ADD COLUMN custom_role_id TEXT REFERENCES roles(id);
+      -- Set for one person, it wins over their role's.
+      ALTER TABLE users ADD COLUMN sees TEXT CHECK (sees IN ('own', 'team', 'all'));
+      ALTER TABLE users ADD COLUMN team TEXT CHECK (length(trim(team)) > 0);
+
+      -- Outside AI apps (Claude, Codex): each has its own key, for one person, that can be stopped.
+      CREATE TABLE ai_connections (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        prefix TEXT NOT NULL,
+        key_hash TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT,
+        revoked_at TEXT
+      ) STRICT;
+      CREATE INDEX ai_connections_user ON ai_connections(user_id);
+
+      CREATE TABLE passkeys (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        credential_id TEXT NOT NULL UNIQUE,
+        public_key TEXT NOT NULL CHECK (json_valid(public_key)),
+        sign_count INTEGER NOT NULL DEFAULT 0 CHECK (sign_count >= 0),
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
+      ) STRICT;
+      CREATE INDEX passkeys_user ON passkeys(user_id);
+    `,
+    down: `
+      DROP TABLE passkeys;
+      DROP TABLE ai_connections;
+      ALTER TABLE users DROP COLUMN team;
+      ALTER TABLE users DROP COLUMN sees;
+      ALTER TABLE users DROP COLUMN custom_role_id;
+      DROP TABLE roles;
+    `,
+  },
+  {
+    version: 66,
+    name: 'start_help',
+    up: `
+      -- Records SAM made up for "See SAM with sample data", so exactly these can be removed.
+      CREATE TABLE sample_records (
+        kind TEXT NOT NULL CHECK (kind IN (
+          'contact', 'company', 'deal', 'task', 'ticket', 'quote', 'invoice', 'product')),
+        record_id TEXT NOT NULL,
+        PRIMARY KEY (kind, record_id)
+      ) STRICT;
+      CREATE INDEX sample_records_id ON sample_records (record_id);
+
+      -- "What to do next" on Home: what each person dismissed (no date) or put off (until then).
+      CREATE TABLE set_aside_actions (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        action_key TEXT NOT NULL,
+        until TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, action_key)
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE set_aside_actions;
+      DROP TABLE sample_records;
+    `,
+  },
 ];

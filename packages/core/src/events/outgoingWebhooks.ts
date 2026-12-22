@@ -1,12 +1,10 @@
-import { lookup as dnsLookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
 import { z } from 'zod';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { getContact } from '../crm/contacts.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { hmacSha256, randomToken } from '../security/secrets.js';
 import { eventMatches } from '../workflows/definition.js';
-import { isPrivateAddress } from '../workflows/webRequest.js';
+import { publicFetch, type PublicFetchDeps } from '../security/publicFetch.js';
 import { eventsAfter, recordEvent } from './events.js';
 
 /**
@@ -43,11 +41,7 @@ export interface WebhookDelivery {
   updatedAt: string;
 }
 
-export interface OutgoingWebhookDeps {
-  fetch?: typeof fetch;
-  /** Looks up the IP addresses of a host name. */
-  lookup?: (host: string) => Promise<string[]>;
-}
+export type OutgoingWebhookDeps = PublicFetchDeps;
 
 interface HookRow {
   id: string;
@@ -288,9 +282,6 @@ function eventBody(ctx: Ctx, eventId: string, deliveryId: string): string | null
   });
 }
 
-const defaultLookup = async (host: string) =>
-  (await dnsLookup(host, { all: true })).map((a) => a.address);
-
 /** One post. Returns the answer's status code, or throws with a short reason. */
 async function post(
   hook: HookRow,
@@ -301,14 +292,8 @@ async function post(
   deps: OutgoingWebhookDeps,
 ): Promise<number> {
   const url = new URL(hook.url);
-  const host = url.hostname.replace(/^\[|\]$/g, '');
-  const addresses = isIP(host) === 0 ? await (deps.lookup ?? defaultLookup)(host) : [host];
-  if (addresses.length === 0 || addresses.some(isPrivateAddress)) {
-    throw new Error(`${url.hostname} is not a public internet address`);
-  }
-  const res = await (deps.fetch ?? fetch)(url, {
+  const request = {
     method: 'POST',
-    redirect: 'manual',
     signal: AbortSignal.timeout(15_000),
     headers: {
       'Content-Type': 'application/json',
@@ -318,7 +303,8 @@ async function post(
       ...signOutgoingWebhook(hook.secret, body, at),
     },
     body,
-  });
+  };
+  const res = await publicFetch(url, request, deps);
   await res.body?.cancel();
   if (res.status < 200 || res.status >= 300) {
     throw Object.assign(new Error(`${url.hostname} answered ${String(res.status)}`), {

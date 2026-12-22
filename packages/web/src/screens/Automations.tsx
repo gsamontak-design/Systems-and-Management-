@@ -45,6 +45,7 @@ import {
   when,
   type ActionInfo,
   type Contact,
+  type JsonSchema,
   type Page,
   type PlannedChange,
   type Workflow,
@@ -96,6 +97,7 @@ import { cheer } from '../mobius.js';
 import { ActionButton } from '../kit.js';
 import { CodeEditor, SettingsForm } from './SettingsForm.js';
 import { FilterRules, isSimpleFilter } from './ContactTools.js';
+import { AgentPicker } from './Agents.js';
 import { AutomationTabs, LookupFields } from './AutomationData.js';
 
 type Can = (op: string) => boolean;
@@ -1485,6 +1487,15 @@ function StepEditor({
                 onChange({ params });
               }}
             />
+          ) : step.action === 'ai_agent' ? (
+            <AgentStepFields
+              schema={actions.find((a) => a.name === step.action)?.settings ?? {}}
+              params={step.params ?? {}}
+              disabled={disabled}
+              onChange={(params) => {
+                onChange({ params });
+              }}
+            />
           ) : (
             <SettingsForm
               schema={actions.find((a) => a.name === step.action)?.settings ?? {}}
@@ -1818,6 +1829,15 @@ function RepeatFields({
                 onChange({ ...params, params: p });
               }}
             />
+          ) : inner.name === 'ai_agent' ? (
+            <AgentStepFields
+              schema={inner.settings}
+              params={(params.params ?? {}) as Record<string, unknown>}
+              disabled={disabled}
+              onChange={(p) => {
+                onChange({ ...params, params: p });
+              }}
+            />
           ) : (
             <SettingsForm
               key={inner.name}
@@ -1832,6 +1852,51 @@ function RepeatFields({
         </>
       )}
     </div>
+  );
+}
+
+/** An AI step: one of the named agents with something extra to do, or a goal of its own. */
+function AgentStepFields({
+  schema,
+  params,
+  disabled,
+  onChange,
+}: {
+  schema: JsonSchema;
+  params: Record<string, unknown>;
+  disabled: boolean;
+  onChange: (params: Record<string, unknown>) => void;
+}) {
+  const named = typeof params.agent === 'string' ? params.agent : '';
+  const all = Object.entries(schema.properties ?? {}).filter(([k]) => k !== 'agent');
+  return (
+    <>
+      <AgentPicker
+        value={named}
+        disabled={disabled}
+        onChange={(agent) => {
+          const goal = params.goal === undefined ? {} : { goal: params.goal };
+          onChange(agent === undefined ? goal : { ...goal, agent });
+        }}
+      />
+      {named === '' ? null : (
+        <p className="muted small">
+          It works on the person this automation runs for, with its own goal, tools and limits. A
+          goal here is extra, just for this step.
+        </p>
+      )}
+      <SettingsForm
+        key={named === '' ? 'own' : 'named'}
+        schema={{
+          ...schema,
+          properties: Object.fromEntries(named === '' ? all : all.filter(([k]) => k === 'goal')),
+          required: named === '' ? ['goal'] : [],
+        }}
+        value={params}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    </>
   );
 }
 

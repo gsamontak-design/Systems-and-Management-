@@ -71,7 +71,7 @@ import {
   publishHelpCentre,
   publishPortal,
   relayPublicBaseUrl,
-  replyToChat,
+  replyAsTeam,
   getChatBot,
   saveChatBot,
   rescheduleBooking,
@@ -145,7 +145,10 @@ export const serviceOps: Record<string, Operation> = {
       return { chat: getChat(c, id), messages: chatMessages(c, id) };
     },
   },
-  replyToChat: { permission: 'write', run: (c, a) => replyToChat(c, str(a, 'id'), str(a, 'text')) },
+  replyToChat: {
+    permission: 'write',
+    run: (c, a) => replyAsTeam(c, str(a, 'id'), str(a, 'text'), optStr(a, 'teamText') ?? null),
+  },
   chatBot: { permission: 'read', reads: true, run: (c) => getChatBot(c) },
   saveChatBot: { permission: 'configure', run: (c, a) => saveChatBot(c, as(a)) },
   markChatRead: { permission: 'write', run: (c, a) => markChatRead(c, str(a, 'id')) },

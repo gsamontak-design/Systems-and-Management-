@@ -10,10 +10,12 @@ import { escapeHtml } from '../channels/templates.js';
 import { recordEvent } from '../events/events.js';
 import { contactForEmail } from '../inbound/inbound.js';
 import { getRelayConnection } from '../relay/relay.js';
+import { readSecret, saveSecret } from '../security/secretBox.js';
 import { signTrackingToken, verifyTrackingToken } from '../security/tracking.js';
 import { getSettings } from '../settings/settings.js';
 import { whoCovers } from '../team/away.js';
 import { listUsers } from '../team/users.js';
+import { openPublic } from '../workflows/webRequest.js';
 import { busyTimes, invitation, wallTime, zonedTime, type BusyBlock } from './calendar.js';
 import { closedDates, type BusinessHours } from './hours.js';
 import { slugify } from './knowledge.js';
@@ -370,18 +372,13 @@ const feedsSchema = z
  */
 export function saveCalendarFeeds(ctx: Ctx, urls: string[]): string[] {
   const clean = parseInput(feedsSchema, urls, 'calendar links');
-  ctx.db
-    .prepare(
-      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    )
-    .run(FEEDS_KEY, JSON.stringify(clean));
+  saveSecret(ctx, FEEDS_KEY, JSON.stringify(clean));
   return clean;
 }
 
 export function getCalendarFeeds(ctx: Ctx): string[] {
-  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(FEEDS_KEY) as
-    { value: string } | undefined;
-  return row === undefined ? [] : (JSON.parse(row.value) as string[]);
+  const saved = readSecret(ctx, FEEDS_KEY);
+  return saved === null ? [] : (JSON.parse(saved) as string[]);
 }
 
 const MAX_FEED_BYTES = 10 * 1024 * 1024;
@@ -393,7 +390,8 @@ const SYNC_DAYS = 400;
  */
 export async function syncBusyTimes(
   ctx: Ctx,
-  fetchImpl: typeof fetch = fetch,
+  /** Replaces the network (tests). Left out: only public addresses, redirects checked too. */
+  fetchImpl?: typeof fetch,
 ): Promise<{ busy: number; failed: { url: string; reason: string }[] }> {
   const feeds = getCalendarFeeds(ctx);
   const zone = getSettings(ctx)?.timezone ?? 'UTC';
@@ -405,10 +403,13 @@ export async function syncBusyTimes(
   const host = (u: string) => new URL(u).host;
   for (const url of feeds) {
     try {
-      const res = await fetchImpl(url, {
-        headers: { Accept: 'text/calendar' },
-        signal: AbortSignal.timeout(30_000),
-      });
+      const res =
+        fetchImpl === undefined
+          ? (await openPublic(new URL(url), 'text/calendar', {}, 30_000)).res
+          : await fetchImpl(url, {
+              headers: { Accept: 'text/calendar' },
+              signal: AbortSignal.timeout(30_000),
+            });
       if (!res.ok) throw new Error(`the calendar answered ${String(res.status)}`);
       const text = await res.text();
       if (text.length > MAX_FEED_BYTES) throw new Error('the calendar is too big');

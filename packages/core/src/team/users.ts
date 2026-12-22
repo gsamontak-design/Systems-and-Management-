@@ -35,15 +35,43 @@ const GRANTS: Record<Role, readonly Permission[]> = {
   viewer: ['read'],
 };
 
-export function can(role: Role, permission: Permission): boolean {
-  return GRANTS[role].includes(permission);
+/** Whether a person (or, given just its name, one of SAM's own roles) may do something. */
+export function can(
+  who: Role | (Pick<User, 'role'> & Partial<Pick<User, 'permissions'>>),
+  permission: Permission,
+): boolean {
+  const granted = typeof who === 'string' ? GRANTS[who] : (who.permissions ?? GRANTS[who.role]);
+  return granted.includes(permission);
 }
+
+/** Which contacts, companies, deals, tickets, tasks and projects someone sees (see access.ts). */
+export const SEES = ['own', 'team', 'all'] as const;
+export type Sees = (typeof SEES)[number];
+
+/**
+ * Not for people who see only part of the records or fields: settings, automations and the
+ * team reach everything (backups, exports, a step that sends any field anywhere).
+ */
+const NEEDS_EVERYTHING: readonly Permission[] = ['automate', 'configure', 'manage_team'];
 
 export interface User {
   id: string;
   email: string;
   name: string;
+  /** One of SAM's own roles; "viewer" for someone with a role of the business's own. */
   role: Role;
+  /** The role's id and name as people know it: "staff" for both, or the business's own. */
+  roleId: string;
+  roleName: string;
+  /** What they may do now, after any limit on what they see. */
+  permissions: Permission[];
+  sees: Sees;
+  /** Set for them alone, or null when it comes from their role. */
+  ownSees: Sees | null;
+  /** The team they are in, by name; people with the same team see each other's records. */
+  team: string | null;
+  /** Fields kept from them, such as "notes" or "contact.custom.salary". */
+  hiddenFields: string[];
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string | null;
@@ -76,6 +104,39 @@ interface UserRow {
   away_from?: string | null;
   away_until?: string | null;
   stand_in_id?: string | null;
+  custom_role_id?: string | null;
+  sees?: Sees | null;
+  team?: string | null;
+  role_name?: string | null;
+  role_permissions?: string | null;
+  role_sees?: Sees | null;
+  role_hidden?: string | null;
+}
+
+/** A user with what their role allows. */
+const USER_SELECT = `SELECT u.*, r.name AS role_name, r.permissions AS role_permissions,
+    r.sees AS role_sees, r.hidden_fields AS role_hidden
+  FROM users u LEFT JOIN roles r ON r.id = coalesce(u.custom_role_id, u.role)`;
+
+function access(r: UserRow): Pick<User, 'permissions' | 'sees' | 'hiddenFields'> {
+  if (r.role === 'owner' || r.role === 'admin') {
+    return { permissions: [...GRANTS[r.role]], sees: 'all', hiddenFields: [] };
+  }
+  const sees = r.sees ?? r.role_sees ?? 'all';
+  const hiddenFields = JSON.parse(r.role_hidden ?? '[]') as string[];
+  const limited = sees !== 'all' || hiddenFields.length > 0;
+  const granted =
+    r.custom_role_id == null
+      ? GRANTS[r.role]
+      : (JSON.parse(r.role_permissions ?? '["read"]') as Permission[]);
+  return {
+    // Managing the team is only ever the owner's, whatever a role says.
+    permissions: granted.filter(
+      (p) => p !== 'manage_team' && !(limited && NEEDS_EVERYTHING.includes(p)),
+    ),
+    sees,
+    hiddenFields,
+  };
 }
 
 function fromRow(r: UserRow): User {
@@ -84,6 +145,11 @@ function fromRow(r: UserRow): User {
     email: r.email,
     name: r.name,
     role: r.role,
+    roleId: r.custom_role_id ?? r.role,
+    roleName: r.custom_role_id == null ? r.role : (r.role_name ?? r.role),
+    ...access(r),
+    ownSees: r.sees ?? null,
+    team: r.team ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     lastLoginAt: r.last_login_at,
@@ -128,7 +194,8 @@ const userSchema = z
   .object({
     email: z.email().max(200),
     name: z.string().trim().min(1).max(100),
-    role: z.enum(ROLES),
+    /** One of SAM's own roles, or the id of one of the business's. */
+    role: z.string().min(1).max(100),
     password: passwordSchema,
   })
   .strict();
@@ -141,13 +208,13 @@ export function requireTeamManager(ctx: Ctx): void {
   if (a === undefined || a.kind === 'system') return;
   if (a.kind === 'user' && a.id !== null) {
     const u = findUser(ctx, a.id);
-    if (u !== null && u.disabledAt === null && can(u.role, 'manage_team')) return;
+    if (u !== null && u.disabledAt === null && can(u, 'manage_team')) return;
   }
   throw new SamError('FORBIDDEN', 'Only an owner can change the team');
 }
 
 function findUser(ctx: Ctx, id: string): User | null {
-  const row = ctx.db.prepare('SELECT * FROM users WHERE id = ?').get(id) as UserRow | undefined;
+  const row = ctx.db.prepare(`${USER_SELECT} WHERE u.id = ?`).get(id) as UserRow | undefined;
   return row === undefined ? null : fromRow(row);
 }
 
@@ -158,13 +225,12 @@ export function getUser(ctx: Ctx, id: string): User {
 }
 
 export function listUsers(ctx: Ctx): User[] {
-  return (ctx.db.prepare('SELECT * FROM users ORDER BY name, id').all() as UserRow[]).map(fromRow);
+  return (ctx.db.prepare(`${USER_SELECT} ORDER BY u.name, u.id`).all() as UserRow[]).map(fromRow);
 }
 
 export function findUserByEmail(ctx: Ctx, email: string): User | null {
-  const row = ctx.db
-    .prepare('SELECT * FROM users WHERE email = ?')
-    .get(email.trim().toLowerCase()) as UserRow | undefined;
+  const row = ctx.db.prepare(`${USER_SELECT} WHERE u.email = ?`).get(email.trim().toLowerCase()) as
+    UserRow | undefined;
   return row === undefined ? null : fromRow(row);
 }
 
@@ -187,12 +253,14 @@ function insertUser(ctx: Ctx, input: UserInput): User {
   if (findUserByEmail(ctx, email) !== null) {
     throw new SamError('CONFLICT', `${email} already has a login`);
   }
+  const role = pickRole(ctx, v.role);
   const at = timestamp(ctx);
   const row: UserRow = {
     id: ctx.newId(),
     email,
     name: v.name,
-    role: v.role,
+    role: role.role,
+    custom_role_id: role.customRoleId,
     password_hash: hashPassword(v.password),
     created_at: at,
     updated_at: at,
@@ -202,18 +270,31 @@ function insertUser(ctx: Ctx, input: UserInput): User {
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
-        `INSERT INTO users (id, email, name, role, password_hash, created_at, updated_at)
-         VALUES (@id, @email, @name, @role, @password_hash, @created_at, @updated_at)`,
+        `INSERT INTO users (id, email, name, role, custom_role_id, password_hash, created_at, updated_at)
+         VALUES (@id, @email, @name, @role, @custom_role_id, @password_hash, @created_at, @updated_at)`,
       )
       .run(row);
     audit(ctx, {
       action: 'user.created',
       objectType: 'user',
       objectId: row.id,
-      summary: `Added ${v.name} (${email}) as ${v.role}`,
+      summary: `Added ${v.name} (${email}) as ${role.name}`,
     });
   })();
-  return fromRow(row);
+  return getUser(ctx, row.id);
+}
+
+/** Finds the role someone is given: one of SAM's own by name, or the business's by id. */
+function pickRole(
+  ctx: Ctx,
+  idOrName: string,
+): { role: Role; customRoleId: string | null; name: string } {
+  const own = ROLES.find((x) => x === idOrName);
+  if (own !== undefined) return { role: own, customRoleId: null, name: own };
+  const row = ctx.db.prepare('SELECT name FROM roles WHERE id = ?').get(idOrName) as
+    { name: string } | undefined;
+  if (row === undefined) throw new SamError('VALIDATION', 'Choose one of the roles in the list');
+  return { role: 'viewer', customRoleId: idOrName, name: row.name };
 }
 
 function activeOwners(ctx: Ctx, except: string): number {
@@ -227,24 +308,33 @@ function activeOwners(ctx: Ctx, except: string): number {
 }
 
 /** Changes someone's name or role. The last owner can't be demoted. */
-export function updateUser(ctx: Ctx, id: string, patch: { name?: string; role?: Role }): User {
+export function updateUser(ctx: Ctx, id: string, patch: { name?: string; role?: string }): User {
   requireTeamManager(ctx);
   const u = getUser(ctx, id);
   const v = parseInput(userSchema.pick({ name: true, role: true }).partial(), patch, 'user');
-  const role = v.role ?? u.role;
+  const next = v.role === undefined ? null : pickRole(ctx, v.role);
+  const role = next?.role ?? u.role;
   if (u.role === 'owner' && role !== 'owner' && activeOwners(ctx, id) === 0) {
     throw new SamError('CONFLICT', 'SAM needs at least one owner; make someone else owner first');
   }
   ctx.db.transaction(() => {
     ctx.db
-      .prepare('UPDATE users SET name = ?, role = ?, updated_at = ? WHERE id = ?')
-      .run(v.name ?? u.name, role, timestamp(ctx), id);
-    if (role !== u.role) {
+      .prepare(
+        'UPDATE users SET name = ?, role = ?, custom_role_id = ?, updated_at = ? WHERE id = ?',
+      )
+      .run(
+        v.name ?? u.name,
+        role,
+        next === null ? (u.roleId === u.role ? null : u.roleId) : next.customRoleId,
+        timestamp(ctx),
+        id,
+      );
+    if (next !== null && (next.customRoleId ?? next.role) !== u.roleId) {
       audit(ctx, {
         action: 'user.role_changed',
         objectType: 'user',
         objectId: id,
-        summary: `${v.name ?? u.name} is now ${role} (was ${u.role})`,
+        summary: `${v.name ?? u.name} is now ${next.name} (was ${u.roleId === u.role ? u.role : u.roleName})`,
       });
     }
   })();
@@ -337,7 +427,6 @@ export interface Session {
  * for a while.
  */
 export function login(ctx: Ctx, email: string, password: string, code?: string): Session {
-  const now = ctx.now();
   const address = email.trim().toLowerCase();
   if (tooManyTries(ctx, 'login.failed', address)) {
     throw new SamError(
@@ -374,6 +463,13 @@ export function login(ctx: Ctx, email: string, password: string, code?: string):
       throw new SamError('UNAUTHORIZED', 'That code is not right. Try the newest one in your app.');
     }
   }
+  return startSession(ctx, row.id);
+}
+
+/** Starts a session for someone who has just proved who they are. */
+export function startSession(ctx: Ctx, userId: string, how = 'signed in'): Session {
+  const now = ctx.now();
+  const user = getUser(ctx, userId);
   const token = randomToken(32);
   const at = now.toISOString();
   const expiresAt = new Date(now.getTime() + SESSION_DAYS * 86_400_000).toISOString();
@@ -382,19 +478,19 @@ export function login(ctx: Ctx, email: string, password: string, code?: string):
       .prepare(
         'INSERT INTO sessions (id, user_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
       )
-      .run(ctx.newId(), row.id, sha256(token), at, expiresAt);
-    ctx.db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(at, row.id);
+      .run(ctx.newId(), userId, sha256(token), at, expiresAt);
+    ctx.db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(at, userId);
     audit(
-      { ...ctx, actor: { kind: 'user', id: row.id, name: row.name } },
+      { ...ctx, actor: actorFor(user) },
       {
         action: 'login.succeeded',
         objectType: 'user',
-        objectId: row.id,
-        summary: `${row.name} signed in`,
+        objectId: userId,
+        summary: `${user.name} ${how}`,
       },
     );
   })();
-  return { token, user: getUser(ctx, row.id), expiresAt };
+  return { token, user: getUser(ctx, userId), expiresAt };
 }
 
 const DUMMY_HASH = hashPassword(randomToken(16));
@@ -439,7 +535,7 @@ export function authenticateSession(ctx: Ctx, token: string | undefined): User {
   if (token === undefined || token === '') throw new SamError('UNAUTHORIZED', 'Please sign in');
   const row = ctx.db
     .prepare(
-      `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+      `${USER_SELECT} JOIN sessions s ON s.user_id = u.id
        WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND u.disabled_at IS NULL`,
     )
     .get(sha256(token), ctx.now().toISOString()) as UserRow | undefined;
@@ -461,10 +557,10 @@ export function actorFor(user: User): Actor {
 
 /** Throws FORBIDDEN unless the user's role allows it. */
 export function requirePermission(user: User, permission: Permission): void {
-  if (!can(user.role, permission)) {
+  if (!can(user, permission)) {
     throw new SamError(
       'FORBIDDEN',
-      `${user.name} (${user.role}) is not allowed to ${permission.replace('_', ' ')}`,
+      `${user.name} (${user.roleName}) is not allowed to ${permission.replace('_', ' ')}`,
     );
   }
 }

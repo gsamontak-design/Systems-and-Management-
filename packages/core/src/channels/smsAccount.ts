@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
+import { readSecret, saveSecret } from '../security/secretBox.js';
 import { safeEqual } from '../security/secrets.js';
 import { receiveSms } from './sms.js';
 
@@ -32,18 +33,13 @@ const KEY = 'sms_account';
 
 export function saveSmsAccount(ctx: Ctx, input: SmsAccount): SmsAccount {
   const v = parseInput(accountSchema, input, 'text message account');
-  ctx.db
-    .prepare(
-      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    )
-    .run(KEY, JSON.stringify(v));
+  saveSecret(ctx, KEY, JSON.stringify(v));
   return v;
 }
 
 export function getSmsAccount(ctx: Ctx): SmsAccount | null {
-  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(KEY) as
-    { value: string } | undefined;
-  return row === undefined ? null : accountSchema.parse(JSON.parse(row.value));
+  const saved = readSecret(ctx, KEY);
+  return saved === null ? null : accountSchema.parse(JSON.parse(saved));
 }
 
 /**

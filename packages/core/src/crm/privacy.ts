@@ -1,5 +1,7 @@
+import { aiRecordsAbout, eraseAiRecordsAbout } from '../ai/questionLog.js';
 import { SamError } from '../errors.js';
 import { marketingSuppression, suppressErased, suppressionReason } from '../channels/consent.js';
+import { eraseChatFiles, exportChatFiles } from '../channels/chatFiles.js';
 import type { Workspace } from '../config/workspace.js';
 import { eraseHeldEntries, heldEntriesOf } from '../forms/heldEntries.js';
 import { forgetGuest } from '../marketing/gatherings.js';
@@ -10,6 +12,7 @@ import { timestamp, type Ctx } from './context.js';
 import { eraseFiles, exportPersonFiles } from './files.js';
 import { eraseHistory } from './history.js';
 import { lookupRowsAbout } from '../workflows/lookupTables.js';
+import { agentNotesAbout, eraseFromAgents } from '../ai/agents.js';
 
 /**
  * Privacy requests for one person (GDPR / CCPA): a copy of everything SAM holds about them,
@@ -22,6 +25,25 @@ type Row = Record<string, unknown>;
 /** What a row of a lookup table about this person holds. */
 const addresses = (ctx: Ctx, c: Contact) =>
   [...allEmails(ctx, c), c.phone].filter((x) => x !== null);
+
+/** Their addresses and full name, to find them in what an AI agent wrote in its own words. */
+const namesOf = (ctx: Ctx, c: Contact) => [
+  ...addresses(ctx, c),
+  ...(c.firstName === null || c.lastName === null ? [] : [`${c.firstName} ${c.lastName}`]),
+];
+
+/**
+ * How the AI's own records may name this person: id, addresses and full name. For a copy of
+ * their data (`onlyTheirs`), not a name someone else has too.
+ */
+function namedAs(ctx: Ctx, c: Contact, onlyTheirs = false): string[] {
+  const known = [c.id, ...addresses(ctx, c)];
+  if (c.firstName === null || c.lastName === null) return known;
+  const others = ctx.db
+    .prepare('SELECT 1 FROM contacts WHERE id <> ? AND first_name = ? AND last_name = ? LIMIT 1')
+    .get(c.id, c.firstName, c.lastName);
+  return onlyTheirs && others !== undefined ? known : [...known, `${c.firstName} ${c.lastName}`];
+}
 
 function rows(ctx: Ctx, sql: string, ...params: unknown[]): Row[] {
   return ctx.db.prepare(sql).all(...params) as Row[];
@@ -69,7 +91,14 @@ export function exportContactData(
     repeatTickets: of('recurring_tickets'),
     // Who was copied in secret is not theirs to know.
     messages: of('messages').map(({ bcc: _bcc, ...m }) => m),
-    chats,
+    // The secret only opens files in the visitor's own browser.
+    chats: chats.map(({ secret: _secret, ...c }) => c),
+    chatFiles: exportChatFiles(
+      ctx,
+      workspace,
+      chats.map((c) => String(c.id)),
+    ),
+    aiAnswers: children('SELECT * FROM ai_answers WHERE chat_id = ?', chats),
     chatMessages: children('SELECT * FROM chat_messages WHERE chat_id = ?', chats),
     notes: of('notes'),
     handPickedLists: rows(
@@ -148,6 +177,8 @@ export function exportContactData(
       id,
     ),
     tableRows: lookupRowsAbout(ctx, addresses(ctx, contact)),
+    aiRecords: aiRecordsAbout(ctx, namedAs(ctx, contact, true)),
+    aiAgentNotes: agentNotesAbout(ctx, namesOf(ctx, contact)),
     timeline,
   };
 }
@@ -173,6 +204,8 @@ export function eraseContact(
   contactId: string,
   confirmation: string,
   workspace?: Workspace,
+  /** Why, for the activity log. */
+  why = 'at their request',
 ): { erased: true } {
   const contact = getContact(ctx, contactId);
   const expected = erasureConfirmation(contact);
@@ -184,11 +217,19 @@ export function eraseContact(
   }
   const id = contactId;
   const about = addresses(ctx, contact);
+  const inAgents = namesOf(ctx, contact);
   const emailList = allEmails(ctx, contact);
   const emails = JSON.stringify(emailList);
   const run = (sql: string, ...params: unknown[]) => ctx.db.prepare(sql).run(...params);
   const removeFileBytes = ctx.db.transaction(() => {
     const removeBytes = eraseFiles(ctx, workspace, id);
+    const chatIds = rows(
+      ctx,
+      'SELECT id FROM chats WHERE contact_id = ? OR lower(visitor_email) IN (SELECT value FROM json_each(?))',
+      id,
+      emails,
+    ).map((c) => String(c.id));
+    const removeChatBytes = eraseChatFiles(ctx, workspace, chatIds);
     // Timeline events stay (so counts add up) but lose their details and the person.
     run(
       `UPDATE events SET properties = '{"erased":true}', contact_id = NULL,
@@ -248,6 +289,8 @@ export function eraseContact(
     for (const row of lookupRowsAbout(ctx, about)) {
       run('DELETE FROM lookup_rows WHERE id = ?', row.id);
     }
+    eraseFromAgents(ctx, inAgents);
+    eraseAiRecordsAbout(ctx, namedAs(ctx, contact));
     // The activity log keeps who did what and when, but entries about the person lose their
     // details; changes the AI asked for about them lose theirs too (and no longer wait).
     const needles = [id, ...about];
@@ -274,9 +317,12 @@ export function eraseContact(
       action: 'contact.erased',
       objectType: 'contact',
       objectId: id,
-      summary: 'A contact was erased at their request. Their personal data was removed.',
+      summary: `A contact was erased ${why}. Their personal data was removed.`,
     });
-    return removeBytes;
+    return () => {
+      removeBytes();
+      removeChatBytes();
+    };
   })();
   removeFileBytes();
   return { erased: true };

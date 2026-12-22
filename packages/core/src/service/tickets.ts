@@ -356,7 +356,7 @@ export function createTicket(ctx: Ctx, input: CreateTicketInput): Ticket {
         : null;
     const due = dueTimes(ctx, priority, now);
     const next = ctx.db
-      .prepare('SELECT coalesce(max(number), 1000) + 1 AS n FROM tickets')
+      .prepare('SELECT coalesce(max(number), 1000) + 1 AS n FROM tickets WHERE number > 1000')
       .get() as {
       n: number;
     };

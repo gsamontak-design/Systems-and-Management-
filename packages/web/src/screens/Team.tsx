@@ -4,6 +4,7 @@ import { ActionButton, CopyBox } from '../kit.js';
 import { Badge, Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { useTeam } from '../owners.js';
 import { SignatureCard } from './EmailExtras.js';
+import { AiAppsCard, PasskeyCard, RolesCard, useRoles, WhoSeesWhatCard } from './Safety.js';
 import { TerritoriesCard } from './Territories.js';
 import { AwayBadge, AwayCard } from './Work.js';
 
@@ -17,6 +18,8 @@ const ROLES: Record<string, string> = {
 export function Team({ me }: { me: User }) {
   const manages = me.role === 'owner' || me.role === 'admin';
   const users = useLoad<User[]>(manages ? 'users' : null);
+  const roles = useRoles(manages);
+  const own = roles.data?.roles.filter((r) => !r.builtIn) ?? [];
   const [form, setForm] = useState({ name: '', email: '', role: 'staff', password: '' });
   const action = useAction();
   return (
@@ -48,18 +51,26 @@ export function Team({ me }: { me: User }) {
                     <td>
                       <select
                         aria-label={`Role for ${u.name}`}
-                        value={u.role}
+                        value={u.roleId ?? u.role}
                         disabled={u.id === me.id}
                         onChange={(e) => {
                           void action
                             .run(() =>
                               call('updateUser', { id: u.id, patch: { role: e.target.value } }),
                             )
-                            .then(users.reload);
+                            .then(() => {
+                              users.reload();
+                              roles.reload();
+                            });
                         }}
                       >
                         {Object.keys(ROLES).map((r) => (
                           <option key={r}>{r}</option>
+                        ))}
+                        {own.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
                         ))}
                       </select>
                     </td>
@@ -94,6 +105,8 @@ export function Team({ me }: { me: User }) {
               </tbody>
             </table>
           </Card>
+          <RolesCard roles={roles} changed={users.reload} />
+          <WhoSeesWhatCard users={users.data ?? []} changed={users.reload} />
           <LeadSharing />
           <TerritoriesCard />
           <Card title="Add someone">
@@ -139,6 +152,11 @@ export function Team({ me }: { me: User }) {
                   {Object.entries(ROLES).map(([r, text]) => (
                     <option key={r} value={r}>
                       {text}
+                    </option>
+                  ))}
+                  {own.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}: your own role
                     </option>
                   ))}
                 </select>
@@ -191,6 +209,8 @@ export function YourSignIn({
       ) : null}
       <TwoStepCard canRequire={false} onChange={onChange} />
       <ChangePassword />
+      {mustSetUp ? null : <PasskeyCard />}
+      {mustSetUp ? null : <AiAppsCard />}
       {can('saveSignature') && !mustSetUp ? <SignatureCard /> : null}
       {mustSetUp ? null : <AwayCard />}
     </>

@@ -12,6 +12,10 @@ export function AutomationTabs({ current, can }: { current: string; can: Can }) 
       current={current}
       tabs={[
         { path: 'automations', label: 'Automations' },
+        { path: 'agents', label: 'AI agents', show: can('aiAgents') },
+        { path: 'ai-skills', label: 'AI skills', show: can('aiSkills') },
+        { path: 'ai-rules', label: 'What the AI may do', show: can('aiToolRules') },
+        { path: 'ai-apps', label: 'Connected apps', show: can('connectedApps') },
         { path: 'tables', label: 'Tables', show: can('lookupTables') },
         { path: 'shared', label: 'Shared values', show: can('sharedValues') },
       ]}

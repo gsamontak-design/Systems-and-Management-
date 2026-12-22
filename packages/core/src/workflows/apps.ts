@@ -3,6 +3,7 @@ import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
 import { fillFields } from '../channels/templates.js';
 import { SamError } from '../errors.js';
+import { readSecret, saveSecret } from '../security/secretBox.js';
 import type { ActionRegistry } from './actions.js';
 import { stepValues } from './values.js';
 
@@ -171,20 +172,15 @@ const appName = z.enum(APP_NAMES);
 const key = (app: AppName) => `app:${app}`;
 
 function readApp(ctx: Ctx, app: AppName): Record<string, string> | null {
-  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(key(app)) as
-    { value: string } | undefined;
-  return row === undefined ? null : (JSON.parse(row.value) as Record<string, string>);
+  const saved = readSecret(ctx, key(app));
+  return saved === null ? null : (JSON.parse(saved) as Record<string, string>);
 }
 
 /** Connects an app, replacing an earlier connection. */
 export function saveAppConnection(ctx: Ctx, app: string, input: unknown): void {
   const name = parseInput(appName, app, 'app');
   const settings = parseInput(APPS[name].schema, input, `${APPS[name].label} settings`);
-  ctx.db
-    .prepare(
-      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    )
-    .run(key(name), JSON.stringify(settings));
+  saveSecret(ctx, key(name), JSON.stringify(settings));
 }
 
 export function removeAppConnection(ctx: Ctx, app: string): void {

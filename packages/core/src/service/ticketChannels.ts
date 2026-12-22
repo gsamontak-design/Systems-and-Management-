@@ -1,7 +1,8 @@
 import { SamError } from '../errors.js';
 import { getContact } from '../crm/contacts.js';
 import { timestamp, type Ctx } from '../crm/context.js';
-import { chatMessages, getChat, replyToChat } from '../channels/chat.js';
+import { chatMessages, getChat } from '../channels/chat.js';
+import { replyAsTeam } from '../channels/chatAnswers.js';
 import type { EmailTransport } from '../channels/email.js';
 import { signatureParts } from '../channels/signature.js';
 import { sendSms, type SmsTransport } from '../channels/sms.js';
@@ -78,7 +79,7 @@ export async function answerTicket(
   const message = replyToTicket(ctx, ticketId, input);
   if (input.internal === true) return { message, sentBy: null };
   if (ticket.channel === 'chat' && ticket.sourceRef?.startsWith('chat:') === true) {
-    const chat = replyToChat(ctx, ticket.sourceRef.slice('chat:'.length), message.body);
+    const chat = replyAsTeam(ctx, ticket.sourceRef.slice('chat:'.length), message.body);
     ctx.db
       .prepare('UPDATE ticket_messages SET external_id = ? WHERE id = ?')
       .run(`chat:${chat.id}`, message.id);

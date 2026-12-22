@@ -17,6 +17,15 @@ import {
 import { ownerName, useTeam } from '../owners.js';
 import { SnippetPicker } from './Snippets.js';
 import { KnowledgeFiles } from './KnowledgeFiles.js';
+import {
+  ArticleLanguages,
+  ChatAnswerCard,
+  LiveVisitors,
+  LookByMeaning,
+  MessageExtras,
+  ReplyTools,
+  useChatExtras,
+} from './Answers.js';
 
 type Can = (op: string) => boolean;
 
@@ -27,6 +36,7 @@ export function SupportTabs({ current, can }: { current: string; can: Can }) {
       tabs={[
         { path: 'tickets', label: 'Tickets' },
         { path: 'chats', label: 'Website chat', show: can('chats') },
+        { path: 'ai-answers', label: 'AI answers', show: can('aiAnswers') },
         { path: 'help', label: 'Help centre', show: can('articles') },
         { path: 'bookings', label: 'Bookings', show: can('bookingPages') },
         { path: 'targets', label: 'Response targets', show: can('servicePolicy') },
@@ -115,6 +125,7 @@ export function Chats({ can }: { can: Can }) {
           </tbody>
         </table>
       )}
+      <LiveVisitors can={can} />
       <ChatHelper can={can} />
       <Card title="Chat bubble for your website">
         {snippet.data === null ? (
@@ -225,10 +236,17 @@ function ChatHelper({ can }: { can: Can }) {
 export function ChatPage({ id, can }: { id: string; can: Can }) {
   const data = useLoad<{ chat: Chat; messages: ChatMessage[] }>('chat', { id });
   const [text, setText] = useState('');
+  /** What the reply was before the AI translated it. */
+  const [teamText, setTeamText] = useState<string | null>(null);
   const action = useAction();
+  const more = useChatExtras(id, can, data.reload);
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="chat" />;
   const { chat, messages } = data.data;
+  const reload = () => {
+    data.reload();
+    more.reload();
+  };
   if (chat.unread > 0 && can('markChatRead')) void call('markChatRead', { id });
   return (
     <>
@@ -267,6 +285,7 @@ export function ChatPage({ id, can }: { id: string; can: Can }) {
           {messages.map((m) => (
             <li key={m.id} className={m.direction === 'in' ? 'in' : 'out'}>
               <p className="pre">{m.text}</p>
+              <MessageExtras id={m.id} extras={more.extras} can={can} onChange={more.reload} />
               <span className="muted small">
                 {when(m.createdAt)}
                 {m.direction === 'out' && m.status !== 'sent' ? ` · ${m.status}` : ''}
@@ -280,10 +299,15 @@ export function ChatPage({ id, can }: { id: string; can: Can }) {
             onSubmit={(e) => {
               e.preventDefault();
               void action
-                .run(() => call('replyToChat', { id, text }))
+                .run(() =>
+                  call('replyToChat', { id, text, ...(teamText === null ? {} : { teamText }) }),
+                )
                 .then((ok) => {
-                  if (ok) setText('');
-                  data.reload();
+                  if (ok) {
+                    setText('');
+                    setTeamText(null);
+                  }
+                  reload();
                 });
             }}
           >
@@ -293,6 +317,7 @@ export function ChatPage({ id, can }: { id: string; can: Can }) {
               value={text}
               onChange={(e) => {
                 setText(e.target.value);
+                if (e.target.value === '') setTeamText(null);
               }}
             />
             <SnippetPicker
@@ -307,8 +332,28 @@ export function ChatPage({ id, can }: { id: string; can: Can }) {
             </button>
           </form>
         ) : null}
-        <ErrorNote error={action.error} />
+        <ErrorNote error={action.error ?? more.error} />
+        <ReplyTools
+          id={id}
+          text={text}
+          extras={more.extras}
+          hasModel={more.hasModel}
+          can={can}
+          onTranslated={(translated) => {
+            setTeamText(text);
+            setText(translated);
+          }}
+          onChange={reload}
+        />
       </Card>
+      <ChatAnswerCard
+        id={id}
+        open={chat.status === 'open'}
+        aiOn={more.aiOn}
+        extras={more.extras}
+        can={can}
+        onChange={reload}
+      />
     </>
   );
 }
@@ -406,7 +451,10 @@ export function HelpCentre({ can }: { can: Can }) {
       {list.data === null ? (
         <Loading what="articles" />
       ) : list.data.length === 0 ? (
-        <Empty>No articles {search === '' ? 'yet' : 'match'}.</Empty>
+        <>
+          <Empty>No articles {search === '' ? 'yet' : 'match'}.</Empty>
+          {search.trim() === '' ? null : <LookByMeaning search={search.trim()} can={can} />}
+        </>
       ) : (
         <table className="table">
           <thead>
@@ -526,6 +574,7 @@ export function ArticlePage({ id, can }: { id: string; can: Can }) {
           </p>
         </Card>
       )}
+      <ArticleLanguages id={id} changed={a.updatedAt} can={can} />
     </>
   );
 }

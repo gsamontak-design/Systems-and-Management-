@@ -8,6 +8,11 @@ export class ApiError extends Error {
   }
 }
 
+/** True in the practice copy, which has the same screens under /practice/. */
+export const practising =
+  typeof window !== 'undefined' && window.location.pathname.startsWith('/practice/');
+const API = practising ? '/practice/api' : '/api';
+
 let pending = 0;
 /** How many API calls are still waiting for an answer (the AI strip speeds up while slow ones are out). */
 export function pendingCalls(): number {
@@ -28,13 +33,54 @@ export async function call<T>(op: string, args: Record<string, unknown> = {}): P
   }
 }
 
-async function send<T>(op: string, args: Record<string, unknown>): Promise<T> {
-  const res = await fetch(`/api/${op}`, {
+/** Like `call`, for answers that take a while: `onProgress` hears how it is going meanwhile. */
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- callers name what they hear
+export async function callWithProgress<T, P>(
+  op: string,
+  args: Record<string, unknown>,
+  onProgress: (p: P) => void,
+): Promise<T> {
+  setPending(pending + 1);
+  try {
+    const res = await post(op, args, { Accept: 'application/x-ndjson' });
+    // Refused before it began: an ordinary answer.
+    if (!res.ok || res.body === null) return await read<T>(res);
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      const lines = (rest + (value ?? '')).split('\n');
+      rest = lines.pop() ?? '';
+      for (const line of lines) {
+        const piece = JSON.parse(line) as {
+          progress?: P;
+          result?: T;
+          error?: { message: string };
+          status?: number;
+        };
+        if (piece.error !== undefined) throw new ApiError(piece.status ?? 500, piece.error.message);
+        if (piece.progress !== undefined) onProgress(piece.progress);
+        if ('result' in piece) return piece.result;
+      }
+      if (done) throw new ApiError(500, 'The answer stopped halfway. Please try again.');
+    }
+  } finally {
+    setPending(pending - 1);
+  }
+}
+
+const post = (op: string, args: Record<string, unknown>, headers: Record<string, string> = {}) =>
+  fetch(`${API}/${op}`, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1', ...headers },
     body: JSON.stringify(args),
   });
+
+const send = async <T>(op: string, args: Record<string, unknown>): Promise<T> =>
+  read<T>(await post(op, args));
+
+async function read<T>(res: Response): Promise<T> {
   let body: { result?: unknown; error?: { message?: string } } = {};
   try {
     body = (await res.json()) as typeof body;
@@ -55,6 +101,12 @@ export interface User {
   email: string;
   name: string;
   role: 'owner' | 'admin' | 'staff' | 'viewer';
+  /** Their role as people know it: SAM's own, or one the business made. */
+  roleId?: string;
+  roleName?: string;
+  /** What they see when it is set for them alone; null follows their role. */
+  ownSees?: 'own' | 'team' | 'all' | null;
+  team?: string | null;
   lastLoginAt: string | null;
   disabledAt: string | null;
   twoStepOn?: boolean;
@@ -591,7 +643,7 @@ export async function downloadFrom(
   args: Record<string, unknown>,
   filename: string,
 ): Promise<void> {
-  const res = await fetch(`/api/${op}`, {
+  const res = await fetch(`${API}/${op}`, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1' },

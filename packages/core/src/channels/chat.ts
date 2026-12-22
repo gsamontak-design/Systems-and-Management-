@@ -1,9 +1,11 @@
+import type { Workspace } from '../config/workspace.js';
 import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { normalizeEmail } from '../crm/normalize.js';
 import { recordEvent } from '../events/events.js';
 import { contactForEmail } from '../inbound/inbound.js';
 import { getRelayConnection, relayPublicBaseUrl } from '../relay/relay.js';
+import { sealedReplyFile } from './chatFiles.js';
 import { addCustomerMessage, findTicketBySource } from '../service/tickets.js';
 
 /**
@@ -239,6 +241,8 @@ export function setChatStatus(ctx: Ctx, chatId: string, status: Chat['status']):
 export async function pushChatReplies(
   ctx: Ctx,
   fetchImpl: typeof fetch = fetch,
+  /** Where files for visitors are read from; without it, replies with a file wait. */
+  workspace?: Workspace,
 ): Promise<{ sent: number; failed: number }> {
   const conn = getRelayConnection(ctx);
   if (conn === null) throw new SamError('VALIDATION', 'The relay is not connected yet');
@@ -248,14 +252,32 @@ export async function pushChatReplies(
     )
     .all() as MessageRow[];
   const result = { sent: 0, failed: 0 };
+  const site = `${conn.url}/v1/sites/${conn.siteId}/chat`;
+  const auth = { Authorization: `Bearer ${conn.pullKey}` };
   for (const m of pending) {
     let res: Response;
     try {
-      res = await fetchImpl(`${conn.url}/v1/sites/${conn.siteId}/chat`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${conn.pullKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat: m.chat_id, text: m.text }),
-      });
+      const file = sealedReplyFile(ctx, workspace, m);
+      const { bytes, ...about } = file ?? {};
+      res =
+        file === null || bytes === undefined
+          ? new Response()
+          : await fetchImpl(`${site}/files/${file.id}`, {
+              method: 'PUT',
+              headers: { ...auth, 'Content-Type': 'application/octet-stream', 'x-chat': m.chat_id },
+              body: bytes,
+            });
+      if (res.ok) {
+        res = await fetchImpl(site, {
+          method: 'POST',
+          headers: { ...auth, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat: m.chat_id,
+            text: m.text,
+            ...(file === null ? {} : { file: about }),
+          }),
+        });
+      }
     } catch {
       break; // offline: try again later
     }

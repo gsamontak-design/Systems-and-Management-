@@ -137,7 +137,7 @@ describe('files the AI can answer from', () => {
     const { ctx, open } = setup();
     const add = (name: string, data: string) => () =>
       addKnowledgeFile(ctx, { name, data, audience: 'team' });
-    expect(add('a.pdf', 'x')).toThrow('Save a PDF or Word file as text first');
+    expect(add('a.pdf', 'x')).toThrow('SAM can read text');
     expect(add('a.txt', 'x'.repeat(MAX_KNOWLEDGE_BYTES + 1))).toThrow('at most 500 KB');
     expect(add('a.txt', 'a\0b')).toThrow('not a text file');
     expect(add('a.txt', ' \n ')).toThrow('no text');
