@@ -487,3 +487,6 @@ export function listContacts(ctx: Ctx, options: ContactListOptions = {}): Page<C
   const rows = ctx.db.prepare(sql).all(...params, limit + 1) as ContactRow[];
   return toPage(rows, limit, fromRow);
 }
+
+/** What the public API's description is made from. */
+export const contactSchemas = { create: createSchema, update: updateSchema, list: listSchema };

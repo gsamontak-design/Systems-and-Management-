@@ -29,8 +29,14 @@ export function Recorder({
   disabled,
   onDone,
   onActive,
+  label = 'Record',
+  most,
 }: {
   disabled: boolean;
+  /** What the button says. */
+  label?: string;
+  /** Stops by itself after this many seconds. */
+  most?: number;
   onDone: (r: Recording) => void;
   onActive: (active: boolean) => void;
 }) {
@@ -62,6 +68,11 @@ export function Recorder({
       window.removeEventListener('beforeunload', stay);
     };
   }, [on]);
+
+  useEffect(() => {
+    if (most === undefined || seconds === null || seconds < most) return;
+    if (recorder.current?.state === 'recording') recorder.current.stop();
+  }, [seconds, most]);
 
   const start = async () => {
     setError(null);
@@ -130,7 +141,7 @@ export function Recorder({
             disabled={disabled}
             onClick={() => void start()}
           >
-            Record
+            {label}
           </button>
         )}
       </div>

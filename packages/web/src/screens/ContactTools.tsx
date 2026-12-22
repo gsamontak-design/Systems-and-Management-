@@ -51,6 +51,8 @@ import { CallNotesCard } from './CallNotes.js';
 import { STAGES, stageText } from '../stages.js';
 import { OwnerSelect, useTeam } from '../owners.js';
 import { AiBadge, BulkLabels, LabelChips, LabelFilter, RecordLabels } from '../care.js';
+import { saveRecord } from '../saveRecord.js';
+import { OthersOn } from '../others.js';
 
 type Can = (op: string) => boolean;
 
@@ -63,6 +65,7 @@ export function ContactTabs({ current, can }: { current: string; can: Can }) {
         { path: 'companies', label: 'Companies', show: can('companies') },
         { path: 'lists', label: 'Lists', show: can('segments') },
         { path: 'import', label: 'Import', show: can('importContacts') },
+        { path: 'move-in', label: 'Move in', show: can('moves') },
         { path: 'duplicates', label: 'Duplicates', show: can('duplicates') },
         { path: 'quality', label: 'Data quality', show: can('dataQuality') },
         { path: 'email-check', label: 'Email check', show: can('checkAddresses') },
@@ -346,6 +349,7 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
           />
         ) : null}
       </Header>
+      <OthersOn kind="company" id={id} writing={editing} />
       <ErrorNote error={owning.error} />
       <RecordLabels type="company" id={id} labels={c.labels} can={can} saved={data.reload} />
       <p>
@@ -361,7 +365,7 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
               setEditing(false);
             }}
             onSave={async (patch) => {
-              await call('updateCompany', { id, patch });
+              await saveRecord('updateCompany', id, patch, c);
               setEditing(false);
               data.reload();
             }}
@@ -1943,7 +1947,7 @@ export function EditContact({
         onDone(false);
       }}
       onSubmit={async (values) => {
-        await call('updateContact', { id: contact.id, patch: recordPatch(specs, values) });
+        await saveRecord('updateContact', contact.id, recordPatch(specs, values), contact);
         onDone(true);
       }}
     >

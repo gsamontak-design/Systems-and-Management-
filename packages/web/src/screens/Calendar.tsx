@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { boxTime, call, typedTime } from '../api.js';
 import { Card, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 import { MarketingTabs } from './Marketing.js';
+import { locale } from '../language.js';
 
 type Can = (op: string) => boolean;
 
@@ -73,7 +74,7 @@ export function MarketingCalendar({ can }: { can: Can }) {
         >
           ← Earlier
         </button>
-        <h2>{month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</h2>
+        <h2>{month.toLocaleDateString(locale(), { month: 'long', year: 'numeric' })}</h2>
         <button
           type="button"
           onClick={() => {

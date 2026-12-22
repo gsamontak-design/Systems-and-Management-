@@ -13,7 +13,8 @@ import {
   warmAssistant,
   attributeRevenue,
   audit,
-  authenticateSession,
+  authenticateAt,
+  loginFromOutside,
   builtInActions,
   can,
   changePassword,
@@ -140,6 +141,7 @@ import {
   ticketHint,
   updateUser,
   aiStopped,
+  reachSettings,
   assertAiOn,
   updateWorkflow,
   listWorkflowVersions,
@@ -163,6 +165,7 @@ import {
   type Listener,
   type BarcodeReader,
   type Readers,
+  type ScreenDoor,
   type Session,
   type User,
   type Workspace,
@@ -179,12 +182,14 @@ import {
   obj,
   optStr,
   str,
+  type Args,
   type Operation,
 } from './opkit.js';
 import { mayUse, roleAllows, runFor } from './limited.js';
 import { careOps } from './ops/care.js';
 import { recordOps } from './ops/records.js';
 import { crmOps } from './ops/crm.js';
+import { aiDoorOps } from './ops/aiDoor.js';
 import { findableOps } from './ops/findable.js';
 import { marketingOps } from './ops/marketing.js';
 import { websiteOps } from './ops/website.js';
@@ -210,8 +215,18 @@ import { stockPlaceOps } from './ops/stockPlaces.js';
 import { agentOps } from './ops/agents.js';
 import { startOps } from './ops/start.js';
 import { aiChatOps } from './ops/aiChat.js';
+import { aiReachOps } from './ops/aiReach.js';
 import { textOps } from './ops/texts.js';
+import { logOps } from './ops/logs.js';
 import { rewardOps } from './ops/rewards.js';
+import { addonOps } from './ops/addon.js';
+import { connectableOps } from './ops/connectables.js';
+import { moveOps } from './ops/moves.js';
+import { packOps } from './ops/packs.js';
+import { shopOps } from './ops/shops.js';
+import { outsideOps } from './ops/outside.js';
+import type { Outside } from './outside.js';
+import { assertNotOverwriting } from './overwrite.js';
 import { NOT_IN_PRACTICE, type Practice } from './practice.js';
 import { HttpError, parseJsonObject, sendInPieces, sendJson, sendRaw } from './http.js';
 
@@ -252,11 +267,18 @@ export interface AppOptions {
   readers?: Readers;
   /** How a barcode in a photo is read (tests swap it). */
   readBarcode?: BarcodeReader;
+  /** The relay's program that goes with this SAM (only in the running app). */
+  relayFile?: string;
+  /** Where the screens' files are; the browser add-on's are among them (only in the running app). */
+  webDir?: string;
+  /** The ways in from outside this computer (only in the running app). */
+  outside?: Outside;
   /** Writes down recordings on this Mac (left out: this copy of SAM can't). */
   listener?: Listener;
 }
 
 const COOKIE = 'sam_session';
+const OUTSIDE_COOKIE = '__Host-sam_outside';
 
 const replySchema = z
   .object({
@@ -342,8 +364,14 @@ export const OPERATIONS: Record<string, Operation> = {
   ...recordOps,
   ...marketingOps,
   ...findableOps,
+  ...aiDoorOps,
   ...textOps,
   ...rewardOps,
+  ...shopOps,
+  ...moveOps,
+  ...packOps,
+  ...addonOps,
+  ...connectableOps,
   ...websiteOps,
   ...serviceOps,
   ...supportOps,
@@ -364,9 +392,12 @@ export const OPERATIONS: Record<string, Operation> = {
   ...salesOps,
   ...adminOps,
   ...safetyOps,
+  ...outsideOps,
   ...aiChatOps,
+  ...aiReachOps,
   ...agentOps,
   ...startOps,
+  ...logOps,
   // ---- You and the business ----
   me: {
     permission: 'read',
@@ -835,7 +866,12 @@ export const OPERATIONS: Record<string, Operation> = {
     reads: true,
     // Started when a chat opens; the answer does not wait for it, and problems show on asking.
     run: (c, _a, { options, registry }) => {
-      if (options.model === undefined || options.model === null || aiStopped(c) !== null) {
+      if (
+        options.model === undefined ||
+        options.model === null ||
+        aiStopped(c) !== null ||
+        reachSettings(c).light
+      ) {
         return { warming: false };
       }
       void warmAssistant(c, options.model, { registry }).catch(() => undefined);
@@ -1034,25 +1070,30 @@ export function operationsFor(user: User): string[] {
     .sort();
 }
 
-function cookieToken(req: IncomingMessage): string | undefined {
+function cookieToken(req: IncomingMessage, name = COOKIE): string | undefined {
   const header = req.headers.cookie ?? '';
   for (const part of header.split(';')) {
     const [k, ...v] = part.trim().split('=');
-    if (k === COOKIE) return v.join('=');
+    if (k === name) return v.join('=');
   }
   return undefined;
 }
 
-function sessionCookie(token: string, maxAgeSeconds: number): string {
-  return `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${String(maxAgeSeconds)}`;
+/** From another computer the cookie has a name of its own, and only travels encrypted. */
+function sessionCookie(token: string, maxAgeSeconds: number, outside = false): string {
+  return `${outside ? OUTSIDE_COOKIE : COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${String(maxAgeSeconds)}${outside ? '; Secure' : ''}`;
 }
 
 /** Refuses requests a web page on another site could have made. */
-function checkBrowserSafety(req: IncomingMessage): void {
+function checkBrowserSafety(req: IncomingMessage, outside: boolean): void {
   if (req.headers['x-sam-request'] !== '1') {
     throw new HttpError(403, 'Missing X-SAM-Request header');
   }
   const origin = req.headers.origin;
+  // Every browser says where such a request comes from; one that doesn't isn't let in from outside.
+  if (outside && origin !== `https://${req.headers.host ?? ''}`) {
+    throw new HttpError(403, 'Requests must come from SAM itself');
+  }
   if (origin !== undefined) {
     let host: string;
     try {
@@ -1076,7 +1117,7 @@ const SETUP_OPS = new Set([
 const SECRET_KEYS =
   /pass(?:word|phrase)|token|secret|key|confirmation|^web(?:hook|App)Url$|^authorization$|^firstMessage$/i;
 
-function redact(value: unknown, depth = 0): unknown {
+export function redact(value: unknown, depth = 0): unknown {
   if (depth > 4 || value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.slice(0, 20).map((v) => redact(v, depth + 1));
   return Object.fromEntries(
@@ -1093,6 +1134,84 @@ function redact(value: unknown, depth = 0): unknown {
   );
 }
 
+/** Throws unless this person may use this operation. */
+export function allowedOperation(
+  ctx: Ctx,
+  user: User,
+  name: string,
+  options: AppOptions,
+): Operation {
+  if (options.practiceOf !== undefined && NOT_IN_PRACTICE.has(name)) {
+    throw new SamError('CONFLICT', 'This is a practice copy. Do that in the real SAM.');
+  }
+  const op = Object.hasOwn(OPERATIONS, name) ? OPERATIONS[name] : undefined;
+  if (op === undefined) throw new HttpError(404, `No operation called ${name}`);
+  if (!roleAllows(user, name, op)) {
+    throw new SamError('FORBIDDEN', `${user.name} (${user.roleName}) is not allowed to do that`);
+  }
+  if (!SETUP_OPS.has(name) && twoStepSetupNeeded(options.practiceOf ?? ctx, user)) {
+    throw new SamError(
+      'FORBIDDEN',
+      'Your business asks everyone to use two-step sign-in. Set it up first, under Your sign-in.',
+    );
+  }
+  return op;
+}
+
+/** Runs an operation as `user`, with everything the screens' own way checks and writes down. */
+export async function performOperation(
+  ctx: Ctx,
+  user: User,
+  name: string,
+  args: Args,
+  options: AppOptions,
+  more: { origin?: string } = {},
+): Promise<unknown> {
+  const op = allowedOperation(ctx, user, name, options);
+  const registry = options.registry ?? builtInActions();
+  const acting: Ctx = { ...ctx, actor: actorFor(user) };
+  // `was` is only for the check of who changed what, not part of the change.
+  const { was: _, ...change } = args;
+  const result = await runFor(acting, user, name, op, change, registry, (c, a) => {
+    assertNotOverwriting(c, user, name, args);
+    return op.run(c, a, { user, options, registry, ...more, whole: acting });
+  });
+  if (op.reads !== true) {
+    audit(acting, {
+      action: `app.${name}`,
+      summary: `${user.name} used ${name}`,
+      details: { args: redact(change) },
+    });
+  }
+  return result;
+}
+
+/** How a request came in: by this computer itself, or through a door the owner opened. */
+export interface CameBy {
+  door: 'here' | ScreenDoor;
+  address: string;
+}
+
+/** Whether a request from outside carries a sign-in that works. */
+export function signedInAt(ctx: Ctx, req: IncomingMessage, door: CameBy['door']): boolean {
+  try {
+    authenticateAt(ctx, cookieToken(req, OUTSIDE_COOKIE), door);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What stays with SAM's own computer: opening ways in, making keys, and taking all the data out
+ * or putting other data in its place.
+ */
+const ONLY_HERE = new Set(
+  `setup openOutsideDoor connectAiApp createApiKey makeAddonKey startPasskey addPasskey startPasskeyLogin passkeyLogin
+   backupNow restoreBackup saveAwayBackup copyAwayNow bringBackCopy startPractice endPractice
+   connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText`.split(/\s+/),
+);
+
 /** Handles POST /api/<operation>. */
 export async function handleApi(
   ctx: Ctx,
@@ -1101,12 +1220,18 @@ export async function handleApi(
   name: string,
   body: Buffer,
   options: AppOptions,
+  from: CameBy = { door: 'here', address: '' },
 ): Promise<void> {
+  const { door } = from;
+  const outside = door !== 'here';
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     throw new HttpError(405, 'Use POST');
   }
-  checkBrowserSafety(req);
+  checkBrowserSafety(req, outside);
+  if (outside && ONLY_HERE.has(name)) {
+    throw new HttpError(403, 'For safety, that only works at SAM’s own computer.');
+  }
   const args = body.length === 0 ? {} : parseJsonObject(body);
   const registry = options.registry ?? builtInActions();
   const home = options.practiceOf ?? ctx;
@@ -1130,14 +1255,26 @@ export async function handleApi(
   if (name === 'login') {
     let s: Session;
     try {
-      s = login(home, str(args, 'email'), str(args, 'password'), optStr(args, 'code'));
+      const code = optStr(args, 'code');
+      s =
+        door === 'here'
+          ? login(home, str(args, 'email'), str(args, 'password'), code)
+          : loginFromOutside(
+              home,
+              { door, address: from.address, browser: req.headers['user-agent'] ?? '' },
+              {
+                email: str(args, 'email'),
+                password: str(args, 'password'),
+                ...(code === undefined ? {} : { code }),
+              },
+            );
     } catch (error) {
       // Right password, two-step sign-in on: the screen asks for the code next.
       if (!isSamError(error, 'UNAUTHORIZED') || error.details?.needsCode !== true) throw error;
       sendJson(res, 200, { needsCode: true });
       return;
     }
-    res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
+    res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400, outside));
     sendJson(res, 200, {
       user: s.user,
       operations: operationsFor(s.user),
@@ -1145,7 +1282,7 @@ export async function handleApi(
     });
     return;
   }
-  const origin = `http://${req.headers.host ?? ''}`;
+  const origin = `http${outside ? 's' : ''}://${req.headers.host ?? ''}`;
   if (name === 'startPasskeyLogin') {
     sendJson(res, 200, startPasskeyLogin(home));
     return;
@@ -1156,29 +1293,16 @@ export async function handleApi(
     sendJson(res, 200, { user: s.user });
     return;
   }
-  const token = cookieToken(req);
+  const token = cookieToken(req, outside ? OUTSIDE_COOKIE : COOKIE);
   if (name === 'logout') {
     if (token !== undefined) logout(home, token);
-    res.setHeader('Set-Cookie', sessionCookie('', 0));
+    res.setHeader('Set-Cookie', sessionCookie('', 0, outside));
     sendJson(res, 200, { ok: true });
     return;
   }
 
-  const user = authenticateSession(home, token);
-  if (options.practiceOf !== undefined && NOT_IN_PRACTICE.has(name)) {
-    throw new SamError('CONFLICT', 'This is a practice copy. Do that in the real SAM.');
-  }
-  const op = Object.hasOwn(OPERATIONS, name) ? OPERATIONS[name] : undefined;
-  if (op === undefined) throw new HttpError(404, `No operation called ${name}`);
-  if (!roleAllows(user, name, op)) {
-    throw new SamError('FORBIDDEN', `${user.name} (${user.roleName}) is not allowed to do that`);
-  }
-  if (!SETUP_OPS.has(name) && twoStepSetupNeeded(home, user)) {
-    throw new SamError(
-      'FORBIDDEN',
-      'Your business asks everyone to use two-step sign-in. Set it up first, under Your sign-in.',
-    );
-  }
+  const user = authenticateAt(home, token, door);
+  const op = allowedOperation(ctx, user, name, options);
   const acting: Ctx = { ...ctx, actor: actorFor(user) };
   if (req.headers.accept === 'application/x-ndjson' && op.reads === true) {
     const closed = new AbortController();
@@ -1200,16 +1324,7 @@ export async function handleApi(
     );
     return;
   }
-  const result = await runFor(acting, user, name, op, args, registry, (c, a) =>
-    op.run(c, a, { user, options, registry, origin, whole: acting }),
-  );
-  if (op.reads !== true) {
-    audit(acting, {
-      action: `app.${name}`,
-      summary: `${user.name} used ${name}`,
-      details: { args: redact(args) },
-    });
-  }
+  const result = await performOperation(ctx, user, name, args, options, { origin });
   if (result instanceof Download) {
     sendRaw(
       res,
@@ -1230,7 +1345,9 @@ export async function handleApi(
             user,
             zone: zoneOf(ctx, user.id),
             operations: operationsFor(user).filter(
-              (op) => options.practiceOf === undefined || !NOT_IN_PRACTICE.has(op),
+              (op) =>
+                (options.practiceOf === undefined || !NOT_IN_PRACTICE.has(op)) &&
+                !(outside && ONLY_HERE.has(op)),
             ),
             twoStepSetupNeeded: twoStepSetupNeeded(home, user),
           }

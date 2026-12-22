@@ -3,6 +3,7 @@ import { boxTime, call, day, downloadFrom, ownMoney } from '../api.js';
 import { ActionButton } from '../kit.js';
 import { Card, Empty, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { MoneyTabs } from './Money.js';
+import { locale } from '../language.js';
 
 type Can = (op: string) => boolean;
 
@@ -54,7 +55,7 @@ const KIND = { won: 'Deal won', paid: 'Invoice paid', refund: 'Refund' };
 const BASIS = { won_deals: 'when a deal is won', paid_invoices: 'when an invoice is paid' };
 const percent = (bp: number) => `${String(bp / 100)}%`;
 const monthName = (m: string) =>
-  new Date(`${m}-01T00:00:00`).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+  new Date(`${m}-01T00:00:00`).toLocaleDateString(locale(), { month: 'short', year: 'numeric' });
 
 export function Commission({ can }: { can: Can }) {
   const thisMonth = boxTime(new Date()).slice(0, 7);

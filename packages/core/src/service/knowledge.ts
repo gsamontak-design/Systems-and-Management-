@@ -3,7 +3,7 @@ import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { renderBody } from '../channels/templates.js';
-import { getRelayConnection } from '../relay/relay.js';
+import { getRelayConnection, relayPublicBaseUrl } from '../relay/relay.js';
 import { getSettings } from '../settings/settings.js';
 import { articleVersions, teamLanguage } from './articleVersions.js';
 import { sameMeaning, searchesFor } from './searchWords.js';
@@ -333,7 +333,7 @@ export function articleLinks(ctx: Ctx, matches: ArticleMatch[]): string {
     .map((m) =>
       conn === null
         ? m.article.title
-        : `${m.article.title}: ${conn.url}/s/${conn.siteId}/help/${m.article.slug}`,
+        : `${m.article.title}: ${relayPublicBaseUrl(conn)}/help/${m.article.slug}`,
     )
     .join('\n');
 }

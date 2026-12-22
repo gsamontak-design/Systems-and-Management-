@@ -15,6 +15,7 @@ import { useCustomerFields } from './Equipment.js';
 import { DistanceForm, JourneyNote, MileageCard } from './Mileage.js';
 import { MoneyTabs } from './Money.js';
 import { ReceiptCard, ReceiptNote } from './Receipts.js';
+import { locale } from '../language.js';
 
 type Can = (op: string) => boolean;
 
@@ -39,7 +40,7 @@ function useFields(): FieldSpec[] {
 }
 
 const month = (key: string) =>
-  new Date(`${key}-01T12:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  new Date(`${key}-01T12:00:00`).toLocaleDateString(locale(), { month: 'long', year: 'numeric' });
 
 export function Expenses({ can }: { can: Can }) {
   const [from, setFrom] = useState('');

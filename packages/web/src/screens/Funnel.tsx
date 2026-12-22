@@ -67,28 +67,30 @@ export function FunnelCard() {
       ) : report.data === null ? (
         <Loading what="funnel" />
       ) : (
-        <table className="table" aria-label="Funnel">
-          <thead>
-            <tr>
-              <th>Step</th>
-              <th>People</th>
-              <th>From the step before</th>
-              <th>From the start</th>
-              <th>Typical time from the step before</th>
-            </tr>
-          </thead>
-          <tbody>
-            {report.data.rows.map((r) => (
-              <tr key={r.step}>
-                <td>{STEPS[r.step]}</td>
-                <td>{r.people}</td>
-                <td>{percent(r.fromPrevious)}</td>
-                <td>{percent(r.fromStart)}</td>
-                <td>{r.medianHours === null ? '—' : wait(r.medianHours)}</td>
+        <div className="table-scroll">
+          <table className="table" aria-label="Funnel">
+            <thead>
+              <tr>
+                <th>Step</th>
+                <th>People</th>
+                <th>From the step before</th>
+                <th>From the start</th>
+                <th>Typical time from the step before</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {report.data.rows.map((r) => (
+                <tr key={r.step}>
+                  <td>{STEPS[r.step]}</td>
+                  <td>{r.people}</td>
+                  <td>{percent(r.fromPrevious)}</td>
+                  <td>{percent(r.fromStart)}</td>
+                  <td>{r.medianHours === null ? '—' : wait(r.medianHours)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       <p className="muted small">
         Visits are those your website sends to SAM. Views of landing pages made in SAM are only

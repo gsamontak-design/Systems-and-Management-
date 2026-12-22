@@ -765,3 +765,10 @@ export function paymentLinkId(ctx: Ctx, id: string): string | null {
     { payment_link_id: string | null } | undefined;
   return row?.payment_link_id ?? null;
 }
+
+/** What the public API's description is made from. */
+export const invoiceSchemas = {
+  create: invoiceSchema,
+  update: invoiceSchema.partial(),
+  payment: paymentSchema,
+};

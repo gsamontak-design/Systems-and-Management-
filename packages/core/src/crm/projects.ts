@@ -267,3 +267,6 @@ export function listProjects(ctx: Ctx, query: z.input<typeof listSchema> = {}): 
       .all(...params) as ProjectRow[]
   ).map((r) => fromRow(r, today));
 }
+
+/** What the public API's description is made from. */
+export const projectSchemas = { create: createSchema, update: updateSchema, list: listSchema };

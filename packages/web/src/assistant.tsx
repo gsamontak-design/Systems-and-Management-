@@ -3,11 +3,12 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowUp, Check, Sparkles, X } from 'lucide-react';
 import { call, callWithProgress, type PlannedChange } from './api.js';
 import type { Definition } from './flow.js';
-import { ErrorNote, useAction } from './ui.js';
+import { ErrorNote, useAction, useLoad } from './ui.js';
 import { Proof } from './proof.js';
 import { FlowPreview } from './screens/Automations.js';
 import { AiSetup } from './screens/Connections.js';
 import { Mobius, type Mood } from './mobius.js';
+import { ReadAloud, SpeakButton, useReadAloud } from './voice.js';
 
 export interface WorkStep {
   what: string;
@@ -178,6 +179,11 @@ export function ChatPanel({
   const end = useRef<HTMLDivElement>(null);
   const mood = useMood(chat.busy, chat.turns, typing && text !== '');
   const reduce = useReducedMotion() === true;
+  const here = useLoad<{ speak: boolean; elsewhere: string | null }>(
+    can('aiHere') ? 'aiHere' : null,
+  );
+  const last = chat.turns.at(-1);
+  const voice = useReadAloud(last?.role === 'assistant' ? last.content : null);
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
@@ -204,7 +210,9 @@ export function ChatPanel({
           <p className="muted small">
             {chat.busy
               ? 'Thinking…'
-              : 'I run on this computer. I can look anything up; changes wait for you to press Do it. The owner and admins can see what was asked.'}
+              : here.data?.elsewhere == null
+                ? 'I run on this computer. I can look anything up; changes wait for you to press Do it. The owner and admins can see what was asked.'
+                : 'I run on your other computer. I can look anything up; changes wait for you to press Do it. The owner and admins can see what was asked.'}
           </p>
         </div>
       </div>
@@ -244,6 +252,7 @@ export function ChatPanel({
                 done={t.done}
               />
             ) : null}
+            {t.role === 'assistant' ? <ReadAloud voice={voice} text={t.content} /> : null}
             {t.work === undefined ? null : <Working work={t.work} ms={t.ms ?? 0} />}
           </div>
         ))}
@@ -299,6 +308,14 @@ export function ChatPanel({
           <ArrowUp aria-hidden="true" size={18} />
         </button>
       </form>
+      <SpeakButton
+        voice={voice}
+        speak={here.data?.speak === true}
+        disabled={chat.busy}
+        onWords={(words) => {
+          setText((t) => `${t} ${words}`.trim().slice(0, 4000));
+        }}
+      />
     </div>
   );
 }

@@ -702,3 +702,12 @@ export function decideQuoteApproval(
   })();
   return getQuote(ctx, q.id);
 }
+
+/** What the public API's description is made from. */
+export const quoteSchemas = {
+  create: quoteSchema,
+  update: quoteSchema
+    .omit({ validDays: true })
+    .partial()
+    .extend({ validUntil: z.iso.date().nullable().optional() }),
+};

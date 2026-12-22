@@ -269,8 +269,9 @@ it('a repeat invoice is paid from a saved card, until the customer stops it', as
   await shot('cards-on');
   expect(stripe.charged()).toHaveLength(1);
 
-  const link = sent.flatMap((m) => /https?:\/\/\S+\/card\/\S+/.exec(m.text) ?? []).at(-1);
-  await customer.goto(link ?? '');
+  const link = () => sent.flatMap((m) => /https?:\/\/\S+\/card\/\S+/.exec(m.text) ?? []).at(-1);
+  await until(() => link() !== undefined);
+  await customer.goto(link() ?? '');
   await customerShot('cards-stop');
   await customer.getByRole('button', { name: 'Yes, stop them' }).click();
   await customer.getByText('We got it').waitFor();

@@ -539,3 +539,6 @@ export function pipelineSummary(
     };
   });
 }
+
+/** What the public API's description is made from. */
+export const dealSchemas = { create: createSchema, update: updateSchema, list: listSchema };

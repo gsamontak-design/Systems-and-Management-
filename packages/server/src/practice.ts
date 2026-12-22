@@ -44,12 +44,19 @@ export const NOT_IN_PRACTICE = new Set(
   `saveMailbox addMailbox updateMailbox removeMailbox setNewMailContacts saveTexts saveStripe connectRelay saveApp removeApp testApp addAppAccount removeAppAccount
    saveDiscordBot removeDiscordBot addDiscordChannel removeDiscordChannel addLiveLink switchLiveLink removeLiveLink
    createApiKey createInboundWebhook createOutgoingWebhook updateOutgoingWebhook testOutgoingWebhook
+   saveLogTarget restartLogTarget testLogTarget
    connectApp refreshConnectedApp saveCalendarFeeds aiDownload getSpeechLanguage
    backupNow restoreBackup saveAwayBackup copyAwayNow bringBackCopy saveRetention
    startPractice endPractice setAddressLookup
+   webLookup saveWebSearchKey saveAiReach startReachPhone startReachSlack saveSlackChat saveOtherEngine
    createUser updateUser disableUser changePassword startTwoStep confirmTwoStep turnOffTwoStep
    resetTwoStep setTwoStepRequired startPasskey addPasskey removePasskey
-   connectAiApp stopAiConnection saveRole deleteRole setUserAccess`.split(/\s+/),
+   connectShop syncShop disconnectShop makeAddonKey stopAddonKey
+   onlineFeatures relayUpdate openOutsideDoor closeOutsideDoor startPhonePairing cutOffPhone endOutsideSession
+   answerOutsideAi cutOffOutsideAi
+   saveAiDoor setHookReplies checkOwnAddress setOwnAddress connectAiApp stopAiConnection saveRole deleteRole setUserAccess`.split(
+    /\s+/,
+  ),
 );
 
 const refused = () =>
@@ -75,21 +82,30 @@ function disconnect(ctx: Ctx, real: Ctx): void {
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
-        `DELETE FROM workspace_meta WHERE key LIKE 'app:%' OR key LIKE 'mailbox_account:%'
+        `DELETE FROM workspace_meta WHERE key LIKE 'app:%' OR key LIKE 'mailbox_account:%' OR key LIKE 'phone:%'
            OR key IN ('mailbox_account',
            'sms_account', 'stripe_account', 'relay_connection', 'relay_private_key',
-           'relay_can',
-           'calendar_feeds', 'away_backup', 'away_backup_key', 'retention')`,
+           'relay_can', 'relay_own_address',
+           'calendar_feeds', 'away_backup', 'away_backup_key', 'retention',
+           'network_certificate', 'outside_ai_secret',
+           'ai_reach', 'slack_chat_state')`,
       )
       .run();
     for (const table of [
       'sessions',
       'api_keys',
+      'addon_keys',
       'inbound_webhooks',
       'outgoing_webhooks',
+      'log_targets',
       'connected_apps',
       'ai_connections',
       'mailboxes',
+      'reach_people',
+      'reach_codes',
+      'outside_doors',
+      'phones',
+      'outside_ai_apps',
     ]) {
       ctx.db.prepare(`DELETE FROM ${table}`).run();
     }

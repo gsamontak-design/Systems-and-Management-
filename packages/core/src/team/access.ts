@@ -85,11 +85,23 @@ function special(me: string, hidden: readonly string[]): Record<string, string> 
     // Email sent in to be logged, before anyone has said whose it is.
     mail_held: '0',
     text_held: '0',
+    // What AI assistants asked for, often for people nobody knows yet, and their visits.
+    assistant_asks: '0',
+    assistant_visits: '0',
     ai_agent_runs: '0',
     ai_tests: '0',
     ai_memories: '0',
     ai_questions: `t.user_id = ${me}`,
     sample_records: '0',
+    // What was moved in from another program.
+    moves: '0',
+    move_records: '0',
+    addon_keys: `t.user_id = ${me}`,
+    web_lookups: '0',
+    // Phone numbers of the team, and what they asked.
+    reach_people: `t.user_id = ${me}`,
+    reach_codes: '0',
+    reach_messages: '0',
     // Numbers of the whole business.
     number_alerts: '0',
     webhook_deliveries: '0',

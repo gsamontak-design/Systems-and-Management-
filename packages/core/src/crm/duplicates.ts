@@ -168,8 +168,11 @@ const CONTACT_LINKS = [
   'own_survey_answers',
   'e_invoice_buyers',
   'caller_checks',
+  'assistant_asks',
   'field_jobs',
   'loyalty_points',
+  'shop_orders',
+  'shop_baskets',
 ] as const;
 
 /**
@@ -207,6 +210,7 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
       .run(p.id, d.id);
     retargetSuggestions(ctx, 'contact_id', d.id, p.id);
     // Everything else that belongs to the duplicate moves too, so deleting it loses nothing.
+    ctx.db.prepare('UPDATE move_records SET record_id = ? WHERE record_id = ?').run(p.id, d.id);
     for (const table of CONTACT_LINKS) {
       ctx.db.prepare(`UPDATE ${table} SET contact_id = ? WHERE contact_id = ?`).run(p.id, d.id);
     }

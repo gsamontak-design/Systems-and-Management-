@@ -1,20 +1,8 @@
 import type { Ctx } from '../crm/context.js';
-import type { Db } from '../db/database.js';
+import { lookingAt, type OtherPerson } from '../team/presence.js';
 import { getTicket, ticketMessages } from './tickets.js';
 
-/**
- * Two people on one ticket: who else has it open, and what came in while somebody was writing.
- * Who is looking is only kept in memory and forgotten after a moment without a sign of life,
- * so a closed laptop never leaves a name behind.
- */
-const FORGET_AFTER_MS = 45_000;
-
-interface Looking {
-  name: string;
-  writing: boolean;
-  at: number;
-}
-const looking = new WeakMap<Db, Map<string, Map<string, Looking>>>();
+/** Two people on one ticket: who else has it open, and what came in while somebody was writing. */
 
 /**
  * Says that this person has the ticket open, and tells who else has. `ctx` decides whether they
@@ -26,22 +14,10 @@ export function ticketPresence(
   me: { id: string; name: string },
   writing: boolean,
   whole: Ctx = ctx,
-): { others: { name: string; writing: boolean }[]; latest: string | null } {
+): { others: OtherPerson[]; latest: string | null } {
   getTicket(ctx, ticketId);
-  const all = looking.get(whole.db) ?? new Map<string, Map<string, Looking>>();
-  looking.set(whole.db, all);
-  const now = ctx.now().getTime();
-  for (const [ticket, people] of all) {
-    for (const [id, p] of people) if (now - p.at > FORGET_AFTER_MS) people.delete(id);
-    if (people.size === 0) all.delete(ticket);
-  }
-  const here = all.get(ticketId) ?? new Map<string, Looking>();
-  here.set(me.id, { name: me.name, writing, at: now });
-  all.set(ticketId, here);
   return {
-    others: [...here]
-      .filter(([id]) => id !== me.id)
-      .map(([, p]) => ({ name: p.name, writing: p.writing })),
+    others: lookingAt(whole, `ticket:${ticketId}`, me, writing),
     latest: ticketMessages(ctx, ticketId).at(-1)?.id ?? null,
   };
 }

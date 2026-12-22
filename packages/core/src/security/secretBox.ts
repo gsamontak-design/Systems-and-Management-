@@ -1,3 +1,4 @@
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { SamError } from '../errors.js';
@@ -20,8 +21,8 @@ export interface KeyStore {
   add: (key: string) => void;
 }
 
-/** Everything encrypted, with what people call it. "app:" covers every app connection, and
- * "mailbox_account:" every mailbox after the first. */
+/** Everything encrypted, with what people call it. "app:" covers every app connection,
+ * "mailbox_account:" every mailbox after the first, and "phone:" every paired phone. */
 const SECRETS: Record<string, string> = {
   mailbox_account: 'Your mailbox',
   sms_account: 'Twilio (texts)',
@@ -31,11 +32,14 @@ const SECRETS: Record<string, string> = {
   calendar_feeds: 'Private calendar links',
   away_backup_key: 'The passphrase for copies in another place',
   signing_key: 'The key that seals signed documents',
+  network_certificate: 'The certificate for other computers',
 };
 const nameOf = (key: string) =>
   key.startsWith('app:')
     ? `${key.slice(4, 5).toUpperCase()}${key.slice(5).replace(/:.*$/, '').replaceAll('-', ' ')}`
-    : (SECRETS[key] ?? 'Another mailbox');
+    : key.startsWith('phone:')
+      ? 'A paired phone'
+      : (SECRETS[key] ?? 'Another mailbox');
 
 const PREFIX = 'enc:v1:';
 
@@ -80,7 +84,8 @@ function rows(db: Db): { key: string; value: string }[] {
   return db
     .prepare(
       `SELECT key, value FROM workspace_meta
-       WHERE key LIKE 'app:%' OR key LIKE 'mailbox_account:%' OR key IN (${names.map(() => '?').join(', ')}) ORDER BY key`,
+       WHERE key LIKE 'app:%' OR key LIKE 'mailbox_account:%' OR key LIKE 'phone:%'
+         OR key IN (${names.map(() => '?').join(', ')}) ORDER BY key`,
     )
     .all(...names) as { key: string; value: string }[];
 }
@@ -234,6 +239,31 @@ export function keychainStore(workspaceId: string, run: RunSecurity = runSecurit
     // Given on standard input, so the key never shows in the list of running programs.
     add: (key) => {
       run(['-i'], `add-generic-password ${item} -w ${key}\n`);
+    },
+  };
+}
+
+/**
+ * The key in a file of its own, for a server without a keychain. Only as safe as that file:
+ * it must stay out of the workspace folder and its backups, and be readable by SAM alone.
+ */
+export function fileKeyStore(path: string): KeyStore {
+  return {
+    read: () => {
+      let mode: number;
+      try {
+        ({ mode } = statSync(path));
+      } catch (error) {
+        if ((error as { code?: unknown }).code === 'ENOENT') return null;
+        throw error;
+      }
+      if ((mode & 0o077) !== 0) {
+        throw new Error(`Other people on this computer can read ${path}. Run: chmod 600 ${path}`);
+      }
+      return readFileSync(path, 'utf8').trim();
+    },
+    add: (key) => {
+      writeFileSync(path, `${key}\n`, { mode: 0o600, flag: 'wx' });
     },
   };
 }

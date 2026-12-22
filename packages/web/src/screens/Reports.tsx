@@ -408,17 +408,19 @@ function LostReasons() {
     <Card title="Why deals are lost" actions={<PeriodPicker value={period} onChange={setPeriod} />}>
       <ErrorNote error={r.error} />
       {r.data?.rows.length === 0 ? <Empty>No deals lost in this period.</Empty> : null}
-      <table className="table" aria-label="Why deals are lost">
-        <tbody>
-          {r.data?.rows.map((x) => (
-            <tr key={x.reason}>
-              <td>{x.reason}</td>
-              <td>{x.count === 1 ? '1 deal' : `${String(x.count)} deals`}</td>
-              <td>{moneyByCurrency(x.amountCents)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <div className="table-scroll">
+        <table className="table" aria-label="Why deals are lost">
+          <tbody>
+            {r.data?.rows.map((x) => (
+              <tr key={x.reason}>
+                <td>{x.reason}</td>
+                <td>{x.count === 1 ? '1 deal' : `${String(x.count)} deals`}</td>
+                <td>{moneyByCurrency(x.amountCents)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </Card>
   );
 }
@@ -450,26 +452,28 @@ function SalesActivity() {
       {rows.data === null ? null : rows.data.length === 0 ? (
         <Empty>No calls or meetings logged. Log them from a contact's page.</Empty>
       ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Who</th>
-              <th>Calls</th>
-              <th>Reached</th>
-              <th>Meetings</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.data.map((r) => (
-              <tr key={r.by}>
-                <td>{r.by}</td>
-                <td>{r.calls}</td>
-                <td>{r.connected}</td>
-                <td>{r.meetings}</td>
+        <div className="table-scroll">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Who</th>
+                <th>Calls</th>
+                <th>Reached</th>
+                <th>Meetings</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.data.map((r) => (
+                <tr key={r.by}>
+                  <td>{r.by}</td>
+                  <td>{r.calls}</td>
+                  <td>{r.connected}</td>
+                  <td>{r.meetings}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </Card>
   );
@@ -494,17 +498,19 @@ function Forecast() {
             Expected over 6 months:{' '}
             <strong>{money(f.data.totalExpectedCents, f.data.currency)}</strong>
           </p>
-          <table className="table">
-            <tbody>
-              {f.data.months.map((m) => (
-                <tr key={m.month}>
-                  <td>{m.month}</td>
-                  <td>{m.expected}</td>
-                  <td className="muted">{m.openDeals} open deals</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="table-scroll">
+            <table className="table">
+              <tbody>
+                {f.data.months.map((m) => (
+                  <tr key={m.month}>
+                    <td>{m.month}</td>
+                    <td>{m.expected}</td>
+                    <td className="muted">{m.openDeals} open deals</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           {f.data.overdue.deals > 0 ? (
             <p className="warn">{f.data.overdue.deals} deals are past their close date.</p>
           ) : null}
@@ -548,18 +554,20 @@ function Attribution() {
     >
       <ErrorNote error={a.error} />
       {a.data?.rows.length === 0 ? <Empty>No tracked sources yet.</Empty> : null}
-      <table className="table">
-        <tbody>
-          {a.data?.rows.map((r) => (
-            <tr key={`${r.source}/${r.campaign}`}>
-              <td>{r.source}</td>
-              <td className="muted">{r.campaign}</td>
-              <td>{r.revenue}</td>
-              <td>{r.leads} leads</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <div className="table-scroll">
+        <table className="table">
+          <tbody>
+            {a.data?.rows.map((r) => (
+              <tr key={`${r.source}/${r.campaign}`}>
+                <td>{r.source}</td>
+                <td className="muted">{r.campaign}</td>
+                <td>{r.revenue}</td>
+                <td>{r.leads} leads</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </Card>
   );
 }

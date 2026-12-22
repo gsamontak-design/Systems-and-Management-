@@ -7,7 +7,7 @@ import { PeriodPicker } from './Home.js';
 import { months } from './SalesGoals.js';
 
 type Can = (op: string) => boolean;
-const count = (n: number, one: string) => `${String(n)} ${n === 1 ? one : `${one}s`}`;
+export const count = (n: number, one: string) => `${String(n)} ${n === 1 ? one : `${one}s`}`;
 
 // ---------------------------------------------------------------- Deals
 
@@ -134,34 +134,36 @@ export function CompetitorsCard() {
           it lost.
         </Empty>
       ) : (
-        <table className="table" aria-label="Competitors">
-          <thead>
-            <tr>
-              <th>Competitor</th>
-              <th>Lost to them</th>
-              <th>Won against them</th>
-              <th>Worth of lost deals</th>
-              <th>Why lost</th>
-            </tr>
-          </thead>
-          <tbody>
-            {r.data.rows.map((x) => (
-              <tr key={x.competitor}>
-                <td>{x.competitor}</td>
-                <td>{x.lost}</td>
-                <td>{x.won}</td>
-                <td>
-                  {Object.entries(x.lostCents)
-                    .map(([currency, cents]) => money(cents, currency))
-                    .join(' + ') || '—'}
-                </td>
-                <td>
-                  {x.reasons.map((y) => `${y.reason} (${String(y.count)})`).join(', ') || '—'}
-                </td>
+        <div className="table-scroll">
+          <table className="table" aria-label="Competitors">
+            <thead>
+              <tr>
+                <th>Competitor</th>
+                <th>Lost to them</th>
+                <th>Won against them</th>
+                <th>Worth of lost deals</th>
+                <th>Why lost</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {r.data.rows.map((x) => (
+                <tr key={x.competitor}>
+                  <td>{x.competitor}</td>
+                  <td>{x.lost}</td>
+                  <td>{x.won}</td>
+                  <td>
+                    {Object.entries(x.lostCents)
+                      .map(([currency, cents]) => money(cents, currency))
+                      .join(' + ') || '—'}
+                  </td>
+                  <td>
+                    {x.reasons.map((y) => `${y.reason} (${String(y.count)})`).join(', ') || '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </Card>
   );
@@ -358,32 +360,34 @@ export function Leaderboard() {
           <Loading what="the leaderboard" />
         ) : null
       ) : (
-        <table className="table" aria-label="Leaderboard">
-          <thead>
-            <tr>
-              <th>Who</th>
-              <th>Won</th>
-              <th>Deals</th>
-              <th>Calls</th>
-              <th>Meetings</th>
-              <th>Tickets</th>
-            </tr>
-          </thead>
-          <tbody>
-            {r.data.rows.map((x, i) => (
-              <tr key={x.userId}>
-                <td>
-                  {i + 1}. {x.name}
-                </td>
-                <td>{money(x.wonCents, r.data?.currency ?? '')}</td>
-                <td>{x.dealsWon}</td>
-                <td>{x.calls}</td>
-                <td>{x.meetings}</td>
-                <td>{x.tickets}</td>
+        <div className="table-scroll">
+          <table className="table" aria-label="Leaderboard">
+            <thead>
+              <tr>
+                <th>Who</th>
+                <th>Won</th>
+                <th>Deals</th>
+                <th>Calls</th>
+                <th>Meetings</th>
+                <th>Tickets</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {r.data.rows.map((x, i) => (
+                <tr key={x.userId}>
+                  <td>
+                    {i + 1}. {x.name}
+                  </td>
+                  <td>{money(x.wonCents, r.data?.currency ?? '')}</td>
+                  <td>{x.dealsWon}</td>
+                  <td>{x.calls}</td>
+                  <td>{x.meetings}</td>
+                  <td>{x.tickets}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       {(r.data?.unconverted ?? 0) > 0 ? (
         <p className="muted small" role="note">
@@ -404,32 +408,34 @@ const changeText = (change: number | null) =>
 export function SideBySide({ result }: { result: ReportResult }) {
   if (result.before === undefined) return null;
   return (
-    <table className="table" aria-label={`${result.title}, compared`}>
-      <thead>
-        <tr>
-          <th />
-          <th>This period</th>
-          <th>The one before</th>
-          <th>Change</th>
-        </tr>
-      </thead>
-      <tbody>
-        {result.rows.map((r) => (
-          <tr key={r.key}>
-            <td>{r.key}</td>
-            <td>{r.text}</td>
-            <td>{r.before?.text ?? '—'}</td>
-            <td>{r.before === undefined ? '—' : changeText(r.before.change)}</td>
+    <div className="table-scroll">
+      <table className="table" aria-label={`${result.title}, compared`}>
+        <thead>
+          <tr>
+            <th />
+            <th>This period</th>
+            <th>The one before</th>
+            <th>Change</th>
           </tr>
-        ))}
-        <tr>
-          <th>Total</th>
-          <th>{result.totalText}</th>
-          <th>{result.before.totalText}</th>
-          <th>{changeText(result.before.change)}</th>
-        </tr>
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {result.rows.map((r) => (
+            <tr key={r.key}>
+              <td>{r.key}</td>
+              <td>{r.text}</td>
+              <td>{r.before?.text ?? '—'}</td>
+              <td>{r.before === undefined ? '—' : changeText(r.before.change)}</td>
+            </tr>
+          ))}
+          <tr>
+            <th>Total</th>
+            <th>{result.totalText}</th>
+            <th>{result.before.totalText}</th>
+            <th>{changeText(result.before.change)}</th>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -600,6 +606,7 @@ export function CustomerValueCard({ type, id }: { type: 'contact' | 'company'; i
       currency: string;
       paidCents: number;
       invoices: number;
+      orders: number;
       firstPaidAt: string;
       lastPaidAt: string;
     }[]
@@ -612,14 +619,20 @@ export function CustomerValueCard({ type, id }: { type: 'contact' | 'company'; i
           <li key={v.currency} className="row between">
             <Badge tone="good">{money(v.paidCents, v.currency)}</Badge>
             <span className="muted">
-              paid on {count(v.invoices, 'invoice')}, from {day(v.firstPaidAt)} to{' '}
-              {day(v.lastPaidAt)}
+              paid on{' '}
+              {[
+                v.invoices === 0 ? '' : count(v.invoices, 'invoice'),
+                v.orders === 0 ? '' : count(v.orders, 'shop order'),
+              ]
+                .filter((t) => t !== '')
+                .join(' and ')}
+              , from {day(v.firstPaidAt)} to {day(v.lastPaidAt)}
             </span>
           </li>
         ))}
       </ul>
       <p className="muted small">
-        What they have really paid, less what was credited back. It is not a guess at what they will
+        What they have really paid, less what went back to them. It is not a guess at what they will
         spend.
       </p>
     </Card>

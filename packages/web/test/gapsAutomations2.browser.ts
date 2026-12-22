@@ -135,7 +135,7 @@ describe('automation extras', () => {
     await newAutomation('Answer the shop');
     await page.getByLabel('Starts').selectOption('contact.created');
     await page.getByRole('button', { name: 'Reply to a webhook' }).click();
-    await see(/through the website relay always get the usual reply/);
+    await see(/first switch it on under Settings, Webhooks/);
     await page.getByLabel('body *').fill('{"ok": true}');
     await h.shot('webhook-reply');
     await page.getByRole('button', { name: 'Done' }).click();
@@ -143,7 +143,7 @@ describe('automation extras', () => {
     await see('Version 1');
     expect(listWorkflows(h.app.ctx).map((w) => w.name)).toContain('Answer the shop');
     await h.go('hooks', 'Webhooks');
-    await see(/the website relay answers by itself/);
+    await see(/can choose the answer the service gets/);
     expect(h.errors).toEqual([]);
   });
 

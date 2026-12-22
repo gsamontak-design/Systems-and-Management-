@@ -6,6 +6,7 @@ import { parseInput } from '../crm/validation.js';
 import { readSecret, saveSecret } from '../security/secretBox.js';
 import { safeEqual } from '../security/secrets.js';
 import { receiveSms } from './sms.js';
+import { takeTeamText } from './teamTexts.js';
 
 /**
  * The business's own text-message account (Twilio). SAM never shares one account between
@@ -91,11 +92,18 @@ export function receiveTwilioSms(
   const media = Array.from({ length: Math.min(Number(params.NumMedia ?? 0) || 0, 10) }, (_, i) =>
     (params[`MediaUrl${String(i)}`] ?? '').slice(0, 500),
   ).filter((url) => url !== '');
-  return receiveSms(ctx, {
+  const text = {
     from: whatsapp ? from.slice('whatsapp:'.length) : from,
     text: params.Body ?? '',
-    via: whatsapp ? 'whatsapp' : 'sms',
+    via: whatsapp ? ('whatsapp' as const) : ('sms' as const),
     key: sid,
+  };
+  // A team member asking SAM something from their own phone, not a customer.
+  if (takeTeamText(ctx, { ...text, ...(input.at === undefined ? {} : { at: input.at }) })) {
+    return { action: 'recorded', contactId: null };
+  }
+  return receiveSms(ctx, {
+    ...text,
     ...(media.length === 0 ? {} : { media }),
     ...(input.at === undefined ? {} : { at: input.at }),
   });

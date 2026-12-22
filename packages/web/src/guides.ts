@@ -62,6 +62,11 @@ export const GUIDES: Guide[] = [
         text: 'Brings in people, companies or deals from a CSV file. You check the columns before anything is saved.',
       },
       {
+        path: 'move-in',
+        title: 'Move in',
+        text: 'Brings everything over from HubSpot, Mailchimp or Salesforce, with its history. You see first what would happen, and can undo it.',
+      },
+      {
         path: 'duplicates',
         title: 'Duplicates',
         text: 'Finds the same person twice and joins the two, keeping both histories.',
@@ -273,6 +278,11 @@ export const GUIDES: Guide[] = [
         text: 'Points for customers who buy, and rewards for people who bring you customers.',
       },
       {
+        path: 'shops',
+        title: 'Online shops',
+        text: 'Orders, customers and products from Shopify, WooCommerce and Etsy, and an email about baskets left behind.',
+      },
+      {
         path: 'money-reports',
         title: 'Tax and profit',
         text: 'Tax you charged, and what each product earns.',
@@ -362,6 +372,21 @@ export const GUIDES: Guide[] = [
     ],
     also: [
       {
+        path: 'connect',
+        title: 'All connections',
+        text: 'Every app SAM can work with, what you need for it, and whether it is on.',
+      },
+      {
+        path: 'packs',
+        title: 'Starter packs',
+        text: 'Fields, stages, emails and automations for your kind of business. Look first, then add.',
+      },
+      {
+        path: 'browser-add-on',
+        title: 'Browser add-on',
+        text: 'Saves a person from an email or a website to SAM with one click.',
+      },
+      {
         path: 'copies',
         title: 'Copies and old data',
         text: 'A second, checked copy of everything in another place, rules for deleting old data, and a practice copy to try things in.',
@@ -371,6 +396,16 @@ export const GUIDES: Guide[] = [
       { path: 'ai', title: 'AI control', text: 'What the AI may do, and one button to stop it.' },
       { path: 'ai-chat', title: 'AI chat', text: 'What the AI remembers and how it writes.' },
       { path: 'keys', title: 'API keys', text: 'Lets your website or another app talk to SAM.' },
+      {
+        path: 'logs',
+        title: 'Send logs',
+        text: 'Sends SAM’s own log to the tool your IT team watches its programs with.',
+      },
+      {
+        path: 'api-guide',
+        title: 'Use SAM from other programs',
+        text: 'Examples for programs that read or change SAM with a key.',
+      },
       { path: 'hooks', title: 'Webhooks', text: 'Passes news between SAM and other apps.' },
     ],
   },

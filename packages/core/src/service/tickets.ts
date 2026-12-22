@@ -860,3 +860,6 @@ export function checkServiceTargets(ctx: Ctx): Ticket[] {
     })(),
   );
 }
+
+/** What the public API's description is made from. */
+export const ticketSchemas = { create: createSchema, update: updateSchema, list: listSchema };

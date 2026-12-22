@@ -19,6 +19,7 @@ import {
   type CustomField,
 } from '../recordFields.js';
 import { Badge, Card, Empty, ErrorNote, Field, Loading, useAction, useLoad } from '../ui.js';
+import { saveRecord } from '../saveRecord.js';
 
 type Can = (op: string) => boolean;
 interface Choice {
@@ -213,7 +214,7 @@ function TaskForm({
       submit="Save task"
       onCancel={cancel}
       onSubmit={async (values) => {
-        await call('updateTask', { id: t.id, patch: recordPatch(specs, values) });
+        await saveRecord('updateTask', t.id, recordPatch(specs, values), t);
         saved();
       }}
     >

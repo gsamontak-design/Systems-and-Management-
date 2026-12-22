@@ -122,6 +122,8 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `${who} clicked a link in your email${typeof p.subject === 'string' ? ` “${p.subject}”` : ''}`,
   'webhook.disabled': (_who, p) =>
     `The webhook “${typeof p.name === 'string' ? p.name : 'unnamed'}” was turned off after 20 failed tries in a row. Check the address in Settings > Connections.`,
+  'logs.stopped': (_who, p) =>
+    `Sending SAM’s log to “${text(p.name, 'a tool')}” stopped after about a day of failed tries. See Settings > Send logs.`,
   /** `dueText` is the due time in the reader's own time zone. */
   'task.reminder': (_who, p) =>
     `Reminder: “${text(p.title, 'a task')}”${typeof p.dueText === 'string' ? `, due ${p.dueText}` : ''}`,

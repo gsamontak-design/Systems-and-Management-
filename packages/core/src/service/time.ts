@@ -571,3 +571,6 @@ export function billTime(ctx: Ctx, companyId: string): Invoice {
     return invoice;
   })();
 }
+
+/** What the public API's description is made from. */
+export const timeSchemas = { create: logSchema, update: patchSchema, list: filterSchema };

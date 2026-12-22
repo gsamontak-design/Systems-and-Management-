@@ -11,6 +11,8 @@ export default tseslint.config(
       '**/coverage/**',
       '.test-data/**',
       '**/*.config.*',
+      // Plain files a browser loads as they are.
+      'packages/web/public/**',
       'eslint.config.js',
     ],
   },

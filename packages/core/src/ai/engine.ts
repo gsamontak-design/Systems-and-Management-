@@ -209,7 +209,7 @@ export interface LocalEngineOptions {
    */
   contextTokens?: number;
   /** The engine stops after this long without a request, to free memory. Default 15 min. */
-  idleMs?: number;
+  idleMs?: number | (() => number);
   /** How long the first answer after a start may take. Default 5 minutes. */
   firstAnswerTimeoutMs?: number;
   /** How long the model may take to load. Default 3 minutes. */
@@ -252,7 +252,7 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
   const readDir = join(options.dir, 'read');
   const spawnImpl = options.spawn ?? nodeSpawn;
   const fetchImpl = options.fetch ?? fetch;
-  const idleMs = options.idleMs ?? 15 * 60_000;
+  const idle = options.idleMs ?? 15 * 60_000;
   const contextTokens = options.contextTokens ?? 16_384;
 
   let child: ChildProcess | null = null;
@@ -464,7 +464,7 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
       } finally {
         busy -= 1;
         if (busy === 0) {
-          idleTimer = setTimeout(() => void stop(), idleMs);
+          idleTimer = setTimeout(() => void stop(), typeof idle === 'number' ? idle : idle());
           idleTimer.unref();
         }
       }

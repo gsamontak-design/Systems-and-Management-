@@ -6,6 +6,7 @@ import { eraseTextFiles, exportTextFiles } from '../channels/textInbox.js';
 import type { Workspace } from '../config/workspace.js';
 import { dropFormFilesOf } from '../forms/formFiles.js';
 import { forgetCardsOf } from '../revenue/cardsToForget.js';
+import { assistantAsksOf, eraseAssistantAsks } from '../aidoor/requests.js';
 import { eraseHeldEntries, heldEntriesOf } from '../forms/heldEntries.js';
 import { forgetGuest } from '../marketing/gatherings.js';
 import { audit } from '../team/audit.js';
@@ -137,6 +138,8 @@ export function exportContactData(
       id,
     ),
     loyaltyPoints: of('loyalty_points'),
+    shopOrders: of('shop_orders'),
+    shopBaskets: of('shop_baskets'),
     discordNames: of('discord_people'),
     emailsWaiting: rows(
       ctx,
@@ -182,6 +185,7 @@ export function exportContactData(
     },
     formEntries: timeline.filter((e) => e.type === 'form.submitted'),
     formEntriesWaiting: heldEntriesOf(ctx, allEmails(ctx, contact)),
+    askedByAiAssistants: assistantAsksOf(ctx, id, allEmails(ctx, contact)),
     bookings: rows(
       ctx,
       'SELECT * FROM bookings WHERE contact_id = ? OR lower(email) IN (SELECT value FROM json_each(?))',
@@ -294,6 +298,7 @@ export function eraseContact(
   const emails = JSON.stringify(emailList);
   const run = (sql: string, ...params: unknown[]) => ctx.db.prepare(sql).run(...params);
   const removeFileBytes = ctx.db.transaction(() => {
+    run('DELETE FROM move_records WHERE record_id = ?', id);
     const removeBytes = eraseFiles(ctx, workspace, id);
     const chatIds = rows(
       ctx,
@@ -389,6 +394,9 @@ export function eraseContact(
     // What they signed, or were asked to sign, is about them in every line.
     run('DELETE FROM written_contracts WHERE contact_id = ?', id);
     eraseHeldEntries(ctx, allEmails(ctx, contact));
+    eraseAssistantAsks(ctx, id, allEmails(ctx, contact));
+    // Answers kept for a day in case an app asks twice; the repeat still changes nothing.
+    ctx.db.prepare('UPDATE api_answers SET answer = NULL').run();
     dropFormFilesOf(ctx, contact.id);
     forgetCardsOf(ctx, contact.id);
     for (const email of emailList) suppressErased(ctx, 'email', email);

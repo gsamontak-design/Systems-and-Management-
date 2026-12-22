@@ -5,6 +5,7 @@ import { SamError } from '../errors.js';
 import { openDatabase, type Db } from '../db/database.js';
 import { migrateUp } from '../db/migrate.js';
 import { migrations } from '../db/migrations/index.js';
+import { shutAfterRestore } from '../security/shutAfterRestore.js';
 import { newId } from '../util/ids.js';
 import { applyPendingRestore } from './backups.js';
 
@@ -120,10 +121,11 @@ export function openWorkspaceDatabase(
   workspace: Workspace,
   options: { restore?: boolean } = {},
 ): Db {
-  if (options.restore === true) applyPendingRestore(workspace);
+  const restored = options.restore === true ? applyPendingRestore(workspace) : null;
   const db = openDatabase(workspace.path(DATABASE_FILE));
   try {
     migrateUp(db, migrations);
+    if (restored !== null) shutAfterRestore(db, new Date().toISOString());
   } catch (error) {
     db.close();
     throw error;

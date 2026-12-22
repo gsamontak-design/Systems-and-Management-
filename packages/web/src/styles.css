@@ -284,7 +284,7 @@ select.small {
   /* Apple-style sidebar material: a heavier translucent layer than the content. */
   background: color-mix(in srgb, var(--panel) 72%, transparent);
   backdrop-filter: blur(24px) saturate(170%);
-  border-right: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
   padding: 1rem 0.7rem 0.8rem;
   display: flex;
   flex-direction: column;
@@ -352,7 +352,7 @@ select.small {
 .side a[aria-current='page']::before {
   content: '';
   position: absolute;
-  left: -0.7rem;
+  inset-inline-start: -0.7rem;
   top: 22%;
   bottom: 22%;
   width: 3px;
@@ -507,7 +507,7 @@ select.small {
 .icon-button .dot {
   position: absolute;
   top: 0.45rem;
-  right: 0.5rem;
+  inset-inline-end: 0.5rem;
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 50%;
@@ -521,14 +521,14 @@ select.small {
 }
 .jump input {
   width: 100%;
-  padding-left: 2.2rem;
+  padding-inline-start: 2.2rem;
   border-radius: 999px;
   background: var(--panel);
   border-color: var(--line);
 }
 .jump-icon {
   position: absolute;
-  left: 0.8rem;
+  inset-inline-start: 0.8rem;
   top: 50%;
   transform: translateY(-50%);
   color: var(--muted);
@@ -537,8 +537,8 @@ select.small {
 .jump-list {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
-  right: 0;
+  inset-inline-start: 0;
+  inset-inline-end: 0;
   margin: 0;
   padding: 0.3rem;
   list-style: none;
@@ -778,12 +778,12 @@ span.error {
 }
 .ai-working ol {
   margin: 0.4rem 0 0;
-  padding-left: 1.2rem;
+  padding-inline-start: 1.2rem;
 }
 .ai-preview {
   margin: 0.5rem 0 0;
   padding: 0.6rem 0.9rem;
-  border-left: 3px solid var(--line);
+  border-inline-start: 3px solid var(--line);
   max-width: 60ch;
 }
 .grid3 {
@@ -819,7 +819,7 @@ span.error {
 }
 ol.list {
   list-style: decimal;
-  padding-left: 1.2rem;
+  padding-inline-start: 1.2rem;
 }
 .table {
   width: 100%;
@@ -833,7 +833,7 @@ ol.list {
 }
 .table th,
 .table td {
-  text-align: left;
+  text-align: start;
   padding: 0.55rem 0.7rem;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
@@ -1006,7 +1006,7 @@ ol.list {
   border-radius: 999px;
   font-size: 0.84rem;
   font-weight: 520;
-  text-align: left;
+  text-align: start;
   border-color: var(--line);
 }
 .chip.on {
@@ -1102,7 +1102,7 @@ ol.list {
   display: inline-block;
   width: 0.55rem;
   height: 0.55rem;
-  margin-right: 0.45rem;
+  margin-inline-end: 0.45rem;
   border-radius: 50%;
   background: var(--stage);
   vertical-align: 0.08em;
@@ -1121,7 +1121,7 @@ ol.list {
 
 .timeline {
   margin: 0;
-  padding-left: 1.2rem;
+  padding-inline-start: 1.2rem;
 }
 .timeline li {
   padding: 0.15rem 0;
@@ -1165,10 +1165,10 @@ ol.list {
   background: var(--muted);
 }
 .splitter-pal {
-  left: var(--pal);
+  inset-inline-start: var(--pal);
 }
 .splitter-insp {
-  right: var(--insp);
+  inset-inline-end: var(--insp);
 }
 /* Full view: the editor covers the whole window until Esc or the button. */
 .editor.full {
@@ -1180,10 +1180,10 @@ ol.list {
   background: var(--bg);
 }
 .editor.full .splitter-pal {
-  left: calc(var(--pal) + 0.75rem);
+  inset-inline-start: calc(var(--pal) + 0.75rem);
 }
 .editor.full .splitter-insp {
-  right: calc(var(--insp) + 0.75rem);
+  inset-inline-end: calc(var(--insp) + 0.75rem);
 }
 /* The palette fills wider widths with more columns of steps. */
 .editor .palette {
@@ -1226,6 +1226,54 @@ ol.list {
     display: none;
   }
 }
+.step-view {
+  margin-bottom: 0.6rem;
+}
+/* The steps from top to bottom, for a phone or a keyboard. */
+.editor.as-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  grid-template-rows: auto;
+  align-items: start;
+  height: auto;
+  min-height: 0;
+}
+
+.editor.as-list .inspector {
+  /* Clear of the bar at the top, when it is scrolled to. */
+  scroll-margin-top: 8rem;
+  grid-column: auto;
+  min-width: 0;
+}
+.step-list {
+  min-width: 0;
+}
+.step-list ol {
+  list-style: none;
+  margin: 0.4rem 0;
+  padding: 0;
+}
+.step-row {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  margin-bottom: 0.4rem;
+}
+.step-line {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+  justify-content: flex-start;
+}
+.step-view button[aria-pressed='true'],
+.step-line[aria-pressed='true'] {
+  border-color: var(--accent);
+}
+.step-list select {
+  width: 100%;
+}
 /* Room at the bottom so the AI button never covers the last setting. */
 .editor .inspector {
   padding-bottom: 4.5rem;
@@ -1245,7 +1293,7 @@ ol.list {
 .tool {
   display: block;
   width: 100%;
-  text-align: left;
+  text-align: start;
   margin-bottom: 0.35rem;
   font-size: 0.85rem;
   cursor: grab;
@@ -1363,8 +1411,8 @@ ol.list {
 }
 .box-outs {
   position: absolute;
-  left: 0;
-  right: 0;
+  inset-inline-start: 0;
+  inset-inline-end: 0;
   bottom: 0;
   height: 0;
 }
@@ -1373,7 +1421,7 @@ ol.list {
   bottom: 0;
 }
 .box-out .react-flow__handle {
-  left: 0;
+  inset-inline-start: 0;
 }
 .box-out-label {
   position: absolute;
@@ -1419,7 +1467,7 @@ ol.list {
   .side {
     position: static;
     height: auto;
-    border-right: 0;
+    border-inline-end: 0;
     border-bottom: 1px solid var(--line);
   }
   .side-scroll {
@@ -1560,8 +1608,8 @@ ol.chat li.out {
 }
 .translation {
   margin: 4px 0;
-  padding-left: 10px;
-  border-left: 2px solid var(--line);
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--line);
 }
 .translation p {
   margin: 0;
@@ -1677,7 +1725,7 @@ fieldset.choices legend {
 }
 .side .count {
   display: inline-block;
-  margin-left: auto;
+  margin-inline-start: auto;
   min-width: 1.2rem;
   padding: 0 0.35rem;
   border-radius: 999px;
@@ -1696,7 +1744,7 @@ fieldset.choices legend {
   height: 0.5rem;
   border-radius: 50%;
   background: var(--bad);
-  margin-right: 0.4rem;
+  margin-inline-end: 0.4rem;
 }
 .calendar {
   display: grid;
@@ -1771,7 +1819,7 @@ fieldset.choices legend {
 .hero::before {
   content: '';
   position: absolute;
-  right: -6rem;
+  inset-inline-end: -6rem;
   bottom: -9rem;
   width: 22rem;
   height: 14rem;
@@ -2019,7 +2067,7 @@ button.send {
   width: var(--dock);
   height: 100%;
   background: var(--panel);
-  border-left: 1px solid var(--line);
+  border-inline-start: 1px solid var(--line);
   display: flex;
   flex-direction: column;
 }
@@ -2033,7 +2081,7 @@ button.send {
 .helper-close {
   position: absolute;
   top: 0.6rem;
-  right: 0.6rem;
+  inset-inline-end: 0.6rem;
   width: 2rem;
   height: 2rem;
   padding: 0;
@@ -2045,7 +2093,7 @@ button.send {
 }
 .helper-button {
   position: fixed;
-  right: 1.4rem;
+  inset-inline-end: 1.4rem;
   bottom: 1.4rem;
   z-index: 40;
   width: 3.6rem;
@@ -2066,7 +2114,7 @@ button.send {
   }
   .helper-dock {
     position: fixed;
-    right: 1rem;
+    inset-inline-end: 1rem;
     bottom: 1rem;
     top: auto;
     height: auto;
@@ -2080,7 +2128,7 @@ button.send {
   .helper-dock .helper-panel {
     width: 100%;
     height: auto;
-    border-left: 0;
+    border-inline-start: 0;
   }
   .helper-dock .ai-chat .chat {
     max-height: min(52vh, 26rem);
@@ -2192,7 +2240,7 @@ button.send {
     font-size: 1.4rem;
   }
   .helper-button {
-    right: 1rem;
+    inset-inline-end: 1rem;
     bottom: 1rem;
   }
 }
@@ -2244,7 +2292,7 @@ button.send {
   font-size: 0.95rem;
   font-weight: 500;
   letter-spacing: -0.01em;
-  margin-left: 0.6rem;
+  margin-inline-start: 0.6rem;
   opacity: 0.6;
 }
 .bento-mid {
@@ -2293,7 +2341,7 @@ button.send {
   width: 0.6rem;
   height: 0.6rem;
   border-radius: 3px;
-  margin-right: 0.45rem;
+  margin-inline-end: 0.45rem;
   flex: none;
 }
 
@@ -2326,8 +2374,8 @@ button.send {
 }
 .bento-glow {
   position: absolute;
-  left: 35%;
-  right: -10%;
+  inset-inline-start: 35%;
+  inset-inline-end: -10%;
   top: 60%;
   bottom: -40%;
   border-radius: 50%;
@@ -2352,13 +2400,13 @@ button.send {
   align-items: center;
 }
 .bento-legend strong {
-  margin-left: 0.4rem;
+  margin-inline-start: 0.4rem;
   color: #fff;
   font-family: var(--font-mono);
   font-weight: 600;
 }
 .bento-legend .bento-when {
-  margin-left: auto;
+  margin-inline-start: auto;
   color: rgb(255 255 255 / 45%);
 }
 .bento-stream {
@@ -2396,8 +2444,8 @@ button.send {
 }
 .bento-gauge-value {
   position: absolute;
-  left: 0;
-  right: 0;
+  inset-inline-start: 0;
+  inset-inline-end: 0;
   bottom: 0.2rem;
   text-align: center;
   display: flex;
@@ -2563,7 +2611,7 @@ button.send {
   position: absolute;
   top: 3px;
   bottom: 3px;
-  left: 3px;
+  inset-inline-start: 3px;
   width: calc(50% - 3px);
   border-radius: 9px;
   background: var(--panel);
@@ -2634,7 +2682,7 @@ button.send {
     font-size: 2.4rem;
   }
   .bento-legend .bento-when {
-    margin-left: 0;
+    margin-inline-start: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2717,7 +2765,7 @@ button.send {
 }
 .palette .tile {
   cursor: grab;
-  text-align: left;
+  text-align: start;
 }
 .look-bar {
   display: grid;
@@ -2941,7 +2989,7 @@ a.button.primary {
   border-bottom: 2px solid var(--warn);
 }
 ol.list {
-  padding-left: 0;
+  padding-inline-start: 0;
 }
 .proof {
   margin: 0.4rem 0;
@@ -3120,7 +3168,7 @@ label.check.inline {
 .flow-frame span {
   position: absolute;
   bottom: 0;
-  left: 0;
+  inset-inline-start: 0;
   padding: 0.4rem 0.8rem;
   font-size: 0.8rem;
   font-weight: 700;
@@ -3133,6 +3181,10 @@ label.check.inline {
 .table-scroll {
   overflow-x: auto;
 }
+.table-scroll + .card,
+.table-scroll + button {
+  margin-top: 1rem;
+}
 .flow-changes {
   width: 100%;
   border-collapse: collapse;
@@ -3142,7 +3194,7 @@ label.check.inline {
 .flow-changes td {
   padding: 0.4rem 0.5rem;
   border-bottom: 1px solid var(--line);
-  text-align: left;
+  text-align: start;
   vertical-align: top;
   overflow-wrap: anywhere;
   min-width: 5rem;
@@ -3159,7 +3211,7 @@ label.check.inline {
 }
 .gantt-name {
   position: sticky;
-  left: 0;
+  inset-inline-start: 0;
   z-index: 2;
   flex: 0 0 var(--names);
   overflow: hidden;
@@ -3175,8 +3227,8 @@ label.check.inline {
 .gantt-mark {
   position: absolute;
   bottom: 0.25rem;
-  padding-left: 0.25rem;
-  border-left: 1px solid var(--line-strong);
+  padding-inline-start: 0.25rem;
+  border-inline-start: 1px solid var(--line-strong);
   color: var(--muted);
   font-size: 0.75rem;
   white-space: nowrap;
@@ -3185,7 +3237,7 @@ label.check.inline {
   position: absolute;
   top: 0;
   bottom: 0;
-  border-left: 2px solid var(--bad);
+  border-inline-start: 2px solid var(--bad);
 }
 .gantt-bar,
 .gantt-bar:hover {
@@ -3288,4 +3340,62 @@ label.check.inline {
   max-width: min(100%, 320px);
   max-height: 320px;
   border-radius: 8px;
+}
+
+/* Making a picture, and talking to the AI. */
+.picture-maker {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+/* Inside a picture box of the email designer, inputs grow along a row; these stand in columns. */
+.pic-input .picture-maker input {
+  flex: none;
+}
+.picture-maker input[type='color'] {
+  width: 56px;
+  height: 36px;
+  padding: 3px;
+}
+.picture-preview {
+  max-width: min(100%, 560px);
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.voice-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 8px;
+}
+.web-check {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+/* Something to copy into another program. */
+pre.code {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  overflow-x: auto;
+  direction: ltr;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 0.8rem;
+}
+
+/* A code to read from one screen and type on another. */
+.code-big {
+  font:
+    600 1.25rem ui-monospace,
+    monospace;
+  letter-spacing: 0.08em;
+  overflow-wrap: anywhere;
+}
+.wrap-anywhere {
+  overflow-wrap: anywhere;
 }

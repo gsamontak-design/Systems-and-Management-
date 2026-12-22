@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { call, when, type Pipeline } from '../api.js';
+import { say } from '../language.js';
 import { ActionButton, CopyBox, SpecForm, Tabs, type FieldSpec } from '../kit.js';
 import {
   Badge,
@@ -13,6 +14,8 @@ import {
   useLoad,
 } from '../ui.js';
 import { FilterBuilder } from './ContactTools.js';
+import { NewKey, type KeyAccess } from './ApiGuide.js';
+import { OwnAddress } from './OwnAddress.js';
 import { ProgressRules } from './Suggestions.js';
 
 type Can = (op: string) => boolean;
@@ -22,14 +25,24 @@ export function SettingsTabs({ current, can }: { current: string; can: Can }) {
     <Tabs
       current={current}
       tabs={[
-        { path: 'settings', label: 'Business and connections' },
-        { path: 'copies', label: 'Copies and old data', show: can('awayBackup') },
-        { path: 'pipelines', label: 'Pipelines', show: can('createPipeline') },
-        { path: 'scoring', label: 'Lead scoring', show: can('createScoreRule') },
-        { path: 'ai', label: 'AI control', show: can('aiStopped') },
-        { path: 'ai-chat', label: 'AI chat', show: can('aiMemories') },
-        { path: 'keys', label: 'API keys', show: can('apiKeys') },
-        { path: 'hooks', label: 'Webhooks', show: can('inboundWebhooks') },
+        { path: 'settings', label: say('Business and connections') },
+        { path: 'connect', label: say('All connections'), show: can('connectables') },
+        { path: 'packs', label: say('Starter packs'), show: can('starterPacks') },
+        { path: 'browser-add-on', label: say('Browser add-on'), show: can('addonKeys') },
+        { path: 'copies', label: say('Copies and old data'), show: can('awayBackup') },
+        { path: 'pipelines', label: say('Pipelines'), show: can('createPipeline') },
+        { path: 'scoring', label: say('Lead scoring'), show: can('createScoreRule') },
+        { path: 'ai', label: say('AI control'), show: can('aiStopped') },
+        { path: 'ai-chat', label: say('AI chat'), show: can('aiMemories') },
+        { path: 'ai-reach', label: say('Ask from anywhere'), show: can('aiReach') },
+        {
+          path: 'outside',
+          label: say('Phones and other computers'),
+          show: can('outsideMine'),
+        },
+        { path: 'keys', label: say('API keys'), show: can('apiKeys') },
+        { path: 'hooks', label: say('Webhooks'), show: can('inboundWebhooks') },
+        { path: 'logs', label: say('Send logs'), show: can('logTargets') },
       ]}
     />
   );
@@ -41,10 +54,12 @@ interface RelayState {
   connected: boolean;
   url?: string;
   address?: string;
+  /** The business's own web address, when links use one. */
+  own?: string;
 }
 
 /** Connects SAM to the website relay, which takes visits, forms and chats while the Mac sleeps. */
-export function RelayCard() {
+export function RelayCard({ can }: { can: Can }) {
   const state = useLoad<RelayState>('relay');
   const [url, setUrl] = useState('');
   const [token, setToken] = useState('');
@@ -77,6 +92,7 @@ export function RelayCard() {
           >
             Change
           </button>
+          {can('setOwnAddress') ? <OwnAddress own={s.own} changed={state.reload} /> : null}
         </>
       ) : (
         <form
@@ -184,54 +200,28 @@ interface ApiKey {
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
+  access: KeyAccess;
+  parts: string[] | null;
+  maySend: boolean;
 }
+
+const MAY: Record<KeyAccess, string> = {
+  events: 'send people and events',
+  read: 'read',
+  change: 'read and change',
+};
 
 export function ApiKeys({ can }: { can: Can }) {
   const list = useLoad<ApiKey[]>('apiKeys');
-  const [name, setName] = useState('');
-  const [made, setMade] = useState<string | null>(null);
-  const { busy, error, run } = useAction();
   return (
     <>
       <Header title="API keys" />
       <SettingsTabs current="keys" can={can} />
       <p className="muted">
-        A key lets your website, shop, Claude or Codex send people and events to SAM. Each key is
-        shown once; stop a key any time.
+        A key lets your website, shop or another program send people and events to SAM, or read and
+        change what is in it. Each key is shown once; stop a key any time.
       </p>
-      <Card title="New key">
-        <form
-          className="row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void run(async () => {
-              const r = await call<{ key: string }>('createApiKey', { name: name.trim() });
-              setMade(r.key);
-              setName('');
-              list.reload();
-            });
-          }}
-        >
-          <input
-            aria-label="Key name"
-            placeholder="e.g. Website"
-            required
-            value={name}
-            onChange={(e) => {
-              setName(e.target.value);
-            }}
-          />
-          <button type="submit" className="primary" disabled={busy}>
-            Make key
-          </button>
-        </form>
-        <ErrorNote error={error} />
-        {made === null ? null : (
-          <>
-            <CopyBox label="Your new key (copy it now, it won't be shown again)" value={made} />
-          </>
-        )}
-      </Card>
+      <NewKey can={can} onMade={list.reload} />
       <ErrorNote error={list.error} />
       {list.data === null ? (
         <Loading what="keys" />
@@ -243,6 +233,7 @@ export function ApiKeys({ can }: { can: Can }) {
             <tr>
               <th>Name</th>
               <th>Starts with</th>
+              <th>May</th>
               <th>Last used</th>
               <th>Status</th>
               <th />
@@ -254,6 +245,11 @@ export function ApiKeys({ can }: { can: Can }) {
                 <td>{k.name}</td>
                 <td>
                   <code>{k.prefix}…</code>
+                </td>
+                <td>
+                  {MAY[k.access]}
+                  {k.parts === null ? '' : ', some parts'}
+                  {k.maySend ? ', send to customers' : ''}
                 </td>
                 <td>{k.lastUsedAt === null ? 'never' : when(k.lastUsedAt)}</td>
                 <td>
@@ -290,8 +286,44 @@ interface Hook {
   disabledAt: string | null;
 }
 
+/** Whether automations answer webhooks that come through the online relay, too. */
+function RelayReplies({ on, can, changed }: { on: boolean; can: Can; changed: () => void }) {
+  return (
+    <Card title="Replies through the website relay">
+      <p>
+        <Badge tone={on ? 'good' : 'plain'}>{on ? 'on' : 'off'}</Badge>{' '}
+        {on
+          ? 'While this computer is awake, a service that posts through the relay gets the answer your automation chose.'
+          : 'A service that posts through the relay always gets the relay’s usual answer.'}
+      </p>
+      <p className="muted">
+        When this is on and an automation has the step, SAM stays in touch with the relay, starting
+        within a minute. The service waits up to 8 seconds, and some give up sooner. While this
+        computer is off, asleep or offline it gets the usual answer, and SAM still takes the post in
+        later.
+      </p>
+      <p className="muted">
+        Staying in touch uses most of what Cloudflare gives free in a day. That is fine for one
+        business on the relay. With a second one doing the same it runs out, and then the whole
+        relay, forms too, stops until midnight UTC.
+      </p>
+      {can('setHookReplies') ? (
+        <ActionButton
+          label={on ? 'Switch replies off' : 'Switch replies on'}
+          run={() => call('setHookReplies', { on: !on })}
+          done={changed}
+        />
+      ) : (
+        <p className="muted">Only the owner can change this.</p>
+      )}
+    </Card>
+  );
+}
+
 export function Webhooks({ can }: { can: Can }) {
-  const list = useLoad<{ hooks: Hook[]; relayAddress: string | null }>('inboundWebhooks');
+  const list = useLoad<{ hooks: Hook[]; relayAddress: string | null; relayReplies: boolean }>(
+    'inboundWebhooks',
+  );
   const [adding, setAdding] = useState(false);
   const base = list.data?.relayAddress ?? window.location.origin;
   return (
@@ -316,9 +348,10 @@ export function Webhooks({ can }: { can: Can }) {
           ? ' Connect the website relay in Settings so services on the internet can reach it.'
           : ''}{' '}
         An automation can choose the answer the service gets with the step “Reply to a webhook”.
-        That only works for posts sent straight to this computer: the website relay answers by
-        itself, before SAM has seen the post.
       </p>
+      {list.data?.relayAddress == null ? null : (
+        <RelayReplies on={list.data.relayReplies} can={can} changed={list.reload} />
+      )}
       {adding ? (
         <Card title="New webhook">
           <SpecForm

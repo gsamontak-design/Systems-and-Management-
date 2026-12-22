@@ -46,9 +46,12 @@ const CHANGES = new Set(
    replyToMail replyToText recordAge removeAgeCheck adjustPoints spendPoints
    addMailNote setMailOwner setMailStatus markMail ticketFromMail
    changePassword startTwoStep confirmTwoStep turnOffTwoStep seenNotifications setAway
-   setTimeZone saveSignature startPasskey addPasskey removePasskey connectAiApp
+   setTimeZone setLanguage saveSignature startPasskey addPasskey removePasskey connectAiApp
    stopAiConnection createWrittenContract updateWrittenContract deleteWrittenContract
-   sendToSign cancelSignature`.split(/\s+/),
+   startReachPhone confirmReachPhone startReachSlack removeReachPerson
+   sendToSign cancelSignature
+   makeAddonKey stopAddonKey
+   startPhonePairing cutOffPhone endOutsideSession answerOutsideAi cutOffOutsideAi`.split(/\s+/),
 );
 
 const UPDATES: Record<string, string> = {
@@ -98,14 +101,14 @@ const about = (name: string) => ({
 });
 
 /** What reaches customers. SAM's own Staff role sends as it always has. */
-const SENDS = new Set(
+export const SENDS = new Set(
   `sendEmail sendText sendCampaign sendAgain sendTestEmail sendQuote sendInvoice
    askForCard retryCardCharge sendPayRequest
    sendPaymentReminder sendStatement sendSurvey sendOwnSurvey sendPortalLink sharePortalFile setPlanSharing
    createPlanLink sendToSign replyToTicket replyToChat replyToMail replyToText startTextCampaign
    sendChatFile sendAiSuggestion
    solveLinkedTickets updateMajorProblem sendCallerCode inviteGuests enroll enrollList
-   runWorkflow decideHeldEntry`.split(/\s+/),
+   runWorkflow decideHeldEntry decideAssistantAsk`.split(/\s+/),
 );
 
 /** Whether someone's role lets them do this. */

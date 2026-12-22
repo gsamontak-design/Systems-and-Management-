@@ -1,0 +1,10 @@
+# SAM in a container. First, on any computer: npm ci && npm run bundle
+# Then, in the project's folder:
+#   podman build -f packaging/server/Containerfile -t sam .      (or: docker build ...)
+FROM docker.io/library/node:24-slim
+COPY dist-app /opt/sam
+RUN mkdir -m 700 /data && chown node:node /data
+USER node
+ENV SAM_WEB_DIR=/opt/sam/web SAM_KEY_FILE=/data/connection.key
+VOLUME /data
+CMD ["node", "/opt/sam/server.mjs", "--workspace", "/data/workspace", "--port", "4100", "--model", "none"]

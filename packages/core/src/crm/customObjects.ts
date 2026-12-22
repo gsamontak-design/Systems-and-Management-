@@ -511,3 +511,6 @@ export function contactRecords(ctx: Ctx, contactId: string): CustomRecord[] {
       .all(contactId) as RecordRow[]
   ).map(recordFromRow);
 }
+
+/** What the public API's description is made from. */
+export const recordSchemas = { create: recordSchema, update: recordSchema.partial() };

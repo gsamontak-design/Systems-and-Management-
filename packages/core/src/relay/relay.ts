@@ -8,6 +8,7 @@ import {
   type JsonWebKey,
 } from 'node:crypto';
 import { z } from 'zod';
+import type { SamEvent } from '../events/events.js';
 import { SamError, isSamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
@@ -30,6 +31,7 @@ import { confirmOptIn } from '../forms/optIn.js';
 import { recordPageView } from '../forms/pages.js';
 import { receivePortalMessage } from '../service/portal.js';
 import { receiveFileOpen } from '../crm/fileLinks.js';
+import { receiveAiAsk } from '../aidoor/requests.js';
 import { receiveSignature } from '../service/signing.js';
 
 /**
@@ -117,9 +119,16 @@ const connectionSchema = z
     pullKey: z.string().min(20).max(200),
   })
   .strict();
-export type RelayConnection = z.infer<typeof connectionSchema>;
+export type RelayConnection = z.infer<typeof connectionSchema> & {
+  /** The business's own web address in front of the relay (ownAddress.ts), for links. */
+  own?: string;
+};
+export const OWN_ADDRESS_KEY = 'relay_own_address';
 
-export function saveRelayConnection(ctx: Ctx, input: RelayConnection): RelayConnection {
+export function saveRelayConnection(
+  ctx: Ctx,
+  input: z.infer<typeof connectionSchema>,
+): RelayConnection {
   const v = parseInput(connectionSchema, input, 'relay connection');
   const clean = { ...v, url: v.url.replace(/\/+$/, '') };
   saveSecret(ctx, CONNECTION_KEY, JSON.stringify(clean));
@@ -128,12 +137,20 @@ export function saveRelayConnection(ctx: Ctx, input: RelayConnection): RelayConn
 
 export function getRelayConnection(ctx: Ctx): RelayConnection | null {
   const saved = readSecret(ctx, CONNECTION_KEY);
-  return saved === null ? null : connectionSchema.parse(JSON.parse(saved));
+  if (saved === null) return null;
+  const conn = connectionSchema.parse(JSON.parse(saved));
+  const own = JSON.parse(
+    (ctx.db
+      .prepare('SELECT value FROM workspace_meta WHERE key = ?')
+      .pluck()
+      .get(OWN_ADDRESS_KEY) as string | undefined) ?? 'null',
+  ) as { url: string; relay: string; siteId: string } | null;
+  return own?.relay === conn.url && own.siteId === conn.siteId ? { ...conn, own: own.url } : conn;
 }
 
-/** The public address emails should use for tracking and unsubscribe links. */
+/** The public address for every link SAM makes: the business's own when it has one. */
 export function relayPublicBaseUrl(connection: RelayConnection): string {
-  return `${connection.url}/s/${connection.siteId}`;
+  return `${connection.own ?? connection.url}/s/${connection.siteId}`;
 }
 
 /** What to say when the relay online was set up before it could do something. */
@@ -175,19 +192,44 @@ export interface RelayItem {
     | 'sign'
     | 'card'
     | 'ask'
-    | 'topics';
+    | 'topics'
+    | 'ai';
   data: string;
   /** What the program that opened or clicked calls itself; sent for robots only. */
   agent?: string;
 }
 
-/** Saves one item from the relay. Safe to repeat: each item is saved once. */
-export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void {
+/** When an item came in, and the key it is saved once under. */
+function itemTime(ctx: Ctx, siteId: string, item: RelayItem): { at: Date; key: string } {
   // The relay's clock may be ahead of this computer's; never record things in the future.
   const reported = new Date(item.at);
   const now = ctx.now();
   const at = Number.isNaN(reported.getTime()) || reported > now ? now : reported;
-  const key = `relay:${siteId}:${String(item.id)}`;
+  return { at, key: `relay:${siteId}:${String(item.id)}` };
+}
+
+/** A webhook that came through the relay, as the event it is (the same one when repeated). */
+export function receiveRelayHook(ctx: Ctx, siteId: string, item: RelayItem): SamEvent {
+  const { at, key } = itemTime(ctx, siteId, item);
+  const hook = parseJson(openSealed(ctx, parseJson(item.data))) as {
+    hookId: string;
+    body: string;
+    signature: string | null;
+    delivery: string | null;
+  };
+  return receiveWebhook(ctx, {
+    hookId: hook.hookId,
+    body: hook.body,
+    signature: hook.signature ?? undefined,
+    delivery: hook.delivery ?? undefined,
+    at,
+    fallbackKey: key,
+  });
+}
+
+/** Saves one item from the relay. Safe to repeat: each item is saved once. */
+export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void {
+  const { at, key } = itemTime(ctx, siteId, item);
   switch (item.kind) {
     case 'open':
     case 'click':
@@ -205,23 +247,9 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
       receiveFormEntry(ctx, { formId, fields, at, key, files });
       return;
     }
-    case 'hook': {
-      const hook = parseJson(openSealed(ctx, parseJson(item.data))) as {
-        hookId: string;
-        body: string;
-        signature: string | null;
-        delivery: string | null;
-      };
-      receiveWebhook(ctx, {
-        hookId: hook.hookId,
-        body: hook.body,
-        signature: hook.signature ?? undefined,
-        delivery: hook.delivery ?? undefined,
-        at,
-        fallbackKey: key,
-      });
+    case 'hook':
+      receiveRelayHook(ctx, siteId, item);
       return;
-    }
     case 'sms': {
       const sms = parseJson(openSealed(ctx, parseJson(item.data))) as {
         url: string;
@@ -292,6 +320,9 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
     }
     case 'sign':
       receiveSignature(ctx, parseJson(openSealed(ctx, parseJson(item.data))), at);
+      return;
+    case 'ai':
+      receiveAiAsk(ctx, parseJson(openSealed(ctx, parseJson(item.data))), { key, at });
       return;
     case 'topics':
       receiveTopicChoices(ctx, parseJson(item.data));

@@ -1,3 +1,4 @@
+import { AiStore } from './aiStore.js';
 import type { SurveyData } from './ask.js';
 import { hmacSha256Hex, randomToken } from './crypto.js';
 import type { PopupData } from './popup.js';
@@ -48,6 +49,7 @@ export const ITEM_KINDS = [
   'card',
   'ask',
   'topics',
+  'ai',
 ] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
@@ -140,6 +142,12 @@ export const VISITOR_LIMITS = {
   file: 20,
   live: 600,
   sign: 30,
+  // Assistants of many people can share one address, so reading is generous.
+  ai: 600,
+  ai_ask: 30,
+  // A person's own phone, and the online AI apps the team lets in (see bridge.ts).
+  phone: 1200,
+  connect: 3000,
 } as const;
 
 export interface LandingPageData {
@@ -217,8 +225,14 @@ type FileTable = keyof typeof FILE_PARTS;
 export const LIVE_MS = 150_000;
 const MAX_LIVE = 500;
 
+type Choice = 'chat_ai' | 'help_language' | 'outside_phone' | 'outside_ai' | 'push_key';
+
 export class SiteStore {
+  /** What belongs to AI assistants. */
+  readonly ai: AiStore;
+
   constructor(private readonly sql: SqlLike) {
+    this.ai = new AiStore(sql);
     sql.exec(`CREATE TABLE IF NOT EXISTS config (k TEXT PRIMARY KEY, v TEXT NOT NULL)`);
     sql.exec(
       `CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL)`,
@@ -277,7 +291,7 @@ export class SiteStore {
   }
 
   /** Saves a small choice the app made, or reads it. */
-  setChoice(key: 'chat_ai' | 'help_language', value: string): void {
+  setChoice(key: Choice, value: string): void {
     this.sql.exec(
       'INSERT INTO config (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v',
       key,
@@ -285,7 +299,7 @@ export class SiteStore {
     );
   }
 
-  choice(key: 'chat_ai' | 'help_language'): string | null {
+  choice(key: Choice): string | null {
     const row = this.sql.exec('SELECT v FROM config WHERE k = ?', key).toArray()[0];
     return row === undefined ? null : String(row.v);
   }
@@ -693,6 +707,14 @@ export class SiteStore {
     };
   }
 
+  /** Every booking page, for assistants that ask what can be booked. */
+  bookingPages(): { page: BookingPageData; timeZone: string }[] {
+    return this.sql
+      .exec('SELECT slug FROM booking ORDER BY slug')
+      .toArray()
+      .flatMap((r) => this.bookingPage(String(r.slug)) ?? []);
+  }
+
   /**
    * Takes a free time (or one place in a class) so nobody else can book it before the app
    * publishes again. A day that then has all its bookings closes.
@@ -880,6 +902,14 @@ export class SiteStore {
       this.sql.exec('INSERT INTO robots (id, agent) SELECT max(id), ? FROM inbox', robot);
     }
     return true;
+  }
+
+  /** The item that came in last. */
+  newest(): InboxItem | undefined {
+    return this.list(
+      Number(this.sql.exec('SELECT max(id) AS id FROM inbox').toArray()[0]?.id) - 1,
+      1,
+    )[0];
   }
 
   list(after: number, limit: number): InboxItem[] {

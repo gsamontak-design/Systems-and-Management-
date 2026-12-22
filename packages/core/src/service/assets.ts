@@ -259,3 +259,6 @@ export function checkAssetRenewals(ctx: Ctx): number {
   }
   return told;
 }
+
+/** What the public API's description is made from. */
+export const assetSchemas = { create: createSchema, update: updateSchema, list: listSchema };

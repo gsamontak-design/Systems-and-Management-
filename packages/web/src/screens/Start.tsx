@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { say } from '../language.js';
 import { call, day } from '../api.js';
 import { ActionButton } from '../kit.js';
 import { Badge, Card, ErrorNote, useAction, useLoad, go } from '../ui.js';
@@ -90,7 +91,7 @@ function FirstStepsCard() {
                 />
               </span>
             ) : (
-              <Badge tone={state === 'done' ? 'good' : 'plain'}>{state}</Badge>
+              <Badge tone={state === 'done' ? 'good' : 'plain'}>{say(state)}</Badge>
             )}
           </li>
         ))}

@@ -191,15 +191,25 @@ function begin(
 /** Sends a one-time code to the address on file. The code itself is never shown or kept. */
 export async function sendCallerCode(
   ctx: Ctx,
-  input: { contactId: string; ticketId?: string | null; by: string; method: 'email' | 'text' },
+  input: {
+    contactId: string;
+    ticketId?: string | null;
+    by: string;
+    method: 'email' | 'text';
+    /** The customer's own AI assistant asks, not a caller. */
+    forAssistant?: boolean;
+  },
   deps: AnswerDeps,
 ): Promise<CallerCheck> {
   const contact = getContact(ctx, input.contactId);
   const { businessName } = needSettings(ctx);
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  const works = `It works for ${String(CODE_MINUTES)} minutes.`;
   const says =
-    `Your code for ${businessName} is ${code}. Read it out to the person you are talking to. ` +
-    `It works for ${String(CODE_MINUTES)} minutes. If you are not talking to us right now, someone may be pretending to be you: don't give the code to anyone.`;
+    input.forAssistant === true
+      ? `Your code for ${businessName} is ${code}. An AI assistant asked for it, to look up your invoices or orders with us. Give it the code only if you asked it to. ${works} If you did not ask, you can ignore this email: don't give the code to anyone.`
+      : `Your code for ${businessName} is ${code}. Read it out to the person you are talking to. ` +
+        `${works} If you are not talking to us right now, someone may be pretending to be you: don't give the code to anyone.`;
   if (input.method === 'email') {
     if (contact.email === null) throw new SamError('CONFLICT', 'No email address is on file');
     if (deps.email === undefined) throw new SamError('CONFLICT', 'Connect your email first');

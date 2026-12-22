@@ -412,6 +412,8 @@ export async function sendEmail(
     strictAbout?: boolean | undefined;
     /** Where the files are; needed when there are any. */
     workspace?: Workspace | undefined;
+    /** More text for this person alone, written like a template, put under the email's own. */
+    addBelow?: string | undefined;
   },
 ): Promise<Message> {
   if (input.idempotencyKey !== undefined) {
@@ -435,6 +437,9 @@ export async function sendEmail(
     input.about,
     input.strictAbout,
   );
+  if (input.addBelow !== undefined && content.source !== '') {
+    content.source += `\n\n${input.addBelow}`;
+  }
   const blocker = emailBlocker(ctx, contact.id, template) ?? content.problem;
   const insert = (status: Message['status'], reason: string | null, subject: string | null) => {
     ctx.db

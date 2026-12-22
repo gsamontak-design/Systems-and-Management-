@@ -83,6 +83,11 @@ export interface Harness {
   go: (hash: string, heading: string | RegExp) => Promise<void>;
   see: (text: string | RegExp) => Promise<void>;
   shot: (name: string) => Promise<void>;
+  /** Another browser, the size of a phone, that shares nothing with `page`. */
+  phone: () => Promise<Page>;
+  shotOf: (page: Page, name: string) => Promise<void>;
+  /** The questions the browser asked; each was answered with yes. */
+  asked: string[];
   close: () => Promise<void>;
 }
 
@@ -93,6 +98,7 @@ export async function startHarness(
     deps?: ConnectionDeps;
     aiApp?: { node: string; script: string };
     fileVault?: () => Promise<string>;
+    outside?: Parameters<typeof startApp>[0]['outside'];
   } = {},
 ): Promise<Harness> {
   const vite = join(
@@ -115,6 +121,8 @@ export async function startHarness(
     ...(options.model === undefined ? {} : { chatModel: options.model }),
     ...(options.fileVault === undefined ? {} : { fileVault: options.fileVault }),
     ...(options.aiApp === undefined ? {} : { aiApp: options.aiApp }),
+    // Never on a real network, whatever this computer is connected to.
+    outside: options.outside ?? { cards: () => [], idleMs: 20 },
     webDir: outDir,
     tickMs: 200,
     deps: {
@@ -138,12 +146,17 @@ export async function startHarness(
     if (m.type?.() === 'error' && !/status of 4\d\d/.test(m.text?.() ?? ''))
       errors.push(`console: ${m.text?.() ?? ''}`);
   });
-  page.on('dialog', (d) => void d.accept?.());
+  const asked: string[] = [];
+  page.on('dialog', (d) => {
+    const { message } = d as { message?: unknown };
+    if (typeof message === 'function') asked.push(String(message.call(d)));
+    void d.accept?.();
+  });
   const shots = process.env.SAM_SCREENSHOTS;
-  const shot = async (name: string) => {
-    if (shots !== undefined)
-      await page.screenshot({ path: `${shots}/${name}.png`, fullPage: true });
+  const shotOf = async (of: Page, name: string) => {
+    if (shots !== undefined) await of.screenshot({ path: `${shots}/${name}.png`, fullPage: true });
   };
+  const shot = (name: string) => shotOf(page, name);
   const see = async (text: string | RegExp) => {
     try {
       await page.getByText(text).first().waitFor({ timeout: 10_000 });
@@ -189,6 +202,9 @@ export async function startHarness(
     go,
     see,
     shot,
+    shotOf,
+    asked,
+    phone: () => browser.newPage({ viewport: { width: 390, height: 800 } }),
     close: async () => {
       await browser.close();
       await app.stop();

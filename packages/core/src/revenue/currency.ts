@@ -92,6 +92,15 @@ export const PAYMENT_KEPT = (p: string) =>
      WHERE b.payment_id = ${p}.id AND b.status = 'done'))`;
 
 /**
+ * SQL for every sum of money that came in, once each: payments on SAM's own invoices, and paid
+ * orders of the business's online shops (which have no invoice in SAM), less what went back.
+ */
+export const MONEY_IN = `(SELECT p.paid_at, p.method, i.currency, i.contact_id, ${PAYMENT_KEPT('p')} AS kept
+    FROM payments p JOIN invoices i ON i.id = p.invoice_id
+  UNION ALL SELECT o.paid_at, 'online shop', o.currency, o.contact_id, o.paid_cents - o.refunded_cents
+    FROM shop_orders o WHERE o.paid_at IS NOT NULL)`;
+
+/**
  * Converts whole cents from one currency to another with the rate in effect on `day`
  * (default today). Null when either currency has no rate.
  */
@@ -123,6 +132,7 @@ export function missingRates(ctx: Ctx): string[] {
          UNION SELECT currency FROM quotes
          UNION SELECT currency FROM invoices
          UNION SELECT currency FROM price_lists
+         UNION SELECT currency FROM shop_orders
          UNION SELECT currency FROM recurring_invoices)
        WHERE currency <> ? AND currency NOT IN (SELECT currency FROM exchange_rates)
        ORDER BY currency`,

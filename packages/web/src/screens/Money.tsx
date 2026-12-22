@@ -32,6 +32,8 @@ import { CreditNotesCard, LinePrice, PdfButton, PriceListsCard } from './SalesDo
 import { SignatureCard } from './Signing.js';
 import { RecordFieldsCard } from './Work.js';
 import { WrittenContractsCard } from './WrittenContracts.js';
+import { saveRecord } from '../saveRecord.js';
+import { OthersOn } from '../others.js';
 
 type Can = (op: string) => boolean;
 
@@ -52,6 +54,7 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
         { path: 'expenses', label: 'Expenses', show: can('expenses') },
         { path: 'commission', label: 'Commission', show: can('commission') },
         { path: 'rewards', label: 'Rewards', show: can('loyalty') },
+        { path: 'shops', label: 'Online shops', show: can('shops') },
         { path: 'money-reports', label: 'Tax and profit', show: can('taxReport') },
       ]}
     />
@@ -726,6 +729,7 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
       <Header title={label}>
         <Badge tone={tone(inv.status, inv.overdue)}>{statusWord(inv)}</Badge>
       </Header>
+      <OthersOn kind="invoice" id={id} writing={editing} />
       <MoneyTabs current="money" can={can} />
       <p>
         <a href="#/money">← All invoices</a>
@@ -850,7 +854,7 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
               setEditing(false);
             }}
             onSave={async (patch) => {
-              await call('updateInvoice', { id, patch });
+              await saveRecord('updateInvoice', id, patch, inv);
               setEditing(false);
               one.reload();
             }}
@@ -1115,6 +1119,7 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
   return (
     <>
       <Header title={`${label} ${q.title}`}>
+        <OthersOn kind="quote" id={id} writing={editing} />
         <Badge tone={tone(q.status)}>{q.status}</Badge>
         {q.approvalStatus === null ? null : (
           <Badge
@@ -1290,7 +1295,7 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
               setEditing(false);
             }}
             onSave={async (patch) => {
-              await call('updateQuote', { id, patch });
+              await saveRecord('updateQuote', id, patch, q);
               setEditing(false);
               one.reload();
             }}

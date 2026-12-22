@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { call, day, savedShowIn, setShowIn, shownCurrency, type CurrencySetup } from './api.js';
 import { ActionButton } from './kit.js';
 import { Card, Empty, ErrorNote, Field, useAction, useLoad } from './ui.js';
+import { locale } from './language.js';
 
 /** Every currency code the browser knows, for the pickers' suggestions. */
 const CODES: string[] = (() => {
@@ -46,7 +47,7 @@ export function CurrencyInput({
 
 const NAMES = (() => {
   try {
-    return new Intl.DisplayNames(undefined, { type: 'currency' });
+    return new Intl.DisplayNames(locale(), { type: 'currency' });
   } catch {
     return null;
   }

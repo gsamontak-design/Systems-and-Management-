@@ -1,6 +1,8 @@
+import { Bridge } from './bridge.js';
 import { randomToken, safeEqual } from './crypto.js';
 import { MAX_UPLOAD_FORM_BYTES } from './formUpload.js';
-import { handleSite, json, type Scope } from './site.js';
+import { HookReplies } from './hookReply.js';
+import { handleSite, json, type Scope, type SiteRequest } from './site.js';
 import { SiteStore, type SqlLike } from './store.js';
 
 /**
@@ -10,11 +12,13 @@ import { SiteStore, type SqlLike } from './store.js';
  * what arrived and keeps it on the client's own computer; the relay then forgets it.
  *
  *   /s/<site>/...                     public (see site.ts)
- *   /v1/sites/<site>/inbox|ack|config|chat|help|booking|pages|popups|surveys|forms|portal|quotes|status  the client's app, with its pull key
+ *   /v1/sites/<site>/inbox|ack|config|ai|chat|help|booking|pages|popups|surveys|forms|portal|quotes|status  the client's app, with its pull key
  *   /v1/sites/<site>/documents[/<id>]  the same, for files shared by private link
  *   /v1/sites/<site>/signing[/<id>]    the same, for documents to sign
  *   /v1/sites/<site>/portal/files[/<id>], /portal/uploads/<id>  files in the customer portal
  *   /v1/sites/<site>/live, /chat/files/<id>  who is on the website now, and files in chat
+ *   /v1/sites/<site>/outside[/next|/answer|/push]  phones and online AI apps (see bridge.ts)
+ *   /v1/sites/<site>/hooks/next|answer  what a webhook's sender gets back (see hookReply.ts)
  *   POST /v1/sites                    Sam only, with the admin token: add a client
  */
 export interface DurableObjectStubLike {
@@ -56,6 +60,8 @@ async function forward(env: Env, siteId: string, scope: Scope, path: string, req
       '/portal',
       '/quotes',
       '/status',
+      '/ai',
+      '/outside/answer',
     ].includes(path)
       ? MAX_HELP_BODY
       : scope === 'owner' && (path.startsWith('/documents/') || path.startsWith('/portal/files/'))
@@ -83,7 +89,11 @@ async function forward(env: Env, siteId: string, scope: Scope, path: string, req
 const SITE = '([A-Za-z0-9_-]{16,64})';
 const PUBLIC = new RegExp(`^/s/${SITE}(/.*)$`);
 const OWNER = new RegExp(
-  `^/v1/sites/${SITE}(/(?:inbox|ack|config|live|chat(?:/files/[A-Za-z0-9_-]{1,64})?|help|booking|pages|popups|surveys|forms|portal(?:/files(?:/[0-9a-f]{64})?|/uploads/[A-Za-z0-9_-]{1,64})?|quotes|status|(?:documents|signing)(?:/[0-9a-f]{64})?))$`,
+  `^/v1/sites/${SITE}(/(?:inbox|ack|config|live|ai|chat(?:/files/[A-Za-z0-9_-]{1,64})?|help|booking|pages|popups|surveys|forms|portal(?:/files(?:/[0-9a-f]{64})?|/uploads/[A-Za-z0-9_-]{1,64})?|quotes|status|hooks/(?:next|answer)|outside(?:/(?:next|answer|push))?|(?:documents|signing)(?:/[0-9a-f]{64})?))$`,
+);
+
+const WELL_KNOWN = new RegExp(
+  `^/\\.well-known/(oauth-protected-resource|oauth-authorization-server|openid-configuration)/s/${SITE}/connect(?:/mcp)?$`,
 );
 
 export async function handleRequest(request: Request, env: Env): Promise<Response> {
@@ -91,6 +101,17 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
   if (path === '/health') return json(200, { ok: true });
   const pub = PUBLIC.exec(path);
   if (pub !== null) return forward(env, pub[1] ?? '', 'public', pub[2] ?? '/', request);
+  // Where AI apps look first for how to sign in to an address inside a site.
+  const known = WELL_KNOWN.exec(path);
+  if (known !== null) {
+    return forward(
+      env,
+      known[2] ?? '',
+      'public',
+      `/connect/.well-known/${known[1] ?? ''}`,
+      request,
+    );
+  }
   const own = OWNER.exec(path);
   if (own !== null) return forward(env, own[1] ?? '', 'owner', own[2] ?? '/', request);
   if (path === '/v1/sites' && request.method === 'POST') {
@@ -118,24 +139,30 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 /** One client's site: its settings and inbox, in its own SQLite database. */
 export class RelaySite {
   private readonly store: SiteStore;
+  private readonly bridge = new Bridge();
+  private readonly hooks = new HookReplies();
 
   /** Cloudflare also passes `env`, which a site doesn't need. */
   constructor(state: { storage: { sql: SqlLike } }) {
     this.store = new SiteStore(state.storage.sql);
   }
 
-  fetch(request: Request): Promise<Response> {
+  async fetch(request: Request): Promise<Response> {
     const scope = request.headers.get(SCOPE_HEADER);
     if (scope !== 'public' && scope !== 'owner' && scope !== 'admin') {
-      return Promise.resolve(json(400, { error: { message: 'Bad request' } }));
+      return json(400, { error: { message: 'Bad request' } });
     }
-    return handleSite({
+    const asked = {
       request,
       scope,
       path: new URL(request.url).pathname,
       store: this.store,
       now: () => new Date(),
-    });
+      hookReply: () => this.hooks.wait(this.store.newest(), new Date()),
+    } satisfies SiteRequest;
+    return (
+      (await this.bridge.answer(asked)) ?? (await this.hooks.owner(asked)) ?? handleSite(asked)
+    );
   }
 }
 

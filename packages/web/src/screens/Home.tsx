@@ -5,6 +5,7 @@ import { MarketingBento } from '../bento.js';
 import { MissingRates } from '../currency.js';
 import { HomeStart } from './Start.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, useLoad } from '../ui.js';
+import { locale, say } from '../language.js';
 
 export const PERIOD_LABELS: Record<string, string> = {
   today: 'Today',
@@ -57,7 +58,7 @@ function greeting(now: Date): string {
   return 'Good evening';
 }
 
-const LONG_DATE = new Intl.DateTimeFormat(undefined, {
+const LONG_DATE = new Intl.DateTimeFormat(locale(), {
   weekday: 'long',
   month: 'long',
   day: 'numeric',
@@ -169,7 +170,7 @@ export function Home({ can, name }: { can: (op: string) => boolean; name?: strin
         <div className="kpis home-kpis">
           {overview.data.kpis.map((k) => (
             <div className="kpi" key={k.key}>
-              <span className="kpi-label">{k.label}</span>
+              <span className="kpi-label">{say(k.label)}</span>
               <strong className="kpi-value">{k.text}</strong>
               {k.change === null ? null : (
                 <span className={k.change >= 0 ? 'up' : 'down'}>

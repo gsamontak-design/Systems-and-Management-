@@ -44,35 +44,37 @@ export function EntryRulesCard({ type }: { type: 'contact' | 'company' }) {
         Records you already have can still be changed. For deals, open Settings and choose what each
         stage needs.
       </p>
-      <table className="table">
-        <thead>
-          <tr>
-            <th>{type === 'contact' ? 'Status' : ''}</th>
-            {fields.map((f) => (
-              <th key={f.key}>{f.label}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.key}>
-              <td>{r.label}</td>
+      <div className="table-scroll">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>{type === 'contact' ? 'Status' : ''}</th>
               {fields.map((f) => (
-                <td key={f.key}>
-                  <input
-                    type="checkbox"
-                    aria-label={`${r.label} needs ${f.label}`}
-                    checked={r.needs.includes(f.key)}
-                    onChange={(e) => {
-                      toggle(r.key, r.needs, f.key, e.target.checked);
-                    }}
-                  />
-                </td>
+                <th key={f.key}>{f.label}</th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key}>
+                <td>{r.label}</td>
+                {fields.map((f) => (
+                  <td key={f.key}>
+                    <input
+                      type="checkbox"
+                      aria-label={`${r.label} needs ${f.label}`}
+                      checked={r.needs.includes(f.key)}
+                      onChange={(e) => {
+                        toggle(r.key, r.needs, f.key, e.target.checked);
+                      }}
+                    />
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <ErrorNote error={error} />
       <div className="row">
         <button

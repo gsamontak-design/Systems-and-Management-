@@ -24,6 +24,7 @@ import {
   saveProjectTemplate,
   saveTaskTypes,
   setAway,
+  setLanguage,
   setTimeZone,
   templateFromProject,
 } from '@sam/core';
@@ -61,6 +62,10 @@ export const workOps: Record<string, Operation> = {
   setAway: {
     permission: 'read',
     run: (c, a) => setAway(c, str(a, 'userId'), a.away == null ? null : as(obj(a, 'away'))),
+  },
+  setLanguage: {
+    permission: 'read',
+    run: (c, a) => setLanguage(c, str(a, 'userId'), optStr(a, 'language') ?? null),
   },
   setTimeZone: {
     permission: 'read',

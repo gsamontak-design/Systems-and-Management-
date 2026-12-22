@@ -94,3 +94,6 @@ export function activityCounts(
     )
     .all(from, to) as { by: string; calls: number; connected: number; meetings: number }[];
 }
+
+/** What the public API's description is made from. */
+export const activitySchemas = { create: logSchema };

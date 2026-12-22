@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import { call } from '../api.js';
 import { Badge, useLoad } from '../ui.js';
+import { PictureMaker } from './PictureMaker.js';
 import { base64 } from './RecordCards.js';
 import {
   emptyCard,
@@ -145,6 +146,7 @@ function PictureInput({
   onChange: (patch: { src?: string; alt?: string }) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
+  const [making, setMaking] = useState(false);
   return (
     <div className="pic-input">
       <Pic src={src} alt={alt} />
@@ -171,6 +173,16 @@ function PictureInput({
             }}
           />
         </label>
+        <button
+          type="button"
+          className="small"
+          aria-label={`${making ? 'Never mind' : 'Make a picture'}: ${label}`}
+          onClick={() => {
+            setMaking(!making);
+          }}
+        >
+          {making ? 'Never mind' : 'Make a picture'}
+        </button>
         <input
           aria-label={`${label} link`}
           type="url"
@@ -194,6 +206,16 @@ function PictureInput({
           {error}
         </p>
       )}
+      {making ? (
+        <PictureMaker
+          ideas
+          onUse={async ({ alt: said, ...picture }) => {
+            const { id } = await call<{ id: string }>('addEmailPicture', picture);
+            onChange({ src: `sam:${id}`, alt: alt === '' ? said : alt });
+            setMaking(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

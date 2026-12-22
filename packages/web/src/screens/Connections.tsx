@@ -44,6 +44,8 @@ interface AiState {
   ready: boolean;
   download: { model: string; status: string; percent: number | null; error: string | null } | null;
   ollamaDownloadUrl: string;
+  /** The other computer whose AI answers, or null. */
+  elsewhere: string | null;
 }
 
 const PROVIDERS: { value: string; label: string; help: string }[] = [
@@ -576,6 +578,19 @@ export function LocalAi() {
   if (ai.error !== null) return <ErrorNote error={ai.error} />;
   const a = ai.data;
   if (a === null) return null;
+  if (a.elsewhere !== null) {
+    return (
+      <Card title={a.name}>
+        <div className="row spread">
+          <span>
+            Answers come from the AI on your other computer ({a.elsewhere}). Change this under{' '}
+            <a href="#/ai-reach">Ask from anywhere</a>.
+          </span>
+          <Badge tone="good">Other computer</Badge>
+        </div>
+      </Card>
+    );
+  }
   return (
     <Card title={a.name}>
       {a.engine === 'builtin' ? (

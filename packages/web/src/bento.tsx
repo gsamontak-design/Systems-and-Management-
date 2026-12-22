@@ -9,11 +9,12 @@
 import { useId, useMemo, useState, type PointerEvent } from 'react';
 import type { Kpi, ReportResult } from './api.js';
 import { useLoad } from './ui.js';
+import { locale, say } from './language.js';
 
 const DAYS = 30;
 const MONTHS = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
-const MONTH_NAMES = new Intl.DateTimeFormat(undefined, { month: 'long' });
-const SHORT_DATE = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+const MONTH_NAMES = new Intl.DateTimeFormat(locale(), { month: 'long' });
+const SHORT_DATE = new Intl.DateTimeFormat(locale(), { month: 'short', day: 'numeric' });
 
 /** The last 30 days as YYYY-MM-DD keys, oldest first (local dates, like the reports use). */
 function lastDays(n: number): string[] {
@@ -120,7 +121,7 @@ function Growth({ change }: { change: number | null }) {
         <div>
           <p className="bento-cap">Growth · last 30 days</p>
           <p className="bento-big">
-            {total.toLocaleString()}
+            {total.toLocaleString(locale())}
             <span className="bento-unit">new contacts</span>
           </p>
         </div>
@@ -379,21 +380,21 @@ function Seasonality() {
   );
 }
 
-const TILE_LABELS = ['Money in', 'Emails sent', 'Email open rate', 'Email click rate'];
+const TILES = ['revenue', 'emailsSent', 'openRate', 'clickRate'];
 
 /** The dashboard under the chat on Home. */
 export function MarketingBento({ kpis, period }: { kpis: Kpi[]; period: string }) {
-  const tiles = TILE_LABELS.map((l) => kpis.find((k) => k.label === l)).filter(
+  const tiles = TILES.map((key) => kpis.find((k) => k.key === key)).filter(
     (k): k is Kpi => k !== undefined,
   );
-  const newContacts = kpis.find((k) => k.label === 'New contacts');
+  const newContacts = kpis.find((k) => k.key === 'newContacts');
   return (
     <div className="bento">
       <Growth change={newContacts?.change ?? null} />
       <Pipeline />
       {tiles.map((k, i) => (
         <section key={k.key} className={`bento-card bento-tile ${i === 0 ? 'bento-solid' : ''}`}>
-          <p className="bento-cap">{k.label}</p>
+          <p className="bento-cap">{say(k.label)}</p>
           <p className="bento-tile-value">{k.text}</p>
           {k.change === null ? (
             <span className="bento-note">No earlier figure</span>

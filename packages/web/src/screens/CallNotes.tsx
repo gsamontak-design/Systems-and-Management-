@@ -6,6 +6,7 @@ import { Recorder, type Recording } from './Recorder.js';
 import { base64, size } from './RecordCards.js';
 import { RecordPicker, RECORD_PATHS, type RecordType } from './RecordPicker.js';
 import { RecordSuggestions, SuggestionList, type SuggestedChange } from './Suggestions.js';
+import { locale } from '../language.js';
 
 type Can = (op: string) => boolean;
 type Kind = 'call' | 'meeting' | 'visit';
@@ -49,7 +50,7 @@ const MAX_BYTES = 45 * 1024 * 1024;
 /** "en_GB" as "British English". */
 function languageName(id: string): string {
   try {
-    return new Intl.DisplayNames(undefined, { type: 'language' }).of(id.replace('_', '-')) ?? id;
+    return new Intl.DisplayNames(locale(), { type: 'language' }).of(id.replace('_', '-')) ?? id;
   } catch {
     return id;
   }

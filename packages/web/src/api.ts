@@ -1,8 +1,12 @@
+import { locale, say } from './language.js';
+
 /** Talks to SAM's app API on this computer. Every call is POST /api/<operation>. */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** What somebody else changed since the form was opened (see saveRecord.ts). */
+    readonly changed?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -81,7 +85,10 @@ const send = async <T>(op: string, args: Record<string, unknown>): Promise<T> =>
   read<T>(await post(op, args));
 
 async function read<T>(res: Response): Promise<T> {
-  let body: { result?: unknown; error?: { message?: string } } = {};
+  let body: {
+    result?: unknown;
+    error?: { message?: string; changed?: Record<string, unknown> };
+  } = {};
   try {
     body = (await res.json()) as typeof body;
   } catch {
@@ -91,6 +98,7 @@ async function read<T>(res: Response): Promise<T> {
     throw new ApiError(
       res.status,
       body.error?.message ?? `Something went wrong (${String(res.status)})`,
+      body.error?.changed,
     );
   }
   return ('result' in body ? body.result : body) as T;
@@ -112,6 +120,8 @@ export interface User {
   twoStepOn?: boolean;
   /** Their own time zone; null follows the business. */
   timezone?: string | null;
+  /** The language of their screens; null is English. */
+  language?: string | null;
   /** The days away, both included, and who takes new work meanwhile. */
   awayFrom?: string | null;
   awayUntil?: string | null;
@@ -509,7 +519,7 @@ export function money(cents: number | null, currency: string): string {
 export function ownMoney(cents: number | null, currency: string): string {
   if (cents === null) return '—';
   try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(cents / 100);
+    return new Intl.NumberFormat(locale(), { style: 'currency', currency }).format(cents / 100);
   } catch {
     return `${(cents / 100).toFixed(2)} ${currency}`;
   }
@@ -567,7 +577,7 @@ export function day(iso: string | null): string {
   const d = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
   return Number.isNaN(d.getTime())
     ? iso
-    : d.toLocaleDateString(undefined, {
+    : d.toLocaleDateString(locale(), {
         day: 'numeric',
         month: 'short',
         year: 'numeric',
@@ -580,7 +590,7 @@ export function when(iso: string | null): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime())
     ? iso
-    : d.toLocaleString(undefined, {
+    : d.toLocaleString(locale(), {
         day: 'numeric',
         month: 'short',
         hour: '2-digit',
@@ -593,7 +603,7 @@ export function when(iso: string | null): string {
 export function ago(iso: string): string {
   const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
   if (Number.isNaN(seconds)) return iso;
-  if (seconds < 60) return 'just now';
+  if (seconds < 60) return say('just now');
   const units: [Intl.RelativeTimeFormatUnit, number][] = [
     ['year', 31_536_000],
     ['month', 2_592_000],
@@ -602,7 +612,7 @@ export function ago(iso: string): string {
     ['minute', 60],
   ];
   const [unit, size] = units.find(([, s]) => seconds >= s) ?? ['minute', 60];
-  return new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(
+  return new Intl.RelativeTimeFormat(locale() ?? 'en', { numeric: 'auto' }).format(
     -Math.floor(seconds / size),
     unit,
   );

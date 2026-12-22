@@ -211,3 +211,9 @@ export function listProducts(
       ) as ProductRow[]
   ).map(fromRow);
 }
+
+/** What the public API's description is made from. */
+export const productSchemas = {
+  create: productSchema,
+  update: productSchema.partial().extend({ active: z.boolean().optional() }),
+};

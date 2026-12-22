@@ -328,3 +328,6 @@ export function listCompanies(ctx: Ctx, options: CompanyListOptions = {}): Page<
   const rows = ctx.db.prepare(sql).all(...params, limit + 1) as CompanyRow[];
   return toPage(rows, limit, fromRow);
 }
+
+/** What the public API's description is made from. */
+export const companySchemas = { create: createSchema, update: updateSchema, list: listSchema };

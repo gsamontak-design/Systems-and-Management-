@@ -1,3 +1,4 @@
+import { aiOwner, aiRoutes } from './aiDoor.js';
 import {
   MAX_SURVEYS_BYTES,
   readSurveys,
@@ -68,6 +69,8 @@ export interface SiteRequest {
   path: string;
   store: SiteStore;
   now: () => Date;
+  /** Asks the client's app what the webhook that just came in is answered; null: the usual. */
+  hookReply?: () => Promise<Response | null>;
 }
 
 const BASE_HEADERS = {
@@ -756,9 +759,10 @@ const robotName = (r: Request): string | undefined => {
   return robotAgent(agent) === null ? undefined : agent?.slice(0, 200);
 };
 
-type Route = (req: SiteRequest, config: SiteConfig, param: string) => Promise<Response>;
+export type Route = (req: SiteRequest, config: SiteConfig, param: string) => Promise<Response>;
 
 const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
+  ...aiRoutes,
   {
     method: 'GET',
     pattern: /^\/t\/o\/([A-Za-z0-9_.-]+)$/,
@@ -984,7 +988,7 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
   {
     method: 'POST',
     pattern: /^\/hooks\/([A-Za-z0-9]{1,64})$/,
-    run: async ({ request, store, now }, config, hookId) => {
+    run: async ({ request, store, now, hookReply }, config, hookId) => {
       const body = await readLimited(request, MAX_HOOK_BYTES);
       if (body === null) return fail(413, 'Too big');
       const sealed = await seal(
@@ -1000,7 +1004,7 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       if (!store.push('hook', JSON.stringify(sealed), now().toISOString())) {
         return fail(503, 'Please try again later');
       }
-      return json(202, { ok: true });
+      return (await hookReply?.()) ?? json(202, { ok: true });
     },
   },
   {
@@ -2132,14 +2136,19 @@ const isTest = (v: unknown): boolean => {
   );
 };
 
+/** Whether the request carries the pull key that only the client's app has. */
+export async function isOwner(request: Request, config: SiteConfig | null): Promise<boolean> {
+  const auth = /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
+  return (
+    auth !== undefined && config !== null && safeEqual(await sha256Hex(auth), config.pullKeyHash)
+  );
+}
+
 async function ownerRoute(
   { request, path, store, now }: SiteRequest,
   config: SiteConfig,
 ): Promise<Response> {
-  const auth = /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
-  if (auth === undefined || !safeEqual(await sha256Hex(auth), config.pullKeyHash)) {
-    return fail(401, 'Unknown site or wrong key');
-  }
+  if (!(await isOwner(request, config))) return fail(401, 'Unknown site or wrong key');
   if (request.method === 'GET' && path === '/inbox') {
     store.forgetVisitors(now());
     const url = new URL(request.url);
@@ -2204,6 +2213,7 @@ async function ownerRoute(
           headers: { ...BASE_HEADERS, 'Content-Type': 'application/json; charset=utf-8' },
         });
   }
+  if (path === '/ai') return aiOwner({ request, scope: 'owner', path, store, now });
   if (request.method === 'GET' && path === '/live')
     return json(200, { visitors: store.live(now()) });
   if (request.method === 'PUT' && path === '/help') {

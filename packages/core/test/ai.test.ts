@@ -894,7 +894,7 @@ describe('automations from plain English', () => {
     ]);
     expect(def.exitOn).toEqual(['email.replied']);
     expect(describeRecipe(recipe, registry)).toBe(
-      'When form.submitted: Update contact, then wait 2 days 1 hour 5 minutes, then wait up to 1 day for email.opened, then wait up to 3 hours for email.clicked (or stop), then Create a task; stops on email.replied',
+      'When form submitted: Update contact, then wait 2 days 1 hour 5 minutes, then wait up to 1 day for email opened, then wait up to 3 hours for email clicked (or stop), then Create a task; stops on email replied',
     );
     expect(
       describeRecipe({ name: 'x', startWhen: 'manual', steps: [{ do: 'mystery' }] }, registry),

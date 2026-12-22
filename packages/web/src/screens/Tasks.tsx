@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { say } from '../language.js';
 import { call, day, typedTime, type Page, type Task } from '../api.js';
 import { AiBadge } from '../care.js';
 import { OwnerFilter, OwnerSelect, useTeam } from '../owners.js';
@@ -189,12 +190,12 @@ export function Tasks({
                 </label>
                 <span className="row">
                   {t.priority === 'normal' ? null : (
-                    <Badge tone={t.priority === 'high' ? 'warn' : 'plain'}>{t.priority}</Badge>
+                    <Badge tone={t.priority === 'high' ? 'warn' : 'plain'}>{say(t.priority)}</Badge>
                   )}
                   {t.dueAt === null ? null : (
                     <Badge tone={late ? 'bad' : 'plain'}>due {day(t.dueAt)}</Badge>
                   )}
-                  {t.repeat == null ? null : <Badge>every {t.repeat}</Badge>}
+                  {t.repeat == null ? null : <Badge>{say(`every ${t.repeat}`)}</Badge>}
                 </span>
                 <TaskMore task={t} team={team} can={can} saved={list.reload} />
               </li>

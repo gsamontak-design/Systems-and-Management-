@@ -1,8 +1,16 @@
 import { readFileSync, statSync } from 'node:fs';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import {
+  createServer,
+  type IncomingMessage,
+  type RequestListener,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import {
+  assertMaySendEvents,
+  doorOf,
   authenticateApiKey,
   cancelBookingByToken,
   bookingToChange,
@@ -47,7 +55,9 @@ import {
   sendJson,
   sendRaw,
 } from './http.js';
-import { handleApi, type AppOptions } from './api.js';
+import { handleApi, signedInAt, type AppOptions, type CameBy } from './api.js';
+import { savePersonFromAddon } from './addon.js';
+import { handlePublicApi } from './publicApi/handle.js';
 
 export interface SamServerOptions {
   ctx: Ctx;
@@ -286,7 +296,7 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
     method: 'POST',
     pattern: /^\/v1\/events$/,
     handler: (ctx, req, res, _param, body) => {
-      authenticateApiKey(ctx, bearerToken(req));
+      assertMaySendEvents(authenticateApiKey(ctx, bearerToken(req)));
       const v = parse(eventBody, parseJsonObject(body));
       const event = ctx.db.transaction(() => {
         const contactId =
@@ -308,7 +318,7 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
     method: 'POST',
     pattern: /^\/v1\/identify$/,
     handler: (ctx, req, res, _param, body) => {
-      authenticateApiKey(ctx, bearerToken(req));
+      assertMaySendEvents(authenticateApiKey(ctx, bearerToken(req)));
       const v = parse(identifyBody, parseJsonObject(body));
       const result = ctx.db.transaction(() => {
         const contactId = contactForEmail(ctx, v.email, v.traits ?? {}).id;
@@ -666,50 +676,125 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
   },
 ];
 
+/** The largest request each operation takes. */
+function bodyLimit(operation: string): number {
+  // A recording of a call up to 45 MB (MAX_SOUND_BYTES) arrives base64 encoded (a third larger).
+  if (operation === 'addCallNote') return 61 * 1024 * 1024;
+  // A file up to 10 MB comes the same way.
+  return [
+    'attachFile',
+    'addTemplateFile',
+    'sendChatFile',
+    'addKnowledgeDocument',
+    'addEtsyFile',
+    'moveIn',
+  ].includes(operation)
+    ? 14 * 1024 * 1024 + 4096
+    : 1024 * 1024;
+}
+
 /**
  * SAM's local HTTP server: the events API for websites and apps, email open/click tracking,
  * unsubscribe pages and inbound webhooks. No framework, no outside services.
  */
 export function createSamServer(options: SamServerOptions): Server {
+  return createServer(samListener(options));
+}
+
+const oneHeader = (v: string | string[] | undefined) => (Array.isArray(v) ? v.join(',') : v);
+
+/**
+ * How a request got here and from which address, or null when no way in fits. While the owner
+ * has not opened one, that is "here" for this computer's own names and null for the rest.
+ */
+function cameBy(
+  options: SamServerOptions,
+  req: IncomingMessage,
+  overNetwork: boolean,
+): CameBy | null {
+  const { headers } = req;
+  const via = oneHeader(headers['x-forwarded-for']);
+  const door = doorOf(
+    options.ctx,
+    {
+      overNetwork,
+      host: headers.host,
+      forwardedProto: oneHeader(headers['x-forwarded-proto']),
+      forwarded: ['x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'forwarded'].some(
+        (h) => headers[h] !== undefined,
+      ),
+    },
+    isLocalHost(headers.host),
+    options.app?.outside?.networkHosts() ?? [],
+  );
+  if (door === null) return null;
+  // The last one is what the program in front of SAM saw itself; earlier ones can be made up.
+  const address = door === 'elsewhere' ? via?.split(',').at(-1)?.trim() : undefined;
+  return { door, address: address ?? req.socket.remoteAddress ?? '' };
+}
+
+/** Answers requests; `overNetwork` for the listener other computers reach (see outside.ts). */
+export function samListener(options: SamServerOptions, overNetwork = false): RequestListener {
   const maxBody = options.maxBodyBytes ?? 64 * 1024;
-  return createServer((req, res) => {
+  return (req, res) => {
     void (async () => {
       try {
+        const from = cameBy(options, req, overNetwork);
+        const here = from?.door === 'here';
         const asked = new URL(req.url ?? '/', 'http://localhost').pathname;
         // The practice copy: the same screens, on data of its own (see practice.ts).
         const practising = asked.startsWith('/practice/');
         const path = practising ? asked.slice('/practice'.length) : asked;
         const api = /^\/api\/([A-Za-z]{1,40})$/.exec(path);
         if (api !== null) {
-          if (!isLocalHost(req.headers.host)) {
+          if (from === null || (practising && !here)) {
             throw new HttpError(403, 'Open SAM at http://127.0.0.1');
           }
-          // A file up to 10 MB arrives base64 encoded (a third larger) in attachFile.
-          // A recording of a call up to 45 MB (MAX_SOUND_BYTES) comes the same way.
+          // From outside, nobody sends anything big before signing in.
           const limit =
-            api[1] === 'addCallNote'
-              ? 61 * 1024 * 1024
-              : ['attachFile', 'addTemplateFile', 'sendChatFile', 'addKnowledgeDocument'].includes(
-                    api[1] ?? '',
-                  )
-                ? 14 * 1024 * 1024 + 4096
-                : 1024 * 1024;
+            here || signedInAt(options.ctx, req, from.door) ? bodyLimit(api[1] ?? '') : 16 * 1024;
           const body = req.method === 'POST' ? await readBody(req, limit) : Buffer.alloc(0);
           const copy = practising ? (options.app?.practice?.open() ?? null) : null;
           if (practising && copy === null) {
             throw new HttpError(409, 'The practice copy was thrown away. Go back to the real SAM.');
           }
           const { ctx, app } = copy ?? options;
-          await handleApi(ctx, req, res, api[1] ?? '', body, app ?? {});
+          await handleApi(ctx, req, res, api[1] ?? '', body, app ?? {}, from);
           return;
         }
-        const matches = practising ? [] : routes.filter((r) => r.pattern.test(path));
+        // The browser add-on, in a browser on this computer (see addon.ts).
+        if (path === '/add-on/person' && !overNetwork && !practising) {
+          if (!here) throw new HttpError(403, 'Open SAM at http://127.0.0.1');
+          const body = await readBody(req, 16 * 1024);
+          await savePersonFromAddon(options.ctx, req, res, body, options.app ?? {});
+          return;
+        }
+        // The public API: for programs on this computer that hold a key (see publicApi/).
+        if (
+          !overNetwork &&
+          !practising &&
+          path.startsWith('/v1/') &&
+          !routes.some((r) => r.pattern.test(path))
+        ) {
+          if (!here) {
+            throw new HttpError(403, 'Open SAM at http://127.0.0.1');
+          }
+          const body =
+            req.method === 'GET'
+              ? Buffer.alloc(0)
+              : await readBody(req, bodyLimit(path.slice('/v1/actions/'.length)));
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          await handlePublicApi(options.ctx, req, res, url, body, options.app ?? {});
+          return;
+        }
+        const matches = practising || overNetwork ? [] : routes.filter((r) => r.pattern.test(path));
         if (matches.length === 0) {
           const isRead = req.method === 'GET' || req.method === 'HEAD';
           if (
             isRead &&
             options.webDir !== undefined &&
-            isLocalHost(req.headers.host) &&
+            from !== null &&
+            (here || !practising) &&
             sendWebFile(res, options.webDir, path)
           ) {
             return;
@@ -728,5 +813,5 @@ export function createSamServer(options: SamServerOptions): Server {
         sendError(res, error);
       }
     })();
-  });
+  };
 }

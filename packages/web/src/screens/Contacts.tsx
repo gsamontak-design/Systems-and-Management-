@@ -25,6 +25,7 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { say } from '../language.js';
 import { ActionButton, SpecField, cleanValues, type FormValues } from '../kit.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 import { EmailAddressesCard } from './EmailExtras.js';
@@ -68,7 +69,9 @@ import {
   type SamEvent,
 } from './RecordCards.js';
 import { PointsCard } from './Rewards.js';
+import { ShopOrdersCard } from './Shops.js';
 import { AgeCard } from './Texts.js';
+import { OthersOn } from '../others.js';
 
 type Can = (op: string) => boolean;
 
@@ -473,6 +476,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
   const { contact: c } = card.data;
   return (
     <>
+      <OthersOn kind="contact" id={id} writing={editing} />
       <Header title={personName(c)}>
         <AiBadge by={c.madeByAi} full />
         <Badge>{stageText(c.lifecycleStage)}</Badge>
@@ -621,13 +625,15 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
                 <a href={`#/tickets/${t.id}`}>
                   #{t.number} {t.subject}
                 </a>{' '}
-                <Badge>{t.status}</Badge>
+                <Badge>{say(t.status)}</Badge>
               </li>
             ))}
             {card.data.invoices.map((i) => (
               <li key={i.id}>
                 Invoice INV-{i.number} {money(i.totalCents, i.currency)}{' '}
-                <Badge tone={i.overdue ? 'bad' : 'plain'}>{i.overdue ? 'overdue' : i.status}</Badge>
+                <Badge tone={i.overdue ? 'bad' : 'plain'}>
+                  {say(i.overdue ? 'overdue' : i.status)}
+                </Badge>
               </li>
             ))}
             {card.data.records.map((r) => (
@@ -650,6 +656,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
       <CallerCheckCard key={`caller ${id}`} contactId={id} can={can} />
       <HealthCard type="contact" id={id} can={can} />
       <CustomerValueCard type="contact" id={id} />
+      <ShopOrdersCard key={`shop ${id}`} contactId={id} />
       <StatementCard of={{ contactId: id }} people={[c]} can={can} />
       <ContractsCard link={{ contactId: id }} can={can} />
       <WrittenContractsCard key={`contracts ${id}`} link={{ contactId: id }} can={can} />
@@ -925,7 +932,7 @@ function LogActivity({ contactId, saved }: { contactId: string; saved: () => voi
             )
             .then((ok) => {
               if (!ok) return;
-              setDone(`Logged the ${kind}.`);
+              setDone(kind === 'call' ? 'Logged the call.' : 'Logged the meeting.');
               setNotes('');
               setMinutes('');
               setOwn({});
@@ -954,7 +961,7 @@ function LogActivity({ contactId, saved }: { contactId: string; saved: () => voi
         >
           {OUTCOMES[kind].map((o) => (
             <option key={o} value={o}>
-              {o}
+              {say(o)}
             </option>
           ))}
         </select>

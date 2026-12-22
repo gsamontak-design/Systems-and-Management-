@@ -218,7 +218,7 @@ function splitName(full: string): { firstName: string; lastName: string | null }
 }
 
 /** A live company with this name, ignoring case; the oldest when there are several. */
-function findCompanyByName(ctx: Ctx, name: string): string | null {
+export function findCompanyByName(ctx: Ctx, name: string): string | null {
   const byName = hot(
     ctx,
     'SELECT id FROM companies WHERE lower(name) = lower(?) AND archived_at IS NULL ORDER BY id',

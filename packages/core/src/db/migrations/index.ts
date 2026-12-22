@@ -4125,50 +4125,345 @@ export const migrations: readonly Migration[] = [
     version: 77,
     name: 'shops_moving_in',
     up: `
-      SELECT 1;
+      -- Online shops whose orders come in. The keys are kept apart, with the other secrets.
+      CREATE TABLE shops (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('shopify', 'woocommerce', 'etsy')),
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        address TEXT NOT NULL UNIQUE,
+        -- Everything changed in the shop before this moment is here; null until all of it came in.
+        synced_to TEXT,
+        checked_at TEXT,
+        problem TEXT,
+        -- The email about a basket left behind; null is off.
+        basket_template_id TEXT REFERENCES email_templates(id) ON DELETE SET NULL,
+        basket_hours INTEGER NOT NULL DEFAULT 4 CHECK (basket_hours BETWEEN 1 AND 72),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE shop_orders (
+        id TEXT PRIMARY KEY,
+        shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+        external_id TEXT NOT NULL,
+        number TEXT NOT NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        currency TEXT NOT NULL,
+        total_cents INTEGER NOT NULL CHECK (total_cents >= 0),
+        -- What the shop really got for it, and what went back out of that.
+        paid_cents INTEGER NOT NULL CHECK (paid_cents >= 0),
+        refunded_cents INTEGER NOT NULL CHECK (refunded_cents >= 0),
+        cancelled INTEGER NOT NULL CHECK (cancelled IN (0, 1)),
+        -- [{"name", "quantity"}]
+        items TEXT NOT NULL,
+        ordered_at TEXT NOT NULL,
+        -- When the money came; null while nothing was paid.
+        paid_at TEXT,
+        UNIQUE (shop_id, external_id)
+      ) STRICT;
+      CREATE INDEX shop_orders_contact ON shop_orders(contact_id, ordered_at);
+      CREATE INDEX shop_orders_paid ON shop_orders(paid_at);
+      CREATE TABLE shop_products (
+        shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+        external_id TEXT NOT NULL,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        -- 1 when it was added for the shop, so the shop's name and price are followed.
+        made_here INTEGER NOT NULL CHECK (made_here IN (0, 1)),
+        PRIMARY KEY (shop_id, external_id)
+      ) STRICT;
+      CREATE INDEX shop_products_product ON shop_products(product_id);
+      CREATE TABLE shop_baskets (
+        id TEXT PRIMARY KEY,
+        shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+        external_id TEXT NOT NULL,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        currency TEXT NOT NULL,
+        total_cents INTEGER NOT NULL CHECK (total_cents >= 0),
+        items TEXT NOT NULL,
+        url TEXT NOT NULL,
+        left_at TEXT NOT NULL,
+        bought INTEGER NOT NULL DEFAULT 0 CHECK (bought IN (0, 1)),
+        emailed_at TEXT,
+        UNIQUE (shop_id, external_id)
+      ) STRICT;
+      CREATE INDEX shop_baskets_contact ON shop_baskets(contact_id);
+
+      -- Moving in from another program: each time, and what it made or filled in.
+      CREATE TABLE moves (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL CHECK (source IN ('hubspot', 'mailchimp', 'salesforce')),
+        by_name TEXT,
+        report TEXT NOT NULL,
+        made_at TEXT NOT NULL,
+        undone_at TEXT
+      ) STRICT;
+      CREATE TABLE move_records (
+        move_id TEXT NOT NULL REFERENCES moves(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('contact', 'company', 'deal', 'note', 'task', 'pipeline')),
+        -- The id the other program gave it, so moving again finds it.
+        external_id TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        made INTEGER NOT NULL CHECK (made IN (0, 1)),
+        -- What was filled in on a record that was here already: {"field": value}.
+        filled TEXT,
+        -- The record's own last change when the move ended.
+        stamp TEXT,
+        PRIMARY KEY (move_id, kind, external_id)
+      ) STRICT;
+      CREATE INDEX move_records_external ON move_records(kind, external_id);
+      CREATE INDEX move_records_record ON move_records(record_id);
+
+      -- What each starter pack added, so adding it again adds nothing twice.
+      CREATE TABLE starter_pack_items (
+        pack TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('field', 'pipeline', 'template', 'automation')),
+        item TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        PRIMARY KEY (pack, kind, item)
+      ) STRICT;
+
+      -- The browser add-on's own keys. Each can only add people, for whoever made it.
+      CREATE TABLE addon_keys (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        key_hash TEXT NOT NULL UNIQUE,
+        -- The add-on that used it first; no other one can use it.
+        origin TEXT,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
+      ) STRICT;
     `,
     down: `
-      SELECT 1;
+      DROP TABLE addon_keys;
+      DROP TABLE starter_pack_items;
+      DROP TABLE move_records;
+      DROP TABLE moves;
+      DROP TABLE shop_baskets;
+      DROP TABLE shop_products;
+      DROP TABLE shop_orders;
+      DROP TABLE shops;
     `,
   },
   {
     version: 78,
     name: 'ai_front_door',
     up: `
-      SELECT 1;
+      -- What customers' AI assistants asked for. A person decides about everything except a
+      -- look-up, which the customer proves is theirs with a one-time code. The words (details,
+      -- email) go once it is decided; reference is the assistant's secret, kept until answered.
+      CREATE TABLE assistant_asks (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('booking', 'quote', 'support', 'lookup')),
+        -- What it calls itself; nothing proves it.
+        assistant TEXT NOT NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        email TEXT,
+        details TEXT,
+        reference TEXT,
+        check_id TEXT REFERENCES caller_checks(id) ON DELETE SET NULL,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'approved', 'declined', 'answered', 'expired')),
+        -- Not sent to the relay yet.
+        answer TEXT,
+        result_type TEXT CHECK (result_type IN ('booking', 'deal', 'ticket')),
+        result_id TEXT,
+        source_key TEXT NOT NULL UNIQUE,
+        received_at TEXT NOT NULL,
+        decided_at TEXT
+      ) STRICT;
+      CREATE INDEX assistant_asks_received ON assistant_asks(received_at);
+      CREATE INDEX assistant_asks_contact ON assistant_asks(contact_id);
+      -- How often each assistant did what, by day; nothing about whom it was for.
+      CREATE TABLE assistant_visits (
+        day TEXT NOT NULL,
+        assistant TEXT NOT NULL,
+        action TEXT NOT NULL,
+        visits INTEGER NOT NULL CHECK (visits > 0),
+        PRIMARY KEY (day, assistant, action)
+      ) STRICT;
     `,
     down: `
-      SELECT 1;
+      DROP TABLE assistant_visits;
+      DROP TABLE assistant_asks;
     `,
   },
   {
     version: 79,
     name: 'ai_reach',
     up: `
-      SELECT 1;
+      -- What was looked up on the web: the exact words that left, and the pages that were read.
+      CREATE TABLE web_lookups (
+        id TEXT PRIMARY KEY,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        way TEXT NOT NULL CHECK (way IN ('pages', 'wikipedia', 'brave')),
+        sent TEXT NOT NULL,
+        pages TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(pages)),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX web_lookups_at ON web_lookups(created_at);
+
+      -- Team members who may ask SAM from their phone or from Slack, each confirmed with a code.
+      CREATE TABLE reach_people (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        via TEXT NOT NULL CHECK (via IN ('text', 'slack')),
+        address TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (via, address),
+        UNIQUE (user_id, via)
+      ) STRICT;
+      CREATE TABLE reach_codes (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        via TEXT NOT NULL CHECK (via IN ('text', 'slack')),
+        address TEXT,
+        code_hash TEXT NOT NULL,
+        tries INTEGER NOT NULL DEFAULT 0,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, via)
+      ) STRICT;
+      -- What they asked. The words go once there is an answer: the AI's own log has them.
+      CREATE TABLE reach_messages (
+        id TEXT PRIMARY KEY,
+        external_id TEXT NOT NULL UNIQUE,
+        person_id TEXT NOT NULL REFERENCES reach_people(id) ON DELETE CASCADE,
+        channel TEXT NOT NULL,
+        body TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'answered', 'left', 'failed')),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX reach_messages_person ON reach_messages(person_id, created_at);
     `,
     down: `
-      SELECT 1;
+      DROP TABLE reach_messages;
+      DROP TABLE reach_codes;
+      DROP TABLE reach_people;
+      DROP TABLE web_lookups;
     `,
   },
   {
     version: 80,
     name: 'other_computers',
     up: `
-      SELECT 1;
+      -- The ways in from outside this computer. No row, or open = 0: closed. Settings is JSON
+      -- (the network card, the address, whether changes may be asked for).
+      CREATE TABLE outside_doors (
+        door TEXT PRIMARY KEY CHECK (door IN ('network', 'elsewhere', 'phones', 'ai')),
+        open INTEGER NOT NULL CHECK (open IN (0, 1)),
+        settings TEXT NOT NULL CHECK (json_valid(settings)),
+        changed_at TEXT NOT NULL
+      ) STRICT;
+      -- Sign-ins that came through one of the first two; they count nowhere else.
+      CREATE TABLE outside_sessions (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        door TEXT NOT NULL CHECK (door IN ('network', 'elsewhere')),
+        address TEXT NOT NULL,
+        browser TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+      ) STRICT;
+      -- A paired phone acts for one person. Its key is a sealed secret (phone:<id>), gone as
+      -- soon as the phone is cut off. last_number: messages count up, so none works twice.
+      CREATE TABLE phones (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        channel TEXT NOT NULL UNIQUE,
+        pin_hash TEXT,
+        wrong_pins INTEGER NOT NULL DEFAULT 0,
+        last_number INTEGER NOT NULL DEFAULT 0,
+        unlocked_until TEXT,
+        push TEXT CHECK (push IS NULL OR json_valid(push)),
+        push_details INTEGER NOT NULL DEFAULT 0 CHECK (push_details IN (0, 1)),
+        told_until TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT,
+        cut_off_at TEXT,
+        cut_off_why TEXT,
+        CHECK (cut_off_at IS NULL OR push IS NULL)
+      ) STRICT;
+      CREATE INDEX phones_user ON phones(user_id);
+      -- Online AI apps (Claude, ChatGPT) that somebody let in, with hashes of their keys only.
+      CREATE TABLE outside_ai_apps (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        client_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        may_ask_changes INTEGER NOT NULL CHECK (may_ask_changes IN (0, 1)),
+        access_hash TEXT NOT NULL UNIQUE,
+        access_until TEXT NOT NULL,
+        refresh_hash TEXT NOT NULL UNIQUE,
+        old_refresh_hash TEXT,
+        created_at TEXT NOT NULL,
+        ends_at TEXT NOT NULL,
+        last_used_at TEXT,
+        cut_off_at TEXT
+      ) STRICT;
+      CREATE INDEX outside_ai_apps_user ON outside_ai_apps(user_id);
     `,
     down: `
-      SELECT 1;
+      DROP TABLE outside_ai_apps;
+      DROP TABLE phones;
+      DROP TABLE outside_sessions;
+      DROP TABLE outside_doors;
     `,
   },
   {
     version: 81,
     name: 'public_api_languages',
     up: `
-      SELECT 1;
+      -- A key made before this only sends people and events ("events"); it gains nothing.
+      ALTER TABLE api_keys ADD COLUMN access TEXT NOT NULL DEFAULT 'events'
+        CHECK (access IN ('events', 'read', 'change'));
+      -- Whose role, limits and hidden fields the key has; null for keys that only send events.
+      ALTER TABLE api_keys ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE;
+      -- The parts of SAM it reaches, as a JSON list; null for all.
+      ALTER TABLE api_keys ADD COLUMN parts TEXT;
+      ALTER TABLE api_keys ADD COLUMN may_send INTEGER NOT NULL DEFAULT 0
+        CHECK (may_send IN (0, 1));
+
+      -- What a change through a key answered, so that asking again repeats the answer, not the change.
+      CREATE TABLE api_answers (
+        key_id TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+        repeat_key TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        -- Null while the first request is still running.
+        status INTEGER,
+        answer TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (key_id, repeat_key)
+      ) STRICT;
+      CREATE INDEX api_answers_created ON api_answers(created_at);
+
+      -- Where SAM's own log is sent, for a team that watches its programs in one place.
+      CREATE TABLE log_targets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        kind TEXT NOT NULL CHECK (kind IN ('otlp', 'webhook')),
+        url TEXT NOT NULL,
+        topics TEXT NOT NULL,
+        with_names INTEGER NOT NULL DEFAULT 0 CHECK (with_names IN (0, 1)),
+        audit_cursor TEXT NOT NULL,
+        event_cursor TEXT NOT NULL,
+        sent_count INTEGER NOT NULL DEFAULT 0,
+        failures_in_row INTEGER NOT NULL DEFAULT 0,
+        next_try_at TEXT,
+        last_sent_at TEXT,
+        last_error TEXT,
+        stopped_at TEXT,
+        stopped_reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      -- The language of someone's screens; null follows English.
+      ALTER TABLE users ADD COLUMN language TEXT;
     `,
     down: `
-      SELECT 1;
+      ALTER TABLE users DROP COLUMN language;
+      DROP TABLE log_targets;
+      DROP TABLE api_answers;
+      ALTER TABLE api_keys DROP COLUMN may_send;
+      ALTER TABLE api_keys DROP COLUMN parts;
+      ALTER TABLE api_keys DROP COLUMN user_id;
+      ALTER TABLE api_keys DROP COLUMN access;
     `,
   },
 ];

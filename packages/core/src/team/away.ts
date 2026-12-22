@@ -57,6 +57,19 @@ const zoneSchema = z
   }, 'choose a time zone from the list')
   .nullable();
 
+/** The languages SAM's screens can be shown in (web/src/language.ts has their words). */
+export const SCREEN_LANGUAGES = ['en', 'de', 'fr', 'es', 'hi', 'bn'] as const;
+
+/** The language of someone's own screens; null is English. Records are never translated. */
+export function setLanguage(ctx: Ctx, userId: string, language: string | null): User {
+  selfOrManager(ctx, userId);
+  const v = parseInput(z.enum(SCREEN_LANGUAGES).nullable(), language, 'language');
+  ctx.db
+    .prepare('UPDATE users SET language = ?, updated_at = ? WHERE id = ?')
+    .run(v, timestamp(ctx), userId);
+  return getUser(ctx, userId);
+}
+
 /** Someone's own time zone, for their screens and reminders; null follows the business. */
 export function setTimeZone(ctx: Ctx, userId: string, timeZone: string | null): User {
   selfOrManager(ctx, userId);

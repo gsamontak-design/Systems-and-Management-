@@ -29,7 +29,7 @@ import { as, Download, modelOf, obj, optStr, str, workspaceOf, type Operation } 
  */
 const what = 'Recordings can only be added';
 
-function listenerOf(options: AppOptions): Listener {
+export function listenerOf(options: AppOptions): Listener {
   if (options.listener !== undefined) return options.listener;
   const problem =
     options.practiceOf === undefined

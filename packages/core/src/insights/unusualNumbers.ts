@@ -2,7 +2,7 @@ import type { Ctx } from '../crm/context.js';
 import { timestamp } from '../crm/context.js';
 import { businessDays } from '../crm/filters.js';
 import { recordEvent } from '../events/events.js';
-import { convertedSql, PAYMENT_KEPT } from '../revenue/currency.js';
+import { convertedSql, MONEY_IN } from '../revenue/currency.js';
 import { defaultCurrency, formatMoney } from '../revenue/money.js';
 import { wallTime } from '../service/calendar.js';
 import { getSettings } from '../settings/settings.js';
@@ -38,13 +38,13 @@ const METRICS: Record<string, { label: string; sql: (ctx: Ctx) => string }> = {
   },
   payments: {
     label: 'Payments received',
-    sql: () => 'SELECT paid_at AS at, 1 AS n FROM payments',
+    sql: () => `SELECT p.paid_at AS at, 1 AS n FROM ${MONEY_IN} p`,
   },
   moneyIn: {
     label: 'Money in',
     sql: (ctx) =>
-      `SELECT p.paid_at AS at, ${convertedSql(ctx, PAYMENT_KEPT('p'), 'i.currency', 'substr(p.paid_at, 1, 10)', defaultCurrency(ctx))} AS n
-       FROM payments p JOIN invoices i ON i.id = p.invoice_id`,
+      `SELECT p.paid_at AS at, ${convertedSql(ctx, 'p.kept', 'p.currency', 'substr(p.paid_at, 1, 10)', defaultCurrency(ctx))} AS n
+       FROM ${MONEY_IN} p`,
   },
 };
 

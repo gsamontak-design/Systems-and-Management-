@@ -79,7 +79,7 @@ describe('automations drawn from a description', () => {
     ]);
     expect(def.nodes.find((n) => n.id === 's1')).toMatchObject({ next: 's2' });
     expect(describeRecipe(triage, registry)).toBe(
-      'When chat.received: AI: sort into a category, then choose by {{steps.s1.category}} (if it is "Wedding": Slack: post a message, then wait 1 day; if it is empty: nothing; otherwise: Create a task), then add_tag',
+      'When chat received: AI: sort into a category, then choose by {{steps.s1.category}} (if it is "Wedding": Slack: post a message, then wait 1 day; if it is empty: nothing; otherwise: Create a task), then add_tag',
     );
     expect(
       describeRecipe(
@@ -106,7 +106,7 @@ describe('automations drawn from a description', () => {
     const def = recipeToWorkflow(ctx, recipe, registry);
     expect(def.nodes.map((n) => n.type)).toEqual(['wait', 'action']);
     expect(describeRecipe(recipe, registry)).toBe(
-      'When form.submitted: wait 3 days, then Create a task',
+      'When form submitted: wait 3 days, then Create a task',
     );
     // A wait with no time is still an unknown step.
     expect(() =>

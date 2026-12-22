@@ -631,3 +631,10 @@ export function listNotes(
       .all(value) as NoteRow[]
   ).map(noteFromRow);
 }
+
+/** What the public API's description is made from. */
+export const taskSchemas = { create: taskCreate, update: taskPatch, list: listTaskOptions };
+export const noteSchemas = {
+  create: noteCreate,
+  update: noteCreate.pick({ body: true, pinned: true }).partial(),
+};

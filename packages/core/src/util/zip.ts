@@ -1,4 +1,4 @@
-import { inflateRawSync } from 'node:zlib';
+import { crc32, inflateRawSync } from 'node:zlib';
 import { SamError } from '../errors.js';
 
 /**
@@ -73,4 +73,36 @@ export function openZip(bytes: Buffer): Zip {
       }
     },
   };
+}
+
+/** A zip of a few small files, not packed any smaller. Names are plain letters. */
+export function writeZip(parts: Record<string, Buffer>): Buffer {
+  const files: Buffer[] = [];
+  const contents: Buffer[] = [];
+  let at = 0;
+  for (const [name, bytes] of Object.entries(parts)) {
+    // What the part's own heading and its line in the table of contents have in common.
+    const about = Buffer.alloc(26);
+    about.writeUInt16LE(20, 0);
+    about.writeUInt32LE(0x00210000, 6); // 1 January 1980: the same files make the same zip.
+    about.writeUInt32LE(crc32(bytes), 10);
+    about.writeUInt32LE(bytes.length, 14);
+    about.writeUInt32LE(bytes.length, 18);
+    about.writeUInt16LE(name.length, 22);
+    const place = Buffer.alloc(14);
+    place.writeUInt32LE(at, 10);
+    const part = Buffer.concat([Buffer.from('PK\x03\x04'), about, Buffer.from(name), bytes]);
+    files.push(part);
+    contents.push(Buffer.from('PK\x01\x02\x14\x00'), about, place, Buffer.from(name));
+    at += part.length;
+  }
+  const toc = Buffer.concat(contents);
+  const count = Object.keys(parts).length;
+  const end = Buffer.alloc(22);
+  end.write('PK\x05\x06', 0, 'latin1');
+  end.writeUInt16LE(count, 8);
+  end.writeUInt16LE(count, 10);
+  end.writeUInt32LE(toc.length, 12);
+  end.writeUInt32LE(at, 16);
+  return Buffer.concat([...files, toc, end]);
 }

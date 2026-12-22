@@ -9,7 +9,7 @@ import { defaultCurrency, formatMoney } from '../revenue/money.js';
 import { recurringRevenue } from '../revenue/recurring.js';
 import {
   DEAL_DAY,
-  PAYMENT_KEPT,
+  MONEY_IN,
   convertCents,
   convertedSql,
   missingRates,
@@ -124,16 +124,16 @@ const SPECS: Record<ReportObject, ObjectSpec> = {
     money: { currency: 'x.currency', day: 'coalesce(x.issue_date, substr(x.created_at, 1, 10))' },
   },
   payments: {
-    from: 'payments x JOIN invoices i ON i.id = x.invoice_id',
+    from: `${MONEY_IN} x`,
     date: 'x.paid_at',
     dims: {
       method: 'x.method',
       month: month('x.paid_at'),
       day: dayOf('x.paid_at'),
-      currency: 'i.currency',
+      currency: 'x.currency',
     },
-    values: { amount: [PAYMENT_KEPT('x'), 'money'] },
-    money: { currency: 'i.currency', day: 'substr(x.paid_at, 1, 10)' },
+    values: { amount: ['x.kept', 'money'] },
+    money: { currency: 'x.currency', day: 'substr(x.paid_at, 1, 10)' },
   },
   events: {
     from: 'events x',
@@ -899,8 +899,8 @@ export function overview(
     [
       'revenue',
       'Money in',
-      `SELECT SUM(${convertedSql(ctx, PAYMENT_KEPT('p'), 'i.currency', 'substr(p.paid_at, 1, 10)', currency)}) AS v
-       FROM payments p JOIN invoices i ON i.id = p.invoice_id
+      `SELECT SUM(${convertedSql(ctx, 'p.kept', 'p.currency', 'substr(p.paid_at, 1, 10)', currency)}) AS v
+       FROM ${MONEY_IN} p
        WHERE p.paid_at >= ? AND p.paid_at < ?`,
       'money',
     ],

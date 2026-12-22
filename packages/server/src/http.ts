@@ -76,7 +76,7 @@ const STATUS_BY_CODE: Partial<Record<SamErrorCode, number>> = {
 /** Known errors become clear JSON answers; anything unexpected is a plain 500 with no internals. */
 function errorAnswer(error: unknown): {
   status: number;
-  body: { error: { code: string; message: string } };
+  body: { error: { code: string; message: string; changed?: unknown } };
 } {
   if (error instanceof HttpError) {
     return {
@@ -87,7 +87,18 @@ function errorAnswer(error: unknown): {
   if (isSamError(error)) {
     const status = STATUS_BY_CODE[error.code];
     if (status !== undefined) {
-      return { status, body: { error: { code: error.code, message: error.message } } };
+      // What somebody else changed meanwhile (see overwrite.ts); other details stay here.
+      const changed = error.details?.changed;
+      return {
+        status,
+        body: {
+          error: {
+            code: error.code,
+            message: error.message,
+            ...(changed === undefined ? {} : { changed }),
+          },
+        },
+      };
     }
   }
   return { status: 500, body: { error: { code: 'INTERNAL', message: 'Something went wrong' } } };

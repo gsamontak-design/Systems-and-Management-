@@ -123,6 +123,8 @@ import {
 import { StartRules } from './AutomationStart.js';
 import { AutomationTabs, LookupFields } from './AutomationData.js';
 import { DocumentFactsFields } from './DocumentFacts.js';
+import { insertAfter, takeOut } from '../flowList.js';
+import { StepList, useShowSettings } from './StepList.js';
 
 type Can = (op: string) => boolean;
 
@@ -689,6 +691,9 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
   const [sizes, setSizes] = useState<Sizes>(savedSizes);
   const [full, setFull] = useState(false);
   const editorRef = useRef<HTMLDivElement>(null);
+  // A list to begin with on a phone, where dragging boxes and arrows is hard.
+  const [asList, setAsList] = useState(() => window.matchMedia('(max-width: 640px)').matches);
+  const settingsRef = useShowSettings(asList, selected);
   const resize = (side: keyof Sizes, px: number) => {
     setSizes((s) => ({ ...s, [side]: clampWidth(px, editorRef.current?.clientWidth ?? 1200) }));
   };
@@ -725,6 +730,11 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
       setSelected(id2);
       // Join it to the open step if it has a free path, otherwise to the last step.
       const open = d.nodes.find((n) => n.id === selected);
+      if (asList && open !== undefined) {
+        const place = { x: (open.ui?.x ?? 0) + 40, y: (open.ui?.y ?? 0) + 75 };
+        const between = insertAfter(d, open.id, newStep(type, id2, place, actionName));
+        if (between !== d) return between;
+      }
       const freeOf = (n: Step | undefined) =>
         n === undefined ? undefined : outlets(n).find((o) => o.target === null);
       const from = freeOf(open) === undefined ? d.nodes.at(-1) : open;
@@ -878,9 +888,33 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
           }}
         />
       ) : null}
+      <div className="row step-view" role="group" aria-label="How to show the steps">
+        {(['Drawing', 'List'] as const).map((view) => (
+          <button
+            key={view}
+            type="button"
+            aria-pressed={asList === (view === 'List')}
+            onClick={() => {
+              setAsList(view === 'List');
+            }}
+          >
+            {view}
+          </button>
+        ))}
+        {asList && editable ? (
+          <button
+            type="button"
+            className="primary"
+            disabled={!canSave || (!isNew && !dirty)}
+            onClick={() => void save()}
+          >
+            {isNew ? 'Create draft' : dirty ? 'Save changes' : 'Saved'}
+          </button>
+        ) : null}
+      </div>
       <div
         ref={editorRef}
-        className={full ? 'editor full' : 'editor'}
+        className={asList ? 'editor as-list' : full ? 'editor full' : 'editor'}
         style={{ '--pal': `${sizes.pal}px`, '--insp': `${sizes.insp}px` } as CSSProperties}
         onKeyDown={(e) => {
           if (e.key === 'Escape' && full) setFull(false);
@@ -890,7 +924,24 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
           }
         }}
       >
-        {editable ? (
+        {asList ? (
+          <StepList
+            def={def}
+            labels={labels}
+            editable={editable}
+            selected={selected}
+            onSelect={setSelected}
+            onChange={edit}
+            tools={[
+              ...(actions.data ?? []).map((a) => ({
+                ...{ type: 'action' as const, action: a.name, label: a.label },
+              })),
+              ...STEP_KINDS,
+            ]}
+            onAdd={addFromPalette}
+          />
+        ) : null}
+        {editable && !asList ? (
           <aside className="palette" aria-label="Steps you can add">
             <h3>Do something</h3>
             {(actions.data ?? []).map((a) => (
@@ -949,68 +1000,70 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
             </p>
           </aside>
         ) : null}
-        {editable ? <Splitter side="pal" value={sizes.pal} onResize={resize} /> : null}
-        <Splitter side="insp" value={sizes.insp} onResize={resize} />
-        <ReactFlowProvider>
-          <Canvas
-            def={def}
-            labels={labels}
-            editable={editable}
-            onChange={edit}
-            selected={selected}
-            onSelect={setSelected}
-            startAt={startAt}
-            onStartMoved={setStartAt}
-            ran={ran}
-            review={review.data ?? undefined}
-            toolbar={
-              <>
-                <button
-                  type="button"
-                  aria-pressed={full}
-                  title={full ? 'Exit full view (Esc)' : 'Full view'}
-                  onClick={() => {
-                    setFull(!full);
-                  }}
-                >
-                  {full ? (
-                    <Minimize2 size={14} aria-hidden="true" />
-                  ) : (
-                    <Maximize2 size={14} aria-hidden="true" />
-                  )}{' '}
-                  {full ? 'Exit full view' : 'Full view'}
-                </button>
-                {editable || can('runWorkflow') ? (
-                  <>
-                    {editable ? (
-                      <button
-                        type="button"
-                        disabled={!canSave || (!isNew && !dirty)}
-                        title="Save (⌘S / Ctrl+S)"
-                        onClick={() => void save()}
-                      >
-                        <Save size={14} aria-hidden="true" />{' '}
-                        {isNew ? 'Create draft' : dirty ? 'Save changes' : 'Saved'}
-                      </button>
-                    ) : null}
-                    {can('runWorkflow') ? (
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={!canRun || action.busy}
-                        title="Run it for someone now"
-                        onClick={runIt}
-                      >
-                        <Play size={14} aria-hidden="true" /> Run
-                      </button>
-                    ) : null}
-                  </>
-                ) : null}
-              </>
-            }
-          />
-        </ReactFlowProvider>
-        <aside className="inspector" aria-label="Settings">
+        {editable && !asList ? <Splitter side="pal" value={sizes.pal} onResize={resize} /> : null}
+        {asList ? null : <Splitter side="insp" value={sizes.insp} onResize={resize} />}
+        {asList ? null : (
+          <ReactFlowProvider>
+            <Canvas
+              def={def}
+              labels={labels}
+              editable={editable}
+              onChange={edit}
+              selected={selected}
+              onSelect={setSelected}
+              startAt={startAt}
+              onStartMoved={setStartAt}
+              ran={ran}
+              review={review.data ?? undefined}
+              toolbar={
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={full}
+                    title={full ? 'Exit full view (Esc)' : 'Full view'}
+                    onClick={() => {
+                      setFull(!full);
+                    }}
+                  >
+                    {full ? (
+                      <Minimize2 size={14} aria-hidden="true" />
+                    ) : (
+                      <Maximize2 size={14} aria-hidden="true" />
+                    )}{' '}
+                    {full ? 'Exit full view' : 'Full view'}
+                  </button>
+                  {editable || can('runWorkflow') ? (
+                    <>
+                      {editable ? (
+                        <button
+                          type="button"
+                          disabled={!canSave || (!isNew && !dirty)}
+                          title="Save (⌘S / Ctrl+S)"
+                          onClick={() => void save()}
+                        >
+                          <Save size={14} aria-hidden="true" />{' '}
+                          {isNew ? 'Create draft' : dirty ? 'Save changes' : 'Saved'}
+                        </button>
+                      ) : null}
+                      {can('runWorkflow') ? (
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={!canRun || action.busy}
+                          title="Run it for someone now"
+                          onClick={runIt}
+                        >
+                          <Play size={14} aria-hidden="true" /> Run
+                        </button>
+                      ) : null}
+                    </>
+                  ) : null}
+                </>
+              }
+            />
+          </ReactFlowProvider>
+        )}
+        <aside ref={settingsRef} className="inspector" aria-label="Settings">
           {selected !== null &&
           (noteOf(selected, def) !== undefined || groupOf(selected, def) !== undefined) ? (
             <ItemEditor
@@ -1153,7 +1206,7 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
                   edit((d) => updateStep(d, step.id, patch));
                 }}
                 onRemove={() => {
-                  edit((d) => removeStep(d, step.id));
+                  edit((d) => (asList ? takeOut : removeStep)(d, step.id));
                   setSelected(null);
                 }}
                 onClose={() => {

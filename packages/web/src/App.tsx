@@ -80,6 +80,11 @@ import { Health } from './screens/Health.js';
 import { StatusPage } from './screens/StatusPage.js';
 import { TextCampaignPage, TextCampaigns } from './screens/Texts.js';
 import { Rewards } from './screens/Rewards.js';
+import { Shops } from './screens/Shops.js';
+import { AllConnections } from './screens/AllConnections.js';
+import { BrowserAddon } from './screens/BrowserAddon.js';
+import { MoveIn } from './screens/MoveIn.js';
+import { StarterPacks } from './screens/StarterPacks.js';
 import { PurchaseOrderPage, PurchaseOrders, Stock, Suppliers } from './screens/Stock.js';
 import { ProjectPage, Projects } from './screens/Projects.js';
 import { Tasks } from './screens/Tasks.js';
@@ -103,10 +108,13 @@ import { AiRules, AiSkills, ConnectedApps } from './screens/AgentTools.js';
 import { Automations, AutomationEditor } from './screens/Automations.js';
 import { PdfLayouts } from './screens/PdfLayouts.js';
 import { LookupTablePage, LookupTables, SharedValues } from './screens/AutomationData.js';
+import { AiReach } from './screens/AiReach.js';
+import { PicturesPage } from './screens/Pictures.js';
 import { AiControl, AiStoppedNote } from './screens/AiControl.js';
 import { DataQuality } from './screens/DataQuality.js';
 import { CallNotePage, CallNotes } from './screens/CallNotes.js';
 import { Approvals } from './screens/Approvals.js';
+import { AiVisitors } from './screens/AiVisitors.js';
 import { FindOnline } from './screens/FindOnline.js';
 import { GatheringPage, Gatherings } from './screens/Gatherings.js';
 import { OwnSurveyPage } from './screens/OwnSurveys.js';
@@ -118,10 +126,15 @@ import { WrittenContractPage, WrittenContracts } from './screens/WrittenContract
 import { PasskeySignIn } from './screens/Safety.js';
 import { Team, YourSignIn } from './screens/Team.js';
 import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
+import { Outside } from './screens/Outside.js';
 import { Settings } from './screens/Settings.js';
 import { PracticeBanner, SafeCopies } from './screens/SafeCopies.js';
 import { GuidePage } from './screens/Guide.js';
 import { Activity } from './screens/Activity.js';
+import { ApiGuidePage } from './screens/ApiGuide.js';
+import { rememberLanguage, savedLanguage } from './language.js';
+import { StillEnglish } from './screens/Language.js';
+import { LogSending } from './screens/LogSending.js';
 import { MarketingCalendar } from './screens/Calendar.js';
 import { Notifications, type NotificationList } from './screens/Notifications.js';
 
@@ -198,6 +211,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'companies', label: 'Companies', needs: 'companies', hidden: true, group: 'contacts' },
   { path: 'lists', label: 'Lists', needs: 'segments', hidden: true, group: 'contacts' },
   { path: 'import', label: 'Import', needs: 'importContacts', hidden: true, group: 'contacts' },
+  { path: 'move-in', label: 'Move in', needs: 'moves', hidden: true, group: 'contacts' },
   { path: 'duplicates', label: 'Duplicates', needs: 'duplicates', hidden: true, group: 'contacts' },
   {
     path: 'quality',
@@ -254,6 +268,14 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'emails',
   },
   { path: 'found', label: 'Being found', needs: 'siteChecks', hidden: true, group: 'emails' },
+  { path: 'pictures', label: 'Pictures', needs: 'pictureIdea', hidden: true, group: 'emails' },
+  {
+    path: 'ai-visitors',
+    label: 'AI visitors',
+    needs: 'assistantAsks',
+    hidden: true,
+    group: 'emails',
+  },
   {
     path: 'links',
     label: 'Tracking links',
@@ -304,6 +326,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   },
   { path: 'commission', label: 'Commission', needs: 'commission', hidden: true, group: 'money' },
   { path: 'rewards', label: 'Rewards', needs: 'loyalty', hidden: true, group: 'money' },
+  { path: 'shops', label: 'Online shops', needs: 'shops', hidden: true, group: 'money' },
   {
     path: 'sales-orders',
     label: 'Sales orders',
@@ -381,6 +404,21 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'signin', label: 'Your sign-in', needs: 'twoStepStatus', hidden: true },
   { path: 'settings', label: 'Settings', needs: 'settings' },
   {
+    path: 'connect',
+    label: 'All connections',
+    needs: 'connectables',
+    hidden: true,
+    group: 'settings',
+  },
+  { path: 'packs', label: 'Starter packs', needs: 'starterPacks', hidden: true, group: 'settings' },
+  {
+    path: 'browser-add-on',
+    label: 'Browser add-on',
+    needs: 'addonKeys',
+    hidden: true,
+    group: 'settings',
+  },
+  {
     path: 'copies',
     label: 'Copies and old data',
     needs: 'awayBackup',
@@ -403,8 +441,30 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   },
   { path: 'ai', label: 'AI control', needs: 'aiStopped', hidden: true, group: 'settings' },
   { path: 'ai-chat', label: 'AI chat', needs: 'aiMemories', hidden: true, group: 'settings' },
+  {
+    path: 'ai-reach',
+    label: 'Ask from anywhere',
+    needs: 'aiReach',
+    hidden: true,
+    group: 'settings',
+  },
+  {
+    path: 'outside',
+    label: 'Phones and other computers',
+    needs: 'outsideMine',
+    hidden: true,
+    group: 'settings',
+  },
   { path: 'keys', label: 'API keys', needs: 'apiKeys', hidden: true, group: 'settings' },
+  {
+    path: 'api-guide',
+    label: 'Use SAM from other programs',
+    needs: 'apiGuide',
+    hidden: true,
+    group: 'settings',
+  },
   { path: 'hooks', label: 'Webhooks', needs: 'inboundWebhooks', hidden: true, group: 'settings' },
+  { path: 'logs', label: 'Send logs', needs: 'logTargets', hidden: true, group: 'settings' },
   { path: 'activity', label: 'Activity', needs: 'activity' },
   { path: 'guide', label: 'Guide', needs: 'overview', hidden: true },
 ];
@@ -439,6 +499,15 @@ export function App() {
   const refresh = useCallback(async () => {
     try {
       const signedIn = await call<Me>('me');
+      const language = signedIn.user.language ?? 'en';
+      if (language !== savedLanguage()) {
+        rememberLanguage(language);
+        // Unless this browser keeps nothing: then it would load again for ever.
+        if (savedLanguage() === language) {
+          window.location.reload();
+          return;
+        }
+      }
       setZone(signedIn.zone);
       setMe(signedIn);
       setState('in');
@@ -579,6 +648,9 @@ export function App() {
     case 'found':
       page = <FindOnline can={can} />;
       break;
+    case 'ai-visitors':
+      page = <AiVisitors can={can} />;
+      break;
     case 'links':
       page = <TrackingLinks can={can} />;
       break;
@@ -643,6 +715,21 @@ export function App() {
       break;
     case 'rewards':
       page = <Rewards can={can} partnerId={id} />;
+      break;
+    case 'connect':
+      page = <AllConnections can={can} />;
+      break;
+    case 'packs':
+      page = <StarterPacks can={can} />;
+      break;
+    case 'browser-add-on':
+      page = <BrowserAddon can={can} />;
+      break;
+    case 'move-in':
+      page = <MoveIn can={can} />;
+      break;
+    case 'shops':
+      page = <Shops can={can} />;
       break;
     case 'commission':
       page = <Commission can={can} />;
@@ -718,14 +805,29 @@ export function App() {
     case 'scoring':
       page = <Scoring can={can} />;
       break;
+    case 'ai-reach':
+      page = <AiReach can={can} />;
+      break;
+    case 'pictures':
+      page = <PicturesPage can={can} />;
+      break;
     case 'ai-chat':
       page = <AiChat can={can} />;
       break;
     case 'ai':
       page = <AiControl can={can} changed={reshow} />;
       break;
+    case 'outside':
+      page = <Outside can={can} />;
+      break;
     case 'keys':
       page = <ApiKeys can={can} />;
+      break;
+    case 'logs':
+      page = <LogSending can={can} />;
+      break;
+    case 'api-guide':
+      page = <ApiGuidePage can={can} />;
       break;
     case 'hooks':
       page = <Webhooks can={can} />;
@@ -863,6 +965,7 @@ export function App() {
         </div>
         <main className="main" key={`${screen} ${String(shown)}`}>
           <AiStoppedNote place={parts.join('/')} />
+          <StillEnglish screen={screen} />
           {page}
         </main>
       </div>

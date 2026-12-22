@@ -1,0 +1,29 @@
+# SAM as a service on a Linux server. Copy to /etc/systemd/system/sam.service, then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now sam
+[Unit]
+Description=SAM
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=sam
+ExecStart=/usr/bin/node /opt/sam/server.mjs --workspace /var/lib/sam/workspace --port 4100 --model none
+Environment=SAM_WEB_DIR=/opt/sam/web
+Environment=SAM_KEY_FILE=/var/lib/sam/connection.key
+Restart=on-failure
+TimeoutStopSec=30
+# SAM listens on 127.0.0.1 only and writes nowhere but in its own folder.
+StateDirectory=sam
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

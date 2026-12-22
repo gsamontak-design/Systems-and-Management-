@@ -97,6 +97,9 @@ const DETAILS: Record<string, string[]> = {
   'contact.score_changed': ['to', 'from'],
   'discord.message': ['text', 'channel', 'author'],
   'live.message': ['link'],
+  'shop.order_placed': ['total', 'currency', 'shop', 'items'],
+  'shop.order_refunded': ['amount', 'currency', 'shop'],
+  'shop.basket_left': ['total', 'currency', 'shop', 'items'],
 };
 
 /** The details an automation can go by for a kind of activity: the usual ones and those seen. */

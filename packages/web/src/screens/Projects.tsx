@@ -18,6 +18,8 @@ import { useCustomerFields } from './Equipment.js';
 import { ProjectExpenses } from './Expenses.js';
 import { TimelineCard } from './Timeline.js';
 import { SaveAsTemplate, TaskMore, TemplatesCard, type ProjectTemplate } from './Work.js';
+import { saveRecord } from '../saveRecord.js';
+import { OthersOn } from '../others.js';
 
 type Can = (op: string) => boolean;
 
@@ -200,6 +202,7 @@ export function ProjectPage({ id, can }: { id: string; can: Can }) {
   };
   return (
     <>
+      <OthersOn kind="project" id={id} writing={editing} />
       <Header title={p.name}>
         <StatusBadges project={p} />
         {can('updateProject') ? (
@@ -274,7 +277,7 @@ export function ProjectPage({ id, can }: { id: string; can: Can }) {
                 dueOn: null,
                 details: null,
               };
-              await call('updateProject', { id, patch: { ...cleared, ...patch } });
+              await saveRecord('updateProject', id, { ...cleared, ...patch }, p);
               setEditing(false);
               data.reload();
             }}

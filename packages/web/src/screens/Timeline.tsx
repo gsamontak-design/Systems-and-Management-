@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { boxTime, call, day } from '../api.js';
 import { SpecForm } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Loading, useAction, useLoad } from '../ui.js';
+import { locale } from '../language.js';
 
 type Can = (op: string) => boolean;
 
@@ -125,7 +126,7 @@ function Chart({ bars, can, saved }: { bars: Bar[]; can: Can; saved: () => void 
             <span className="gantt-track">
               {marks.map((n) => (
                 <span key={n} className="gantt-mark" style={{ left: x(n) }}>
-                  {new Date(n * DAY).toLocaleDateString(undefined, {
+                  {new Date(n * DAY).toLocaleDateString(locale(), {
                     timeZone: 'UTC',
                     ...(wide > 5
                       ? { day: 'numeric', month: 'short' }

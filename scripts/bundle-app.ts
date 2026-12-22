@@ -15,6 +15,7 @@ const out = resolve(process.argv[2] ?? join(root, 'dist-app'));
 for (const need of [
   'packages/server/dist/main.js',
   'packages/mcp/dist/main.js',
+  'packages/relay/dist/worker.js',
   'packages/web/dist/index.html',
 ]) {
   if (!existsSync(join(root, need))) {
@@ -42,6 +43,14 @@ for (const [name, entry] of [
     output: { file: join(out, `${name}.mjs`), format: 'esm', banner, minify: false },
   });
 }
+
+// The relay, as the one file Cloudflare takes: the owner puts it online (Settings > Phones and other computers).
+await build({
+  input: join(root, 'packages/relay/dist/worker.js'),
+  platform: 'browser',
+  logLevel: 'warn',
+  output: { file: join(out, 'sam-relay.js'), format: 'esm', minify: false },
+});
 
 cpSync(join(root, 'packages/web/dist'), join(out, 'web'), { recursive: true });
 

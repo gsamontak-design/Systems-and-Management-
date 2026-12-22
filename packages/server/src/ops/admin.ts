@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   addStarterScoreRules,
+  API_PARTS,
   appConnections,
   backupNow,
   listBackups,
@@ -20,6 +21,11 @@ import {
   updateOutgoingWebhook,
   getDigestSettings,
   getRelayConnection,
+  hookRepliesOn,
+  setHookReplies,
+  checkOwnAddress,
+  clearOwnAddress,
+  setOwnAddress,
   saveDigestSettings,
   sendDigest,
   listApiKeys,
@@ -32,6 +38,8 @@ import {
   setInboundWebhookDisabled,
   type Ctx,
 } from '@sam/core';
+import { EXAMPLES } from '../publicApi/examples.js';
+import { PER_MINUTE } from '../publicApi/limit.js';
 import { as, bool, checked, obj, str, workspaceOf, type Args, type Operation } from '../opkit.js';
 
 const relayInput = z.union([
@@ -51,7 +59,12 @@ function relayStatus(c: Ctx) {
   const conn = getRelayConnection(c);
   return conn === null
     ? { connected: false as const }
-    : { connected: true as const, url: conn.url, address: relayPublicBaseUrl(conn) };
+    : {
+        connected: true as const,
+        url: conn.url,
+        address: relayPublicBaseUrl(conn),
+        ...(conn.own === undefined ? {} : { own: conn.own }),
+      };
 }
 
 /** Registers this business on the website relay (or saves an existing site's keys). */
@@ -129,9 +142,15 @@ export const adminOps: Record<string, Operation> = {
   apiKeys: { permission: 'configure', reads: true, run: (c) => listApiKeys(c) },
   createApiKey: {
     permission: 'configure',
-    run: (c, a) => createApiKey(c, { name: str(a, 'name') }),
+    run: (c, a) => createApiKey(c, as(a)),
   },
   revokeApiKey: { permission: 'configure', run: (c, a) => revokeApiKey(c, str(a, 'id')) },
+  /** What the page about keys needs: the parts to pick from and the examples. */
+  apiGuide: {
+    permission: 'configure',
+    reads: true,
+    run: () => ({ parts: API_PARTS, perMinute: PER_MINUTE, examples: EXAMPLES }),
+  },
 
   inboundWebhooks: {
     permission: 'configure',
@@ -141,8 +160,14 @@ export const adminOps: Record<string, Operation> = {
       return {
         hooks: listInboundWebhooks(c),
         relayAddress: conn === null ? null : relayPublicBaseUrl(conn),
+        relayReplies: hookRepliesOn(c),
       };
     },
+  },
+  /** Senders from outside then wait for this computer, so only the owner may. */
+  setHookReplies: {
+    permission: 'manage_team',
+    run: (c, a, { options }) => setHookReplies(c, bool(a, 'on'), options.fetch ?? globalThis.fetch),
   },
   createInboundWebhook: {
     permission: 'configure',
@@ -192,6 +217,24 @@ export const adminOps: Record<string, Operation> = {
   connectRelay: {
     permission: 'configure',
     run: (c, a, { options }) => connectRelay(c, a, options.fetch ?? globalThis.fetch),
+  },
+  /** One's own web address in every link: the whole business's, so the owner's to choose. */
+  checkOwnAddress: {
+    permission: 'manage_team',
+    run: (c, a, { options }) =>
+      checkOwnAddress(c, str(a, 'address'), { dns: options.dns, fetch: options.fetch }),
+  },
+  setOwnAddress: {
+    permission: 'manage_team',
+    run: (c, a, { options }) =>
+      setOwnAddress(c, str(a, 'address'), { dns: options.dns, fetch: options.fetch }),
+  },
+  clearOwnAddress: {
+    permission: 'manage_team',
+    run: (c) => {
+      clearOwnAddress(c);
+      return null;
+    },
   },
 
   // ---- Weekly summary email ----

@@ -4,6 +4,7 @@ import { ActionButton, CopyBox } from '../kit.js';
 import { Badge, Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { useTeam } from '../owners.js';
 import { SignatureCard } from './EmailExtras.js';
+import { LanguageCard } from './Language.js';
 import { AiAppsCard, PasskeyCard, RolesCard, useRoles, WhoSeesWhatCard } from './Safety.js';
 import { TerritoriesCard } from './Territories.js';
 import { AwayBadge, AwayCard } from './Work.js';
@@ -212,6 +213,7 @@ export function YourSignIn({
       {mustSetUp ? null : <PasskeyCard />}
       {mustSetUp ? null : <AiAppsCard />}
       {can('saveSignature') && !mustSetUp ? <SignatureCard /> : null}
+      {mustSetUp ? null : <LanguageCard />}
       {mustSetUp ? null : <AwayCard />}
     </>
   );

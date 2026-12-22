@@ -117,6 +117,17 @@ export function revokePortalLink(ctx: Ctx, id: string): PortalLink {
 
 const live = (ctx: Ctx, r: Row) => r.revoked_at === null && r.expires_at > ctx.now().toISOString();
 
+/** Whose working private link this is; refuses any other. */
+export function portalLinkContact(ctx: Ctx, token: string): string {
+  const row = ctx.db
+    .prepare('SELECT * FROM portal_links WHERE token_hash = ?')
+    .get(hashToken(token)) as Row | undefined;
+  if (row === undefined || !live(ctx, row)) {
+    throw new SamError('UNAUTHORIZED', 'This portal link has expired or been switched off');
+  }
+  return row.contact_id;
+}
+
 export interface PortalView {
   businessName: string;
   name: string;

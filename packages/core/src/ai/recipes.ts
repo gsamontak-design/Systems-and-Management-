@@ -225,6 +225,9 @@ export const MORE_EVENTS = [
   'contact.merged',
   'discord.message',
   'live.message',
+  'shop.order_placed',
+  'shop.order_refunded',
+  'shop.basket_left',
 ] as const;
 
 /** Refuses events that never happen, so a typo can't make an automation that never runs. */
@@ -426,7 +429,10 @@ const durationWords = (d: z.infer<typeof duration>) =>
     .filter((x) => x !== null)
     .join(' ');
 
-/** "When form.submitted: Update contact, then wait 2 days, then Create a task" */
+/** "form.submitted" as people read it. */
+const eventWords = (type: string) => type.replace(/[._]/g, ' ');
+
+/** "When form submitted: Update contact, then wait 2 days, then Create a task" */
 export function describeRecipe(recipe: Recipe, registry: ActionRegistry): string {
   const one = (s: RecipeStep): string => {
     if ('do' in s) {
@@ -444,7 +450,7 @@ export function describeRecipe(recipe: Recipe, registry: ActionRegistry): string
       return `wait until ${n === 0 ? '' : `${plural(Math.abs(n), 'day')} ${n < 0 ? 'before' : 'after'} `}${day}`;
     }
     if ('waitFor' in s)
-      return `wait up to ${durationWords(s.upTo)} for ${s.waitFor}${s.ifNot === 'stop' ? ' (or stop)' : ''}`;
+      return `wait up to ${durationWords(s.upTo)} for ${eventWords(s.waitFor)}${s.ifNot === 'stop' ? ' (or stop)' : ''}`;
     const path = (steps: readonly RecipeStep[]) =>
       steps.length === 0 ? 'nothing' : steps.map(one).join(', then ');
     const paths = s.paths.map(
@@ -459,11 +465,11 @@ export function describeRecipe(recipe: Recipe, registry: ActionRegistry): string
       ? 'Started by hand'
       : recipe.startWhen === 'schedule' && recipe.schedule !== undefined
         ? `${describeSchedule({ type: 'schedule', segmentId: '', ...recipe.schedule })}, for the list ${recipe.schedule.list}`
-        : `When ${recipe.startWhen}`;
+        : `When ${eventWords(recipe.startWhen)}`;
   const stop =
     recipe.stopWhen === undefined || recipe.stopWhen.length === 0
       ? ''
-      : `; stops on ${recipe.stopWhen.join(', ')}`;
+      : `; stops on ${recipe.stopWhen.map(eventWords).join(', ')}`;
   return `${start}: ${recipe.steps.map(one).join(', then ')}${stop}`;
 }
 

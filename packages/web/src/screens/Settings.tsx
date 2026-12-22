@@ -7,6 +7,7 @@ import { Connections, LocalAi } from './Connections.js';
 import { SenderCheckCard } from './EmailExtras.js';
 import { AiStopCard } from './AiControl.js';
 import { RelayCard, SettingsTabs } from './Admin.js';
+import { LanguageCard } from './Language.js';
 import { SafetyCard } from './Safety.js';
 import { useTeam } from '../owners.js';
 import { Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
@@ -55,6 +56,7 @@ export function Settings({
     <>
       <Header title="Settings" />
       <SettingsTabs current="settings" can={can} />
+      <LanguageCard />
       <Card title="Your business">
         <form
           className="form-grid"
@@ -141,7 +143,7 @@ export function Settings({
       {can('saveDigestSettings') ? <DigestCard /> : null}
       <Connections />
       {can('checkSender') ? <SenderCheckCard /> : null}
-      {can('connectRelay') ? <RelayCard /> : null}
+      {can('connectRelay') ? <RelayCard can={can} /> : null}
       {can('safetyCheck') ? <SafetyCard /> : null}
       {can('backups') ? <BackupsCard canRestore={can('restoreBackup')} /> : null}
       <LocalAi />

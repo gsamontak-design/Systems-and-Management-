@@ -152,6 +152,8 @@ const PLACES = [
   ['ai_questions', ['question', 'answer', 'work', 'changes']],
   ['ai_memories', ['text']],
   ['ai_tests', ['question', 'expects', 'last_answer']],
+  ['web_lookups', ['sent']],
+  ['reach_messages', ['body']],
 ] as const;
 
 const naming = (columns: readonly string[], needles: readonly string[]) =>

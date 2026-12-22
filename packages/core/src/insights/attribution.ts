@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
 import { defaultCurrency, formatMoney } from '../revenue/money.js';
-import { convertCents, PAYMENT_KEPT } from '../revenue/currency.js';
+import { convertCents, MONEY_IN } from '../revenue/currency.js';
 import { periodSchema, resolvePeriod, type Period } from './period.js';
 
 /**
@@ -148,10 +148,8 @@ export function attributeRevenue(ctx: Ctx, options: AttributionOptions = {}): At
 
   const payments = ctx.db
     .prepare(
-      `SELECT ${PAYMENT_KEPT('p')} AS amount_cents, p.paid_at, i.currency, i.contact_id
-       FROM payments p JOIN invoices i ON i.id = p.invoice_id
-       WHERE p.paid_at >= ? AND p.paid_at < ?
-       ORDER BY p.paid_at, p.id`,
+      `SELECT p.kept AS amount_cents, p.paid_at, p.currency, p.contact_id
+       FROM ${MONEY_IN} p WHERE p.paid_at >= ? AND p.paid_at < ? ORDER BY p.paid_at`,
     )
     .all(period.start, period.end) as {
     amount_cents: number;

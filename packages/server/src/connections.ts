@@ -19,6 +19,9 @@ import {
   builtInActions,
   checkDiscord,
   checkFeeds,
+  hasShops,
+  sendBasketEmails,
+  syncShops,
   createLiveLinks,
   listLiveLinks,
   type openLiveSocket,
@@ -73,7 +76,15 @@ import {
   expirePoints,
   pushChatReplies,
   aiStopped,
+  answerReach,
+  createSlackChat,
+  otherEngineStatus,
+  reachSettings,
+  reachWaiting,
+  answerAiVisitors,
   answerChats,
+  publishAiDoor,
+  tidyAiVisitors,
   collectChatFiles,
   collectFormFiles,
   collectPortalUploads,
@@ -87,7 +98,9 @@ import {
   translateChats,
   readSecret,
   recomputeScores,
+  hasLogTargets,
   runOutgoingWebhooks,
+  sendLogs,
   checkAssetRenewals,
   clearOldAiQuestions,
   checkContracts,
@@ -139,6 +152,7 @@ import {
   type StripeAccount,
   type Workspace,
 } from '@sam/core';
+import { createHookReplies } from './hookReplies.js';
 import { pushPortal } from './portalPush.js';
 import { readersOf } from './readers.js';
 
@@ -256,6 +270,8 @@ export interface AiState extends OllamaStatus {
   ready: boolean;
   download: { model: string; status: string; percent: number | null; error: string | null } | null;
   ollamaDownloadUrl: string;
+  /** The other computer whose AI answers instead of this one's, or null. */
+  elsewhere: string | null;
 }
 
 export interface MailboxStatus extends MailboxInfo {
@@ -365,10 +381,13 @@ const JOBS = {
   backup: { label: 'Daily backup', everyMs: 3_600_000 },
   safeCopy: { label: 'Copy to another place', everyMs: 3_600_000 },
   webhooks: { label: 'Outgoing webhooks', everyMs: 15_000 },
+  logs: { label: 'Sending logs to your monitoring tool', everyMs: 60_000 },
   rates: { label: 'Daily exchange rates', everyMs: 3_600_000 },
   feeds: { label: 'Feeds that start automations', everyMs: 60_000 },
+  shops: { label: 'Online shops', everyMs: 600_000 },
   discord: { label: 'Discord messages that start automations', everyMs: 60_000 },
   live: { label: 'Live links', everyMs: 5_000 },
+  reach: { label: 'Questions from your team by text and in Slack', everyMs: 5_000 },
   details: { label: 'New details and deals from emails', everyMs: 60_000 },
   agents: { label: 'AI agents with a schedule', everyMs: 60_000 },
   places: { label: 'Finding customers’ places from postcodes', everyMs: LOOKUP_EVERY_MS },
@@ -517,6 +536,20 @@ export function createBackground(
     deps.openLive === undefined ? {} : { open: deps.openLive },
   );
 
+  const hookReplies = createHookReplies({
+    ctx,
+    registry,
+    fetch: fetchImpl,
+    onError: (error) => options.onError?.('relay', error),
+  });
+
+  const slackChat = createSlackChat(ctx, {
+    ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    ...(deps.openLive === undefined ? {} : { open: deps.openLive }),
+  });
+  /** With lighter work, the AI only answers people: its own guesses wait. */
+  const spare = () => !reachSettings(ctx).light;
+
   const active: Record<JobName, () => boolean> = {
     automations: () => true,
     mailbox: () => listMailboxes(ctx).some((m) => readMailbox(ctx, m.id)?.imap != null),
@@ -533,8 +566,10 @@ export function createBackground(
     safeCopy: () =>
       options.workspace !== undefined && awayBackupStatus(ctx, options.workspace) !== null,
     webhooks: () => true,
+    logs: () => hasLogTargets(ctx),
     rates: () => ratesAutoUpdate(ctx),
     feeds: () => hasFeeds(ctx),
+    shops: () => hasShops(ctx),
     discord: () => readsDiscord(ctx),
     live: () => liveLinks.busy() || listLiveLinks(ctx).some((l) => l.active),
     places: () => addressLookupOn(ctx),
@@ -542,7 +577,8 @@ export function createBackground(
     agents: () => hasScheduledAgents(ctx),
     answers: () => getRelayConnection(ctx) !== null,
     texts: () => getSmsAccount(ctx) !== null,
-    moods: () => chatModel !== null && ticketMoodOn(ctx) && aiStopped(ctx) === null,
+    moods: () => chatModel !== null && ticketMoodOn(ctx) && aiStopped(ctx) === null && spare(),
+    reach: () => reachSettings(ctx).slack || slackChat.busy() || reachWaiting(ctx),
   };
 
   // Two jobs send chat replies; one after the other, so none goes out twice.
@@ -598,6 +634,7 @@ export function createBackground(
       if (wrong.length > 0) throw new Error(wrong.join(' '));
     },
     relay: async () => {
+      hookReplies.sync();
       const before = latestPortalNews(ctx);
       // Before too: the first time, it tells texts from before the inbox had them from new ones.
       takeTextsIn(ctx);
@@ -613,6 +650,8 @@ export function createBackground(
         // Codes for people who are signing, and copies of what was signed.
         await sendSignatureMail(ctx, email, fetchImpl);
       }
+      await answerAiVisitors(ctx, sendingBox(ctx) === null ? null : email, fetchImpl);
+      await publishAiDoor(ctx, fetchImpl);
     },
     stripe: async () => {
       const done = await syncStripePayments(ctx, fetchImpl);
@@ -645,6 +684,7 @@ export function createBackground(
       checkServiceTargets(ctx);
       takeDueReminders(ctx);
       clearOldAiQuestions(ctx);
+      tidyAiVisitors(ctx);
       return Promise.resolve();
     },
     publish: async () => {
@@ -699,14 +739,26 @@ export function createBackground(
       return Promise.resolve();
     },
     webhooks: () => runOutgoingWebhooks(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    logs: () => sendLogs(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     rates: () => refreshRatesIfDue(ctx, fetchImpl),
     discord: () => checkDiscord(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     live: () => liveLinks.sync(),
+    reach: async () => {
+      await slackChat.sync();
+      await answerReach(ctx, { model: chatModel, registry, sms, slack: slackChat.send() });
+    },
     feeds: () => checkFeeds(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    shops: async () => {
+      const shopDeps = deps.fetch === undefined ? {} : { fetch: deps.fetch };
+      const { fresh, problems } = await syncShops(ctx, shopDeps);
+      if (sendingBox(ctx) !== null) await sendBasketEmails(ctx, email, fresh);
+      if (problems.length > 0) throw new Error(problems.join('; '));
+    },
     places: () => lookUpNextPlace(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     details: async () => {
       keepDetailsCurrent(ctx, registry);
-      if (chatModel !== null) await progressFromEmails(ctx, { model: chatModel, registry });
+      if (chatModel !== null && spare())
+        await progressFromEmails(ctx, { model: chatModel, registry });
     },
     agents: () => runDueAgents(ctx, { model: chatModel, registry, mcp }),
     answers: async () => {
@@ -718,7 +770,7 @@ export function createBackground(
         if (saved + refused > 0) await portal();
         await collectFormFiles(ctx, options.workspace, fetchImpl);
       }
-      if (chatModel !== null && getAiAnswers(ctx).translate && aiStopped(ctx) === null) {
+      if (chatModel !== null && getAiAnswers(ctx).translate && aiStopped(ctx) === null && spare()) {
         await translateChats(ctx, chatModel);
       }
     },
@@ -761,6 +813,13 @@ export function createBackground(
   let download: AiState['download'] = null;
   const engine = options.engine ?? null;
   async function aiStatus(): Promise<AiState> {
+    const other = otherEngineStatus(ctx);
+    const own = await ownAiStatus();
+    return other.on
+      ? { ...own, ready: true, unavailable: null, model: other.model, elsewhere: other.address }
+      : own;
+  }
+  async function ownAiStatus(): Promise<AiState> {
     if (engine !== null) {
       const e = engine.status();
       return {
@@ -775,6 +834,7 @@ export function createBackground(
         ready: e.downloaded,
         download: e.download,
         ollamaDownloadUrl: 'https://ollama.com/download',
+        elsewhere: null,
       };
     }
     const status = await ollamaStatus(ollama);
@@ -791,6 +851,7 @@ export function createBackground(
         status.models.some((m) => m === options.model || m === `${options.model ?? ''}:latest`),
       download,
       ollamaDownloadUrl: 'https://ollama.com/download',
+      elsewhere: null,
     };
   }
 
@@ -969,6 +1030,8 @@ export function createBackground(
       timers.length = 0;
       for (const id of [...smtp.keys()]) hangUp(id);
       liveLinks.stop();
+      hookReplies.stop();
+      slackChat.stop();
     },
   };
 }

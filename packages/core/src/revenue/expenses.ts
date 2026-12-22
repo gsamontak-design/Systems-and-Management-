@@ -328,3 +328,6 @@ export function billExpenses(ctx: Ctx, ids: string[]): Invoice {
     return invoice;
   })();
 }
+
+/** What the public API's description is made from. */
+export const expenseSchemas = { create: createSchema, update: updateSchema, list: filterSchema };

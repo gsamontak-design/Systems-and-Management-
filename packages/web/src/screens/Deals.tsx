@@ -17,6 +17,7 @@ import { DealPlanCard } from './DealPlan.js';
 import { CallNotesCard } from './CallNotes.js';
 import { RenewalCard } from './MoneyExtras.js';
 import { WrittenContractsCard } from './WrittenContracts.js';
+import { say } from '../language.js';
 import { AiBadge, BulkLabels, LabelChips, LabelFilter, RecordLabels } from '../care.js';
 import { ActionButton } from '../kit.js';
 import { cheer } from '../mobius.js';
@@ -48,6 +49,7 @@ import {
 import { TimeCard } from './Time.js';
 import { ProjectsCard } from './Projects.js';
 import { CompetitorInput, DealCompetitor, NoNextStepCard, useNoNextStep } from './WorkReports.js';
+import { OthersOn } from '../others.js';
 
 /** One board column's totals (core's StageSummary). */
 interface StageSummary {
@@ -654,6 +656,7 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
   };
   return (
     <>
+      <OthersOn kind="deal" id={id} writing={false} />
       <Header title={d.name}>
         <AiBadge by={d.madeByAi} full />
         <Badge>{stage?.name ?? 'stage'}</Badge>
@@ -775,14 +778,16 @@ export function DealPage({ id, can }: { id: string; can: (op: string) => boolean
             {quotes.map((q) => (
               <li key={q.id}>
                 Quote <a href={`#/quotes/${q.id}`}>{q.title}</a> {money(q.totalCents, q.currency)}{' '}
-                <Badge>{q.status}</Badge>
+                <Badge>{say(q.status)}</Badge>
               </li>
             ))}
             {invoices.map((i) => (
               <li key={i.id}>
                 Invoice <a href={`#/money/${i.id}`}>INV-{i.number}</a>{' '}
                 {money(i.totalCents, i.currency)}{' '}
-                <Badge tone={i.overdue ? 'bad' : 'plain'}>{i.overdue ? 'overdue' : i.status}</Badge>
+                <Badge tone={i.overdue ? 'bad' : 'plain'}>
+                  {say(i.overdue ? 'overdue' : i.status)}
+                </Badge>
               </li>
             ))}
           </ul>
