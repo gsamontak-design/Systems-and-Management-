@@ -4121,4 +4121,54 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE workflow_versions DROP COLUMN made_by;
     `,
   },
+  {
+    version: 77,
+    name: 'shops_moving_in',
+    up: `
+      SELECT 1;
+    `,
+    down: `
+      SELECT 1;
+    `,
+  },
+  {
+    version: 78,
+    name: 'ai_front_door',
+    up: `
+      SELECT 1;
+    `,
+    down: `
+      SELECT 1;
+    `,
+  },
+  {
+    version: 79,
+    name: 'ai_reach',
+    up: `
+      SELECT 1;
+    `,
+    down: `
+      SELECT 1;
+    `,
+  },
+  {
+    version: 80,
+    name: 'other_computers',
+    up: `
+      SELECT 1;
+    `,
+    down: `
+      SELECT 1;
+    `,
+  },
+  {
+    version: 81,
+    name: 'public_api_languages',
+    up: `
+      SELECT 1;
+    `,
+    down: `
+      SELECT 1;
+    `,
+  },
 ];

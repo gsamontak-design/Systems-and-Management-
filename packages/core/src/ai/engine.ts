@@ -14,6 +14,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
@@ -293,6 +294,17 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
       throw new SamError(
         'CONFLICT',
         `${SAM_AI_NAME} isn't set up yet. Click "Set up ${SAM_AI_NAME}" to download it (one time).`,
+      );
+    }
+    // After an update macOS may ask whether SAM may use the drive its AI is on. Opening the file
+    // here waits for that answer in the background, so the rest of SAM keeps working.
+    try {
+      await open(modelPath).then((file) => file.close());
+    } catch (error) {
+      throw new SamError(
+        'CONFLICT',
+        `SAM may not open the folder ${SAM_AI_NAME} is in. Allow it in System Settings > Privacy & Security > Files & Folders, then try again.`,
+        { cause: error },
       );
     }
     stopLeftover();
