@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import type { Server as TlsServer } from 'node:tls';
 import hoodiecrow from 'hoodiecrow-imap';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -69,6 +70,10 @@ async function start(
     secureConnection: true,
     credentials: { key, cert },
     plugins: [],
+  });
+  // Without this, each small answer waits 40 ms on Linux.
+  (server as unknown as { server: TlsServer }).server.on('secureConnection', (s) => {
+    s.setNoDelay(true);
   });
   servers.push(server);
   await new Promise<void>((r) => {

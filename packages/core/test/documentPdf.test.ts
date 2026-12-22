@@ -1,5 +1,4 @@
 import { writeFileSync } from 'node:fs';
-import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   createCompany,
@@ -17,21 +16,8 @@ import {
 } from '../src/index.js';
 import { PdfWriter, printable, textWidth, wrapText } from '../src/revenue/pdf.js';
 import { makeCtx } from './helpers.js';
-import { withoutMac } from './batch3Signing.helpers.js';
+import { pagesOf, withoutMac } from './batch3Signing.helpers.js';
 
-/** Every page's drawing commands, with the plain text strings readable again. */
-function pagesOf(bytes: Buffer): string[] {
-  const raw = bytes.toString('latin1');
-  return [...raw.matchAll(/\/Contents (\d+) 0 R/g)].map((m) => {
-    const at = raw.indexOf(`\n${m[1] ?? ''} 0 obj`);
-    const start = raw.indexOf('stream\n', at) + 7;
-    const size = Number(/\/Length (\d+)/.exec(raw.slice(at, start))?.[1]);
-    const ops = inflateSync(bytes.subarray(start, start + size)).toString('latin1');
-    return ops.replace(/<([0-9A-F]+)>/g, (_, h: string) =>
-      Buffer.from(h, 'hex').toString('latin1'),
-    );
-  });
-}
 const keep = (name: string, bytes: Buffer) => {
   const dir = process.env.SAM_PDF_OUT;
   if (dir !== undefined) writeFileSync(`${dir}/${name}`, bytes);
