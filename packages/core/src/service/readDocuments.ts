@@ -198,7 +198,7 @@ export type PdfReader = (
  * inside SAM. PDFKit only reads the words: it runs no script and loads nothing.
  */
 const PDF_SCRIPT = `ObjC.import('PDFKit');
-function run(argv) {
+function read(argv) {
   const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0]));
   if (doc.isNil()) return JSON.stringify({ problem: 'damaged' });
   if (doc.isLocked) return JSON.stringify({ problem: 'locked' });
@@ -217,9 +217,14 @@ export interface MacScriptOptions {
   program?: string;
 }
 
+/** macOS may print notes of its own around the answer, on the same line too: this marks it. */
+const MARKED = `
+function run(argv) { return '<answer>' + read(argv) + '</answer>'; }`;
+
 /**
- * Runs one of the scripts here on a file, in the Mac's own script runner. `folder` is one of
- * SAM's own, so macOS asks nothing; the file in it is gone again afterwards.
+ * Runs one of the scripts here (its `read` gives JSON) on a file, in the Mac's own script
+ * runner. `folder` is one of SAM's own, so macOS asks nothing; the file in it is gone again
+ * afterwards.
  */
 export function runMacScript<T>(
   folder: string,
@@ -234,7 +239,7 @@ export function runMacScript<T>(
   return new Promise((resolve, reject) => {
     execFile(
       options.program ?? '/usr/bin/osascript',
-      ['-l', 'JavaScript', '-e', job.script, file, String(MAX_DOCUMENT_PAGES)],
+      ['-l', 'JavaScript', '-e', job.script + MARKED, file, String(MAX_DOCUMENT_PAGES)],
       { timeout: options.timeoutMs ?? 20_000, maxBuffer: 8 * 1024 * 1024, killSignal: 'SIGKILL' },
       (error, stdout) => {
         rmSync(own, { recursive: true, force: true });
@@ -246,8 +251,7 @@ export function runMacScript<T>(
           return;
         }
         try {
-          // macOS may print notes of its own first; the script's answer is the last line.
-          resolve(JSON.parse(stdout.trimEnd().split('\n').at(-1) ?? '') as T);
+          resolve(JSON.parse(/<answer>(.*)<\/answer>/s.exec(stdout)?.[1] ?? '') as T);
         } catch (cause) {
           fail(cause);
         }

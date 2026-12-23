@@ -8,7 +8,7 @@ export type BarcodeReader = (photo: Buffer) => Promise<string[]>;
 
 /** Barcode reading that comes with macOS (Vision), run on this Mac like the text reading is. */
 const BARCODE_SCRIPT = `ObjC.import('Vision');
-function run(argv) {
+function read(argv) {
   const handler = $.VNImageRequestHandler.alloc.initWithURLOptions($.NSURL.fileURLWithPath(argv[0]), $({}));
   const request = $.VNDetectBarcodesRequest.alloc.init;
   if (!handler.performRequestsError($([request]), $())) throw new Error('not read');
