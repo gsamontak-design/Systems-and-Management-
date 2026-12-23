@@ -1,5 +1,9 @@
 import {
   createCtx,
+  DATABASE_FILE,
+  fileState,
+  unlockWithStore,
+  type KeyStore,
   openWorkspace,
   openWorkspaceDatabase,
   resolveWorkspaceRoot,
@@ -68,13 +72,25 @@ export function parseArgs(
  * Opens the workspace and finds the user the key belongs to. `check` finds them again, so a
  * key that is stopped, or a person whose role changes, counts at once.
  */
-export function openForMcp(options: CliOptions): {
+export function openForMcp(
+  options: CliOptions,
+  keyStore?: (workspaceId: string) => KeyStore,
+): {
   ctx: Ctx;
   user: User;
   check: () => User;
   close: () => void;
 } {
-  const db = openWorkspaceDatabase(openWorkspace(options.workspace));
+  const workspace = openWorkspace(options.workspace);
+  const file = workspace.path(DATABASE_FILE);
+  // Only SAM itself locks the data; here a key is needed when it is locked already.
+  if (fileState(file) === 'locked') {
+    const store = keyStore?.(workspace.manifest.id);
+    if (store === undefined || unlockWithStore(file, store) === null) {
+      throw new SamError('DB_OPEN_FAILED', 'SAM’s data is locked. Open SAM first, then try again.');
+    }
+  }
+  const db = openWorkspaceDatabase(workspace);
   const ctx = createCtx(db);
   const check = () => userForAiKey(ctx, options.key);
   try {

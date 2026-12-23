@@ -255,6 +255,8 @@ export interface AppOptions {
   workspace?: Workspace;
   /** Asks the Mac whether FileVault is on (only in the running app). */
   fileVault?: ReadFileVault;
+  /** The key that locks the data file, when it is locked. */
+  dataKey?: string;
   /** How an AI app outside SAM starts SAM's connector (only in the running app). */
   aiApp?: { node: string; script: string };
   /** Makes, opens and throws away the practice copy (only in the running app). */
@@ -1208,7 +1210,7 @@ export function signedInAt(ctx: Ctx, req: IncomingMessage, door: CameBy['door'])
  */
 const ONLY_HERE = new Set(
   `setup openOutsideDoor connectAiApp createApiKey makeAddonKey startPasskey addPasskey startPasskeyLogin passkeyLogin
-   backupNow restoreBackup saveAwayBackup copyAwayNow bringBackCopy startPractice endPractice
+   backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy startPractice endPractice
    connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText`.split(/\s+/),
 );
 

@@ -46,7 +46,7 @@ export const NOT_IN_PRACTICE = new Set(
    createApiKey createInboundWebhook createOutgoingWebhook updateOutgoingWebhook testOutgoingWebhook
    saveLogTarget restartLogTarget testLogTarget
    connectApp refreshConnectedApp saveCalendarFeeds aiDownload getSpeechLanguage
-   backupNow restoreBackup saveAwayBackup copyAwayNow bringBackCopy saveRetention
+   backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy saveRetention
    startPractice endPractice setAddressLookup
    webLookup saveWebSearchKey saveAiReach startReachPhone startReachSlack saveSlackChat saveOtherEngine
    createUser updateUser disableUser changePassword startTwoStep confirmTwoStep turnOffTwoStep

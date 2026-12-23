@@ -12,7 +12,7 @@ import {
 import { join } from 'node:path';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
-import { openDatabase, type Db } from '../db/database.js';
+import { fileState, openDatabase, lockFile, type Db } from '../db/database.js';
 import { migrations } from '../db/migrations/index.js';
 import { DATABASE_FILE, type Workspace } from './workspace.js';
 
@@ -108,6 +108,16 @@ export function listBackups(workspace: Workspace): Backup[] {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
 }
 
+/**
+ * Locks the backups from before SAM locked its data, also those somebody put in a folder of
+ * their own there. A damaged one, and the files attached to records, stay as they are.
+ */
+export function lockBackups(workspace: Workspace): void {
+  for (const name of readdirSync(dir(workspace), { recursive: true, encoding: 'utf8' })) {
+    if (name.endsWith('.sqlite') && !name.startsWith('files')) lockFile(dir(workspace, name));
+  }
+}
+
 /** Deletes SAM's own daily backups beyond the newest `keep`. Returns the names deleted. */
 export function pruneBackups(workspace: Workspace, keep = KEEP_AUTOMATIC_BACKUPS): string[] {
   const old = listBackups(workspace)
@@ -156,8 +166,14 @@ export function checkCopy(file: string): void {
       );
     }
   } catch (cause) {
-    if (cause instanceof SamError) throw cause;
-    throw new SamError('VALIDATION', 'That backup is damaged or is not a SAM backup', { cause });
+    if (cause instanceof SamError && cause.code !== 'DB_OPEN_FAILED') throw cause;
+    throw new SamError(
+      'VALIDATION',
+      fileState(file) === 'locked'
+        ? 'That backup is damaged or is not a SAM backup, or it was locked on another computer'
+        : 'That backup is damaged or is not a SAM backup',
+      { cause },
+    );
   } finally {
     db?.close();
   }

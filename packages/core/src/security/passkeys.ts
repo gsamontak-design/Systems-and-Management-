@@ -178,6 +178,21 @@ const newSchema = z
   })
   .strict();
 
+/** Asks for the password once more, so an unlocked screen is not enough. */
+export function provePassword(ctx: Ctx, user: User, password: string, doing: string): void {
+  if (tooManyTries(ctx, 'passkey.failed', user.id)) {
+    throw new SamError('RATE_LIMITED', 'Too many wrong passwords; try again in 15 minutes');
+  }
+  const hash = ctx.db
+    .prepare('SELECT password_hash FROM users WHERE id = ?')
+    .pluck()
+    .get(user.id) as string;
+  if (!verifyPassword(password, hash)) {
+    failed(ctx, user, `Wrong password while ${doing}`);
+    throw new SamError('FORBIDDEN', 'The current password is not right');
+  }
+}
+
 /** Saves a passkey the browser just made. `origin` is the address SAM is open at. */
 export function addPasskey(
   ctx: Ctx,
@@ -187,17 +202,7 @@ export function addPasskey(
 ): Passkey {
   requireSelf(ctx, user);
   const v = parseInput(newSchema, input, 'passkey');
-  if (tooManyTries(ctx, 'passkey.failed', user.id)) {
-    throw new SamError('RATE_LIMITED', 'Too many wrong passwords; try again in 15 minutes');
-  }
-  const hash = ctx.db
-    .prepare('SELECT password_hash FROM users WHERE id = ?')
-    .pluck()
-    .get(user.id) as string;
-  if (!verifyPassword(v.password, hash)) {
-    failed(ctx, user, 'Wrong password while adding a passkey');
-    throw new SamError('FORBIDDEN', 'The current password is not right');
-  }
+  provePassword(ctx, user, v.password, 'adding a passkey');
   checkClient(ctx, bytes(v.clientData), 'webauthn.create', origin, user.id);
   const device = bytes(v.device);
   const { flags, count } = checkDevice(device);

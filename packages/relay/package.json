@@ -7,6 +7,6 @@
   "main": "dist/worker.js",
   "types": "dist/worker.d.ts",
   "devDependencies": {
-    "better-sqlite3": "13.2.0"
+    "better-sqlite3": "npm:better-sqlite3-multiple-ciphers@13.2.0"
   }
 }

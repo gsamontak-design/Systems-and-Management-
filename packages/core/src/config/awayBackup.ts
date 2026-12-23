@@ -17,6 +17,7 @@ import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
+import { unlockCopy } from '../db/database.js';
 import { parseInput } from '../crm/validation.js';
 import { readSecret, saveSecret } from '../security/secretBox.js';
 import { audit } from '../team/audit.js';
@@ -289,6 +290,8 @@ function makeCopy(ctx: Ctx, workspace: Workspace, s: Stored): void {
   try {
     const made = join(scratch, 'made.sqlite');
     copyDatabase(ctx.db, made);
+    // A copy for another place must open on another Mac: only its own passphrase locks it.
+    unlockCopy(made);
     const bytes = readFileSync(made);
     writeWhole(target, key === null ? bytes : lock(bytes, key));
     copyFiles(workspace.path('files'), join(to, 'files'), key);

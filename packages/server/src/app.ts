@@ -10,6 +10,10 @@ import {
   initWorkspace,
   openWorkspaceDatabase,
   protectSecrets,
+  DATABASE_FILE,
+  fileState,
+  tellAboutRecoveryCode,
+  unlockWithStore,
   recommendedModel,
   resolveWorkspaceRoot,
   SamError,
@@ -25,6 +29,8 @@ import {
 } from '@sam/core';
 import { createBackground, type Background, type ConnectionDeps } from './connections.js';
 import type { ReadFileVault } from './diskEncryption.js';
+import { listen } from './listen.js';
+import { askForKey } from './unlockPage.js';
 import { createPractice, type Practice } from './practice.js';
 import type { AppOptions } from './api.js';
 import { createOutside, type NetworkCard } from './outside.js';
@@ -84,19 +90,6 @@ export interface RunningApp {
   stop: () => Promise<void>;
 }
 
-function listen(server: Server, port: number): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const fail = (error: Error) => {
-      reject(error);
-    };
-    server.once('error', fail);
-    server.listen(port, '127.0.0.1', () => {
-      server.off('error', fail);
-      resolve();
-    });
-  });
-}
-
 /**
  * Starts SAM: the screens, the app API, the automations and the background work (mailbox,
  * relay, Stripe, invoices, scores). Listens on 127.0.0.1 only.
@@ -124,6 +117,8 @@ export async function startApp(
     localAi?: { serverPath: string; dir?: string; memoryBytes?: number };
     /** Where the key that encrypts the connections' secrets is kept. Left out: not encrypted. */
     keyStore?: (workspaceId: string) => KeyStore;
+    /** Told the address where SAM asks for the recovery code, when the data can't be opened. */
+    onLocked?: (url: string) => void;
     /** Asks the Mac whether FileVault is on. */
     fileVault?: ReadFileVault;
     /** How an AI app outside SAM starts SAM's connector. */
@@ -137,11 +132,18 @@ export async function startApp(
   },
 ): Promise<RunningApp> {
   const workspace = initWorkspace(options.workspace, { name: 'SAM' });
-  const db = openWorkspaceDatabase(workspace, { restore: true });
-  if (options.keyStore !== undefined) {
-    protectSecrets(db, options.keyStore(workspace.manifest.id));
+  const store = options.keyStore?.(workspace.manifest.id);
+  const file = workspace.path(DATABASE_FILE);
+  let at = options.port;
+  let dataKey = store === undefined ? null : unlockWithStore(file, store);
+  if (store !== undefined && dataKey === null && fileState(file) === 'locked') {
+    const { portTries = 0, onLocked: waiting } = options;
+    ({ key: dataKey, port: at } = await askForKey({ file, store, port: at, portTries, waiting }));
   }
+  const db = openWorkspaceDatabase(workspace, { restore: true });
+  if (store !== undefined) protectSecrets(db, store);
   const ctx = createCtx(db);
+  tellAboutRecoveryCode(ctx);
   const engine =
     options.model === null || options.localAi === undefined
       ? null
@@ -216,6 +218,7 @@ export async function startApp(
       connections: background.connections,
       workspace,
       ...(options.webDir === undefined ? {} : { webDir: options.webDir }),
+      ...(dataKey === null ? {} : { dataKey }),
       ...(options.fileVault === undefined ? {} : { fileVault: options.fileVault }),
       ...(options.relayFile === undefined ? {} : { relayFile: options.relayFile }),
       ...(options.aiApp === undefined ? {} : { aiApp: options.aiApp }),
@@ -240,19 +243,12 @@ export async function startApp(
   });
   served.app.outside = outside;
   const server = createSamServer(served);
-  const tries = options.portTries ?? 0;
-  for (let i = 0; ; i += 1) {
-    try {
-      await listen(server, options.port === 0 ? 0 : options.port + i);
-      break;
-    } catch (error) {
-      const busy = (error as { code?: unknown }).code === 'EADDRINUSE';
-      if (!busy || i >= tries) {
-        if (retry !== null) clearInterval(retry);
-        db.close();
-        throw error;
-      }
-    }
+  try {
+    await listen(server, at, options.portTries);
+  } catch (error) {
+    if (retry !== null) clearInterval(retry);
+    db.close();
+    throw error;
   }
   if (options.registry === undefined) {
     background.start({

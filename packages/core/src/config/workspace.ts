@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { SamError } from '../errors.js';
-import { openDatabase, type Db } from '../db/database.js';
+import { openDatabase, lockFile, type Db } from '../db/database.js';
 import { migrateUp } from '../db/migrate.js';
 import { migrations } from '../db/migrations/index.js';
 import { shutAfterRestore } from '../security/shutAfterRestore.js';
@@ -122,6 +122,9 @@ export function openWorkspaceDatabase(
   options: { restore?: boolean } = {},
 ): Db {
   const restored = options.restore === true ? applyPendingRestore(workspace) : null;
+  // Once, for data from before SAM locked it, or a backup from then. If it can't be done now,
+  // everything still works and SAM tries again the next time it opens.
+  lockFile(workspace.path(DATABASE_FILE));
   const db = openDatabase(workspace.path(DATABASE_FILE));
   try {
     migrateUp(db, migrations);

@@ -1,4 +1,7 @@
 import {
+  dataLockStatus,
+  SamError,
+  showRecoveryCode,
   addPasskey,
   aiAppSetup,
   createAiConnection,
@@ -25,11 +28,23 @@ export const safetyOps: Record<string, Operation> = {
     reads: true,
     run: async (c, _a, { options }) => ({
       secrets: secretStatus(c),
+      file: options.dataKey === undefined ? null : dataLockStatus(c),
       disk:
         options.workspace === undefined || options.fileVault === undefined
           ? null
           : await diskEncryption(options.workspace.root, options.fileVault),
     }),
+  },
+
+  /** The one thing that opens the data on another Mac, so it never leaves this computer. */
+  showRecoveryCode: {
+    permission: 'manage_team',
+    run: (c, a, { user, options }) => {
+      if (options.dataKey === undefined) {
+        throw new SamError('CONFLICT', 'The data file is not locked, so there is no code');
+      }
+      return { code: showRecoveryCode(c, user, str(a, 'password'), options.dataKey) };
+    },
   },
 
   // ---- Roles, and who sees what ----

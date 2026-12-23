@@ -14,6 +14,7 @@ import {
   ratesAutoUpdate,
   refreshRatesIfDue,
   autoBackup,
+  lockBackups,
   billRecurringInvoices,
   openRecurringTickets,
   builtInActions,
@@ -730,6 +731,7 @@ export function createBackground(
     backup: () => {
       if (options.workspace !== undefined) {
         autoBackup(ctx, options.workspace);
+        lockBackups(options.workspace);
         retentionIfDue(ctx, options.workspace);
       }
       return Promise.resolve();

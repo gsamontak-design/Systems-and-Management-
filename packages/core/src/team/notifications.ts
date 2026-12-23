@@ -124,6 +124,8 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `The webhook “${typeof p.name === 'string' ? p.name : 'unnamed'}” was turned off after 20 failed tries in a row. Check the address in Settings > Connections.`,
   'logs.stopped': (_who, p) =>
     `Sending SAM’s log to “${text(p.name, 'a tool')}” stopped after about a day of failed tries. See Settings > Send logs.`,
+  'data.locked': () =>
+    'SAM’s data file is now locked. Write down the recovery code, or you could lose everything with this computer: Settings > Is my data safe on this Mac?',
   /** `dueText` is the due time in the reader's own time zone. */
   'task.reminder': (_who, p) =>
     `Reminder: “${text(p.title, 'a task')}”${typeof p.dueText === 'string' ? `, due ${p.dueText}` : ''}`,
@@ -156,7 +158,7 @@ export function listNotifications(
   // whoever asked; everything else to the contact's owner (or all).
   const mine = `(CASE WHEN e.type = 'team.mentioned'
       THEN EXISTS (SELECT 1 FROM json_each(e.properties, '$.userIds') WHERE value = @me)
-      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested', 'number.unusual')
+      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested', 'number.unusual', 'data.locked')
       THEN EXISTS (SELECT 1 FROM users u LEFT JOIN roles r ON r.id = u.custom_role_id
         WHERE u.id = @me AND (u.role IN ('owner', 'admin') OR r.permissions LIKE '%"configure"%'))
       WHEN e.type IN ('quote.approval_decided', 'marketing.approval_decided', 'change.approval_decided')
