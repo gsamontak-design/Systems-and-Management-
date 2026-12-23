@@ -1,0 +1,5 @@
+# HTTPS in front of SAM. Replace the name with your own, whose DNS points to this server.
+# Caddy gets the certificate by itself and tells SAM who is asking.
+sam.example.com {
+	reverse_proxy 127.0.0.1:4100
+}

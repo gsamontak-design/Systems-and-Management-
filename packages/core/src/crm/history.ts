@@ -40,6 +40,18 @@ export function diffFields<T extends Tracked>(
   return changes;
 }
 
+/** The name to show for the AI that is making this change, or null when it isn't an AI. */
+export function madeByAi(ctx: Ctx): string | null {
+  const a = ctx.actor;
+  return ctx.ai ?? (a?.kind === 'assistant' || a?.kind === 'mcp' ? (a.name ?? 'AI') : null);
+}
+
+/** `ctx` for making a change the AI worked out and a person said yes to. */
+export function approvedAi(ctx: Ctx, ai = 'AI'): Ctx {
+  const by = ctx.actor?.kind === 'user' ? ctx.actor.name : null;
+  return { ...ctx, ai: by === null ? ai : `${ai} (approved by ${by})` };
+}
+
 /** Who to credit: the person, or the AI, an automation, an import or SAM itself. */
 function changedBy(ctx: Ctx): { by: string; name: string | null } {
   const a = ctx.actor;
@@ -49,8 +61,9 @@ function changedBy(ctx: Ctx): { by: string; name: string | null } {
       name: a === undefined || a.name === null ? null : `Import by ${a.name}`,
     };
   }
+  const ai = madeByAi(ctx);
+  if (ai !== null) return { by: 'ai', name: ai };
   if (ctx.origin !== undefined || a?.kind === 'workflow') return { by: 'automation', name: null };
-  if (a?.kind === 'assistant' || a?.kind === 'mcp') return { by: 'ai', name: a.name };
   if (a?.kind === 'user' && a.id !== null) return { by: a.id, name: a.name };
   return { by: 'system', name: a?.name ?? null };
 }
@@ -126,8 +139,9 @@ interface ChangeRow {
   changed_at: string;
 }
 
-const LABELS: Record<string, string> = {
+const FIELD_LABELS: Record<string, string> = {
   email: 'Email',
+  otherEmails: 'Other emails',
   firstName: 'First name',
   lastName: 'Last name',
   phone: 'Phone',
@@ -152,9 +166,13 @@ const LABELS: Record<string, string> = {
   stageId: 'Stage',
   pipelineId: 'Pipeline',
   reason: 'Reason',
+  competitor: 'Competitor',
+  labels: 'Labels',
+  place: 'Place on the map',
 };
 
-const BY: Record<string, string> = {
+/** Who a change is put down to when no person made it. */
+export const BY: Record<string, string> = {
   ai: 'AI',
   automation: 'Automation',
   import: 'Import',
@@ -184,6 +202,48 @@ const listSchema = z
   .strict();
 export type HistoryQuery = z.input<typeof listSchema>;
 
+/** How one record's fields and their stored values read to people (names, not ids). */
+export function fieldReader(
+  ctx: Ctx,
+  type: HistoryRecord,
+  id: string,
+): {
+  label: (field: string) => string;
+  show: (field: string, raw: string | null) => string | null;
+} {
+  const customs = new Map(listCustomFields(ctx, type).map((f) => [f.key, f.label]));
+  const currency =
+    type === 'deal'
+      ? ((
+          ctx.db.prepare('SELECT currency FROM deals WHERE id = ?').get(id) as
+            { currency: string } | undefined
+        )?.currency ?? 'USD')
+      : 'USD';
+  const show = (field: string, raw: string | null): string | null => {
+    if (field === 'archivedAt') return raw === null || raw === 'null' ? 'No' : 'Yes';
+    const value = raw === null ? null : (JSON.parse(raw) as unknown);
+    if (value === null || value === undefined || value === '') return null;
+    if (field === 'amountCents' && typeof value === 'number') return formatMoney(value, currency);
+    if (field === 'lifecycleStage' && typeof value === 'string') return value.replace(/_/g, ' ');
+    const sql = field.startsWith('link:') ? LOOKUPS.contactId : LOOKUPS[field];
+    if (sql !== undefined && typeof value === 'string') {
+      const row = ctx.db.prepare(sql).get(value) as { name: string | null } | undefined;
+      return row?.name ?? '(removed)';
+    }
+    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+    if (Array.isArray(value)) return value.map(String).join(', ');
+    return typeof value === 'string' ? value : JSON.stringify(value);
+  };
+  const label = (field: string) =>
+    field.startsWith('custom.')
+      ? (customs.get(field.slice(7)) ?? field.slice(7))
+      : // A link to someone else, by the name it had (see contactLinks.ts).
+        field.startsWith('link:')
+        ? field.slice(5)
+        : (FIELD_LABELS[field] ?? field);
+  return { label, show };
+}
+
 /** A record's changes, newest first. */
 export function recordHistory(ctx: Ctx, query: HistoryQuery): Page<RecordChange> {
   const v = parseInput(listSchema, query, 'history query');
@@ -195,37 +255,13 @@ export function recordHistory(ctx: Ctx, query: HistoryQuery): Page<RecordChange>
        ORDER BY r.id DESC LIMIT ?`,
     )
     .all(v.type, v.id, v.after ?? null, v.after ?? null, limit + 1) as ChangeRow[];
-  const customs = new Map(listCustomFields(ctx, v.type).map((f) => [f.key, f.label]));
-  const currency =
-    v.type === 'deal'
-      ? ((
-          ctx.db.prepare('SELECT currency FROM deals WHERE id = ?').get(v.id) as
-            { currency: string } | undefined
-        )?.currency ?? 'USD')
-      : 'USD';
-  const show = (field: string, raw: string | null): string | null => {
-    const value = raw === null ? null : (JSON.parse(raw) as unknown);
-    if (value === null || value === undefined || value === '') return null;
-    if (field === 'archivedAt') return 'Yes';
-    if (field === 'amountCents' && typeof value === 'number') return formatMoney(value, currency);
-    if (field === 'lifecycleStage' && typeof value === 'string') return value.replace(/_/g, ' ');
-    const sql = LOOKUPS[field];
-    if (sql !== undefined && typeof value === 'string') {
-      const row = ctx.db.prepare(sql).get(value) as { name: string | null } | undefined;
-      return row?.name ?? '(removed)';
-    }
-    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-    if (Array.isArray(value)) return value.map(String).join(', ');
-    return typeof value === 'string' ? value : JSON.stringify(value);
-  };
+  const { label, show } = fieldReader(ctx, v.type, v.id);
   return toPage(rows, limit, (r) => ({
     id: r.id,
     field: r.field,
-    label: r.field.startsWith('custom.')
-      ? (customs.get(r.field.slice(7)) ?? r.field.slice(7))
-      : (LABELS[r.field] ?? r.field),
-    from: r.field === 'archivedAt' && r.old_value === 'null' ? 'No' : show(r.field, r.old_value),
-    to: r.field === 'archivedAt' && r.new_value === 'null' ? 'No' : show(r.field, r.new_value),
+    label: label(r.field),
+    from: show(r.field, r.old_value),
+    to: show(r.field, r.new_value),
     changedBy: r.changed_by,
     changedByName: r.user_name ?? r.changed_by_name ?? BY[r.changed_by] ?? 'Someone',
     changedAt: r.changed_at,

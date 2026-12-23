@@ -5,7 +5,8 @@ import { notFound, parseInput } from '../crm/validation.js';
 import { recordEvent } from '../events/events.js';
 import { insertInvoice, type Invoice, type InvoiceStatus } from './invoices.js';
 import { totalsOf, type NewLine, type Totals } from './lines.js';
-import { lineTotals } from './money.js';
+import { chosenLines } from './choices.js';
+import { lineTotals, near } from './money.js';
 import { getQuote, quoteLabel } from './quotes.js';
 
 /**
@@ -65,8 +66,6 @@ interface LineRow {
 }
 
 export const orderLabel = (o: { number: number }) => `SO-${String(o.number)}`;
-/** Quantities have at most 3 decimals; adding them must not drift. */
-const near = (n: number) => Math.round(n * 1000) / 1000;
 
 function fromRow(ctx: Ctx, r: Row): SalesOrder {
   const lines = (
@@ -150,6 +149,18 @@ export function orderFromQuote(ctx: Ctx, quoteId: string): SalesOrder {
     const existing = ctx.db.prepare('SELECT id FROM sales_orders WHERE quote_id = ?').get(q.id) as
       { id: string } | undefined;
     if (existing !== undefined) return getOrder(ctx, existing.id);
+    const staged = ctx.db
+      .prepare(
+        `SELECT i.number FROM payment_stages s JOIN invoices i ON i.id = s.invoice_id
+         WHERE s.quote_id = ? AND i.status <> 'void'`,
+      )
+      .get(q.id) as { number: number } | undefined;
+    if (staged !== undefined) {
+      throw new SamError(
+        'CONFLICT',
+        `${quoteLabel(q)} is already being invoiced in stages (INV-${String(staged.number)}), so an order would invoice it twice`,
+      );
+    }
     if (q.status !== 'accepted') {
       throw new SamError('CONFLICT', `${quoteLabel(q)} hasn't been accepted`);
     }
@@ -174,7 +185,7 @@ export function orderFromQuote(ctx: Ctx, quoteId: string): SalesOrder {
       `INSERT INTO sales_order_lines (id, order_id, position, product_id, name, description, quantity,
          unit_price_cents, discount_bp, tax_rate_bp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    q.lines.forEach((l, i) => {
+    chosenLines(q.lines).forEach((l, i) => {
       add.run(
         ctx.newId(),
         id,
@@ -188,6 +199,10 @@ export function orderFromQuote(ctx: Ctx, quoteId: string): SalesOrder {
         l.taxRateBp,
       );
     });
+    // The stages agreed on the quote are now the order's.
+    ctx.db
+      .prepare('UPDATE payment_stages SET quote_id = NULL, order_id = ? WHERE quote_id = ?')
+      .run(id, q.id);
     const order = getOrder(ctx, id);
     if (order.contactId !== null) {
       recordEvent(ctx, {
@@ -290,6 +305,12 @@ export function invoiceOrder(
   );
   return ctx.db.transaction(() => {
     const order = openOrder(ctx, id);
+    if (ctx.db.prepare('SELECT 1 FROM payment_stages WHERE order_id = ?').get(order.id)) {
+      throw new SamError(
+        'CONFLICT',
+        `${orderLabel(order)} is invoiced in stages; make the invoice from its stages`,
+      );
+    }
     const wanted = (
       v.lines?.map((l) => ({ line: lineOf(order, l.lineId), quantity: near(l.quantity) })) ??
       order.lines.map((line) => ({ line, quantity: near(line.quantity - line.invoiced) }))

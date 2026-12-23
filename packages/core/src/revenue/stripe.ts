@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
+import { readSecret, saveSecret } from '../security/secretBox.js';
 import { getSettings } from '../settings/settings.js';
 import {
   getInvoice,
@@ -10,6 +11,7 @@ import {
   listInvoices,
   paymentLinkId,
   recordPayment,
+  rightPaymentLink,
   setPaymentLink,
   type Invoice,
 } from './invoices.js';
@@ -28,7 +30,8 @@ const accountSchema = z
   .object({
     /**
      * A secret key, or better a restricted key ("rk_") allowed to write Payment Links and
-     * read Checkout Sessions.
+     * read Checkout Sessions (and write Refunds, to send money back; for saved cards, see
+     * explainStripeError).
      */
     secretKey: z
       .string()
@@ -40,11 +43,7 @@ export type StripeAccount = z.infer<typeof accountSchema>;
 
 export function saveStripeAccount(ctx: Ctx, input: StripeAccount): { live: boolean } {
   const v = parseInput(accountSchema, input, 'Stripe key');
-  ctx.db
-    .prepare(
-      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    )
-    .run(ACCOUNT_KEY, JSON.stringify(v));
+  saveSecret(ctx, ACCOUNT_KEY, JSON.stringify(v));
   return { live: v.secretKey.includes('_live_') };
 }
 
@@ -55,9 +54,8 @@ export function stripeStatus(ctx: Ctx): { connected: false } | { connected: true
 }
 
 function stripeKey(ctx: Ctx): string | null {
-  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(ACCOUNT_KEY) as
-    { value: string } | undefined;
-  return row === undefined ? null : (JSON.parse(row.value) as StripeAccount).secretKey;
+  const saved = readSecret(ctx, ACCOUNT_KEY);
+  return saved === null ? null : (JSON.parse(saved) as StripeAccount).secretKey;
 }
 
 /** Currencies Stripe counts in whole units (no cents). */
@@ -99,18 +97,20 @@ export function explainStripeError(status: number, message: string | undefined):
   if (status === 401)
     return 'Stripe did not accept the key. Check it in Stripe under Developers > API keys.';
   if (status === 403) {
-    return 'The Stripe key is not allowed to do this. Give it Payment Links (write) and Checkout Sessions (read).';
+    return 'The Stripe key is not allowed to do this. Give it Payment Links (write) and Checkout Sessions (read), and Refunds (write) to send money back. For automatic card payments it also needs Customers, Checkout Sessions, PaymentIntents and PaymentMethods (write), and SetupIntents (read).';
   }
   if (status === 429) return 'Stripe asked SAM to slow down. Try again in a minute.';
   return `Stripe said: ${message ?? `error ${String(status)}`}`;
 }
 
-async function stripeCall(
+/** One call to Stripe. The same `idempotencyKey` never does a thing twice. */
+export async function stripeCall(
   ctx: Ctx,
   fetchImpl: typeof fetch,
   method: 'GET' | 'POST',
   path: string,
   params: Record<string, string>,
+  idempotencyKey?: string,
 ): Promise<Record<string, unknown>> {
   const key = stripeKey(ctx);
   if (key === null) throw new SamError('VALIDATION', 'Connect Stripe first');
@@ -123,6 +123,7 @@ async function stripeCall(
         Authorization: `Bearer ${key}`,
         'Stripe-Version': STRIPE_VERSION,
         ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+        ...(idempotencyKey === undefined ? {} : { 'Idempotency-Key': idempotencyKey }),
       },
       ...(method === 'POST' ? { body: query } : {}),
       signal: AbortSignal.timeout(30_000),
@@ -134,8 +135,15 @@ async function stripeCall(
   }
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    const message = (body.error as { message?: string } | undefined)?.message;
-    throw new SamError('CONFLICT', explainStripeError(res.status, message));
+    const e = body.error as
+      { message?: string; code?: string; payment_intent?: { id?: string } } | undefined;
+    throw new SamError('CONFLICT', explainStripeError(res.status, e?.message), {
+      details: {
+        stripeStatus: res.status,
+        ...(e?.code === undefined ? {} : { stripeCode: e.code }),
+        ...(e?.payment_intent?.id === undefined ? {} : { paymentIntent: e.payment_intent.id }),
+      },
+    });
   }
   return body;
 }
@@ -153,6 +161,9 @@ export async function createPaymentLink(
   if (before.status === 'paid' || before.status === 'void') {
     throw new SamError('CONFLICT', `${invoiceLabel(before)} is ${before.status}`);
   }
+  if (chargingCard(ctx, invoiceId)) {
+    throw new SamError('CONFLICT', 'The saved card is being charged for this. Look again soon.');
+  }
   const inv = issueInvoice(ctx, invoiceId);
   const amount = toStripeAmount(inv.balanceCents, inv.currency);
   const oldId = paymentLinkId(ctx, inv.id);
@@ -160,7 +171,11 @@ export async function createPaymentLink(
     const old = await stripeCall(ctx, fetchImpl, 'GET', `/v1/payment_links/${oldId}`, {});
     if (old.active === true && old.metadata !== null && typeof old.metadata === 'object') {
       const meta = old.metadata as Record<string, unknown>;
-      if (meta.sam_amount === String(amount)) return inv;
+      if (meta.sam_amount === String(amount)) {
+        const same = { id: oldId, url: inv.paymentLinkUrl, cents: inv.balanceCents };
+        if (rightPaymentLink(ctx, inv) === null) setPaymentLink(ctx, inv.id, same);
+        return getInvoice(ctx, inv.id);
+      }
     }
   }
   const business = getSettings(ctx)?.businessName ?? 'Invoice';
@@ -178,9 +193,40 @@ export async function createPaymentLink(
   }
   // Payments made on the old link still count: they are checked before it is replaced.
   if (oldId !== null) await syncInvoice(ctx, fetchImpl, inv.id, oldId);
-  setPaymentLink(ctx, inv.id, { id: link.id, url: link.url });
+  setPaymentLink(ctx, inv.id, { id: link.id, url: link.url, cents: inv.balanceCents });
   if (oldId !== null) await deactivate(ctx, fetchImpl, oldId);
   return getInvoice(ctx, inv.id);
+}
+
+/** Whether a saved card is being charged for an invoice right now (see cardCharges.ts). */
+const chargingCard = (ctx: Ctx, invoiceId: string): boolean =>
+  ctx.db
+    .prepare("SELECT 1 FROM card_charges WHERE invoice_id = ? AND status = 'sending'")
+    .get(invoiceId) !== undefined;
+
+/**
+ * Before a saved card is charged: makes sure nobody can still pay the invoice's pay link, and
+ * records what was paid on it. Throws when that is not certain, so nothing is charged then.
+ */
+export async function closePaymentLink(
+  ctx: Ctx,
+  invoiceId: string,
+  fetchImpl: typeof fetch,
+): Promise<void> {
+  const linkId = paymentLinkId(ctx, invoiceId);
+  if (linkId === null) return;
+  await stripeCall(ctx, fetchImpl, 'POST', `/v1/payment_links/${linkId}`, { active: 'false' });
+  // A payment page someone has open would still work.
+  const open = await stripeCall(ctx, fetchImpl, 'GET', '/v1/checkout/sessions', {
+    payment_link: linkId,
+    status: 'open',
+    limit: '100',
+  });
+  for (const s of Array.isArray(open.data) ? (open.data as Session[]) : []) {
+    await stripeCall(ctx, fetchImpl, 'POST', `/v1/checkout/sessions/${s.id}/expire`, {});
+  }
+  await syncInvoice(ctx, fetchImpl, invoiceId, linkId);
+  setPaymentLink(ctx, invoiceId, null);
 }
 
 /** After a credit note: the old pay link asks for too much, so it is switched off at Stripe. */

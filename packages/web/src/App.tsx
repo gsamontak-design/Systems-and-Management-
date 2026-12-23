@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   Bell,
+  CircleHelp,
   ChartNoAxesColumn,
   Database,
   Handshake,
@@ -27,9 +28,10 @@ import { JumpTo } from './jump.js';
 import { ShowIn } from './currency.js';
 import { Logo } from './logo.js';
 import { Mobius } from './mobius.js';
-import { ApiError, call, type User } from './api.js';
+import { ApiError, call, setZone, type User } from './api.js';
 import { ErrorNote, Field, useAction, useLoad } from './ui.js';
 import { Home } from './screens/Home.js';
+import { AiChat } from './screens/AiChat.js';
 import { Ask } from './screens/Ask.js';
 import { Contacts, ContactPage } from './screens/Contacts.js';
 import {
@@ -41,7 +43,9 @@ import {
   ListPage,
   Lists,
 } from './screens/ContactTools.js';
+import { AddressCheckPage } from './screens/EmailExtras.js';
 import { DealPage, Deals } from './screens/Deals.js';
+import { MoneyReports, Renewals } from './screens/MoneyExtras.js';
 import {
   ArticlePage,
   BookingPageView,
@@ -51,6 +55,8 @@ import {
   HelpCentre,
   Targets,
 } from './screens/Service.js';
+import { MailPage, TeamInbox } from './screens/TeamInbox.js';
+import { AiAnswers } from './screens/Answers.js';
 import {
   CampaignPage,
   Campaigns,
@@ -63,6 +69,7 @@ import {
   Surveys,
   TrackingLinks,
 } from './screens/Marketing.js';
+import { Reviews, WebsiteVisits } from './screens/Website.js';
 import { Playbooks } from './screens/Playbooks.js';
 import { Snippets } from './screens/Snippets.js';
 import { ChangePage, Changes } from './screens/Changes.js';
@@ -71,11 +78,20 @@ import { Equipment, EquipmentPage } from './screens/Equipment.js';
 import { Expenses } from './screens/Expenses.js';
 import { Health } from './screens/Health.js';
 import { StatusPage } from './screens/StatusPage.js';
+import { TextCampaignPage, TextCampaigns } from './screens/Texts.js';
+import { Rewards } from './screens/Rewards.js';
+import { Shops } from './screens/Shops.js';
+import { AllConnections } from './screens/AllConnections.js';
+import { BrowserAddon } from './screens/BrowserAddon.js';
+import { MoveIn } from './screens/MoveIn.js';
+import { StarterPacks } from './screens/StarterPacks.js';
 import { PurchaseOrderPage, PurchaseOrders, Stock, Suppliers } from './screens/Stock.js';
 import { ProjectPage, Projects } from './screens/Projects.js';
 import { Tasks } from './screens/Tasks.js';
 import { TicketTemplates } from './screens/TicketTemplates.js';
 import { Tickets, TicketPage } from './screens/Tickets.js';
+import { TicketKinds } from './screens/TicketKinds.js';
+import { VisitPage, Visits } from './screens/Visits.js';
 import { Time } from './screens/Time.js';
 import {
   InvoicePage,
@@ -87,20 +103,45 @@ import {
 } from './screens/Money.js';
 import { SalesOrderPage, SalesOrders } from './screens/SalesOrders.js';
 import { Reports } from './screens/Reports.js';
+import { AgentPage, Agents } from './screens/Agents.js';
+import { AiRules, AiSkills, ConnectedApps } from './screens/AgentTools.js';
 import { Automations, AutomationEditor } from './screens/Automations.js';
+import { PdfLayouts } from './screens/PdfLayouts.js';
 import { LookupTablePage, LookupTables, SharedValues } from './screens/AutomationData.js';
+import { AiReach } from './screens/AiReach.js';
+import { PicturesPage } from './screens/Pictures.js';
+import { AiControl, AiStoppedNote } from './screens/AiControl.js';
+import { DataQuality } from './screens/DataQuality.js';
+import { CallNotePage, CallNotes } from './screens/CallNotes.js';
 import { Approvals } from './screens/Approvals.js';
+import { AiVisitors } from './screens/AiVisitors.js';
+import { FindOnline } from './screens/FindOnline.js';
 import { GatheringPage, Gatherings } from './screens/Gatherings.js';
+import { OwnSurveyPage } from './screens/OwnSurveys.js';
 import { Records } from './screens/Records.js';
+import { CustomerMap } from './screens/CustomerMap.js';
+import { Restore } from './screens/Restore.js';
+import { Commission } from './screens/Commission.js';
+import { WrittenContractPage, WrittenContracts } from './screens/WrittenContracts.js';
+import { PasskeySignIn } from './screens/Safety.js';
 import { Team, YourSignIn } from './screens/Team.js';
 import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
+import { Outside } from './screens/Outside.js';
 import { Settings } from './screens/Settings.js';
+import { PracticeBanner, SafeCopies } from './screens/SafeCopies.js';
+import { GuidePage } from './screens/Guide.js';
 import { Activity } from './screens/Activity.js';
+import { ApiGuidePage } from './screens/ApiGuide.js';
+import { rememberLanguage, savedLanguage } from './language.js';
+import { StillEnglish } from './screens/Language.js';
+import { LogSending } from './screens/LogSending.js';
 import { MarketingCalendar } from './screens/Calendar.js';
 import { Notifications, type NotificationList } from './screens/Notifications.js';
 
 export interface Me {
   user: User;
+  /** The time zone their screens use: their own, or the business's. */
+  zone?: string;
   operations: string[];
   /** The business requires two-step sign-in and this person hasn't set it up yet. */
   twoStepSetupNeeded?: boolean;
@@ -170,15 +211,48 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'companies', label: 'Companies', needs: 'companies', hidden: true, group: 'contacts' },
   { path: 'lists', label: 'Lists', needs: 'segments', hidden: true, group: 'contacts' },
   { path: 'import', label: 'Import', needs: 'importContacts', hidden: true, group: 'contacts' },
+  { path: 'move-in', label: 'Move in', needs: 'moves', hidden: true, group: 'contacts' },
   { path: 'duplicates', label: 'Duplicates', needs: 'duplicates', hidden: true, group: 'contacts' },
+  {
+    path: 'quality',
+    label: 'Data quality',
+    needs: 'dataQuality',
+    hidden: true,
+    group: 'contacts',
+  },
+  {
+    path: 'email-check',
+    label: 'Email check',
+    needs: 'checkAddresses',
+    hidden: true,
+    group: 'contacts',
+  },
   { path: 'fields', label: 'Fields', needs: 'defineCustomField', hidden: true, group: 'contacts' },
   { path: 'scripts', label: 'Call scripts', needs: 'playbooks', hidden: true, group: 'contacts' },
   { path: 'health', label: 'Health', needs: 'customersHealth', hidden: true, group: 'contacts' },
+  { path: 'map', label: 'Map', needs: 'customerMap', hidden: true, group: 'contacts' },
+  {
+    path: 'call-notes',
+    label: 'Call notes',
+    needs: 'callNotes',
+    hidden: true,
+    group: 'contacts',
+  },
+  {
+    path: 'restore',
+    label: 'Bring records back',
+    needs: 'restoreRecords',
+    hidden: true,
+    group: 'contacts',
+  },
   { path: 'emails', label: 'Marketing', needs: 'templates' },
+  { path: 'texts', label: 'Texts', needs: 'textCampaigns', hidden: true, group: 'emails' },
   { path: 'forms', label: 'Forms', needs: 'forms', hidden: true, group: 'emails' },
   { path: 'pages', label: 'Pages', needs: 'landingPages', hidden: true, group: 'emails' },
   { path: 'gatherings', label: 'Events', needs: 'gatherings', hidden: true, group: 'emails' },
   { path: 'surveys', label: 'Surveys', needs: 'surveyResults', hidden: true, group: 'emails' },
+  { path: 'reviews', label: 'Reviews', needs: 'reviewRequests', hidden: true, group: 'emails' },
+  { path: 'website', label: 'Website', needs: 'websiteTracking', hidden: true, group: 'emails' },
   {
     path: 'calendar',
     label: 'Calendar',
@@ -193,6 +267,15 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     hidden: true,
     group: 'emails',
   },
+  { path: 'found', label: 'Being found', needs: 'siteChecks', hidden: true, group: 'emails' },
+  { path: 'pictures', label: 'Pictures', needs: 'pictureIdea', hidden: true, group: 'emails' },
+  {
+    path: 'ai-visitors',
+    label: 'AI visitors',
+    needs: 'assistantAsks',
+    hidden: true,
+    group: 'emails',
+  },
   {
     path: 'links',
     label: 'Tracking links',
@@ -201,13 +284,24 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'emails',
   },
   { path: 'deals', label: 'Deals', needs: 'deals' },
+  { path: 'renewals', label: 'Renewals', needs: 'renewals', hidden: true, group: 'deals' },
   { path: 'tasks', label: 'Tasks', needs: 'tasks' },
   { path: 'projects', label: 'Projects', needs: 'projects' },
   { path: 'tickets', label: 'Support', needs: 'tickets' },
+  { path: 'inbox', label: 'Team inbox', needs: 'inbox', hidden: true, group: 'tickets' },
   { path: 'chats', label: 'Chat', needs: 'chats', hidden: true, group: 'tickets' },
   { path: 'help', label: 'Help centre', needs: 'articles', hidden: true, group: 'tickets' },
+  { path: 'ai-answers', label: 'AI answers', needs: 'aiAnswers', hidden: true, group: 'tickets' },
   { path: 'bookings', label: 'Bookings', needs: 'bookingPages', hidden: true, group: 'tickets' },
+  { path: 'visits', label: 'Visits', needs: 'fieldJobs', hidden: true, group: 'tickets' },
   { path: 'targets', label: 'Targets', needs: 'servicePolicy', hidden: true, group: 'tickets' },
+  {
+    path: 'ticket-kinds',
+    label: 'Kinds of ticket',
+    needs: 'ticketTypes',
+    hidden: true,
+    group: 'tickets',
+  },
   {
     path: 'ticket-templates',
     label: 'Ticket templates',
@@ -223,6 +317,16 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'status', label: 'Status page', needs: 'statusPage', hidden: true, group: 'tickets' },
   { path: 'money', label: 'Money', needs: 'invoices' },
   { path: 'quotes', label: 'Quotes', needs: 'quotes', hidden: true, group: 'money' },
+  {
+    path: 'contracts-to-sign',
+    label: 'Contracts to sign',
+    needs: 'writtenContracts',
+    hidden: true,
+    group: 'money',
+  },
+  { path: 'commission', label: 'Commission', needs: 'commission', hidden: true, group: 'money' },
+  { path: 'rewards', label: 'Rewards', needs: 'loyalty', hidden: true, group: 'money' },
+  { path: 'shops', label: 'Online shops', needs: 'shops', hidden: true, group: 'money' },
   {
     path: 'sales-orders',
     label: 'Sales orders',
@@ -242,9 +346,51 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'money',
   },
   { path: 'expenses', label: 'Expenses', needs: 'expenses', hidden: true, group: 'money' },
+  {
+    path: 'money-reports',
+    label: 'Tax and profit',
+    needs: 'taxReport',
+    hidden: true,
+    group: 'money',
+  },
   { path: 'reports', label: 'Reports', needs: 'report' },
   { path: 'automations', label: 'Automations', needs: 'workflows' },
+  {
+    path: 'agents',
+    label: 'AI agents',
+    needs: 'aiAgents',
+    hidden: true,
+    group: 'automations',
+  },
+  {
+    path: 'ai-skills',
+    label: 'AI skills',
+    needs: 'aiSkills',
+    hidden: true,
+    group: 'automations',
+  },
+  {
+    path: 'ai-rules',
+    label: 'What the AI may do',
+    needs: 'aiToolRules',
+    hidden: true,
+    group: 'automations',
+  },
+  {
+    path: 'ai-apps',
+    label: 'Connected apps',
+    needs: 'connectedApps',
+    hidden: true,
+    group: 'automations',
+  },
   { path: 'tables', label: 'Tables', needs: 'lookupTables', hidden: true, group: 'automations' },
+  {
+    path: 'pdf-layouts',
+    label: 'PDF layouts',
+    needs: 'pdfLayouts',
+    hidden: true,
+    group: 'automations',
+  },
   {
     path: 'shared',
     label: 'Shared values',
@@ -257,6 +403,28 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'team', label: 'Team', needs: 'users' },
   { path: 'signin', label: 'Your sign-in', needs: 'twoStepStatus', hidden: true },
   { path: 'settings', label: 'Settings', needs: 'settings' },
+  {
+    path: 'connect',
+    label: 'All connections',
+    needs: 'connectables',
+    hidden: true,
+    group: 'settings',
+  },
+  { path: 'packs', label: 'Starter packs', needs: 'starterPacks', hidden: true, group: 'settings' },
+  {
+    path: 'browser-add-on',
+    label: 'Browser add-on',
+    needs: 'addonKeys',
+    hidden: true,
+    group: 'settings',
+  },
+  {
+    path: 'copies',
+    label: 'Copies and old data',
+    needs: 'awayBackup',
+    hidden: true,
+    group: 'settings',
+  },
   {
     path: 'pipelines',
     label: 'Pipelines',
@@ -271,9 +439,34 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     hidden: true,
     group: 'settings',
   },
+  { path: 'ai', label: 'AI control', needs: 'aiStopped', hidden: true, group: 'settings' },
+  { path: 'ai-chat', label: 'AI chat', needs: 'aiMemories', hidden: true, group: 'settings' },
+  {
+    path: 'ai-reach',
+    label: 'Ask from anywhere',
+    needs: 'aiReach',
+    hidden: true,
+    group: 'settings',
+  },
+  {
+    path: 'outside',
+    label: 'Phones and other computers',
+    needs: 'outsideMine',
+    hidden: true,
+    group: 'settings',
+  },
   { path: 'keys', label: 'API keys', needs: 'apiKeys', hidden: true, group: 'settings' },
+  {
+    path: 'api-guide',
+    label: 'Use SAM from other programs',
+    needs: 'apiGuide',
+    hidden: true,
+    group: 'settings',
+  },
   { path: 'hooks', label: 'Webhooks', needs: 'inboundWebhooks', hidden: true, group: 'settings' },
+  { path: 'logs', label: 'Send logs', needs: 'logTargets', hidden: true, group: 'settings' },
   { path: 'activity', label: 'Activity', needs: 'activity' },
+  { path: 'guide', label: 'Guide', needs: 'overview', hidden: true },
 ];
 
 function useHash(): string[] {
@@ -305,7 +498,18 @@ export function App() {
 
   const refresh = useCallback(async () => {
     try {
-      setMe(await call<Me>('me'));
+      const signedIn = await call<Me>('me');
+      const language = signedIn.user.language ?? 'en';
+      if (language !== savedLanguage()) {
+        rememberLanguage(language);
+        // Unless this browser keeps nothing: then it would load again for ever.
+        if (savedLanguage() === language) {
+          window.location.reload();
+          return;
+        }
+      }
+      setZone(signedIn.zone);
+      setMe(signedIn);
       setState('in');
     } catch (e) {
       if (!(e instanceof ApiError) || e.status !== 401) throw e;
@@ -329,7 +533,12 @@ export function App() {
 
   if (state === 'loading') return <p className="muted center">Opening SAM…</p>;
   if (state !== 'in' || me === null) {
-    return <SignIn setup={state === 'setup'} onDone={() => void refresh()} />;
+    return (
+      <>
+        <PracticeBanner />
+        <SignIn setup={state === 'setup'} onDone={() => void refresh()} />
+      </>
+    );
   }
 
   const allowed = MENU.filter((m) => me.operations.includes(m.needs));
@@ -355,6 +564,12 @@ export function App() {
       break;
     case 'import':
       page = <Import can={can} />;
+      break;
+    case 'email-check':
+      page = <AddressCheckPage can={can} />;
+      break;
+    case 'quality':
+      page = <DataQuality can={can} />;
       break;
     case 'duplicates':
       page = <Duplicates can={can} />;
@@ -393,11 +608,21 @@ export function App() {
       page =
         id === undefined ? <PurchaseOrders can={can} /> : <PurchaseOrderPage id={id} can={can} />;
       break;
+    case 'money-reports':
+      page = <MoneyReports can={can} />;
+      break;
+    case 'renewals':
+      page = <Renewals can={can} />;
+      break;
     case 'expenses':
       page = <Expenses can={can} />;
       break;
     case 'emails':
       page = id === undefined ? <Emails can={can} /> : <EmailPage id={id} can={can} />;
+      break;
+    case 'texts':
+      page =
+        id === undefined ? <TextCampaigns can={can} /> : <TextCampaignPage id={id} can={can} />;
       break;
     case 'forms':
       page = id === undefined ? <Forms can={can} /> : <FormPage id={id} can={can} />;
@@ -406,13 +631,25 @@ export function App() {
       page = id === undefined ? <LandingPages can={can} /> : <LandingPageView id={id} can={can} />;
       break;
     case 'surveys':
-      page = <Surveys can={can} />;
+      page = id === undefined ? <Surveys can={can} /> : <OwnSurveyPage id={id} can={can} />;
+      break;
+    case 'reviews':
+      page = <Reviews can={can} />;
+      break;
+    case 'website':
+      page = <WebsiteVisits can={can} />;
       break;
     case 'calendar':
       page = <MarketingCalendar can={can} />;
       break;
     case 'gatherings':
       page = id === undefined ? <Gatherings can={can} /> : <GatheringPage id={id} can={can} />;
+      break;
+    case 'found':
+      page = <FindOnline can={can} />;
+      break;
+    case 'ai-visitors':
+      page = <AiVisitors can={can} />;
       break;
     case 'links':
       page = <TrackingLinks can={can} />;
@@ -429,14 +666,26 @@ export function App() {
     case 'projects':
       page = id === undefined ? <Projects can={can} /> : <ProjectPage id={id} can={can} />;
       break;
+    case 'visits':
+      page = id === undefined ? <Visits can={can} /> : <VisitPage id={id} can={can} />;
+      break;
+    case 'ticket-kinds':
+      page = <TicketKinds can={can} />;
+      break;
     case 'ticket-templates':
       page = <TicketTemplates can={can} />;
       break;
     case 'tickets':
       page = id === undefined ? <Tickets can={can} /> : <TicketPage id={id} can={can} />;
       break;
+    case 'inbox':
+      page = id === undefined ? <TeamInbox can={can} /> : <MailPage id={id} can={can} />;
+      break;
     case 'chats':
       page = id === undefined ? <Chats can={can} /> : <ChatPage id={id} can={can} />;
+      break;
+    case 'ai-answers':
+      page = <AiAnswers can={can} />;
       break;
     case 'help':
       page = id === undefined ? <HelpCentre can={can} /> : <ArticlePage id={id} can={can} />;
@@ -456,6 +705,35 @@ export function App() {
     case 'quotes':
       page = id === undefined ? <Quotes can={can} /> : <QuotePage id={id} can={can} />;
       break;
+    case 'contracts-to-sign':
+      page =
+        id === undefined ? (
+          <WrittenContracts can={can} />
+        ) : (
+          <WrittenContractPage key={id} id={id} can={can} />
+        );
+      break;
+    case 'rewards':
+      page = <Rewards can={can} partnerId={id} />;
+      break;
+    case 'connect':
+      page = <AllConnections can={can} />;
+      break;
+    case 'packs':
+      page = <StarterPacks can={can} />;
+      break;
+    case 'browser-add-on':
+      page = <BrowserAddon can={can} />;
+      break;
+    case 'move-in':
+      page = <MoveIn can={can} />;
+      break;
+    case 'shops':
+      page = <Shops can={can} />;
+      break;
+    case 'commission':
+      page = <Commission can={can} />;
+      break;
     case 'sales-orders':
       page = id === undefined ? <SalesOrders can={can} /> : <SalesOrderPage id={id} can={can} />;
       break;
@@ -471,6 +749,21 @@ export function App() {
     case 'automations':
       page = id === undefined ? <Automations can={can} /> : <AutomationEditor id={id} can={can} />;
       break;
+    case 'agents':
+      page = id === undefined ? <Agents can={can} /> : <AgentPage id={id} can={can} />;
+      break;
+    case 'ai-skills':
+      page = <AiSkills can={can} />;
+      break;
+    case 'ai-rules':
+      page = <AiRules can={can} />;
+      break;
+    case 'ai-apps':
+      page = <ConnectedApps can={can} />;
+      break;
+    case 'pdf-layouts':
+      page = <PdfLayouts can={can} />;
+      break;
     case 'tables':
       page = id === undefined ? <LookupTables can={can} /> : <LookupTablePage id={id} can={can} />;
       break;
@@ -480,6 +773,20 @@ export function App() {
     case 'approvals':
       page = <Approvals can={can} />;
       break;
+    case 'call-notes':
+      page =
+        id === undefined || id.startsWith('new-') ? (
+          <CallNotes key={id} can={can} about={id} />
+        ) : (
+          <CallNotePage key={id} id={id} can={can} />
+        );
+      break;
+    case 'map':
+      page = <CustomerMap can={can} />;
+      break;
+    case 'restore':
+      page = <Restore key={id} can={can} chosen={id} />;
+      break;
     case 'records':
       page = <Records can={can} objectKey={id} />;
       break;
@@ -487,10 +794,10 @@ export function App() {
       page = <Team me={me.user} />;
       break;
     case 'signin':
-      page = <YourSignIn mustSetUp={mustSetUp} onChange={() => void refresh()} />;
+      page = <YourSignIn can={can} mustSetUp={mustSetUp} onChange={() => void refresh()} />;
       break;
     case 'settings':
-      page = <Settings can={can} />;
+      page = <Settings can={can} aiChanged={reshow} />;
       break;
     case 'pipelines':
       page = <Pipelines can={can} />;
@@ -498,11 +805,38 @@ export function App() {
     case 'scoring':
       page = <Scoring can={can} />;
       break;
+    case 'ai-reach':
+      page = <AiReach can={can} />;
+      break;
+    case 'pictures':
+      page = <PicturesPage can={can} />;
+      break;
+    case 'ai-chat':
+      page = <AiChat can={can} />;
+      break;
+    case 'ai':
+      page = <AiControl can={can} changed={reshow} />;
+      break;
+    case 'outside':
+      page = <Outside can={can} />;
+      break;
     case 'keys':
       page = <ApiKeys can={can} />;
       break;
+    case 'logs':
+      page = <LogSending can={can} />;
+      break;
+    case 'api-guide':
+      page = <ApiGuidePage can={can} />;
+      break;
     case 'hooks':
       page = <Webhooks can={can} />;
+      break;
+    case 'copies':
+      page = <SafeCopies can={can} />;
+      break;
+    case 'guide':
+      page = <GuidePage about={id} allowed={new Set(allowed.map((m) => m.path))} key={id} />;
       break;
     case 'activity':
       page = <Activity />;
@@ -568,7 +902,7 @@ export function App() {
           </span>
           <span className="me-text">
             <a href={can('users') ? '#/team' : '#/signin'}>{me.user.name}</a>
-            <span className="muted"> · {me.user.role}</span>
+            <span className="muted"> · {me.user.roleName ?? me.user.role}</span>
           </span>
           <button
             type="button"
@@ -587,12 +921,21 @@ export function App() {
         </div>
       </nav>
       <div className="stage">
+        <PracticeBanner />
         <div className="topbar">
           <JumpTo pages={allowed.map((m) => ({ path: m.path, label: m.label }))} />
           <div className="topbar-actions">
             {can('currencies') ? (
               <ShowIn canFetch={can('fetchExchangeRates')} onChange={reshow} />
             ) : null}
+            <a
+              className="icon-button"
+              href={screen === 'guide' ? '#/guide' : `#/guide/${screen}`}
+              aria-label="How this screen works"
+              title="How this screen works"
+            >
+              <CircleHelp aria-hidden="true" size={18} />
+            </a>
             <button
               type="button"
               className="icon-button"
@@ -621,6 +964,8 @@ export function App() {
           </div>
         </div>
         <main className="main" key={`${screen} ${String(shown)}`}>
+          <AiStoppedNote place={parts.join('/')} />
+          <StillEnglish screen={screen} />
           {page}
         </main>
       </div>
@@ -720,6 +1065,7 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
         <button type="submit" className="primary" disabled={busy}>
           {setup ? 'Create account' : 'Sign in'}
         </button>
+        {setup ? null : <PasskeySignIn onDone={onDone} />}
       </form>
     </div>
   );

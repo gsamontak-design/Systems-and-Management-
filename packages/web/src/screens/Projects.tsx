@@ -1,10 +1,25 @@
 import { useState } from 'react';
-import { call, day, type Page, type Project, type Task } from '../api.js';
+import { call, day, typedTime, type Page, type Project, type Task } from '../api.js';
 import { ActionButton, SpecForm, type FieldSpec } from '../kit.js';
 import { OwnerSelect, ownerName, useTeam } from '../owners.js';
-import { Badge, Card, Empty, ErrorNote, Header, Loading, go, useAction, useLoad } from '../ui.js';
+import {
+  Badge,
+  Card,
+  Empty,
+  ErrorNote,
+  Field,
+  Header,
+  Loading,
+  go,
+  useAction,
+  useLoad,
+} from '../ui.js';
 import { useCustomerFields } from './Equipment.js';
 import { ProjectExpenses } from './Expenses.js';
+import { TimelineCard } from './Timeline.js';
+import { SaveAsTemplate, TaskMore, TemplatesCard, type ProjectTemplate } from './Work.js';
+import { saveRecord } from '../saveRecord.js';
+import { OthersOn } from '../others.js';
 
 type Can = (op: string) => boolean;
 
@@ -52,6 +67,8 @@ export function Projects({ can }: { can: Can }) {
   const list = useLoad<Project[]>('projects', status === '' ? {} : { status });
   const team = useTeam();
   const fields = useFields();
+  const templates = useLoad<ProjectTemplate[]>('projectTemplates');
+  const [templateId, setTemplateId] = useState('');
   return (
     <>
       <Header title="Projects">
@@ -83,6 +100,23 @@ export function Projects({ can }: { can: Can }) {
       </Header>
       {adding ? (
         <Card title="New project">
+          {(templates.data?.length ?? 0) === 0 ? null : (
+            <Field label="Start from a template">
+              <select
+                value={templateId}
+                onChange={(e) => {
+                  setTemplateId(e.target.value);
+                }}
+              >
+                <option value="">No, start empty</option>
+                {templates.data?.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <SpecForm
             specs={fields}
             submit="Create project"
@@ -90,9 +124,13 @@ export function Projects({ can }: { can: Can }) {
               setAdding(false);
             }}
             onSubmit={async (project) => {
-              const p = await call<Project>('createProject', {
-                project: { ...project, ownerId: team.meId },
-              });
+              const p = await call<Project>(
+                templateId === '' ? 'createProject' : 'projectFromTemplate',
+                {
+                  project: { ...project, ownerId: team.meId },
+                  ...(templateId === '' ? {} : { templateId }),
+                },
+              );
               go(`/projects/${p.id}`);
             }}
           />
@@ -139,6 +177,13 @@ export function Projects({ can }: { can: Can }) {
           </tbody>
         </table>
       )}
+      {list.data === null || list.data.length === 0 ? null : (
+        <TimelineCard can={can} changed={list.reload} />
+      )}
+      <ErrorNote error={templates.error} />
+      {templates.data === null ? null : (
+        <TemplatesCard templates={templates.data} can={can} saved={templates.reload} />
+      )}
     </>
   );
 }
@@ -157,6 +202,7 @@ export function ProjectPage({ id, can }: { id: string; can: Can }) {
   };
   return (
     <>
+      <OthersOn kind="project" id={id} writing={editing} />
       <Header title={p.name}>
         <StatusBadges project={p} />
         {can('updateProject') ? (
@@ -231,7 +277,7 @@ export function ProjectPage({ id, can }: { id: string; can: Can }) {
                 dueOn: null,
                 details: null,
               };
-              await call('updateProject', { id, patch: { ...cleared, ...patch } });
+              await saveRecord('updateProject', id, { ...cleared, ...patch }, p);
               setEditing(false);
               data.reload();
             }}
@@ -269,7 +315,14 @@ export function ProjectPage({ id, can }: { id: string; can: Can }) {
           {p.details === null ? null : <p className="pre">{p.details}</p>}
         </Card>
       )}
+      <TimelineCard
+        projectId={id}
+        can={can}
+        changed={data.reload}
+        version={[p.startsOn, p.dueOn, tasks]}
+      />
       <ProjectTasks project={p} tasks={tasks} can={can} saved={data.reload} />
+      {can('templateFromProject') && tasks.length > 0 ? <SaveAsTemplate project={p} /> : null}
       <ProjectExpenses projectId={id} can={can} />
     </>
   );
@@ -287,6 +340,7 @@ function ProjectTasks({
   can: Can;
   saved: () => void;
 }) {
+  const team = useTeam();
   const [title, setTitle] = useState('');
   const [due, setDue] = useState('');
   const others = useLoad<Page<Task>>(
@@ -312,7 +366,7 @@ function ProjectTasks({
                   task: {
                     title,
                     projectId: project.id,
-                    ...(due === '' ? {} : { dueAt: new Date(`${due}T09:00:00`).toISOString() }),
+                    ...(due === '' ? {} : { dueAt: typedTime(`${due}T09:00`) }),
                   },
                 }),
               )
@@ -396,6 +450,7 @@ function ProjectTasks({
                 </button>
               ) : null}
             </span>
+            <TaskMore task={t} team={team} can={can} saved={saved} />
           </li>
         ))}
       </ul>

@@ -3,8 +3,10 @@ import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { renderBody } from '../channels/templates.js';
-import { getRelayConnection } from '../relay/relay.js';
+import { getRelayConnection, relayPublicBaseUrl } from '../relay/relay.js';
 import { getSettings } from '../settings/settings.js';
+import { articleVersions, teamLanguage } from './articleVersions.js';
+import { sameMeaning, searchesFor } from './searchWords.js';
 
 /**
  * The knowledge base: help articles customers can read on the business's help centre (on
@@ -206,20 +208,24 @@ export interface ArticleMatch {
   article: Article;
   /** A short piece of the article around the words searched for, as plain text. */
   snippet: string;
+  /** The article in the language asked for, when it has one (see articleVersions.ts). */
+  version?: { language: string; title: string; body: string };
 }
 
-/** Turns what someone typed into a safe full-text query (no search syntax gets through). */
-function ftsQuery(text: string, any: boolean): string | null {
-  const words = (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 12);
-  if (words.length === 0) return null;
-  return words.map((w) => `"${w}"*`).join(any ? ' OR ' : ' ');
-}
-
-/** Looks for all the words first, then any of them, so a long question still finds something. */
-export function searchWords<T>(text: string, run: (query: string) => T[]): T[] {
-  for (const any of [false, true]) {
-    const q = ftsQuery(text, any);
-    const rows = q === null ? [] : run(q);
+/**
+ * Looks for all the words first, then for what means the same, then for any of them, so a long
+ * or mistyped question still finds something. `index` holds the words that can be found.
+ */
+export function searchWords<T>(
+  ctx: Ctx,
+  text: string,
+  index: 'kb_words' | 'knowledge_words',
+  run: (query: string) => T[],
+): T[] {
+  const known = () =>
+    (ctx.db.prepare(`SELECT term FROM ${index}`).all() as { term: string }[]).map((r) => r.term);
+  for (const query of searchesFor(text, known)) {
+    const rows = run(query);
     if (rows.length > 0) return rows;
   }
   return [];
@@ -233,7 +239,9 @@ export function searchArticles(
 ): ArticleMatch[] {
   const limit = Math.min(Math.max(options.limit ?? 10, 1), 50);
   return searchWords(
+    ctx,
     text,
+    'kb_words',
     (q) =>
       ctx.db
         .prepare(
@@ -280,19 +288,31 @@ export async function publishHelpCentre(
 ): Promise<{ articles: number }> {
   const conn = getRelayConnection(ctx);
   if (conn === null) throw new SamError('VALIDATION', 'The relay is not connected yet');
+  const versions = articleVersions(ctx);
   const articles = listArticles(ctx, { status: 'published' }).map((a) => ({
     slug: a.slug,
     title: a.title,
     category: a.category,
     html: articleHtml(a),
-    text: renderBody(a.body).text.slice(0, 20_000),
+    // With other words for the same things, so the search on the help centre finds them too.
+    text: `${renderBody(a.body).text.slice(0, 20_000)}\n${sameMeaning(`${a.title} ${a.body}`).join(' ')}`,
     updatedAt: a.updatedAt,
+    versions: versions
+      .filter((v) => v.articleId === a.id)
+      .map((v) => ({
+        language: v.language,
+        title: v.title,
+        html: renderBody(v.body).html,
+        text: renderBody(v.body).text.slice(0, 20_000),
+        old: v.outOfDate,
+      })),
   }));
   const res = await fetchImpl(`${conn.url}/v1/sites/${conn.siteId}/help`, {
     method: 'PUT',
     headers: { Authorization: `Bearer ${conn.pullKey}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       title: `${getSettings(ctx)?.businessName ?? 'Help'} help centre`,
+      language: teamLanguage(ctx),
       articles,
     }),
   });
@@ -313,7 +333,7 @@ export function articleLinks(ctx: Ctx, matches: ArticleMatch[]): string {
     .map((m) =>
       conn === null
         ? m.article.title
-        : `${m.article.title}: ${conn.url}/s/${conn.siteId}/help/${m.article.slug}`,
+        : `${m.article.title}: ${relayPublicBaseUrl(conn)}/help/${m.article.slug}`,
     )
     .join('\n');
 }

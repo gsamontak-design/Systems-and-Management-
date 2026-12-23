@@ -2,6 +2,9 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { call, when, type OutgoingWebhook, type WebhookDelivery } from '../api.js';
 import { ActionButton, CopyBox } from '../kit.js';
 import { Badge, Card, ErrorNote, Field, useAction, useLoad } from '../ui.js';
+import { MoreAccounts } from './AppAccounts.js';
+import { DiscordInboxCard, LiveLinksCard } from './LiveStarts.js';
+import { MailboxesCard, type Mailbox } from './Mailboxes.js';
 
 interface Job {
   name: string;
@@ -20,7 +23,9 @@ interface Status {
         server: string;
         readsReplies: boolean;
         newMailTickets: boolean;
+        newMailContacts: boolean;
       };
+  mailboxes: Mailbox[];
   texts: { connected: false } | { connected: true; from: string; whatsapp: boolean };
   stripe: { connected: false } | { connected: true; live: boolean };
   relay: { connected: boolean };
@@ -39,6 +44,8 @@ interface AiState {
   ready: boolean;
   download: { model: string; status: string; percent: number | null; error: string | null } | null;
   ollamaDownloadUrl: string;
+  /** The other computer whose AI answers, or null. */
+  elsewhere: string | null;
 }
 
 const PROVIDERS: { value: string; label: string; help: string }[] = [
@@ -71,7 +78,8 @@ const PROVIDERS: { value: string; label: string; help: string }[] = [
   { value: 'other', label: 'Other (your web host)', help: 'Your host lists these server names.' },
 ];
 
-function MailboxForm({ onSaved }: { onSaved: () => void }) {
+/** Connects the first mailbox, or with `add` one more. */
+function MailboxForm({ onSaved, add = false }: { onSaved: () => void; add?: boolean }) {
   const [provider, setProvider] = useState('gmail');
   const [user, setUser] = useState('');
   const [password, setPassword] = useState('');
@@ -96,7 +104,7 @@ function MailboxForm({ onSaved }: { onSaved: () => void }) {
         } else {
           mailbox.preset = provider;
         }
-        void run(() => call('saveMailbox', { mailbox })).then((ok) => {
+        void run(() => call(add ? 'addMailbox' : 'saveMailbox', { mailbox })).then((ok) => {
           if (ok) {
             setPassword('');
             onSaved();
@@ -195,7 +203,7 @@ function MailboxForm({ onSaved }: { onSaved: () => void }) {
       <ErrorNote error={error} />
       <div className="row">
         <button type="submit" className="primary" disabled={busy}>
-          {busy ? 'Checking…' : 'Connect mailbox'}
+          {busy ? 'Checking…' : add ? 'Connect this mailbox' : 'Connect mailbox'}
         </button>
       </div>
     </form>
@@ -367,6 +375,29 @@ export function Connections() {
             />
           )}
         </Connection>
+        {s.mailbox.connected && s.mailbox.readsReplies ? (
+          <>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={s.mailbox.newMailContacts}
+                disabled={remove.busy}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  void remove.run(() => call('setNewMailContacts', { on })).then(reload);
+                }}
+              />
+              Add new people who email us to contacts
+            </label>
+            <p className="muted small">
+              {s.mailbox.newMailContacts
+                ? 'Newsletters, automatic emails and your own team are left out.'
+                : s.mailbox.newMailTickets
+                  ? 'Off: a new person’s email still becomes a ticket, with their address in it. To answer it from SAM, add them as a contact first.'
+                  : 'Off: SAM only looks at email from people you already have.'}
+            </p>
+          </>
+        ) : null}
         {s.mailbox.connected ? (
           <div className="row">
             <button
@@ -418,7 +449,14 @@ export function Connections() {
         </Connection>
         <ErrorNote error={remove.error} />
       </Card>
+      <MailboxesCard
+        boxes={s.mailboxes}
+        reload={reload}
+        addForm={(done) => <MailboxForm add onSaved={done} />}
+      />
       <AppsCard />
+      <DiscordInboxCard />
+      <LiveLinksCard />
       <OutgoingWebhooksCard />
       <Card title="Background work">
         <table className="table">
@@ -540,6 +578,19 @@ export function LocalAi() {
   if (ai.error !== null) return <ErrorNote error={ai.error} />;
   const a = ai.data;
   if (a === null) return null;
+  if (a.elsewhere !== null) {
+    return (
+      <Card title={a.name}>
+        <div className="row spread">
+          <span>
+            Answers come from the AI on your other computer ({a.elsewhere}). Change this under{' '}
+            <a href="#/ai-reach">Ask from anywhere</a>.
+          </span>
+          <Badge tone="good">Other computer</Badge>
+        </div>
+      </Card>
+    );
+  }
   return (
     <Card title={a.name}>
       {a.engine === 'builtin' ? (
@@ -730,6 +781,7 @@ function AppsCard() {
               ) : null}
             </div>
           )}
+          {a.connected ? <MoreAccounts app={a} /> : null}
         </div>
       ))}
       {note === null ? null : <p role="status">{note}</p>}

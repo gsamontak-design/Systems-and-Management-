@@ -48,6 +48,11 @@ import {
   listSnippets,
   updateSnippet,
   createBookingPage,
+  deleteBookingResource,
+  listBookingResources,
+  pageResources,
+  saveBookingResource,
+  setPageResources,
   createPortalLink,
   deleteArticle,
   deleteBookingPage,
@@ -69,9 +74,8 @@ import {
   markChatRead,
   publishBookingPages,
   publishHelpCentre,
-  publishPortal,
   relayPublicBaseUrl,
-  replyToChat,
+  replyAsTeam,
   getChatBot,
   saveChatBot,
   rescheduleBooking,
@@ -99,6 +103,7 @@ import {
   str,
   type Operation,
 } from '../opkit.js';
+import { pushNow } from '../portalPush.js';
 
 const chatStatus = z.enum(['open', 'closed']);
 const bookingStatus = z.enum(['confirmed', 'cancelled']);
@@ -145,7 +150,10 @@ export const serviceOps: Record<string, Operation> = {
       return { chat: getChat(c, id), messages: chatMessages(c, id) };
     },
   },
-  replyToChat: { permission: 'write', run: (c, a) => replyToChat(c, str(a, 'id'), str(a, 'text')) },
+  replyToChat: {
+    permission: 'write',
+    run: (c, a) => replyAsTeam(c, str(a, 'id'), str(a, 'text'), optStr(a, 'teamText') ?? null),
+  },
   chatBot: { permission: 'read', reads: true, run: (c) => getChatBot(c) },
   saveChatBot: { permission: 'configure', run: (c, a) => saveChatBot(c, as(a)) },
   markChatRead: { permission: 'write', run: (c, a) => markChatRead(c, str(a, 'id')) },
@@ -212,8 +220,41 @@ export const serviceOps: Record<string, Operation> = {
       return {
         page,
         slots: availableSlots(c, page.id).slice(0, 40),
-        address: conn === null ? null : `${relayPublicBaseUrl(conn)}/b/${page.slug}`,
+        address: conn === null ? null : `${relayPublicBaseUrl(conn)}/book/${page.slug}`,
       };
+    },
+  },
+  bookingResources: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const pageId = optStr(a, 'pageId');
+      return {
+        resources: listBookingResources(c),
+        uses: pageId === undefined ? [] : (pageResources(c).get(pageId) ?? []),
+      };
+    },
+  },
+  saveBookingResource: {
+    permission: 'write',
+    run: async (c, a) => {
+      const saved = saveBookingResource(c, as(obj(a, 'resource')), optStr(a, 'id'));
+      await goLive(c, (x) => publishBookingPages(x));
+      return saved;
+    },
+  },
+  deleteBookingResource: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteBookingResource(c, str(a, 'id'));
+    },
+  },
+  setPageResources: {
+    permission: 'write',
+    run: async (c, a) => {
+      const uses = setPageResources(c, str(a, 'pageId'), as(a.uses));
+      await goLive(c, (x) => publishBookingPages(x));
+      return uses;
     },
   },
   createBookingPage: {
@@ -468,10 +509,10 @@ export const serviceOps: Record<string, Operation> = {
   },
   createPortalLink: {
     permission: 'write',
-    run: async (c, a) => {
+    run: async (c, a, { options }) => {
       const days = optNum(a, 'days');
       const link = createPortalLink(c, str(a, 'contactId'), days === undefined ? {} : { days });
-      return { link, live: await goLive(c, (x) => publishPortal(x)) };
+      return { link, live: (await pushNow(c, options)).live };
     },
   },
   sendPortalLink: {
@@ -482,15 +523,15 @@ export const serviceOps: Record<string, Operation> = {
         throw new SamError('CONFLICT', 'Connect your mailbox in Settings > Connections first');
       }
       const message = await sendPortalLink(c, email, str(a, 'contactId'));
-      await goLive(c, (x) => publishPortal(x));
+      await pushNow(c, options);
       return message;
     },
   },
   revokePortalLink: {
     permission: 'write',
-    run: async (c, a) => {
+    run: async (c, a, { options }) => {
       const link = revokePortalLink(c, str(a, 'id'));
-      await goLive(c, (x) => publishPortal(x));
+      await pushNow(c, options);
       return link;
     },
   },

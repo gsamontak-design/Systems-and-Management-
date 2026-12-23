@@ -2,9 +2,14 @@ import { z } from 'zod';
 import {
   composeEmail,
   createForm,
+  campaignAdvice,
   campaignResults,
   createCampaign,
   createLandingPage,
+  createPlannedCampaign,
+  explainCampaign,
+  planCampaign,
+  pageFromWords,
   deleteCampaign,
   getCampaign,
   listCampaigns,
@@ -41,6 +46,7 @@ import {
   listForms,
   listLandingPages,
   listMessages,
+  noteSentText,
   publishLandingPages,
   relayPublicBaseUrl,
   renderBody,
@@ -49,6 +55,7 @@ import {
   pictureDataUrl,
   saveBrandKit,
   sendTestEmail,
+  templateFileRemover,
   renderLandingPage,
   RetryLater,
   SamError,
@@ -60,11 +67,22 @@ import {
   setLandingPagePublished,
   setWorkflowStatus,
   surveyResults,
+  deleteOwnSurvey,
+  listOwnSurveys,
+  ownSurveyResults,
+  publishOwnSurveys,
+  saveOwnSurvey,
+  sendOwnSurvey,
   templateFields,
   updateForm,
   updateLandingPage,
   updateTemplate,
   approveSubject,
+  bestTimeSummary,
+  sampleContent,
+  emailContent,
+  getContact,
+  usualHour,
   conditionWords,
   decideContentApproval,
   emailApprovalBlocker,
@@ -75,6 +93,9 @@ import {
   pendingContentApprovals,
   popupSnippet,
   publishPopups,
+  publishFormStates,
+  relayCan,
+  formState,
   requestContentApproval,
   setMarketingApproval,
   startPageTest,
@@ -94,9 +115,10 @@ import {
   type EmailTransport,
 } from '@sam/core';
 import type { AppOptions } from '../api.js';
-import { as, bool, checked, goLive, obj, str, type Operation } from '../opkit.js';
+import { as, bool, checked, goLive, modelOf, obj, optStr, str, type Operation } from '../opkit.js';
+import { aboutArg, aboutFor } from './emailMarketing.js';
 
-function emailTransport(options: AppOptions): EmailTransport {
+export function emailTransport(options: AppOptions): EmailTransport {
   const email = options.channels?.email;
   if (email === undefined) {
     throw new SamError('CONFLICT', 'Connect your mailbox in Settings > Connections first');
@@ -123,6 +145,9 @@ const contentKind = (a: Record<string, unknown>): ContentKind =>
   checked(z.enum(['email', 'page']), a.kind, 'kind of content');
 
 /** Puts a form's pop-up on the relay after a change, if it has or had one. */
+/** Tells the website at once when a form closes, opens again or gets a limit. */
+const formsLive = (c: Ctx) => goLive(c, (x) => publishFormStates(x));
+
 async function popupLive(c: Ctx, had: boolean, has: boolean): Promise<void> {
   if (had || has) await goLive(c, (x) => publishPopups(x));
 }
@@ -132,13 +157,13 @@ const sendStep = (
   id: string,
   templateId: string,
   subject?: string,
-  next: string | null = null,
+  timing: Record<string, unknown> = {},
 ) => ({
   id,
   type: 'action',
   action: 'send_email',
-  params: { templateId, ...(subject === undefined ? {} : { subject }) },
-  next,
+  params: { templateId, ...(subject === undefined ? {} : { subject }), ...timing },
+  next: null,
 });
 
 const campaignOptions = z
@@ -149,6 +174,10 @@ const campaignOptions = z
     sendAt: z.iso.datetime({ offset: true }).optional(),
     /** A second subject line to test against the email's own. */
     subjectB: z.string().trim().min(1).max(300).optional(),
+    /** Or up to three of them, each tested against the email's own. */
+    subjects: z.array(z.string().trim().min(1).max(300)).max(3).optional(),
+    /** Send to each person at the hour they usually read, within a day of the send time. */
+    bestTime: z.boolean().optional(),
     /** How much of the list gets the test (half each); the rest get the winner. 100 = no winner step. */
     testPercent: z.number().int().min(10).max(100).multipleOf(2).optional(),
     /** How long to wait for opens before sending the winner to the rest. */
@@ -158,10 +187,16 @@ const campaignOptions = z
   })
   .strict();
 
+/** The other subject lines of a test. */
+const otherSubjects = (o: z.infer<typeof campaignOptions>): string[] => [
+  ...(o.subjectB === undefined ? [] : [o.subjectB]),
+  ...(o.subjects ?? []),
+];
+
 /**
  * The automation behind a campaign: optionally a wait until the send time, then either one
- * send, or an A/B test of two subject lines on part of the list with the winner (most opens
- * after a few hours) going to everyone else.
+ * send, or a test of two to four subject lines on part of the list with the winner (most
+ * opens after a few hours) going to everyone else.
  */
 function campaignFlow(
   c: Ctx,
@@ -170,6 +205,18 @@ function campaignFlow(
   o: z.infer<typeof campaignOptions>,
 ): Record<string, unknown> {
   const nodes: Record<string, unknown>[] = [];
+  const others = otherSubjects(o);
+  const test = o.testPercent ?? 20;
+  if (o.bestTime === true && others.length > 0 && test < 100) {
+    throw new SamError(
+      'VALIDATION',
+      'Best time spreads an email over a day, so it can’t wait for a winning subject line. Test on everyone, or turn best time off',
+    );
+  }
+  const timing: Record<string, unknown> =
+    o.bestTime === true
+      ? { bestTimeAfter: o.sendAt ?? c.now().toISOString(), usualHour: usualHour(c).hour }
+      : {};
   let entry = 'send';
   if (o.sendAt !== undefined) {
     const minutes = Math.ceil((new Date(o.sendAt).getTime() - c.now().getTime()) / 60_000);
@@ -180,34 +227,43 @@ function campaignFlow(
     nodes.push({ id: 'later', type: 'wait', duration: { minutes }, next: 'send' });
     entry = 'later';
   }
-  if (o.subjectB === undefined) {
-    nodes.push(sendStep('send', templateId));
+  if (others.length === 0) {
+    nodes.push(sendStep('send', templateId, undefined, timing));
     return { trigger: { type: 'manual' }, entry, nodes };
   }
-  const test = o.testPercent ?? 20;
-  const half = test / 2;
+  const versions = [subjectA, ...others].map((subject, i) => ({
+    id: 'abcde'.charAt(i),
+    label: 'ABCDE'.charAt(i),
+    subject,
+  }));
+  // An equal share each. With a winner, what doesn't divide evenly waits with the rest.
+  const share = Math.floor(test / versions.length);
+  const over = test === 100 ? 100 - share * versions.length : 0;
+  const rest = test === 100 ? 0 : 100 - share * versions.length;
   nodes.push(
     {
       id: 'send',
       type: 'split',
       label: 'A/B test of the subject line',
       branches: [
-        { label: 'A', weight: half, next: 'a' },
-        { label: 'B', weight: half, next: 'b' },
-        ...(test === 100 ? [] : [{ label: 'Winner', weight: 100 - test, next: 'wait' }]),
+        ...versions.map((v, i) => ({
+          label: v.label,
+          weight: share + (i < over ? 1 : 0),
+          next: v.id,
+        })),
+        ...(rest === 0 ? [] : [{ label: 'Winner', weight: rest, next: 'wait' }]),
       ],
     },
-    sendStep('a', templateId, subjectA),
-    sendStep('b', templateId, o.subjectB),
+    ...versions.map((v) => sendStep(v.id, templateId, v.subject, timing)),
   );
-  if (test < 100) {
+  if (rest > 0) {
     nodes.push(
       { id: 'wait', type: 'wait', duration: { hours: o.pickAfterHours ?? 4 }, next: 'winner' },
       {
         id: 'winner',
         type: 'action',
         action: 'send_email',
-        params: { templateId, bestOf: [subjectA, o.subjectB] },
+        params: { templateId, bestOf: versions.map((v) => v.subject) },
         next: null,
       },
     );
@@ -239,7 +295,7 @@ function startSend(
     name = `${base} (${stamp}, ${String(n)})`;
   const wf = createWorkflow(c, env.registry, { name, definition: send.definition });
   if (send.campaignId !== undefined) setCampaignWorkflow(c, send.campaignId, wf.id, true);
-  setWorkflowStatus(c, env.registry, wf.id, 'active');
+  setWorkflowStatus(c, env.registry, wf.id, 'active', 'A send, not an automation someone built');
   let enrolled = 0;
   let skipped = 0;
   for (const id of send.contactIds) {
@@ -254,30 +310,40 @@ function startSend(
   return { workflowId: wf.id, enrolled, skipped };
 }
 
-/** Emails a template to everyone in a list. */
-function sendCampaign(c: Ctx, a: Record<string, unknown>, env: Parameters<Operation['run']>[2]) {
-  const template = getTemplate(c, str(a, 'templateId'));
-  const segment = getSegment(c, str(a, 'segmentId'));
-  emailTransport(env.options);
+/** Everyone on a list, as many as one send may go to. */
+function listPeople(c: Ctx, segmentId: string): string[] {
   const people: string[] = [];
   let after: string | undefined;
   do {
-    const page = segmentMembers(c, segment.id, {
+    const page = segmentMembers(c, segmentId, {
       limit: 500,
       ...(after === undefined ? {} : { after }),
     });
     people.push(...page.items.map((p) => p.id));
     after = page.nextCursor ?? undefined;
   } while (after !== undefined && people.length < MAX_CAMPAIGN);
+  return people.slice(0, MAX_CAMPAIGN);
+}
+
+/** Emails a template to everyone in a list. */
+function sendCampaign(c: Ctx, a: Record<string, unknown>, env: Parameters<Operation['run']>[2]) {
+  const template = getTemplate(c, str(a, 'templateId'));
+  const segment = getSegment(c, str(a, 'segmentId'));
+  emailTransport(env.options);
+  const people = listPeople(c, segment.id);
   if (people.length === 0) throw new SamError('VALIDATION', `Nobody is in "${segment.name}" yet`);
   const o = checked(campaignOptions, a, 'campaign');
   checkApproved(c, template.id);
-  if (o.subjectB !== undefined) approveSubject(c, env.user, template.id, o.subjectB);
+  const others = otherSubjects(o);
+  if (new Set([template.subject, ...others]).size <= others.length) {
+    throw new SamError('VALIDATION', 'Each subject line in a test must be different');
+  }
+  for (const subject of others) approveSubject(c, env.user, template.id, subject);
   return startSend(c, env, {
     title: `Email "${template.name}" to ${segment.name}`,
     at: o.sendAt === undefined ? c.now() : new Date(o.sendAt),
     definition: campaignFlow(c, template.id, template.subject, o),
-    contactIds: people.slice(0, MAX_CAMPAIGN),
+    contactIds: people,
     campaignId: o.campaignId,
   });
 }
@@ -309,6 +375,13 @@ function sendAgain(c: Ctx, a: Record<string, unknown>, env: Parameters<Operation
   });
 }
 
+/** Copies and files for an email to one person. */
+const oneToOne = z.object({
+  cc: z.array(z.string()).optional(),
+  bcc: z.array(z.string()).optional(),
+  fileIds: z.array(z.string().min(1)).max(20).optional(),
+});
+
 const surveyKind = z.enum(['csat', 'nps']);
 const textInput = z
   .object({
@@ -327,12 +400,14 @@ async function sendText(c: Ctx, a: Record<string, unknown>, env: Parameters<Oper
   }
   const v = checked(textInput, a, 'text');
   try {
-    return await sendSms(c, sms, {
+    const sent = await sendSms(c, sms, {
       contactId: v.contactId,
       text: v.text,
       kind: v.marketing === true ? 'marketing' : 'transactional',
       ...(v.via === undefined ? {} : { via: v.via }),
     });
+    noteSentText(c, sent);
+    return sent;
   } catch (error) {
     if (error instanceof RetryLater) {
       throw new SamError(
@@ -363,6 +438,11 @@ export const marketingOps: Record<string, Operation> = {
     }),
   },
   sendAgain: { permission: 'write', run: sendAgain },
+  bestTimes: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => bestTimeSummary(c, listPeople(c, str(a, 'segmentId'))),
+  },
   emailTopics: { permission: 'read', reads: true, run: (c) => listTopics(c) },
   createEmailTopic: { permission: 'write', run: (c, a) => createTopic(c, as(obj(a, 'topic'))) },
   deleteEmailTopic: {
@@ -394,18 +474,24 @@ export const marketingOps: Record<string, Operation> = {
   },
   deleteTemplate: {
     permission: 'write',
-    run: (c, a) => {
+    run: (c, a, { options }) => {
+      const removeFiles = templateFileRemover(c, options.workspace, str(a, 'id'));
       deleteTemplate(c, str(a, 'id'));
+      removeFiles();
     },
   },
   renderEmail: {
     permission: 'read',
     reads: true,
     run: (c, a) => ({
-      html: renderBody(typeof a.body === 'string' ? a.body.slice(0, 100_000) : '', undefined, {
-        picture: (id) => pictureDataUrl(c, id),
-        condition: (x) => conditionWords(c, x),
-      }).html,
+      html: renderBody(
+        sampleContent(c, typeof a.body === 'string' ? a.body.slice(0, 100_000) : ''),
+        undefined,
+        {
+          picture: (id) => pictureDataUrl(c, id),
+          condition: (x) => conditionWords(c, x),
+        },
+      ).html,
     }),
   },
   addEmailPicture: { permission: 'write', run: (c, a) => addEmailPicture(c, a) },
@@ -423,18 +509,43 @@ export const marketingOps: Record<string, Operation> = {
   previewEmail: {
     permission: 'read',
     reads: true,
-    run: (c, a) => {
-      const e = composeEmail(c, str(a, 'templateId'), str(a, 'contactId'), 'preview');
-      return { from: e.from, to: e.to, subject: e.subject, text: e.text };
+    run: (c, a, { user }) => {
+      const contactId = str(a, 'contactId');
+      const t = getTemplate(c, str(a, 'templateId'));
+      const business = getSettings(c)?.businessName ?? '';
+      const content = emailContent(c, t, getContact(c, contactId), business, aboutArg(a));
+      const e = composeEmail(c, t.id, contactId, 'preview', undefined, {
+        signatureOf: user.id,
+        content,
+      });
+      return {
+        from: e.from,
+        to: e.to,
+        subject: e.subject,
+        text: e.text,
+        // Which deal and ticket it uses, and why it would not go to them.
+        deal: content.deal,
+        ticket: content.ticket,
+        problem: content.problem,
+      };
     },
   },
   sendEmail: {
     permission: 'write',
-    run: (c, a, { options }) => {
+    run: async (c, a, { options, user }) => {
       const templateId = str(a, 'templateId');
+      const contactId = str(a, 'contactId');
       const email = emailTransport(options);
       checkApproved(c, templateId);
-      return sendEmail(c, email, { contactId: str(a, 'contactId'), templateId });
+      return sendEmail(c, email, {
+        ...checked(oneToOne, { cc: a.cc, bcc: a.bcc, fileIds: a.fileIds }, 'email'),
+        contactId,
+        templateId,
+        about: await aboutFor(c, user, templateId, contactId, aboutArg(a)),
+        signatureOf: user.id,
+        sendAs: { userId: user.id },
+        workspace: options.workspace,
+      });
     },
   },
   sendCampaign: { permission: 'write', run: sendCampaign },
@@ -459,8 +570,10 @@ export const marketingOps: Record<string, Operation> = {
       const base = publicBase(c);
       return {
         form,
+        state: formState(c, form),
         address: base === null ? null : `${base.replace(/\/+$/, '')}/f/${form.id}`,
-        embed: base === null ? null : formEmbedHtml(form, base),
+        embed: base === null ? null : formEmbedHtml(form, base, { files: relayCan(c, 'files') }),
+        takesFiles: relayCan(c, 'files'),
         popupCode: popupSnippet(c, form.id),
       };
     },
@@ -470,6 +583,7 @@ export const marketingOps: Record<string, Operation> = {
     run: async (c, a) => {
       const form = createForm(c, as(obj(a, 'form')));
       await popupLive(c, false, form.popup !== null);
+      await formsLive(c);
       return form;
     },
   },
@@ -479,6 +593,7 @@ export const marketingOps: Record<string, Operation> = {
       const had = getForm(c, str(a, 'id')).popup !== null;
       const form = updateForm(c, str(a, 'id'), as(obj(a, 'patch')));
       await popupLive(c, had, form.popup !== null);
+      await formsLive(c);
       return form;
     },
   },
@@ -487,6 +602,7 @@ export const marketingOps: Record<string, Operation> = {
     run: async (c, a) => {
       const form = setFormArchived(c, str(a, 'id'), bool(a, 'archived'));
       await popupLive(c, false, form.popup !== null);
+      await formsLive(c);
       return form;
     },
   },
@@ -520,6 +636,10 @@ export const marketingOps: Record<string, Operation> = {
         html: renderLandingPage(c, page, base),
       };
     },
+  },
+  pageFromWords: {
+    permission: 'write',
+    run: (c, a, { options }) => pageFromWords(c, modelOf(options), as(obj(a, 'ask'))),
   },
   createLandingPage: {
     permission: 'write',
@@ -669,6 +789,25 @@ export const marketingOps: Record<string, Operation> = {
       return { campaign, workflows: names, results: campaignResults(c, campaign.id) };
     },
   },
+  campaignAdvice: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => campaignAdvice(c, str(a, 'id')),
+  },
+  explainCampaign: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) => explainCampaign(c, modelOf(options), str(a, 'id')),
+  },
+  planCampaign: {
+    permission: 'write',
+    reads: true,
+    run: (c, a, { options }) => planCampaign(c, modelOf(options), as(obj(a, 'plan'))),
+  },
+  createPlannedCampaign: {
+    permission: 'write',
+    run: (c, a) => createPlannedCampaign(c, as(obj(a, 'plan'))),
+  },
   createCampaign: {
     permission: 'write',
     run: (c, a) => createCampaign(c, as(obj(a, 'campaign'))),
@@ -703,6 +842,28 @@ export const marketingOps: Record<string, Operation> = {
   },
 
   // ---- Surveys ----
+  ownSurveys: { permission: 'read', reads: true, run: (c) => listOwnSurveys(c) },
+  ownSurvey: { permission: 'read', reads: true, run: (c, a) => ownSurveyResults(c, str(a, 'id')) },
+  saveOwnSurvey: {
+    permission: 'write',
+    run: async (c, a) => {
+      const saved = saveOwnSurvey(c, as(obj(a, 'survey')), optStr(a, 'id'));
+      await goLive(c, (x) => publishOwnSurveys(x));
+      return saved;
+    },
+  },
+  deleteOwnSurvey: {
+    permission: 'write',
+    run: async (c, a) => {
+      deleteOwnSurvey(c, str(a, 'id'));
+      await goLive(c, (x) => publishOwnSurveys(x));
+    },
+  },
+  sendOwnSurvey: {
+    permission: 'write',
+    run: (c, a, { options }) =>
+      sendOwnSurvey(c, emailTransport(options), str(a, 'id'), str(a, 'contactId')),
+  },
   surveyResults: {
     permission: 'read',
     reads: true,

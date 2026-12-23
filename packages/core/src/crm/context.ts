@@ -16,6 +16,16 @@ export interface Ctx {
   actor?: Actor | undefined;
   /** Set while a CSV import is running, so field history credits the import. */
   importing?: boolean | undefined;
+  /**
+   * Set while history from another program is moved in, with `now` at the moment it really
+   * happened. What it records is history: it starts no automation and is not sent on.
+   */
+  past?: boolean | undefined;
+  /**
+   * Set while a change the AI worked out is being made, to the name to show for it, e.g.
+   * "AI (approved by Ann)". Field history and new records are then marked as the AI's.
+   */
+  ai?: string | undefined;
 }
 
 export type ActorKind = 'user' | 'assistant' | 'mcp' | 'api' | 'workflow' | 'system';

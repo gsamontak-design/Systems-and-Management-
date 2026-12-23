@@ -165,13 +165,13 @@ export async function writeChecked(
   model: ChatModel,
   messages: AiMessage[],
   check: (text: string) => WritingProblem[],
-  options: { plain?: boolean; jsonSchema?: Record<string, unknown> } = {},
+  options: { plain?: boolean; jsonSchema?: Record<string, unknown>; maxTokens?: number } = {},
 ): Promise<{ text: string; problems: WritingProblem[] }> {
   const ask = async (msgs: AiMessage[]) => {
-    const reply = await model.chat(
-      msgs,
-      options.jsonSchema === undefined ? {} : { jsonSchema: options.jsonSchema },
-    );
+    const reply = await model.chat(msgs, {
+      ...(options.jsonSchema === undefined ? {} : { jsonSchema: options.jsonSchema }),
+      ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
+    });
     return tidyWriting(reply.content, options);
   };
   const first = await ask(messages);

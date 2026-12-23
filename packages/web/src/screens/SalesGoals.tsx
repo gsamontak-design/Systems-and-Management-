@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { call, money } from '../api.js';
 import { ActionButton } from '../kit.js';
 import { Card, Empty, ErrorNote, Loading, useAction, useLoad } from '../ui.js';
+import { locale } from '../language.js';
 
 type Can = (op: string) => boolean;
 
@@ -26,13 +27,13 @@ interface GoalReport {
 }
 
 /** A year back and a year ahead, by the same clock the forecast uses (UTC). */
-function months(): { value: string; label: string }[] {
+export function months(): { value: string; label: string }[] {
   const now = new Date();
   return Array.from({ length: 25 }, (_, i) => {
     const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i - 12, 1));
     return {
       value: d.toISOString().slice(0, 7),
-      label: d.toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' }),
+      label: d.toLocaleDateString(locale(), { month: 'long', year: 'numeric', timeZone: 'UTC' }),
     };
   });
 }

@@ -440,7 +440,7 @@ describe('reports and dashboards', () => {
     expect(bad({ object: 'deals', measure: 'sum' })).toContain('can add up: amount');
     expect(bad({ object: 'deals', field: 'amount' })).toContain('does not take a field');
     expect(bad({ object: 'deals', period: 'today', from: '2026-01-01' })).toContain('not both');
-    expect(reportFields().tickets.sumFields).toEqual(['firstResponseHours', 'resolutionHours']);
+    expect(reportFields(ctx).tickets?.sumFields).toEqual(['firstResponseHours', 'resolutionHours']);
   });
 
   it('saves reports and puts them on dashboards', () => {

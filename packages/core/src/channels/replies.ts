@@ -8,9 +8,13 @@ import {
   addCustomerMessage,
   createTicket,
   findTicketByNumber,
+  findTicketBySource,
   getTicket,
 } from '../service/tickets.js';
+import { findUserByEmail } from '../team/users.js';
 import { suppress, unsubscribe } from './consent.js';
+import { neverSaveList } from './mailboxes.js';
+import { isNeverSaved } from './neverSaved.js';
 
 /**
  * Email that arrives in the business's own mailbox (read with IMAP). SAM looks for three
@@ -30,6 +34,8 @@ export interface IncomingEmail {
   /** Headers, with lower-case names. */
   headers: Record<string, string>;
   at?: Date;
+  /** Everyone else it went to, to keep private mail out. */
+  to?: string[];
 }
 
 export type ReplyAction =
@@ -59,7 +65,7 @@ export function replyText(text: string): string {
   return out.join('\n').trim().slice(0, MAX_TEXT);
 }
 
-function isAutoReply(mail: IncomingEmail): boolean {
+export function isAutoReply(mail: Pick<IncomingEmail, 'headers' | 'subject'>): boolean {
   const h = mail.headers;
   const auto = h['auto-submitted'];
   if (auto !== undefined && auto.trim().toLowerCase() !== 'no') return true;
@@ -68,24 +74,66 @@ function isAutoReply(mail: IncomingEmail): boolean {
   return AUTO_SUBJECT.test(mail.subject.trim());
 }
 
+/** Whether the whole answer is a request to get no more email. */
+export function wantsNoEmail(mail: Pick<IncomingEmail, 'text' | 'subject'>): boolean {
+  const firstLine = replyText(mail.text).split('\n')[0]?.trim() ?? '';
+  return UNSUBSCRIBE.test(firstLine) || UNSUBSCRIBE.test(mail.subject.trim());
+}
+
+/** A date an email got wrong is no date. */
+const dateText = (at: Date | undefined) =>
+  at === undefined || Number.isNaN(at.getTime()) ? '' : at.toISOString();
+
+/** What makes an email the same one when it is read again: its Message-ID, or what it says. */
+export function mailId(
+  mail: Pick<IncomingEmail, 'messageId' | 'from' | 'subject' | 'at' | 'text'>,
+): string {
+  // A very long id would not fit where it is kept.
+  if (mail.messageId !== null && mail.messageId.length <= 190) return mail.messageId;
+  return createHash('sha256')
+    .update(mail.messageId ?? `${mail.from}\n${mail.subject}\n${dateText(mail.at)}\n${mail.text}`)
+    .digest('hex');
+}
+
 /** Our own messages this email refers to (we send ids as <messageId@domain>). */
 function originalMessage(
   ctx: Ctx,
   mail: IncomingEmail,
-): { id: string; contactId: string | null; to: string; ticketId: string | null } | null {
+): {
+  id: string;
+  contactId: string | null;
+  to: string;
+  ticketId: string | null;
+  /** The people it was copied to (openly or hidden). */
+  copied: string[];
+} | null {
   const ids = mail.replyTo.map((r) => /^<?([^@<>\s]+)@/.exec(r.trim())?.[1]).filter(Boolean);
   const fromBody = /X-SAM-Message-Id:\s*([A-Za-z0-9_-]+)/i.exec(mail.text)?.[1];
   if (fromBody !== undefined) ids.push(fromBody);
   for (const id of ids) {
     const row = ctx.db
       .prepare(
-        "SELECT id, contact_id, to_address, ticket_id FROM messages WHERE id = ? AND channel = 'email'",
+        "SELECT id, contact_id, to_address, ticket_id, cc, bcc FROM messages WHERE id = ? AND channel = 'email'",
       )
       .get(id) as
-      | { id: string; contact_id: string | null; to_address: string; ticket_id: string | null }
+      | {
+          id: string;
+          contact_id: string | null;
+          to_address: string;
+          ticket_id: string | null;
+          cc: string | null;
+          bcc: string | null;
+        }
       | undefined;
     if (row !== undefined) {
-      return { id: row.id, contactId: row.contact_id, to: row.to_address, ticketId: row.ticket_id };
+      const list = (json: string | null) => JSON.parse(json ?? '[]') as string[];
+      return {
+        id: row.id,
+        contactId: row.contact_id,
+        to: row.to_address,
+        ticketId: row.ticket_id,
+        copied: [...list(row.cc), ...list(row.bcc)],
+      };
     }
   }
   return null;
@@ -94,6 +142,20 @@ function originalMessage(
 export interface ReceiveEmailOptions {
   /** For a support mailbox: new emails (not replies) become tickets, from anyone. */
   newMailTickets?: boolean;
+  /**
+   * Whether someone new who writes becomes a contact. Left out: only when their email becomes
+   * a ticket. Newsletters, automatic senders and the team itself never do.
+   */
+  newMailContacts?: boolean;
+}
+
+/** Mail no customer wrote: a mailing list, an address nobody reads, or a colleague. */
+function notACustomer(ctx: Ctx, mail: IncomingEmail, from: string): boolean {
+  return (
+    mail.headers.list !== undefined ||
+    /^(no|do-?not|dont)[-_.]?reply\b|^(notifications?|newsletter|bounces?)[@+]/.test(from) ||
+    findUserByEmail(ctx, from) !== null
+  );
 }
 
 /**
@@ -105,12 +167,7 @@ export function receiveEmail(
   mail: IncomingEmail,
   options: ReceiveEmailOptions = {},
 ): { action: ReplyAction; contactId: string | null; ticketId?: string } {
-  const key = `mail:${
-    mail.messageId ??
-    createHash('sha256')
-      .update(`${mail.from}\n${mail.subject}\n${mail.at?.toISOString() ?? ''}\n${mail.text}`)
-      .digest('hex')
-  }`;
+  const key = `mail:${mailId(mail)}`;
   if (ctx.db.prepare('SELECT 1 FROM events WHERE idempotency_key = ?').get(key) !== undefined) {
     return { action: 'duplicate', contactId: null };
   }
@@ -119,17 +176,21 @@ export function receiveEmail(
     mail.at === undefined || Number.isNaN(mail.at.getTime())
       ? {}
       : { occurredAt: new Date(Math.min(mail.at.getTime(), ctx.now().getTime())).toISOString() };
-  const original = originalMessage(ctx, mail);
+  const found = originalMessage(ctx, mail);
   const from = normalizeEmail(mail.from);
+  const isCopy = (address: string | null) =>
+    address !== null && found?.copied.includes(address) === true;
 
   if (from !== null && DAEMON.test(from)) {
+    const original = found;
     // A bounce. The dead address comes from the report, or from the email we sent.
     const recipient =
       /Final-Recipient:\s*rfc822;\s*(\S+)/i.exec(mail.text)?.[1] ?? original?.to ?? null;
     const status = /^Status:\s*([245]\.\d{1,3}\.\d{1,3})/im.exec(mail.text)?.[1] ?? null;
     const address = recipient === null ? null : normalizeEmail(recipient);
     const contact = address === null ? null : findContactByEmail(ctx, address);
-    const contactId = original?.contactId ?? contact?.id ?? null;
+    // A colleague's dead address says nothing about the customer the email was for.
+    const contactId = (isCopy(address) ? null : original?.contactId) ?? contact?.id ?? null;
     if (address === null) return { action: 'unknown_sender', contactId: null };
     const hard = status === null || status.startsWith('5');
     ctx.db.transaction(() => {
@@ -148,11 +209,36 @@ export function receiveEmail(
     return { action: 'bounced', contactId };
   }
 
+  // Private mail leaves no trace, except that "unsubscribe" is always honoured.
+  const wantsOut = wantsNoEmail(mail);
+  const never = neverSaveList(ctx);
+  if (!wantsOut && [mail.from, ...(mail.to ?? [])].some((a) => isNeverSaved(a, never))) {
+    return { action: 'unknown_sender', contactId: null };
+  }
+
+  // Someone who only got a copy answers for themselves, never as the customer.
+  const copy = isCopy(from);
+  const original = copy ? null : found;
   let contactId =
     (from === null ? null : findContactByEmail(ctx, from)?.id) ?? original?.contactId ?? null;
   const auto = isAutoReply(mail);
-  if (contactId === null && from !== null && options.newMailTickets === true && !auto) {
-    contactId = contactForEmail(ctx, from, {}, 'email').id;
+  const tickets = options.newMailTickets === true;
+  const contacts = options.newMailContacts ?? tickets;
+  if (contactId === null && from !== null && !auto && !copy) {
+    if (contacts) {
+      if (tickets || !notACustomer(ctx, mail, from)) {
+        contactId = contactForEmail(ctx, from, {}, 'email').id;
+      }
+    } else if (tickets && original === null) {
+      if (findTicketBySource(ctx, key) !== null) return { action: 'duplicate', contactId: null };
+      const { id } = createTicket(ctx, {
+        subject: mail.subject.trim().slice(0, 300) || '(no subject)',
+        body: `From ${from}\n\n${replyText(mail.text)}`,
+        channel: 'email',
+        sourceRef: key,
+      });
+      return { action: 'unknown_sender', contactId: null, ticketId: id };
+    }
   }
   if (contactId === null) return { action: 'unknown_sender', contactId: null };
   const text = replyText(mail.text);
@@ -168,8 +254,6 @@ export function receiveEmail(
     });
     return { action: 'auto_reply', contactId };
   }
-  const firstLine = text.split('\n')[0]?.trim() ?? '';
-  const wantsOut = UNSUBSCRIBE.test(firstLine) || UNSUBSCRIBE.test(mail.subject.trim());
   const who = contactId;
   const ticketId = ctx.db.transaction(() => {
     recordEvent(ctx, {
@@ -191,7 +275,7 @@ export function receiveEmail(
       addCustomerMessage(ctx, ticket, { body, externalId: key, ...when });
       return ticket;
     }
-    if (options.newMailTickets !== true || original !== null) return undefined;
+    if (!tickets || original !== null || copy) return undefined;
     const created = createTicket(ctx, {
       subject: mail.subject.trim().slice(0, 300) || '(no subject)',
       body,

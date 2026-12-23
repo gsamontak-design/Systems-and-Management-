@@ -1,9 +1,12 @@
 import { z } from 'zod';
 import {
+  allowEmailAgain,
   attachFile,
   canDeleteFile,
   deleteFile,
   listFiles,
+  marketingEmail,
+  marketingSuppression,
   recordHistory,
   publishFileLinks,
   readRecordFile,
@@ -83,6 +86,8 @@ import {
   listCompanies,
   listContacts,
   listCustomFields,
+  OBJECT_TYPES,
+  isAway,
   listSegments,
   mergeContacts,
   parseCsv,
@@ -109,6 +114,7 @@ import {
   updateSegment,
   updateTask,
   type Ctx,
+  sharedFileIds,
 } from '@sam/core';
 import {
   as,
@@ -123,20 +129,26 @@ import {
   workspaceOf,
   type Operation,
 } from '../opkit.js';
+import { pushNow } from '../portalPush.js';
 
-const channel = z.enum(['email', 'sms']);
-const objectType = z.enum(['contact', 'company', 'deal']);
+const channel = z.enum(['email', 'sms', 'whatsapp']);
+const objectType = z.enum(OBJECT_TYPES);
 const csvInput = z.string().min(1).max(5_000_000);
 
 function consentFor(c: Ctx, contactId: string) {
   const contact = getContact(c, contactId);
-  return (['email', 'sms'] as const).map((ch) => {
-    const address = ch === 'email' ? contact.email : contact.phone;
+  return (['email', 'sms', 'whatsapp'] as const).map((ch) => {
+    const address = ch === 'email' ? marketingEmail(c, contact) : contact.phone;
     return {
       channel: ch,
       address,
       subscription: getSubscription(c, contactId, ch),
-      suppressed: address === null ? null : suppressionReason(c, ch, address),
+      suppressed:
+        address === null
+          ? null
+          : ch === 'email'
+            ? marketingSuppression(c, contact)
+            : suppressionReason(c, ch, address),
     };
   });
 }
@@ -175,7 +187,7 @@ export const crmOps: Record<string, Operation> = {
   savedViews: {
     permission: 'read',
     reads: true,
-    run: (c, _a, { user }) => listSavedViews(c, 'deals', user),
+    run: (c, a, { user }) => listSavedViews(c, a.screen === 'tickets' ? 'tickets' : 'deals', user),
   },
   saveView: { permission: 'write', run: (c, a, { user }) => saveView(c, as(obj(a, 'view')), user) },
   deleteSavedView: {
@@ -197,6 +209,7 @@ export const crmOps: Record<string, Operation> = {
       const done = eraseContact(c, str(a, 'id'), str(a, 'confirmation'), workspace);
       // Files of theirs that were shared by link go from the relay too.
       if (workspace !== undefined) await goLive(c, (x) => publishFileLinks(x, workspace));
+      await pushNow(c, options);
       return done;
     },
   },
@@ -237,8 +250,10 @@ export const crmOps: Record<string, Operation> = {
     permission: 'write',
     run: async (c, a, { user, options }) => {
       const workspace = workspaceOf(options, 'Files can only be deleted');
+      const inPortal = sharedFileIds(c, [str(a, 'id')]).length > 0;
       deleteFile(c, workspace, str(a, 'id'), user);
       await goLive(c, (x) => publishFileLinks(x, workspace));
+      if (inPortal) await pushNow(c, options);
     },
   },
   exportCsv: {
@@ -357,9 +372,11 @@ export const crmOps: Record<string, Operation> = {
     permission: 'read',
     reads: true,
     run: (c) => ({
-      members: c.db
-        .prepare('SELECT id, name FROM users WHERE disabled_at IS NULL ORDER BY name, id')
-        .all() as { id: string; name: string }[],
+      members: (
+        c.db
+          .prepare('SELECT id, name FROM users WHERE disabled_at IS NULL ORDER BY name, id')
+          .all() as { id: string; name: string }[]
+      ).map((u) => ({ ...u, away: isAway(c, u.id) })),
       meId: c.actor?.kind === 'user' ? c.actor.id : null,
     }),
   },
@@ -568,8 +585,8 @@ export const crmOps: Record<string, Operation> = {
       const id = str(a, 'contactId');
       const ch = checked(channel, a.channel, 'channel');
       const contact = getContact(c, id);
-      const address = ch === 'email' ? contact.email : contact.phone;
-      if (address !== null) unsuppress(c, ch, address);
+      if (ch === 'email') allowEmailAgain(c, contact);
+      else if (contact.phone !== null) unsuppress(c, ch, contact.phone);
       return consentFor(c, id);
     },
   },

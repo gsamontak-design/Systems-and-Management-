@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { bestSubject } from '../insights/emailResults.js';
-import type { ActionRegistry } from '../workflows/actions.js';
+import { RetryLater, type ActionRegistry } from '../workflows/actions.js';
+import { bestHour, nextInHour, USUAL_HOUR } from './bestTime.js';
 import { sendSurvey } from '../service/surveys.js';
 import { SamError } from '../errors.js';
 import {
@@ -11,13 +12,19 @@ import {
   sendInvoice,
   sendPaymentReminder,
 } from '../revenue/invoices.js';
-import { sendEmail, type EmailTransport } from './email.js';
+import type { Workspace } from '../config/workspace.js';
+import { MAX_COPIES, sendEmail, type EmailTransport } from './email.js';
+import { runRecord } from './recordFields.js';
+import { pdfsOfRun } from '../workflows/pdfLayouts.js';
+import { sequenceSender } from './mailboxes.js';
 import { sendSms, type SmsTransport } from './sms.js';
 
 /** Adds the "Send email" and "Send a survey" steps, delivering through the given transport. */
 export function registerEmailActions(
   registry: ActionRegistry,
   transport: EmailTransport,
+  /** Where files that go with an email are kept. */
+  workspace?: Workspace,
 ): ActionRegistry {
   registry.register({
     name: 'send_survey',
@@ -103,10 +110,29 @@ export function registerEmailActions(
         /** Another subject line, for an A/B test. */
         subject: z.string().trim().min(1).max(300).optional(),
         /** Send whichever of these subject lines has had the most opens in this automation. */
-        bestOf: z.array(z.string().trim().min(1).max(300)).min(2).max(3).optional(),
+        bestOf: z.array(z.string().trim().min(1).max(300)).min(2).max(5).optional(),
+        /** Wait for the hour this person usually reads, counted from this moment on. */
+        bestTimeAfter: z.iso.datetime({ offset: true }).optional(),
+        /** The hour for people SAM knows too little about. */
+        usualHour: z.number().int().min(0).max(23).optional(),
+        copyTo: z
+          .array(z.email().max(254))
+          .max(MAX_COPIES)
+          .meta({ title: 'Also send a copy to these email addresses, like a colleague' })
+          .optional(),
+        attachPdfs: z
+          .boolean()
+          .meta({ title: 'Attach the PDFs this automation made for them' })
+          .optional(),
       })
       .strict(),
-    run: async ({ ctx, contactId, stepKey, workflowId }, params) => {
+    run: async ({ ctx, contactId, stepKey, workflowId, enrollmentId }, params) => {
+      if (params.bestTimeAfter !== undefined) {
+        const usual = params.usualHour ?? USUAL_HOUR;
+        const { hour } = bestHour(ctx, contactId, { hour: usual, from: 'usual' });
+        const at = nextInHour(ctx, hour, new Date(params.bestTimeAfter));
+        if (at > ctx.now()) throw new RetryLater('Waiting for the best time for this person', at);
+      }
       const subject =
         params.bestOf === undefined
           ? params.subject
@@ -117,11 +143,23 @@ export function registerEmailActions(
               params.bestOf,
               stepKey.slice(stepKey.indexOf(':') + 1),
             );
+      const sender = sequenceSender(ctx, enrollmentId);
       const message = await sendEmail(ctx, transport, {
         contactId,
         templateId: params.templateId,
         idempotencyKey: `wf:${stepKey}`,
         ...(subject === undefined ? {} : { subject }),
+        cc: [...sender.cc, ...(params.copyTo ?? [])].slice(0, MAX_COPIES),
+        ...(sender.userId === null
+          ? {}
+          : {
+              signatureOf: sender.userId,
+              sendAs: { userId: sender.userId, inTheirName: true },
+            }),
+        workspace,
+        ...(params.attachPdfs === true ? { fileIds: pdfsOfRun(ctx, enrollmentId) } : {}),
+        about: runRecord(ctx, enrollmentId),
+        strictAbout: false,
       });
       return {
         messageId: message.id,

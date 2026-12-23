@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Save to SAM</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <h1>Save to SAM</h1>
+    <form id="connect" hidden>
+      <p>In SAM, open Settings &gt; Browser add-on, make a code, and paste it here.</p>
+      <label for="code">Code from SAM</label>
+      <input id="code" type="password" autocomplete="off" required />
+      <button type="submit">Connect</button>
+    </form>
+    <form id="person" hidden>
+      <div id="found" hidden>
+        <label for="who">People on this page</label>
+        <select id="who"></select>
+      </div>
+      <label for="firstName">First name</label>
+      <input id="firstName" maxlength="100" autocomplete="off" />
+      <label for="lastName">Last name</label>
+      <input id="lastName" maxlength="100" autocomplete="off" />
+      <label for="email">Email</label>
+      <input id="email" type="email" maxlength="254" autocomplete="off" />
+      <label for="phone">Phone</label>
+      <input id="phone" maxlength="50" autocomplete="off" />
+      <label for="company">Company</label>
+      <input id="company" maxlength="200" autocomplete="off" />
+      <label for="note">Note</label>
+      <textarea id="note" rows="3" maxlength="5000"></textarea>
+      <button type="submit">Save</button>
+      <button type="button" id="forget" class="plain">Disconnect this browser</button>
+    </form>
+    <p id="status" role="status"></p>
+    <script src="popup.js"></script>
+  </body>
+</html>

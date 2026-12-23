@@ -5,22 +5,38 @@ import { PeriodPicker } from './Home.js';
 import { MissingRates } from '../currency.js';
 import { SalesGoals, WhatChanged } from './SalesGoals.js';
 import { FunnelCard } from './Funnel.js';
+import { AskForReport, OnlyThese, UnusualNumbers, type ReportChoices } from './ReportExtras.js';
+import { HistoryReport, type HistoryDefinition } from './HistoryReport.js';
+import {
+  ActivityGoals,
+  CompetitorsCard,
+  Leaderboard,
+  ReportEmails,
+  ReportFiles,
+  SideBySide,
+} from './WorkReports.js';
 
 interface SavedReport {
   id: string;
   name: string;
   definition: Definition;
 }
-interface Definition {
+export interface Definition {
   object: string;
   measure?: 'count' | 'sum' | 'average';
   field?: string;
   groupBy?: string;
+  /** Only records with these values. */
+  where?: Record<string, string>;
   period?: string;
+  /** Puts the period before next to it. */
+  compare?: boolean;
+  /** How one detail changed over time (built in a card of its own). */
+  history?: HistoryDefinition['history'];
 }
 interface DashboardRun {
   dashboard: { id: string; name: string };
-  reports: (ReportResult & { id?: string })[];
+  reports: (ReportResult & { id?: string; problem?: string })[];
 }
 
 const OBJECTS: Record<string, string> = {
@@ -38,7 +54,17 @@ const words = (s: string) => s.replaceAll('_', ' ').replaceAll('.', ' ');
 /** A simple bar chart from report rows. */
 export function Bars({ result }: { result: ReportResult }) {
   const max = Math.max(1, ...result.rows.map((r) => r.value));
-  if (result.rows.length === 0) return <Empty>No data in this period.</Empty>;
+  if (result.rows.length === 0) {
+    // Not grouped by anything: the answer is one number.
+    return result.total === 0 ? (
+      <Empty>No data in this period.</Empty>
+    ) : (
+      <div>
+        <strong className="kpi-value">{result.totalText}</strong>
+        <MissingRates codes={result.missingRates} />
+      </div>
+    );
+  }
   return (
     <div className="bars" role="table" aria-label={result.title}>
       {result.rows.map((r) => (
@@ -64,8 +90,7 @@ export function Bars({ result }: { result: ReportResult }) {
 }
 
 export function Reports({ can }: { can: (op: string) => boolean }) {
-  const fields =
-    useLoad<Record<string, { groupBy: string[]; sumFields: string[] }>>('reportFields');
+  const fields = useLoad<Record<string, ReportChoices>>('reportFields');
   const saved = useLoad<SavedReport[]>('reports');
   const dashboards = useLoad<{ id: string; name: string; reportIds: string[] }[]>('dashboards');
   const [def, setDef] = useState<Definition>({
@@ -74,15 +99,20 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
     period: 'this_month',
   });
   const [result, setResult] = useState<ReportResult | null>(null);
+  // What the result on screen was made from, which is what its files hold.
+  const [ran, setRan] = useState<Definition | null>(null);
   const [name, setName] = useState('');
   const [board, setBoard] = useState<DashboardRun | null>(null);
   const action = useAction();
   const f = fields.data?.[def.object];
+  // The business's own fields go by the name it gave them.
+  const named = (s: string) => f?.labels[s] ?? words(s);
 
   const runIt = (d: Definition) => {
-    setDef(d);
+    if (d.history === undefined) setDef(d);
     void action.run(async () => {
       setResult(await call<ReportResult>('report', { definition: d }));
+      setRan(d);
     });
   };
 
@@ -91,17 +121,22 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
       <Header title="Reports" />
       <div className="grid2">
         <Card title="Build a report">
+          <AskForReport onReport={runIt} />
           <div className="form-grid">
             <Field label="Count">
               <select
                 value={def.object}
                 onChange={(e) => {
-                  setDef({ object: e.target.value, period: def.period ?? 'this_month' });
+                  setDef({
+                    object: e.target.value,
+                    period: def.period ?? 'this_month',
+                    ...(def.compare === true ? { compare: true } : {}),
+                  });
                 }}
               >
-                {Object.entries(OBJECTS).map(([k, v]) => (
+                {Object.entries(fields.data ?? {}).map(([k, v]) => (
                   <option key={k} value={k}>
-                    {v}
+                    {OBJECTS[k] ?? v.name}
                   </option>
                 ))}
               </select>
@@ -126,10 +161,10 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
                 <option value="count">How many</option>
                 {f?.sumFields.flatMap((s) => [
                   <option key={`sum:${s}`} value={`sum:${s}`}>
-                    Total {words(s)}
+                    Total {named(s)}
                   </option>,
                   <option key={`average:${s}`} value={`average:${s}`}>
-                    Average {words(s)}
+                    Average {named(s)}
                   </option>,
                 ])}
               </select>
@@ -145,7 +180,7 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
                 <option value="">Nothing (one number)</option>
                 {f?.groupBy.map((g) => (
                   <option key={g} value={g}>
-                    {words(g)}
+                    {named(g)}
                   </option>
                 ))}
               </select>
@@ -154,10 +189,38 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
               <PeriodPicker
                 value={def.period ?? 'this_month'}
                 onChange={(p) => {
-                  setDef({ ...def, period: p });
+                  const { compare: _c, ...rest } = def;
+                  // There is nothing before all time.
+                  setDef({ ...(p === 'all_time' ? rest : def), period: p });
                 }}
               />
             </Field>
+            {def.period === 'all_time' ? null : (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={def.compare === true}
+                  onChange={(e) => {
+                    const { compare: _c, ...rest } = def;
+                    setDef(e.target.checked ? { ...rest, compare: true } : rest);
+                  }}
+                />
+                Compare with the period before
+              </label>
+            )}
+            {f === undefined ? null : (
+              <OnlyThese
+                key={def.object}
+                object={def.object}
+                choices={f}
+                words={named}
+                value={def.where ?? {}}
+                onChange={(where) => {
+                  const { where: _w, ...rest } = def;
+                  setDef(Object.keys(where).length === 0 ? rest : { ...rest, where });
+                }}
+              />
+            )}
           </div>
           <div className="row">
             <button
@@ -176,13 +239,19 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
             <>
               <h3>{result.title}</h3>
               <Bars result={result} />
+              <SideBySide result={result} />
+              {ran === null ? null : (
+                <p>
+                  <ReportFiles name={result.title} of={{ definition: ran }} />
+                </p>
+              )}
               {can('saveReport') ? (
                 <form
                   className="row"
                   onSubmit={(e) => {
                     e.preventDefault();
                     void action
-                      .run(() => call('saveReport', { name, definition: def }))
+                      .run(() => call('saveReport', { name, definition: ran ?? def }))
                       .then((ok) => {
                         if (ok) setName('');
                         saved.reload();
@@ -281,13 +350,30 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
           ) : null}
         </Card>
       </div>
+      <UnusualNumbers can={can} />
+      <HistoryReport
+        busy={action.busy}
+        run={(d) => {
+          runIt(d);
+          // The answer shows in the first card.
+          window.scrollTo(0, 0);
+        }}
+      />
+      <ReportEmails reports={saved.data ?? []} can={can} />
       {board === null ? null : (
         <Card title={board.dashboard.name}>
           <div className="grid2">
             {board.reports.map((r, i) => (
               <div key={i}>
                 <h3>{r.title}</h3>
-                <Bars result={r} />
+                {r.problem === undefined ? (
+                  <>
+                    <Bars result={r} />
+                    <SideBySide result={r} />
+                  </>
+                ) : (
+                  <p className="warn">{r.problem}</p>
+                )}
               </div>
             ))}
           </div>
@@ -297,6 +383,10 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
         <SalesGoals can={can} />
         <WhatChanged />
       </div>
+      <div className="grid2">
+        <ActivityGoals can={can} />
+        <Leaderboard />
+      </div>
       {can('funnelReport') ? <FunnelCard /> : null}
       <div className="grid2">
         <Forecast />
@@ -304,6 +394,7 @@ export function Reports({ can }: { can: (op: string) => boolean }) {
       </div>
       <SalesActivity />
       <LostReasons />
+      <CompetitorsCard />
     </>
   );
 }
@@ -317,17 +408,19 @@ function LostReasons() {
     <Card title="Why deals are lost" actions={<PeriodPicker value={period} onChange={setPeriod} />}>
       <ErrorNote error={r.error} />
       {r.data?.rows.length === 0 ? <Empty>No deals lost in this period.</Empty> : null}
-      <table className="table" aria-label="Why deals are lost">
-        <tbody>
-          {r.data?.rows.map((x) => (
-            <tr key={x.reason}>
-              <td>{x.reason}</td>
-              <td>{x.count === 1 ? '1 deal' : `${String(x.count)} deals`}</td>
-              <td>{moneyByCurrency(x.amountCents)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <div className="table-scroll">
+        <table className="table" aria-label="Why deals are lost">
+          <tbody>
+            {r.data?.rows.map((x) => (
+              <tr key={x.reason}>
+                <td>{x.reason}</td>
+                <td>{x.count === 1 ? '1 deal' : `${String(x.count)} deals`}</td>
+                <td>{moneyByCurrency(x.amountCents)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </Card>
   );
 }
@@ -359,26 +452,28 @@ function SalesActivity() {
       {rows.data === null ? null : rows.data.length === 0 ? (
         <Empty>No calls or meetings logged. Log them from a contact's page.</Empty>
       ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Who</th>
-              <th>Calls</th>
-              <th>Reached</th>
-              <th>Meetings</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.data.map((r) => (
-              <tr key={r.by}>
-                <td>{r.by}</td>
-                <td>{r.calls}</td>
-                <td>{r.connected}</td>
-                <td>{r.meetings}</td>
+        <div className="table-scroll">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Who</th>
+                <th>Calls</th>
+                <th>Reached</th>
+                <th>Meetings</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.data.map((r) => (
+                <tr key={r.by}>
+                  <td>{r.by}</td>
+                  <td>{r.calls}</td>
+                  <td>{r.connected}</td>
+                  <td>{r.meetings}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </Card>
   );
@@ -403,17 +498,19 @@ function Forecast() {
             Expected over 6 months:{' '}
             <strong>{money(f.data.totalExpectedCents, f.data.currency)}</strong>
           </p>
-          <table className="table">
-            <tbody>
-              {f.data.months.map((m) => (
-                <tr key={m.month}>
-                  <td>{m.month}</td>
-                  <td>{m.expected}</td>
-                  <td className="muted">{m.openDeals} open deals</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="table-scroll">
+            <table className="table">
+              <tbody>
+                {f.data.months.map((m) => (
+                  <tr key={m.month}>
+                    <td>{m.month}</td>
+                    <td>{m.expected}</td>
+                    <td className="muted">{m.openDeals} open deals</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           {f.data.overdue.deals > 0 ? (
             <p className="warn">{f.data.overdue.deals} deals are past their close date.</p>
           ) : null}
@@ -457,18 +554,20 @@ function Attribution() {
     >
       <ErrorNote error={a.error} />
       {a.data?.rows.length === 0 ? <Empty>No tracked sources yet.</Empty> : null}
-      <table className="table">
-        <tbody>
-          {a.data?.rows.map((r) => (
-            <tr key={`${r.source}/${r.campaign}`}>
-              <td>{r.source}</td>
-              <td className="muted">{r.campaign}</td>
-              <td>{r.revenue}</td>
-              <td>{r.leads} leads</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <div className="table-scroll">
+        <table className="table">
+          <tbody>
+            {a.data?.rows.map((r) => (
+              <tr key={`${r.source}/${r.campaign}`}>
+                <td>{r.source}</td>
+                <td className="muted">{r.campaign}</td>
+                <td>{r.revenue}</td>
+                <td>{r.leads} leads</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </Card>
   );
 }

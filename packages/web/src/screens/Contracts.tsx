@@ -3,6 +3,7 @@ import { call, day, type Coverage, type ServiceContract } from '../api.js';
 import { ActionButton, SpecForm, opt, type FieldSpec } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, useLoad } from '../ui.js';
 import { useCustomerFields } from './Equipment.js';
+import { RenewalCard } from './MoneyExtras.js';
 import { SupportTabs } from './Service.js';
 import { hm } from './Time.js';
 
@@ -155,6 +156,7 @@ export function Contracts({ can }: { can: Can }) {
           />
         </Card>
       )}
+      {c === null ? null : <RenewalCard key={c.id} of={{ contractId: c.id }} can={can} />}
       <ErrorNote error={list.error} />
       {list.data === null ? (
         <Loading what="contracts" />

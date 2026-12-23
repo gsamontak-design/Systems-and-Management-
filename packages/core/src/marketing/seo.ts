@@ -1,4 +1,5 @@
 import type { Ctx } from '../crm/context.js';
+import { richBlockText } from '../forms/pageBlocks.js';
 import { getLandingPage, type LandingPage } from '../forms/pages.js';
 
 /**
@@ -88,7 +89,13 @@ export function seoCheckPage(
         ? b.text
         : b.type === 'list'
           ? b.items.join(' ')
-          : '',
+          : b.type === 'video' ||
+              b.type === 'columns' ||
+              b.type === 'reviews' ||
+              b.type === 'map' ||
+              b.type === 'prices'
+            ? richBlockText(b)
+            : '',
     )
     .join(' ');
   const n = words(text).length;

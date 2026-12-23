@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { call, when, type ChangeRequest, type Page, type Ticket } from '../api.js';
+import { boxTime, call, when, type ChangeRequest, type Page, type Ticket } from '../api.js';
 import { ActionButton, SpecForm, type FieldSpec } from '../kit.js';
 import {
   Badge,
@@ -52,13 +52,6 @@ const FIELDS: FieldSpec[] = [
   { key: 'endsAt', label: 'Planned end', type: 'datetime' },
   { key: 'undoPlan', label: 'How to undo it if it goes wrong', type: 'textarea' },
 ];
-
-/** An ISO time as the date-and-time box shows it: the computer's own time zone. */
-function localTime(iso: string | null): string {
-  if (iso === null) return '';
-  const d = new Date(iso);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-}
 
 export function Changes({ can }: { can: Can }) {
   const list = useLoad<ChangeRequest[]>('changeRequests');
@@ -184,8 +177,8 @@ export function ChangePage({ id, can }: { id: string; can: Can }) {
               title: c.title,
               reason: c.reason,
               risk: c.risk,
-              startsAt: localTime(c.startsAt),
-              endsAt: localTime(c.endsAt),
+              startsAt: boxTime(c.startsAt),
+              endsAt: boxTime(c.endsAt),
               undoPlan: c.undoPlan ?? '',
             }}
             submit="Save change request"

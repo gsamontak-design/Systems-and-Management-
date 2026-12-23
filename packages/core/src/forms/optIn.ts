@@ -2,8 +2,9 @@ import { SamError } from '../errors.js';
 import { sendBlocker, subscribe } from '../channels/consent.js';
 import type { EmailTransport } from '../channels/email.js';
 import { escapeHtml } from '../channels/templates.js';
-import { getContact } from '../crm/contacts.js';
+import { allEmails, getContact } from '../crm/contacts.js';
 import { timestamp, type Ctx } from '../crm/context.js';
+import { normalizeEmail } from '../crm/normalize.js';
 import { recordEvent } from '../events/events.js';
 import { signTrackingToken, verifyTrackingToken } from '../security/tracking.js';
 import { getSettings } from '../settings/settings.js';
@@ -24,14 +25,21 @@ interface RequestRow {
   expires_at: string;
   sent_at: string | null;
   confirmed_at: string | null;
+  email: string | null;
 }
 
 /** Notes that a contact must confirm their email; the email goes out with sendOptInEmails. */
-export function requestOptIn(ctx: Ctx, contactId: string, formId: string): void {
+export function requestOptIn(
+  ctx: Ctx,
+  contactId: string,
+  formId: string,
+  /** The address they typed, which is the one asked to confirm. Default: their main one. */
+  email?: string,
+): void {
   const now = ctx.now();
   ctx.db
     .prepare(
-      'INSERT INTO opt_in_requests (id, contact_id, form_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO opt_in_requests (id, contact_id, form_id, created_at, expires_at, email) VALUES (?, ?, ?, ?, ?, ?)',
     )
     .run(
       ctx.newId(),
@@ -39,6 +47,7 @@ export function requestOptIn(ctx: Ctx, contactId: string, formId: string): void 
       formId,
       now.toISOString(),
       new Date(now.getTime() + OPT_IN_DAYS * 86_400_000).toISOString(),
+      email === undefined ? null : normalizeEmail(email),
     );
 }
 
@@ -70,16 +79,18 @@ export async function sendOptInEmails(
         .run(retry ? null : timestamp(ctx), error.slice(0, 500), r.id);
       failed++;
     };
+    const contact = getContact(ctx, r.contact_id);
+    // An address that was taken off them since then is no longer asked.
+    const to = allEmails(ctx, contact).find((a) => a === r.email) ?? contact.email;
     // No public address means nobody could click the link; a blocked address can't be emailed.
     const blocker =
       base === undefined
         ? 'Set your public web address first'
-        : sendBlocker(ctx, r.contact_id, 'email', 'transactional');
+        : sendBlocker(ctx, r.contact_id, 'email', 'transactional', to ?? undefined);
     if (blocker !== null) {
       fail(blocker, false);
       continue;
     }
-    const contact = getContact(ctx, r.contact_id);
     const token = signTrackingToken(ctx, {
       kind: 'confirm',
       contactId: r.contact_id,
@@ -101,7 +112,7 @@ export async function sendOptInEmails(
       await transport.send({
         from: { name: oneLine(settings.fromName), address: settings.fromEmail },
         ...(settings.replyTo === undefined ? {} : { replyTo: settings.replyTo }),
-        to: contact.email ?? '',
+        to: to ?? '',
         subject: oneLine(`Please confirm your email for ${settings.businessName}`),
         text: lines.join('\n'),
         html: `<!doctype html><html><body>\n${lines

@@ -1,12 +1,21 @@
+import { locale, say } from './language.js';
+
 /** Talks to SAM's app API on this computer. Every call is POST /api/<operation>. */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** What somebody else changed since the form was opened (see saveRecord.ts). */
+    readonly changed?: Record<string, unknown>,
   ) {
     super(message);
   }
 }
+
+/** True in the practice copy, which has the same screens under /practice/. */
+export const practising =
+  typeof window !== 'undefined' && window.location.pathname.startsWith('/practice/');
+const API = practising ? '/practice/api' : '/api';
 
 let pending = 0;
 /** How many API calls are still waiting for an answer (the AI strip speeds up while slow ones are out). */
@@ -28,14 +37,58 @@ export async function call<T>(op: string, args: Record<string, unknown> = {}): P
   }
 }
 
-async function send<T>(op: string, args: Record<string, unknown>): Promise<T> {
-  const res = await fetch(`/api/${op}`, {
+/** Like `call`, for answers that take a while: `onProgress` hears how it is going meanwhile. */
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- callers name what they hear
+export async function callWithProgress<T, P>(
+  op: string,
+  args: Record<string, unknown>,
+  onProgress: (p: P) => void,
+): Promise<T> {
+  setPending(pending + 1);
+  try {
+    const res = await post(op, args, { Accept: 'application/x-ndjson' });
+    // Refused before it began: an ordinary answer.
+    if (!res.ok || res.body === null) return await read<T>(res);
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      const lines = (rest + (value ?? '')).split('\n');
+      rest = lines.pop() ?? '';
+      for (const line of lines) {
+        const piece = JSON.parse(line) as {
+          progress?: P;
+          result?: T;
+          error?: { message: string };
+          status?: number;
+        };
+        if (piece.error !== undefined) throw new ApiError(piece.status ?? 500, piece.error.message);
+        if (piece.progress !== undefined) onProgress(piece.progress);
+        if ('result' in piece) return piece.result;
+      }
+      if (done) throw new ApiError(500, 'The answer stopped halfway. Please try again.');
+    }
+  } finally {
+    setPending(pending - 1);
+  }
+}
+
+const post = (op: string, args: Record<string, unknown>, headers: Record<string, string> = {}) =>
+  fetch(`${API}/${op}`, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1', ...headers },
     body: JSON.stringify(args),
   });
-  let body: { result?: unknown; error?: { message?: string } } = {};
+
+const send = async <T>(op: string, args: Record<string, unknown>): Promise<T> =>
+  read<T>(await post(op, args));
+
+async function read<T>(res: Response): Promise<T> {
+  let body: {
+    result?: unknown;
+    error?: { message?: string; changed?: Record<string, unknown> };
+  } = {};
   try {
     body = (await res.json()) as typeof body;
   } catch {
@@ -45,6 +98,7 @@ async function send<T>(op: string, args: Record<string, unknown>): Promise<T> {
     throw new ApiError(
       res.status,
       body.error?.message ?? `Something went wrong (${String(res.status)})`,
+      body.error?.changed,
     );
   }
   return ('result' in body ? body.result : body) as T;
@@ -55,9 +109,23 @@ export interface User {
   email: string;
   name: string;
   role: 'owner' | 'admin' | 'staff' | 'viewer';
+  /** Their role as people know it: SAM's own, or one the business made. */
+  roleId?: string;
+  roleName?: string;
+  /** What they see when it is set for them alone; null follows their role. */
+  ownSees?: 'own' | 'team' | 'all' | null;
+  team?: string | null;
   lastLoginAt: string | null;
   disabledAt: string | null;
   twoStepOn?: boolean;
+  /** Their own time zone; null follows the business. */
+  timezone?: string | null;
+  /** The language of their screens; null is English. */
+  language?: string | null;
+  /** The days away, both included, and who takes new work meanwhile. */
+  awayFrom?: string | null;
+  awayUntil?: string | null;
+  standInId?: string | null;
 }
 
 export interface OutgoingWebhook {
@@ -109,6 +177,9 @@ export interface Contact {
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
+  labels?: string[];
+  /** Which AI made it, and who approved it; null when a person did. */
+  madeByAi?: string | null;
 }
 
 export interface Task {
@@ -116,10 +187,25 @@ export interface Task {
   title: string;
   status: 'open' | 'done';
   priority: 'low' | 'normal' | 'high';
+  details: string | null;
   dueAt: string | null;
+  remindAt: string | null;
   repeat?: string | null;
   contactId: string | null;
   projectId?: string | null;
+  /** Who does it; null is anyone on the team. */
+  ownerId: string | null;
+  /** The kind of task, from the team's own list. */
+  type: string | null;
+  custom: Record<string, unknown>;
+  /** The bigger task it is a step of. */
+  parentId: string | null;
+  parentTitle: string | null;
+  steps: { done: number; total: number };
+  /** Tasks that must be done before this one can start. */
+  waitsFor: { id: string; title: string; done: boolean }[];
+  /** Which AI made it, and who approved it; null when a person did. */
+  madeByAi?: string | null;
 }
 
 /** A job for a customer, made of tasks (core's Project). */
@@ -167,6 +253,11 @@ export interface Deal {
   updatedAt: string;
   /** Why it was won or lost. */
   reason?: string | null;
+  /** Who else the customer looked at. */
+  competitor?: string | null;
+  labels?: string[];
+  /** Which AI made it, and who approved it; null when a person did. */
+  madeByAi?: string | null;
 }
 
 export interface Ticket {
@@ -181,8 +272,12 @@ export interface Ticket {
   mergedInto: string | null;
   assetId: string | null;
   problemId: string | null;
+  typeId: string | null;
+  tags: string[];
   createdAt: string;
   resolutionDueAt: string | null;
+  /** Which AI made it, and who approved it; null when a person did. */
+  madeByAi?: string | null;
 }
 /** One step of a ticket's checklist. */
 export interface TicketStep {
@@ -190,6 +285,8 @@ export interface TicketStep {
   text: string;
   doneAt: string | null;
   doneBy: string | null;
+  /** The plan rule that added it. */
+  because: string | null;
 }
 export interface TicketTemplate {
   id: string;
@@ -295,9 +392,16 @@ export interface Kpi {
 
 export interface ReportResult {
   title: string;
-  rows: { key: string; value: number; text: string }[];
+  rows: {
+    key: string;
+    value: number;
+    text: string;
+    /** The same in the period before, when comparing; `change` is a percentage. */
+    before?: { value: number; text: string; change: number | null };
+  }[];
   total: number;
   totalText: string;
+  before?: { total: number; totalText: string; change: number | null };
   chart: string;
   /** Currencies with no exchange rate, left out of a money report. */
   missingRates?: string[];
@@ -330,6 +434,7 @@ export interface ActionInfo {
   settings: JsonSchema;
 }
 export interface JsonSchema {
+  title?: string;
   type?: string | string[];
   properties?: Record<string, JsonSchema>;
   required?: string[];
@@ -414,7 +519,7 @@ export function money(cents: number | null, currency: string): string {
 export function ownMoney(cents: number | null, currency: string): string {
   if (cents === null) return '—';
   try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(cents / 100);
+    return new Intl.NumberFormat(locale(), { style: 'currency', currency }).format(cents / 100);
   } catch {
     return `${(cents / 100).toFixed(2)} ${currency}`;
   }
@@ -435,13 +540,49 @@ export function moneyByCurrency(cents: Record<string, number>): string {
   return parts.length === 0 ? '—' : parts.join(' + ');
 }
 
+/** The signed-in person's time zone; until it is known, this computer's. */
+let zone: string | undefined;
+export function setZone(timeZone: string | undefined): void {
+  zone = timeZone;
+}
+
+/** A moment as a date-and-time box shows it (2026-12-25T09:00), in the person's time zone. */
+export function boxTime(at: string | Date | null): string {
+  if (at === null) return '';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: zone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(at));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${get('year').padStart(4, '0')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;
+}
+
+/** What someone put in a date-and-time box, as a moment: the other way round from `boxTime`. */
+export function typedTime(local: string): string {
+  const wall = Date.parse(`${local.slice(0, 16)}Z`);
+  // The second look settles days on which the clocks change.
+  let at = wall;
+  for (let i = 0; i < 2; i++) at += wall - Date.parse(`${boxTime(new Date(at))}Z`);
+  return new Date(at).toISOString();
+}
+
 export function day(iso: string | null): string {
   if (iso === null) return '—';
   // A plain date (2026-12-25) is that day everywhere, not midnight in London.
   const d = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
   return Number.isNaN(d.getTime())
     ? iso
-    : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    : d.toLocaleDateString(locale(), {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        timeZone: iso.length === 10 ? undefined : zone,
+      });
 }
 
 export function when(iso: string | null): string {
@@ -449,11 +590,12 @@ export function when(iso: string | null): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime())
     ? iso
-    : d.toLocaleString(undefined, {
+    : d.toLocaleString(locale(), {
         day: 'numeric',
         month: 'short',
         hour: '2-digit',
         minute: '2-digit',
+        timeZone: zone,
       });
 }
 
@@ -461,7 +603,7 @@ export function when(iso: string | null): string {
 export function ago(iso: string): string {
   const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
   if (Number.isNaN(seconds)) return iso;
-  if (seconds < 60) return 'just now';
+  if (seconds < 60) return say('just now');
   const units: [Intl.RelativeTimeFormatUnit, number][] = [
     ['year', 31_536_000],
     ['month', 2_592_000],
@@ -470,7 +612,7 @@ export function ago(iso: string): string {
     ['minute', 60],
   ];
   const [unit, size] = units.find(([, s]) => seconds >= s) ?? ['minute', 60];
-  return new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(
+  return new Intl.RelativeTimeFormat(locale() ?? 'en', { numeric: 'auto' }).format(
     -Math.floor(seconds / size),
     unit,
   );
@@ -509,13 +651,9 @@ export function saveFile(filename: string, text: string | Blob, type: string): v
   }, 1000);
 }
 
-/** Saves the file an operation sends back to the browser's downloads. */
-export async function downloadFrom(
-  op: string,
-  args: Record<string, unknown>,
-  filename: string,
-): Promise<void> {
-  const res = await fetch(`/api/${op}`, {
+/** The file an operation sends back. */
+export async function fileFrom(op: string, args: Record<string, unknown>): Promise<Blob> {
+  const res = await fetch(`${API}/${op}`, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1' },
@@ -525,7 +663,16 @@ export async function downloadFrom(
     const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
     throw new ApiError(res.status, body.error?.message ?? 'The file could not be downloaded');
   }
-  saveFile(filename, await res.blob(), 'application/octet-stream');
+  return res.blob();
+}
+
+/** Saves the file an operation sends back to the browser's downloads. */
+export async function downloadFrom(
+  op: string,
+  args: Record<string, unknown>,
+  filename: string,
+): Promise<void> {
+  saveFile(filename, await fileFrom(op, args), 'application/octet-stream');
 }
 
 /** Downloads contacts, companies or deals as a CSV file (opens in Excel or Google Sheets). */
@@ -563,6 +710,7 @@ export interface CurrencySetup {
   rates: ExchangeRate[];
   missing: string[];
   autoUpdate: boolean;
+  checkedAt: string | null;
 }
 
 /** One kind of record found by the search box (see `searchRecords` in core). */
@@ -620,15 +768,29 @@ export interface ProductStock {
   onHand: number;
   lowLevel: number | null;
   low: boolean;
+  /** How many are in each place, by place. */
+  places: Record<string, number>;
+}
+
+/** Where stock is kept: the shop, a van. */
+export interface StockPlace {
+  id: string;
+  name: string;
+  main: boolean;
+  archivedAt: string | null;
 }
 
 export interface StockMovement {
   id: string;
   quantity: number;
-  reason: 'sold' | 'used' | 'damaged' | 'returned' | 'counted' | 'received';
+  reason: 'sold' | 'used' | 'damaged' | 'returned' | 'counted' | 'received' | 'moved';
+  placeId: string;
+  placeName: string;
   note: string | null;
   orderId: string | null;
   orderNumber: number | null;
+  invoiceId: string | null;
+  invoiceNumber: number | null;
   byName: string | null;
   createdAt: string;
 }
@@ -642,6 +804,8 @@ export interface PurchaseOrder {
   currency: string;
   expectedOn: string | null;
   notes: string | null;
+  placeId: string;
+  placeName: string;
   totalCents: number;
   lines: {
     id: string;
@@ -706,6 +870,49 @@ export interface Expense {
   billable: boolean;
   invoiceId: string | null;
   invoiceNumber: number | null;
+  receiptName: string | null;
+  shop: string | null;
+  taxCents: number | null;
+  /** The journey it pays for, when it is a mileage claim. */
+  mileage?: {
+    distance: number;
+    unit: 'mile' | 'km';
+    rate: number;
+    from: string;
+    to: string;
+    by: string | null;
+  } | null;
+}
+
+/** What SAM read on a receipt, each with the words it came from; null when not found. */
+interface Seen<T> {
+  value: T;
+  written: string;
+}
+export interface ReadReceipt {
+  readable: boolean;
+  shop: Seen<string> | null;
+  date: Seen<string> | null;
+  totalCents: Seen<number> | null;
+  taxCents: Seen<number> | null;
+  currency: Seen<string> | null;
+  supplierId: string | null;
+}
+
+/** core's DealPlan: steps shared with the buyer of a deal. */
+export interface PlanStep {
+  id: string;
+  title: string;
+  dueOn: string | null;
+  who: 'us' | 'buyer';
+  doneAt: string | null;
+  doneBy: string | null;
+}
+export interface DealPlan {
+  title: string;
+  inPortal: boolean;
+  link: { url: string | null; expiresAt: string } | null;
+  steps: PlanStep[];
 }
 
 interface ExpenseSum {

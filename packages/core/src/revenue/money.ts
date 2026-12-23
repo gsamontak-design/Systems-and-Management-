@@ -26,6 +26,9 @@ export const currencyInput = z
   .regex(/^[A-Za-z]{3}$/, 'must be a 3-letter currency code')
   .transform((c) => c.toUpperCase());
 
+/** Quantities have at most 3 decimals; adding them must not drift. */
+export const near = (n: number): number => Math.round(n * 1000) / 1000;
+
 export const toCents = (amount: number): number => Math.round(amount * 100);
 /** 20 (percent) becomes 2000 basis points. */
 export const toBasisPoints = (percent: number): number => Math.round(percent * 100);

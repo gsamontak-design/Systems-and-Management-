@@ -174,6 +174,11 @@ export const KNOWN_EVENTS = [
   'invoice.overdue',
   'invoice.reminded',
   'payment.received',
+  'own_survey.sent',
+  'own_survey.answered',
+  'card.saved',
+  'card.failed',
+  'card.stopped',
   'subscription.created',
   'subscription.billed',
   'subscription.cancelled',
@@ -181,11 +186,53 @@ export const KNOWN_EVENTS = [
   'ticket.created',
   'ticket.sla_breached',
   'portal.request',
+  'portal.file',
+  'form.file',
+  'plan.step',
+  'file.added',
+] as const;
+
+/** More of them: fewer people need these, so the small AI is not told about each. */
+export const MORE_EVENTS = [
+  'page.viewed',
+  'email.first_opened',
+  'email.first_clicked',
+  'email.confirmed',
+  'email.subscribed',
+  'email.unsubscribed',
+  'sms.sent',
+  'sms.subscribed',
+  'sms.unsubscribed',
+  'chat.replied',
+  'order.created',
+  'quote.opened',
+  'invoice.sent',
+  'invoice.credited',
+  'invoice.late_fee',
+  'payment.refunded',
+  'booking.rescheduled',
+  'booking.reminded',
+  'ticket.replied',
+  'ticket.solved',
+  'survey.sent',
+  'review.requested',
+  'asset.renewal_due',
+  'deal.renewed',
+  'deal.contact_added',
+  'playbook.completed',
+  'contact.archived',
+  'contact.restored',
+  'contact.merged',
+  'discord.message',
+  'live.message',
+  'shop.order_placed',
+  'shop.order_refunded',
+  'shop.basket_left',
 ] as const;
 
 /** Refuses events that never happen, so a typo can't make an automation that never runs. */
 function checkEvent(ctx: Ctx, pattern: string, where: string, problems: string[]): void {
-  if ((KNOWN_EVENTS as readonly string[]).includes(pattern)) return;
+  if ([...KNOWN_EVENTS, ...MORE_EVENTS].some((e) => e === pattern)) return;
   if (pattern.endsWith('.*') && KNOWN_EVENTS.some((e) => e.startsWith(pattern.slice(0, -1))))
     return;
   if (ctx.db.prepare('SELECT 1 FROM events WHERE type = ? LIMIT 1').get(pattern) !== undefined)
@@ -254,7 +301,7 @@ export function recipeToWorkflow(
   const ids = new Map(all.map((s, i) => [s, `s${String(i + 1)}`]));
   const idOf = (s: RecipeStep) => ids.get(s) ?? '';
   const nodes: Record<string, unknown>[] = [];
-  let row = 0;
+  let row = 1; // The start box is in row 0.
   /** Adds a run of steps that ends by going to `after`; returns where the run starts. */
   const chain = (steps: readonly RecipeStep[], after: string | null, x: number): string | null => {
     steps.forEach((s, i) => {
@@ -382,7 +429,10 @@ const durationWords = (d: z.infer<typeof duration>) =>
     .filter((x) => x !== null)
     .join(' ');
 
-/** "When form.submitted: Update contact, then wait 2 days, then Create a task" */
+/** "form.submitted" as people read it. */
+const eventWords = (type: string) => type.replace(/[._]/g, ' ');
+
+/** "When form submitted: Update contact, then wait 2 days, then Create a task" */
 export function describeRecipe(recipe: Recipe, registry: ActionRegistry): string {
   const one = (s: RecipeStep): string => {
     if ('do' in s) {
@@ -400,7 +450,7 @@ export function describeRecipe(recipe: Recipe, registry: ActionRegistry): string
       return `wait until ${n === 0 ? '' : `${plural(Math.abs(n), 'day')} ${n < 0 ? 'before' : 'after'} `}${day}`;
     }
     if ('waitFor' in s)
-      return `wait up to ${durationWords(s.upTo)} for ${s.waitFor}${s.ifNot === 'stop' ? ' (or stop)' : ''}`;
+      return `wait up to ${durationWords(s.upTo)} for ${eventWords(s.waitFor)}${s.ifNot === 'stop' ? ' (or stop)' : ''}`;
     const path = (steps: readonly RecipeStep[]) =>
       steps.length === 0 ? 'nothing' : steps.map(one).join(', then ');
     const paths = s.paths.map(
@@ -415,11 +465,11 @@ export function describeRecipe(recipe: Recipe, registry: ActionRegistry): string
       ? 'Started by hand'
       : recipe.startWhen === 'schedule' && recipe.schedule !== undefined
         ? `${describeSchedule({ type: 'schedule', segmentId: '', ...recipe.schedule })}, for the list ${recipe.schedule.list}`
-        : `When ${recipe.startWhen}`;
+        : `When ${eventWords(recipe.startWhen)}`;
   const stop =
     recipe.stopWhen === undefined || recipe.stopWhen.length === 0
       ? ''
-      : `; stops on ${recipe.stopWhen.join(', ')}`;
+      : `; stops on ${recipe.stopWhen.map(eventWords).join(', ')}`;
   return `${start}: ${recipe.steps.map(one).join(', then ')}${stop}`;
 }
 

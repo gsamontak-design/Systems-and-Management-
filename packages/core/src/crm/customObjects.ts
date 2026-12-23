@@ -297,7 +297,13 @@ function checkLink(
   }
 }
 
-function changed(ctx: Ctx, o: CustomObject, r: CustomRecord, what: 'created' | 'updated'): void {
+function changed(
+  ctx: Ctx,
+  o: CustomObject,
+  r: CustomRecord,
+  what: 'created' | 'updated',
+  more: Record<string, string> = {},
+): void {
   if (r.contactId === null && r.companyId === null && r.dealId === null) return;
   recordEvent(ctx, {
     type: `custom.${o.key}.${what}`,
@@ -305,8 +311,15 @@ function changed(ctx: Ctx, o: CustomObject, r: CustomRecord, what: 'created' | '
     ...(r.companyId === null ? {} : { companyId: r.companyId }),
     ...(r.dealId === null ? {} : { dealId: r.dealId }),
     source: 'system',
-    properties: { recordId: r.id, name: r.name },
+    properties: { recordId: r.id, name: r.name, ...more },
   });
+}
+
+/** Tells automations a record changed in a way that is kept outside it (its links to others). */
+export function recordChanged(ctx: Ctx, id: string, more: Record<string, string>): void {
+  const r = getRecord(ctx, id);
+  ctx.db.prepare('UPDATE custom_records SET updated_at = ? WHERE id = ?').run(timestamp(ctx), id);
+  changed(ctx, getObject(ctx, r.object), r, 'updated', more);
 }
 
 export function getRecord(ctx: Ctx, id: string): CustomRecord {
@@ -418,6 +431,9 @@ export interface RecordFilter {
   search?: string;
   /** Exact field values, e.g. {"species": "cat"}. */
   where?: Record<string, string | number | boolean>;
+  /** Linked to this other record, in any way or by one relation (see recordRelations.ts). */
+  linkedTo?: string;
+  relationId?: string;
   includeArchived?: boolean;
   limit?: number;
   after?: string;
@@ -458,6 +474,14 @@ export function listRecords(
     where.push(`json_extract(r.data, '$.${key}') = ?`);
     params.push(typeof value === 'boolean' ? (value ? 1 : 0) : value);
   }
+  if (filter.linkedTo !== undefined) {
+    where.push(
+      `EXISTS (SELECT 1 FROM custom_record_links l WHERE (? IS NULL OR l.relation_id = ?)
+         AND ((l.from_id = r.id AND l.to_id = ?) OR (l.to_id = r.id AND l.from_id = ?)))`,
+    );
+    const relation = filter.relationId ?? null;
+    params.push(relation, relation, filter.linkedTo, filter.linkedTo);
+  }
   if (filter.after !== undefined) {
     const a = getRecord(ctx, filter.after);
     where.push('(r.name, r.id) > (?, ?)');
@@ -487,3 +511,6 @@ export function contactRecords(ctx: Ctx, contactId: string): CustomRecord[] {
       .all(contactId) as RecordRow[]
   ).map(recordFromRow);
 }
+
+/** What the public API's description is made from. */
+export const recordSchemas = { create: recordSchema, update: recordSchema.partial() };

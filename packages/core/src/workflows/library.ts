@@ -1,6 +1,7 @@
 import type { Ctx } from '../crm/context.js';
 import { describeRecipe, recipeNeeds, type Recipe } from '../ai/recipes.js';
 import type { ActionRegistry } from './actions.js';
+import { MORE_READY_MADE } from './libraryMore.js';
 
 /**
  * Ready-made automations (like HubSpot's workflow templates or n8n's template library):
@@ -189,6 +190,7 @@ export const READY_MADE: readonly ReadyMade[] = [
       steps: [{ do: 'notify_team', with: { message: 'A ticket from {{fullName}} is overdue' } }],
     },
   },
+  ...MORE_READY_MADE,
 ];
 
 /** The ready-made automations this workspace has the steps for, with what to set up first. */

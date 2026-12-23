@@ -284,7 +284,7 @@ select.small {
   /* Apple-style sidebar material: a heavier translucent layer than the content. */
   background: color-mix(in srgb, var(--panel) 72%, transparent);
   backdrop-filter: blur(24px) saturate(170%);
-  border-right: 1px solid var(--line);
+  border-inline-end: 1px solid var(--line);
   padding: 1rem 0.7rem 0.8rem;
   display: flex;
   flex-direction: column;
@@ -352,7 +352,7 @@ select.small {
 .side a[aria-current='page']::before {
   content: '';
   position: absolute;
-  left: -0.7rem;
+  inset-inline-start: -0.7rem;
   top: 22%;
   bottom: 22%;
   width: 3px;
@@ -507,7 +507,7 @@ select.small {
 .icon-button .dot {
   position: absolute;
   top: 0.45rem;
-  right: 0.5rem;
+  inset-inline-end: 0.5rem;
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 50%;
@@ -521,14 +521,14 @@ select.small {
 }
 .jump input {
   width: 100%;
-  padding-left: 2.2rem;
+  padding-inline-start: 2.2rem;
   border-radius: 999px;
   background: var(--panel);
   border-color: var(--line);
 }
 .jump-icon {
   position: absolute;
-  left: 0.8rem;
+  inset-inline-start: 0.8rem;
   top: 50%;
   transform: translateY(-50%);
   color: var(--muted);
@@ -537,8 +537,8 @@ select.small {
 .jump-list {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
-  right: 0;
+  inset-inline-start: 0;
+  inset-inline-end: 0;
   margin: 0;
   padding: 0.3rem;
   list-style: none;
@@ -718,6 +718,93 @@ span.error {
   color: var(--bad);
   border-color: transparent;
 }
+.badge-ai {
+  background: var(--blue-soft);
+  color: var(--blue);
+  border-color: transparent;
+}
+.badge .link {
+  padding: 0 0.1rem;
+  font-size: 0.7rem;
+  line-height: 1;
+}
+.bulk-labels {
+  margin-top: 0.6rem;
+}
+.sideways + .card,
+.table + .card {
+  margin-top: 1rem;
+}
+.record-labels {
+  margin-bottom: 1rem;
+}
+.record-labels input {
+  max-width: 11rem;
+}
+.ai-stopped,
+.ai-review {
+  background: var(--warn-soft);
+  border-radius: 10px;
+  padding: 0.6rem 0.9rem;
+}
+.ai-stopped {
+  margin-bottom: 1rem;
+}
+.ai-review {
+  margin: 0.6rem 0;
+  font-size: 0.85rem;
+}
+.bubble .ai-review {
+  margin: 0.5rem 0 0;
+}
+.ai-fields {
+  border: 0;
+  padding: 0;
+  margin: 0.75rem 0 0;
+}
+.ai-buttons {
+  margin: 0.5rem 0 1rem;
+}
+.ai-search input {
+  flex: 1;
+}
+.ai-working {
+  margin-top: 0.5rem;
+  font-size: 0.85rem;
+}
+.ai-working summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.ai-working ol {
+  margin: 0.4rem 0 0;
+  padding-inline-start: 1.2rem;
+}
+.ai-preview {
+  margin: 0.5rem 0 0;
+  padding: 0.6rem 0.9rem;
+  border-inline-start: 3px solid var(--line);
+  max-width: 60ch;
+}
+.grid3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+.quality-score {
+  font-size: 2rem;
+}
+.quality-meter {
+  display: grid;
+  grid-template-columns: 4.5rem 1fr 3rem;
+  gap: 0.6rem;
+  align-items: center;
+  margin-bottom: 0.4rem;
+}
+.quality-meter progress {
+  width: 100%;
+}
 .list {
   list-style: none;
   padding: 0;
@@ -732,7 +819,7 @@ span.error {
 }
 ol.list {
   list-style: decimal;
-  padding-left: 1.2rem;
+  padding-inline-start: 1.2rem;
 }
 .table {
   width: 100%;
@@ -746,7 +833,7 @@ ol.list {
 }
 .table th,
 .table td {
-  text-align: left;
+  text-align: start;
   padding: 0.55rem 0.7rem;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
@@ -919,7 +1006,7 @@ ol.list {
   border-radius: 999px;
   font-size: 0.84rem;
   font-weight: 520;
-  text-align: left;
+  text-align: start;
   border-color: var(--line);
 }
 .chip.on {
@@ -1015,7 +1102,7 @@ ol.list {
   display: inline-block;
   width: 0.55rem;
   height: 0.55rem;
-  margin-right: 0.45rem;
+  margin-inline-end: 0.45rem;
   border-radius: 50%;
   background: var(--stage);
   vertical-align: 0.08em;
@@ -1034,7 +1121,7 @@ ol.list {
 
 .timeline {
   margin: 0;
-  padding-left: 1.2rem;
+  padding-inline-start: 1.2rem;
 }
 .timeline li {
   padding: 0.15rem 0;
@@ -1078,10 +1165,10 @@ ol.list {
   background: var(--muted);
 }
 .splitter-pal {
-  left: var(--pal);
+  inset-inline-start: var(--pal);
 }
 .splitter-insp {
-  right: var(--insp);
+  inset-inline-end: var(--insp);
 }
 /* Full view: the editor covers the whole window until Esc or the button. */
 .editor.full {
@@ -1093,10 +1180,10 @@ ol.list {
   background: var(--bg);
 }
 .editor.full .splitter-pal {
-  left: calc(var(--pal) + 0.75rem);
+  inset-inline-start: calc(var(--pal) + 0.75rem);
 }
 .editor.full .splitter-insp {
-  right: calc(var(--insp) + 0.75rem);
+  inset-inline-end: calc(var(--insp) + 0.75rem);
 }
 /* The palette fills wider widths with more columns of steps. */
 .editor .palette {
@@ -1139,6 +1226,54 @@ ol.list {
     display: none;
   }
 }
+.step-view {
+  margin-bottom: 0.6rem;
+}
+/* The steps from top to bottom, for a phone or a keyboard. */
+.editor.as-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  grid-template-rows: auto;
+  align-items: start;
+  height: auto;
+  min-height: 0;
+}
+
+.editor.as-list .inspector {
+  /* Clear of the bar at the top, when it is scrolled to. */
+  scroll-margin-top: 8rem;
+  grid-column: auto;
+  min-width: 0;
+}
+.step-list {
+  min-width: 0;
+}
+.step-list ol {
+  list-style: none;
+  margin: 0.4rem 0;
+  padding: 0;
+}
+.step-row {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  margin-bottom: 0.4rem;
+}
+.step-line {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+  justify-content: flex-start;
+}
+.step-view button[aria-pressed='true'],
+.step-line[aria-pressed='true'] {
+  border-color: var(--accent);
+}
+.step-list select {
+  width: 100%;
+}
 /* Room at the bottom so the AI button never covers the last setting. */
 .editor .inspector {
   padding-bottom: 4.5rem;
@@ -1158,7 +1293,7 @@ ol.list {
 .tool {
   display: block;
   width: 100%;
-  text-align: left;
+  text-align: start;
   margin-bottom: 0.35rem;
   font-size: 0.85rem;
   cursor: grab;
@@ -1264,14 +1399,20 @@ ol.list {
   font-weight: 700;
   color: var(--kind);
 }
+.box-note {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.72rem;
+  color: var(--warn);
+}
 .box-title {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 .box-outs {
   position: absolute;
-  left: 0;
-  right: 0;
+  inset-inline-start: 0;
+  inset-inline-end: 0;
   bottom: 0;
   height: 0;
 }
@@ -1280,7 +1421,7 @@ ol.list {
   bottom: 0;
 }
 .box-out .react-flow__handle {
-  left: 0;
+  inset-inline-start: 0;
 }
 .box-out-label {
   position: absolute;
@@ -1326,7 +1467,7 @@ ol.list {
   .side {
     position: static;
     height: auto;
-    border-right: 0;
+    border-inline-end: 0;
     border-bottom: 1px solid var(--line);
   }
   .side-scroll {
@@ -1372,6 +1513,9 @@ ol.list {
   gap: 8px;
   align-items: flex-start;
   grid-column: 1 / -1;
+}
+.check input {
+  flex: none;
 }
 .form-grid > .muted,
 .form-grid > .error,
@@ -1462,6 +1606,23 @@ ol.chat li.out {
   align-self: flex-end;
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
+.translation {
+  margin: 4px 0;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--line);
+}
+.translation p {
+  margin: 0;
+}
+.reply-tools {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+.ai-modes .check {
+  align-items: flex-start;
+  margin: 8px 0;
+}
 .slots {
   display: flex;
   flex-wrap: wrap;
@@ -1473,6 +1634,13 @@ ol.chat li.out {
 .table.lines select {
   width: 100%;
   min-width: 4rem;
+}
+.table.lines input[type='checkbox'] {
+  width: auto;
+  min-width: 0;
+}
+.table.lines select {
+  min-width: 6.5rem;
 }
 
 .text-form {
@@ -1526,6 +1694,11 @@ fieldset.choices {
   flex-wrap: wrap;
   gap: 6px 16px;
 }
+fieldset.choices > p,
+fieldset.choices > .grid3 {
+  flex: 1 1 100%;
+  gap: 0 1rem;
+}
 fieldset.choices legend {
   font-size: 0.9em;
   padding: 0 4px;
@@ -1552,7 +1725,7 @@ fieldset.choices legend {
 }
 .side .count {
   display: inline-block;
-  margin-left: auto;
+  margin-inline-start: auto;
   min-width: 1.2rem;
   padding: 0 0.35rem;
   border-radius: 999px;
@@ -1571,7 +1744,7 @@ fieldset.choices legend {
   height: 0.5rem;
   border-radius: 50%;
   background: var(--bad);
-  margin-right: 0.4rem;
+  margin-inline-end: 0.4rem;
 }
 .calendar {
   display: grid;
@@ -1646,7 +1819,7 @@ fieldset.choices legend {
 .hero::before {
   content: '';
   position: absolute;
-  right: -6rem;
+  inset-inline-end: -6rem;
   bottom: -9rem;
   width: 22rem;
   height: 14rem;
@@ -1894,7 +2067,7 @@ button.send {
   width: var(--dock);
   height: 100%;
   background: var(--panel);
-  border-left: 1px solid var(--line);
+  border-inline-start: 1px solid var(--line);
   display: flex;
   flex-direction: column;
 }
@@ -1908,7 +2081,7 @@ button.send {
 .helper-close {
   position: absolute;
   top: 0.6rem;
-  right: 0.6rem;
+  inset-inline-end: 0.6rem;
   width: 2rem;
   height: 2rem;
   padding: 0;
@@ -1920,7 +2093,7 @@ button.send {
 }
 .helper-button {
   position: fixed;
-  right: 1.4rem;
+  inset-inline-end: 1.4rem;
   bottom: 1.4rem;
   z-index: 40;
   width: 3.6rem;
@@ -1941,7 +2114,7 @@ button.send {
   }
   .helper-dock {
     position: fixed;
-    right: 1rem;
+    inset-inline-end: 1rem;
     bottom: 1rem;
     top: auto;
     height: auto;
@@ -1955,7 +2128,7 @@ button.send {
   .helper-dock .helper-panel {
     width: 100%;
     height: auto;
-    border-left: 0;
+    border-inline-start: 0;
   }
   .helper-dock .ai-chat .chat {
     max-height: min(52vh, 26rem);
@@ -2067,7 +2240,7 @@ button.send {
     font-size: 1.4rem;
   }
   .helper-button {
-    right: 1rem;
+    inset-inline-end: 1rem;
     bottom: 1rem;
   }
 }
@@ -2119,7 +2292,7 @@ button.send {
   font-size: 0.95rem;
   font-weight: 500;
   letter-spacing: -0.01em;
-  margin-left: 0.6rem;
+  margin-inline-start: 0.6rem;
   opacity: 0.6;
 }
 .bento-mid {
@@ -2168,7 +2341,7 @@ button.send {
   width: 0.6rem;
   height: 0.6rem;
   border-radius: 3px;
-  margin-right: 0.45rem;
+  margin-inline-end: 0.45rem;
   flex: none;
 }
 
@@ -2201,8 +2374,8 @@ button.send {
 }
 .bento-glow {
   position: absolute;
-  left: 35%;
-  right: -10%;
+  inset-inline-start: 35%;
+  inset-inline-end: -10%;
   top: 60%;
   bottom: -40%;
   border-radius: 50%;
@@ -2227,13 +2400,13 @@ button.send {
   align-items: center;
 }
 .bento-legend strong {
-  margin-left: 0.4rem;
+  margin-inline-start: 0.4rem;
   color: #fff;
   font-family: var(--font-mono);
   font-weight: 600;
 }
 .bento-legend .bento-when {
-  margin-left: auto;
+  margin-inline-start: auto;
   color: rgb(255 255 255 / 45%);
 }
 .bento-stream {
@@ -2271,8 +2444,8 @@ button.send {
 }
 .bento-gauge-value {
   position: absolute;
-  left: 0;
-  right: 0;
+  inset-inline-start: 0;
+  inset-inline-end: 0;
   bottom: 0.2rem;
   text-align: center;
   display: flex;
@@ -2438,7 +2611,7 @@ button.send {
   position: absolute;
   top: 3px;
   bottom: 3px;
-  left: 3px;
+  inset-inline-start: 3px;
   width: calc(50% - 3px);
   border-radius: 9px;
   background: var(--panel);
@@ -2509,7 +2682,7 @@ button.send {
     font-size: 2.4rem;
   }
   .bento-legend .bento-when {
-    margin-left: 0;
+    margin-inline-start: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2580,6 +2753,8 @@ button.send {
   }
 }
 .designer-tools {
+  /* Its height changes with the block chosen; the page must not jump under a click. */
+  overflow-anchor: none;
   display: grid;
   gap: 0.75rem;
 }
@@ -2590,7 +2765,7 @@ button.send {
 }
 .palette .tile {
   cursor: grab;
-  text-align: left;
+  text-align: start;
 }
 .look-bar {
   display: grid;
@@ -2749,4 +2924,478 @@ ol.blocks .as-heading.small-heading {
     position: sticky;
     top: 1rem;
   }
+}
+
+/* A task's details, opened under its line in a list. */
+.task-details {
+  flex: 1 0 100%;
+  margin: 0.5rem 0;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.task-details h3 {
+  margin: 1rem 0 0.4rem;
+}
+.template-task {
+  margin: 1rem 0;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--line);
+}
+.template-task legend {
+  font-weight: 600;
+}
+.template-task .form-grid {
+  margin-bottom: 0.5rem;
+}
+
+/* First steps, guide, proof and the practice copy */
+a.button {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  border-radius: var(--radius-sm);
+  padding: 0.48rem 0.95rem;
+  font-weight: 550;
+  color: inherit;
+  text-decoration: none;
+  white-space: nowrap;
+}
+a.button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.notice {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--warn-soft);
+}
+.notice-bad {
+  background: var(--bad-soft);
+}
+.practice-banner {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  margin: 0;
+  padding: 0.6rem 1rem;
+  text-align: center;
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-bottom: 2px solid var(--warn);
+}
+ol.list {
+  padding-inline-start: 0;
+}
+.proof {
+  margin: 0.4rem 0;
+}
+.guide-steps li {
+  margin: 0.35rem 0;
+}
+/* On a phone the picture makes room for the guide's button. */
+@media (max-width: 600px) {
+  .topbar-actions .avatar {
+    display: none;
+  }
+  /* The search box gets its own row: beside the buttons it shrank to nothing. */
+  .topbar {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .topbar .jump {
+    flex-basis: 100%;
+  }
+}
+
+/* A table wider than a phone moves sideways by itself, not with the whole page. */
+.sideways {
+  overflow-x: auto;
+}
+
+/* The plain drawing of who is where (CustomerMap.tsx). */
+.customer-map {
+  display: block;
+  width: 100%;
+  max-width: 40rem;
+  margin: 0.75rem 0;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.customer-map .ring {
+  fill: none;
+  stroke: var(--line-strong);
+}
+.customer-map line {
+  stroke: var(--muted);
+}
+.customer-map text {
+  font-size: 9px;
+  fill: var(--muted);
+}
+.customer-map .dot {
+  fill: var(--blue);
+  stroke: var(--panel);
+}
+.customer-map .dot.company {
+  fill: var(--c-amber);
+}
+.customer-map .dot.from {
+  fill: var(--bad);
+}
+.map-key span {
+  display: inline-block;
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 50%;
+  background: var(--blue);
+}
+.map-key .company {
+  background: var(--c-amber);
+}
+.map-key .from {
+  background: var(--bad);
+}
+
+/* Team inbox. */
+.mail-search input {
+  flex: 1;
+  max-width: 28rem;
+}
+.mail-owner {
+  max-width: 20rem;
+  margin-bottom: 1rem;
+}
+.mailbox-form > :is(details, p, .check, .row) {
+  grid-column: 1 / -1;
+}
+.mail-list li > a {
+  display: grid;
+  gap: 2px;
+  color: inherit;
+  text-decoration: none;
+}
+.mail-list li > a:hover .mail-subject {
+  text-decoration: underline;
+}
+.mail-list li.new .mail-subject {
+  font-weight: 650;
+}
+.mail-subject,
+.mail-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+ol.chat li.note {
+  background: var(--warn-soft);
+  border-color: transparent;
+}
+ol.chat li {
+  overflow-wrap: anywhere;
+}
+.mail-answer {
+  display: grid;
+  gap: 10px;
+}
+
+/* A receipt next to the form it fills in. */
+.receipt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 1.5rem;
+}
+.receipt img {
+  max-width: 100%;
+  max-height: 32rem;
+  border: 1px solid var(--line, #ddd);
+  border-radius: 8px;
+}
+label.check.inline {
+  display: inline-flex;
+}
+/* A fact to look for in a document: its name, then where to save it, one under the other. */
+.doc-fact {
+  margin-bottom: 0.75rem;
+}
+.doc-fact input,
+.doc-fact select {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+@media (max-width: 700px) {
+  .receipt {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .receipt img {
+    max-height: 14rem;
+  }
+}
+
+/* ---------- Barcode scanning ---------- */
+.scan-video {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  border-radius: 8px;
+}
+/* Notes and named frames on the automation canvas, and comparing two versions of one. */
+.flow-note {
+  width: 200px;
+  padding: 0.6rem 0.7rem;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+  background: var(--warn-soft);
+  color: var(--ink);
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.flow-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border: 2px dashed var(--line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+/* Under the steps, where no box above can cover it. */
+.flow-frame span {
+  position: absolute;
+  bottom: 0;
+  inset-inline-start: 0;
+  padding: 0.4rem 0.8rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+.flow-note.selected,
+.flow-frame.selected {
+  border-color: var(--accent);
+}
+.table-scroll {
+  overflow-x: auto;
+}
+.table-scroll + .card,
+.table-scroll + button {
+  margin-top: 1rem;
+}
+.flow-changes {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+.flow-changes th,
+.flow-changes td {
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  min-width: 5rem;
+}
+
+/* Projects and tasks as bars by date (Timeline.tsx). */
+.gantt {
+  --names: 11rem;
+}
+.gantt-row {
+  display: flex;
+  height: 2.25rem;
+  border-bottom: 1px solid var(--line);
+}
+.gantt-name {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 2;
+  flex: 0 0 var(--names);
+  overflow: hidden;
+  padding: 0.5rem 0.5rem 0 0;
+  background: var(--panel);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gantt-track {
+  position: relative;
+  flex: 1;
+}
+.gantt-mark {
+  position: absolute;
+  bottom: 0.25rem;
+  padding-inline-start: 0.25rem;
+  border-inline-start: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+.gantt-today {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-inline-start: 2px solid var(--bad);
+}
+.gantt-bar,
+.gantt-bar:hover {
+  position: absolute;
+  top: 0.4rem;
+  min-height: 0;
+  height: 1.4rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.35rem;
+  background: var(--blue);
+}
+.gantt-bar.project {
+  background: var(--muted);
+}
+.gantt-bar.done {
+  background: var(--good);
+}
+.gantt-none {
+  position: absolute;
+  top: 0.4rem;
+  white-space: nowrap;
+}
+
+/* A visit's photos and the customer's signature (Visits.tsx). */
+.visit-photo {
+  max-width: min(100%, 20rem);
+  border-radius: var(--radius-sm);
+}
+.sign-pad {
+  display: block;
+  width: 100%;
+  max-width: 37.5rem;
+  margin: 0.5rem 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  touch-action: none;
+}
+.sign-pad polyline {
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@container page (max-width: 640px) {
+  .gantt {
+    --names: 7rem;
+  }
+}
+.inbox-line {
+  display: flex;
+  gap: 12px;
+  margin: 12px 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line, #ddd);
+  border-radius: 8px;
+  background: #fff;
+  color: #222;
+}
+.inbox-line > strong {
+  flex: none;
+}
+.inbox-line > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inbox-line .snippet {
+  color: #5f6368;
+}
+.inbox-line.phone {
+  display: block;
+  width: 375px;
+  max-width: 100%;
+}
+.inbox-line.phone > * {
+  display: block;
+}
+.inbox-line.dark {
+  background: #1f1f1f;
+  color: #f1f1f1;
+}
+.inbox-line.dark .snippet {
+  color: #b5b8bd;
+}
+
+/* Texts: what someone reads on their phone, and the pictures they send. */
+.text-bubble {
+  max-width: 340px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.text-picture {
+  display: block;
+  max-width: min(100%, 320px);
+  max-height: 320px;
+  border-radius: 8px;
+}
+
+/* Making a picture, and talking to the AI. */
+.picture-maker {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+/* Inside a picture box of the email designer, inputs grow along a row; these stand in columns. */
+.pic-input .picture-maker input {
+  flex: none;
+}
+.picture-maker input[type='color'] {
+  width: 56px;
+  height: 36px;
+  padding: 3px;
+}
+.picture-preview {
+  max-width: min(100%, 560px);
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.voice-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 8px;
+}
+.web-check {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+/* Something to copy into another program. */
+pre.code {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  overflow-x: auto;
+  direction: ltr;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 0.8rem;
+}
+
+/* A code to read from one screen and type on another. */
+.code-big {
+  font:
+    600 1.25rem ui-monospace,
+    monospace;
+  letter-spacing: 0.08em;
+  overflow-wrap: anywhere;
+}
+.wrap-anywhere {
+  overflow-wrap: anywhere;
 }

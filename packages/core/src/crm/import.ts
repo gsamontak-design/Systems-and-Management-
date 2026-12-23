@@ -21,6 +21,7 @@ import { listCustomFields, type CustomFieldDef } from './customFields.js';
 import { createDeal, type DealInput } from './deals.js';
 import { normalizeEmail } from './normalize.js';
 import { ensureDefaultPipeline, listPipelines } from './pipelines.js';
+import { setPlace, type Placed } from './places.js';
 import { parseInput } from './validation.js';
 
 export const IMPORT_FIELDS = [
@@ -36,6 +37,8 @@ export const IMPORT_FIELDS = [
   'country',
   'region',
   'postcode',
+  'latitude',
+  'longitude',
 ] as const;
 export type ImportField = (typeof IMPORT_FIELDS)[number];
 export const COMPANY_IMPORT_FIELDS = [
@@ -47,6 +50,8 @@ export const COMPANY_IMPORT_FIELDS = [
   'country',
   'region',
   'postcode',
+  'latitude',
+  'longitude',
   'employees',
 ] as const;
 export type CompanyImportField = (typeof COMPANY_IMPORT_FIELDS)[number];
@@ -73,6 +78,8 @@ const PLACE_SYNONYMS = {
   country: ['country', 'countrycode', 'nation'],
   region: ['region', 'state', 'county', 'province', 'stateprovince'],
   postcode: ['postcode', 'postalcode', 'zip', 'zipcode'],
+  latitude: ['latitude', 'lat'],
+  longitude: ['longitude', 'long', 'lng', 'lon'],
 };
 
 const SYNONYMS: Record<ImportField, string[]> = {
@@ -211,7 +218,7 @@ function splitName(full: string): { firstName: string; lastName: string | null }
 }
 
 /** A live company with this name, ignoring case; the oldest when there are several. */
-function findCompanyByName(ctx: Ctx, name: string): string | null {
+export function findCompanyByName(ctx: Ctx, name: string): string | null {
   const byName = hot(
     ctx,
     'SELECT id FROM companies WHERE lower(name) = lower(?) AND archived_at IS NULL ORDER BY id',
@@ -264,6 +271,15 @@ function placeOf(values: Values): Pick<CompanyPatch, 'country' | 'region' | 'pos
     if (values[k] !== undefined) out[k] = values[k];
   }
   return out;
+}
+
+/** Puts them on the map when the row says where they are. */
+function placeOnMap(ctx: Ctx, type: Placed, id: string, values: Values): void {
+  if (values.latitude === undefined && values.longitude === undefined) return;
+  if (values.latitude === undefined || values.longitude === undefined) {
+    throw new SamError('VALIDATION', 'a place needs both a latitude and a longitude');
+  }
+  setPlace(ctx, { type, id, text: `${values.latitude}, ${values.longitude}` }, 'import');
 }
 
 type ParsedOptions = z.output<typeof optionsSchema>;
@@ -356,10 +372,14 @@ function importContactRow(
   const companyId = resolveCompany(ctx, values.company, values.companyDomain, companies);
   if (companyId !== undefined) patch.companyId = companyId;
   if (existing !== null) {
+    // Found by another of their addresses: that must not change which one is the main.
+    delete patch.email;
     updateContact(ctx, existing.id, patch);
+    placeOnMap(ctx, 'contact', existing.id, values);
     return 'updated';
   }
-  createContact(ctx, { source: opts.source ?? 'csv import', ...patch });
+  const made = createContact(ctx, { source: opts.source ?? 'csv import', ...patch });
+  placeOnMap(ctx, 'contact', made.id, values);
   return 'created';
 }
 
@@ -386,9 +406,11 @@ function importCompanyRow(
   if (existing !== null && opts.mode === 'create') return 'skipped';
   if (existing !== null) {
     updateCompany(ctx, existing, patch);
+    placeOnMap(ctx, 'company', existing, values);
     return 'updated';
   }
-  createCompany(ctx, { ...patch, name });
+  const made = createCompany(ctx, { ...patch, name });
+  placeOnMap(ctx, 'company', made.id, values);
   return 'created';
 }
 

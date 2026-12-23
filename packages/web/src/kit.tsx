@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { typedTime } from './api.js';
 import { ErrorNote, Field, useAction } from './ui.js';
 
 /** Links between the screens of one area (for example everything about contacts). */
@@ -58,7 +59,7 @@ export function cleanValues(specs: FieldSpec[], values: FormValues): Record<stri
     if (v === undefined || v === '') continue;
     if (s.type === 'checkbox') out[s.key] = v === true;
     else if (s.type === 'number') out[s.key] = Number(v);
-    else if (s.type === 'datetime' && typeof v === 'string') out[s.key] = new Date(v).toISOString();
+    else if (s.type === 'datetime' && typeof v === 'string') out[s.key] = typedTime(v);
     else out[s.key] = typeof v === 'string' ? v.trim() : v;
   }
   return out;
@@ -264,3 +265,19 @@ export function show(v: unknown): string {
   if (typeof v === 'string' || typeof v === 'number') return String(v);
   return JSON.stringify(v);
 }
+
+/** Named stretches of days, for "closes next month" and the like (core's DATE_RANGES). */
+export const DATE_RANGES: Record<string, string> = {
+  last_week: 'Last week',
+  this_week: 'This week',
+  next_week: 'Next week',
+  last_month: 'Last month',
+  this_month: 'This month',
+  next_month: 'Next month',
+  last_quarter: 'Last quarter',
+  this_quarter: 'This quarter',
+  next_quarter: 'Next quarter',
+  last_year: 'Last year',
+  this_year: 'This year',
+  next_year: 'Next year',
+};

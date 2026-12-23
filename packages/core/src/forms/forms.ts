@@ -9,7 +9,15 @@ import { normalizeEmail } from '../crm/normalize.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { recordEvent, type SamEvent } from '../events/events.js';
 import { signUpFromForm } from '../marketing/gatherings.js';
+import { linkVisitor } from '../marketing/websiteVisits.js';
+import { flagMissingDetails } from '../crm/arrivals.js';
+import { addToList } from './addToList.js';
+import { DEAL_TARGET, checkDealSettings, dealFromForm } from './formDeal.js';
+import { eventPrice, expectPayment, onlinePrice } from '../revenue/expectPayment.js';
+import { relayCan } from '../relay/relayCan.js';
+import { FORM_LOGIC } from './formScript.js';
 import { requestOptIn } from './optIn.js';
+import { referralFromForm } from '../revenue/referrals.js';
 
 /**
  * Website forms: built in SAM, pasted onto any website, and answered through the relay.
@@ -25,7 +33,13 @@ export const FORM_FIELD_TYPES = [
   'date',
   'select',
   'checkbox',
+  /** Several boxes to tick; the answer is every option ticked. */
+  'choices',
+  /** A picture or PDF; the answer is its name (see formFiles.ts). */
+  'file',
 ] as const;
+/** Must match the relay (packages/relay/src/formUpload.ts). */
+export const MAX_FORM_FILES = 3;
 export type FormFieldType = (typeof FORM_FIELD_TYPES)[number];
 
 const CONTACT_TARGETS = ['email', 'firstName', 'lastName', 'phone'] as const;
@@ -37,10 +51,18 @@ const fieldSchema = z
     type: z.enum(FORM_FIELD_TYPES),
     required: z.boolean().optional(),
     options: z.array(z.string().trim().min(1).max(100)).min(1).max(50).optional(),
-    /** Saves the answer on the contact: "firstName", "phone", "custom.shoe_size"... */
+    /** Saves the answer on the contact ("firstName", "custom.shoe_size") or its deal ("deal.amount"). */
     saveTo: z
-      .union([z.enum(CONTACT_TARGETS), z.string().regex(/^custom\.[a-z][a-z0-9_]{0,62}$/)])
+      .union([
+        z.enum(CONTACT_TARGETS),
+        z.string().regex(/^custom\.[a-z][a-z0-9_]{0,62}$/),
+        z.string().regex(DEAL_TARGET),
+      ])
       .optional(),
+    /** Adds the answer to what the contact's field already says, instead of only filling a gap. */
+    addTo: z.boolean().optional(),
+    /** Starts a new page of the form with this question. */
+    newPage: z.boolean().optional(),
     /** Asked only when an earlier pick-list or tick box has this answer ("yes" or "no" for a box). */
     showIf: z
       .object({ field: z.string(), is: z.string().min(1).max(100) })
@@ -80,6 +102,16 @@ const formSchema = z
     submitLabel: z.string().trim().min(1).max(50).optional(),
     thankYou: z.string().trim().min(1).max(500).optional(),
     popup: popupSchema.nullable().optional(),
+    /** Closes after this many entries, or at the end of this day (business time). */
+    closeAfter: z.number().int().min(1).max(1_000_000).nullable().optional(),
+    closeOn: z.iso.date().nullable().optional(),
+    closedMessage: z.string().trim().min(1).max(500).nullable().optional(),
+    /** Each entry makes a deal here, or fills in the person's open one. */
+    deal: z
+      .object({ pipelineId: z.string().min(1) })
+      .strict()
+      .nullable()
+      .optional(),
   })
   .strict();
 export type FormInput = z.input<typeof formSchema>;
@@ -93,6 +125,10 @@ export interface Form {
   submitLabel: string;
   thankYou: string;
   popup: FormPopup | null;
+  closeAfter: number | null;
+  closeOn: string | null;
+  closedMessage: string | null;
+  deal: { pipelineId: string } | null;
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
@@ -118,6 +154,10 @@ function fromRow(r: FormRow): Form {
     submitLabel: d.submitLabel ?? 'Send',
     thankYou: d.thankYou ?? 'Thank you! We got your details.',
     popup: d.popup ?? null,
+    closeAfter: d.closeAfter ?? null,
+    closeOn: d.closeOn ?? null,
+    closedMessage: d.closedMessage ?? null,
+    deal: d.deal ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     archivedAt: r.archived_at,
@@ -135,7 +175,7 @@ function checkForm(ctx: Ctx, form: z.infer<typeof formSchema>): void {
       const { field, is } = f.showIf;
       const parent = form.fields.slice(0, i).find((p) => p.key === field);
       const answers = parent?.type === 'checkbox' ? ['yes', 'no'] : (parent?.options ?? []);
-      if (parent === undefined || (parent.type !== 'select' && parent.type !== 'checkbox')) {
+      if (parent === undefined || !['select', 'checkbox', 'choices'].includes(parent.type)) {
         problems.push(`field "${f.key}" must depend on an earlier pick-list or tick box`);
       } else if (!answers.includes(is)) {
         problems.push(`field "${f.key}" waits for "${is}", which is not an answer to "${field}"`);
@@ -144,11 +184,23 @@ function checkForm(ctx: Ctx, form: z.infer<typeof formSchema>): void {
     }
     if (keys.has(f.key)) problems.push(`field "${f.key}" is used twice`);
     keys.add(f.key);
-    if (f.type === 'select' && f.options === undefined) {
+    const picks = f.type === 'select' || f.type === 'choices';
+    if (picks && f.options === undefined) {
       problems.push(`field "${f.key}" needs options to pick from`);
     }
-    if (f.type !== 'select' && f.options !== undefined) {
+    if (!picks && f.options !== undefined) {
       problems.push(`field "${f.key}" has options but isn't a pick-list`);
+    }
+    if (f.type === 'file' && f.saveTo !== undefined) {
+      problems.push(`field "${f.key}" is a file, which is always kept with the contact's files`);
+    }
+    const custom = f.saveTo?.startsWith('custom.') === true ? f.saveTo.slice(7) : null;
+    const isText = custom !== null && customs.get(custom)?.type === 'text';
+    if (f.addTo === true && !isText) {
+      problems.push(`field "${f.key}" can only add to a text field of your own`);
+    }
+    if (f.type === 'choices' && f.saveTo !== undefined && !isText && !DEAL_TARGET.test(f.saveTo)) {
+      problems.push(`field "${f.key}" can have several answers, so it needs a text field`);
     }
     if (f.saveTo === undefined) continue;
     if (targets.has(f.saveTo)) problems.push(`two fields save to ${f.saveTo}`);
@@ -167,6 +219,12 @@ function checkForm(ctx: Ctx, form: z.infer<typeof formSchema>): void {
   if (email.length !== 1 || email[0]?.required !== true) {
     problems.push('a form needs exactly one required email field that saves to email');
   }
+  const files = form.fields.filter((f) => f.type === 'file').length;
+  if (files > MAX_FORM_FILES) {
+    problems.push(`a form can ask for ${String(MAX_FORM_FILES)} files at most`);
+  }
+  if (files > 0 && form.popup != null) problems.push("a pop-up form can't ask for a file");
+  problems.push(...checkDealSettings(ctx, form));
   if (problems.length > 0) {
     throw new SamError('VALIDATION', `Invalid form: ${problems.join('; ')}`, {
       details: { issues: problems.map((message) => ({ path: 'fields', message })) },
@@ -226,11 +284,18 @@ export function updateForm(ctx: Ctx, id: string, patch: Partial<Omit<FormInput, 
       submitLabel: current.submitLabel,
       thankYou: current.thankYou,
       popup: current.popup,
+      closeAfter: current.closeAfter,
+      closeOn: current.closeOn,
+      closedMessage: current.closedMessage,
+      deal: current.deal,
       ...patch,
     },
     'form',
   );
   checkForm(ctx, v);
+  if (v.popup != null && onlinePrice(ctx, { formId: id }) !== null) {
+    throw new SamError('VALIDATION', "A form that takes a payment can't be a pop-up");
+  }
   ctx.db
     .prepare('UPDATE forms SET name = ?, definition = ?, updated_at = ? WHERE id = ?')
     .run(v.name, definitionOf(v), timestamp(ctx), id);
@@ -254,40 +319,38 @@ const INPUT_TYPES: Record<FormFieldType, string> = {
   date: 'date',
   select: 'text',
   checkbox: 'checkbox',
+  choices: 'checkbox',
+  file: 'file',
 };
 
-/**
- * Shows and hides the questions that depend on an earlier answer; a hidden question is not
- * sent and not required. Without scripts every question shows and those are optional.
- * Twin of FORM_LOGIC in relay/src/formLogic.ts.
- */
-const FORM_LOGIC =
-  `<script>(function(f){if(!f)return;var r=f.querySelectorAll('[data-sam-if]');` +
-  `function u(){for(var i=0;i<r.length;i++){var p=f.querySelector('[name="'+r[i].getAttribute('data-sam-if')+'"]');` +
-  `var v=!p||p.disabled?null:p.type==='checkbox'?(p.checked?'yes':'no'):p.value;` +
-  `var on=v===r[i].getAttribute('data-sam-is');r[i].style.display=on?'':'none';` +
-  `var e=r[i].querySelector('input,select,textarea');e.disabled=!on;e.required=on&&e.hasAttribute('data-sam-required')}}` +
-  `f.addEventListener('change',u);window.addEventListener('pageshow',u);u()})(document.currentScript.previousElementSibling)</script>`;
+/** FORM_LOGIC for a pasted form, on one line so website editors leave it alone. */
+const FORM_SCRIPT = `<script>(function(){${FORM_LOGIC.replace(/\n\s*/g, ' ')};samForm(document.currentScript.previousElementSibling)})()</script>`;
 
 /**
  * The HTML to paste on a website. Plain HTML that works without scripts; every text is
  * escaped. `publicBaseUrl` is SAM's public address (the relay's site address). Landing pages
- * leave out the script: the relay adds its own.
+ * leave out the script: the relay adds its own. `files: false` leaves out questions for a file,
+ * for a relay that can't take one yet.
  */
 export function formEmbedHtml(
-  form: Form,
+  whole: Form,
   publicBaseUrl: string,
-  options: { script?: boolean } = {},
+  options: { script?: boolean; files?: boolean } = {},
 ): string {
+  const form =
+    options.files === false
+      ? { ...whole, fields: whole.fields.filter((f) => f.type !== 'file') }
+      : whole;
   const action = `${publicBaseUrl.replace(/\/+$/, '')}/f/${form.id}`;
   const id = (key: string) => `sam-${form.id}-${key}`;
   const rows = form.fields.map((f) => {
     const req =
       f.required !== true ? '' : f.showIf === undefined ? ' required' : ' data-sam-required';
-    const p =
+    const when =
       f.showIf === undefined
-        ? '<p>'
-        : `<p data-sam-if="${f.showIf.field}" data-sam-is="${escapeHtml(f.showIf.is)}">`;
+        ? ''
+        : ` data-sam-if="${f.showIf.field}" data-sam-is="${escapeHtml(f.showIf.is)}"`;
+    const p = `<p${when}>`;
     const label = `<label for="${id(f.key)}">${escapeHtml(f.label)}${f.required === true ? ' *' : ''}</label>`;
     if (f.type === 'textarea') {
       return `${p}${label}<br><textarea id="${id(f.key)}" name="${f.key}" rows="4" maxlength="5000"${req}></textarea></p>`;
@@ -298,8 +361,20 @@ export function formEmbedHtml(
         .join('');
       return `${p}${label}<br><select id="${id(f.key)}" name="${f.key}"${req}><option value="">Choose…</option>${opts}</select></p>`;
     }
+    if (f.type === 'choices') {
+      const boxes = (f.options ?? [])
+        .map(
+          (o) =>
+            `<label><input type="checkbox" name="${f.key}[]" value="${escapeHtml(o)}"> ${escapeHtml(o)}</label><br>`,
+        )
+        .join('');
+      return `<fieldset style="border:0;padding:0;margin:0 0 1em"${when}${f.required === true ? ' data-sam-any' : ''}><legend>${escapeHtml(f.label)}${f.required === true ? ' *' : ''}</legend>${boxes}</fieldset>`;
+    }
     if (f.type === 'checkbox') {
       return `${p}<input type="checkbox" id="${id(f.key)}" name="${f.key}" value="yes"${req}> ${label}</p>`;
+    }
+    if (f.type === 'file') {
+      return `${p}${label}<br><input type="file" id="${id(f.key)}" name="${f.key}" accept="image/png,image/jpeg,image/gif,image/webp,application/pdf"${req}><br><small>A picture or PDF, 5 MB at most</small></p>`;
     }
     return `${p}${label}<br><input type="${INPUT_TYPES[f.type]}" id="${id(f.key)}" name="${f.key}" maxlength="500"${req}></p>`;
   });
@@ -308,18 +383,31 @@ export function formEmbedHtml(
       `<p><input type="checkbox" id="${id('consent')}" name="_consent" value="yes"> <label for="${id('consent')}">${escapeHtml(form.consentLabel)}</label></p>`,
     );
   }
+  // Each page is a block of questions; without scripts they show one under the other.
+  const starts = form.fields.flatMap((f, i) => (f.newPage === true && i > 0 ? [i] : []));
+  for (const i of [...starts].reverse()) rows[i] = `</div>\n<div data-sam-step>\n${rows[i] ?? ''}`;
+  if (starts.length > 0) {
+    rows.unshift('<div data-sam-step>');
+    rows.push('</div>');
+  }
   return [
-    `<form method="post" action="${escapeHtml(action)}" accept-charset="utf-8">`,
+    `<form method="post" action="${escapeHtml(action)}" accept-charset="utf-8"${form.fields.some((f) => f.type === 'file') ? ' enctype="multipart/form-data"' : ''}>`,
     ...rows,
     // Hidden from people; bots fill it in, and those entries are dropped.
     `<p style="position:absolute;left:-9999px" aria-hidden="true"><input type="text" name="_hp" tabindex="-1" autocomplete="off"></p>`,
     `<p><button type="submit">${escapeHtml(form.submitLabel)}</button></p>`,
     '</form>',
-    ...(options.script !== false && form.fields.some((f) => f.showIf !== undefined)
-      ? [FORM_LOGIC]
-      : []),
+    ...(options.script !== false && needsScript(form) ? [FORM_SCRIPT] : []),
   ].join('\n');
 }
+
+const needsScript = (form: Form) =>
+  form.fields.some(
+    (f, i) =>
+      f.showIf !== undefined ||
+      (f.type === 'choices' && f.required === true) ||
+      (f.newPage === true && i > 0),
+  );
 
 const TRUE = new Set(['yes', 'on', 'true', '1']);
 
@@ -351,7 +439,9 @@ export function shownFields(
 ): Set<string> {
   const shown = new Set<string>();
   for (const { key, showIf } of fields) {
-    if (showIf === undefined || (shown.has(showIf.field) && answerOf(showIf.field) === showIf.is))
+    // An answer with several choices has one on each line.
+    const given = showIf === undefined ? [] : (answerOf(showIf.field)?.split('\n') ?? []);
+    if (showIf === undefined || (shown.has(showIf.field) && given.includes(showIf.is)))
       shown.add(key);
   }
   return shown;
@@ -380,6 +470,13 @@ function cleanAnswer(
         : { error: 'is not one of the choices' };
     case 'checkbox':
       return { value: TRUE.has(text.toLowerCase()) };
+    case 'choices': {
+      const ticked = new Set(text.split('\n').map((t) => t.trim()));
+      const known = (f.options ?? []).filter((o) => ticked.has(o));
+      return known.length === ticked.size
+        ? { value: known.join(', ') }
+        : { error: 'has an answer that is not one of the choices' };
+    }
     default:
       return { value: text.slice(0, 5000) };
   }
@@ -389,19 +486,27 @@ function cleanAnswer(
  * Saves one answer to a form: checks it against the form, finds or creates the contact,
  * fills in their details (without overwriting what's already known), records consent if
  * the box was ticked, and adds "form.submitted" to their timeline. Safe to repeat with the
- * same key.
+ * same key. With `accept`, a person has looked at the entry and wants it in: what is wrong
+ * with it is kept as it was typed instead of refusing it (it still needs an email address).
  */
 export function submitForm(
   ctx: Ctx,
   formId: string,
-  raw: Record<string, string>,
-  options: { key: string; at?: Date },
+  sent: Record<string, string>,
+  options: { key: string; at?: Date; accept?: boolean },
 ): SamEvent {
   const form = getForm(ctx, formId);
-  if (form.archivedAt !== null)
+  // Questions with several answers arrive as "key[]", one answer on each line.
+  const raw: Record<string, string> = { ...sent };
+  for (const f of form.fields) {
+    const list = sent[`${f.key}[]`];
+    if (f.type === 'choices' && list !== undefined) raw[f.key] = list;
+  }
+  if (form.archivedAt !== null && options.accept !== true)
     throw new SamError('VALIDATION', `The form "${form.name}" is switched off`);
   const problems: string[] = [];
   const values = new Map<FormField, string | number | boolean>();
+  const asTyped: Record<string, string> = {};
   const types = new Map(form.fields.map((f) => [f.key, f.type]));
   const shown = shownFields(form.fields, (key) => {
     const answer = (raw[key] ?? '').trim();
@@ -413,21 +518,29 @@ export function submitForm(
     if (!shown.has(f.key)) continue;
     const given = raw[f.key];
     if (given === undefined || given.trim() === '') {
-      if (f.required === true) problems.push(`${f.label} is required`);
+      // An older relay never showed a question for a file.
+      const asked = f.type !== 'file' || relayCan(ctx, 'files');
+      if (f.required === true && asked) problems.push(`${f.label} is required`);
       continue;
     }
     const clean = cleanAnswer(f, given);
-    if ('error' in clean) problems.push(`${f.label} ${clean.error}`);
-    else values.set(f, clean.value);
+    if ('error' in clean) {
+      problems.push(`${f.label} ${clean.error}`);
+      asTyped[f.key] = given.trim().slice(0, 5000);
+    } else values.set(f, clean.value);
   }
-  if (problems.length > 0) {
+  const hasEmail = [...values.keys()].some((f) => f.saveTo === 'email');
+  if (problems.length > 0 && !(options.accept === true && hasEmail)) {
     throw new SamError('VALIDATION', `Form answer not saved: ${problems.join('; ')}`);
   }
   const contactFields: Record<string, string> = {};
   const custom: Record<string, string | number | boolean> = {};
-  const answers: Record<string, string | number | boolean> = {};
+  const answers: Record<string, string | number | boolean> = { ...asTyped };
+  const adds = new Set<string>();
   for (const [f, value] of values) {
-    if (f.saveTo === undefined) answers[f.key] = value;
+    if (f.addTo === true && f.saveTo !== undefined) adds.add(f.saveTo.slice(7));
+    // Answers for the deal also stay with the entry, so the timeline shows what was asked for.
+    if (f.saveTo === undefined || DEAL_TARGET.test(f.saveTo)) answers[f.key] = value;
     else if (f.saveTo.startsWith('custom.')) custom[f.saveTo.slice(7)] = value;
     else contactFields[f.saveTo] = String(value);
   }
@@ -437,9 +550,9 @@ export function submitForm(
   return ctx.db.transaction(() => {
     const already = ctx.db.prepare('SELECT 1 FROM events WHERE idempotency_key = ?').get(key);
     const email = contactFields.email ?? '';
+    const known = findContactByEmail(ctx, email);
     const contact =
-      findContactByEmail(ctx, email) ??
-      createContact(ctx, { email, source: `form:${form.id}` }, { arrival: true });
+      known ?? createContact(ctx, { email, source: `form:${form.id}` }, { arrival: true });
     if (already === undefined) {
       // Fill in what we didn't know; never overwrite details the business already has.
       const patch: Record<string, string> = {};
@@ -448,7 +561,11 @@ export function submitForm(
         if (v !== undefined && contact[k] === null) patch[k] = v;
       }
       const newCustom = Object.fromEntries(
-        Object.entries(custom).filter(([k]) => contact.custom[k] === undefined),
+        Object.entries(custom).flatMap(([k, v]) => {
+          const had = contact.custom[k];
+          if (had === undefined) return [[k, v]];
+          return adds.has(k) ? [[k, addToList(String(had), String(v).split(','))]] : [];
+        }),
       );
       try {
         updateContact(ctx, contact.id, { ...patch, custom: newCustom });
@@ -462,7 +579,7 @@ export function submitForm(
         form.doubleOptIn &&
         getSubscription(ctx, contact.id, 'email')?.status !== 'subscribed'
       ) {
-        requestOptIn(ctx, contact.id, form.id);
+        requestOptIn(ctx, contact.id, form.id, email);
         awaitingConfirmation = true;
       } else if (consent) {
         subscribe(ctx, contact.id, {
@@ -471,7 +588,29 @@ export function submitForm(
           source: `form:${form.id}`,
         });
       }
-      signUpFromForm(ctx, form.id, contact.id, options.at ?? ctx.now());
+      signUpFromForm(ctx, form.id, contact.id, options.at ?? ctx.now(), raw._pay);
+      if (raw._pay !== undefined && !eventPrice(ctx, form.id)) {
+        expectPayment(ctx, {
+          target: { formId: form.id },
+          contactId: contact.id,
+          what: form.name,
+          ref: raw._pay,
+          emailAfterMinutes: 10,
+        });
+      }
+      if (known === null) {
+        flagMissingDetails(ctx, contact.id);
+        referralFromForm(ctx, contact.id, origin(raw).utm, form.name);
+      }
+      if (form.deal !== null) {
+        dealFromForm(
+          ctx,
+          { ...form, deal: form.deal },
+          contact.id,
+          new Map([...values].map(([f, v]) => [f.saveTo ?? '', v])),
+        );
+      }
+      linkVisitor(ctx, raw._visitor, contact.id);
     }
     return recordEvent(ctx, {
       type: 'form.submitted',

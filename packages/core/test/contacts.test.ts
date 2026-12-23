@@ -198,5 +198,5 @@ describe('contacts', () => {
     const page = listContacts(ctx, { search: 'user9999@', limit: 10 });
     expect(page.items).toHaveLength(1);
     expect(performance.now() - start).toBeLessThan(200);
-  });
+  }, 60_000);
 });

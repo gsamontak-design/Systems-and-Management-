@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { hot, timestamp, type Ctx } from './context.js';
 import { recordEvent } from '../events/events.js';
-import { logChanges } from './history.js';
+import { logChanges, madeByAi } from './history.js';
+import { hasLabelSql } from './labels.js';
 import { applyCustomValues, type CustomValues } from './customFields.js';
 import { normalizeDomain } from './normalize.js';
 import { DEFAULT_PAGE_SIZE, pageInput, toPage, type Page } from './pagination.js';
@@ -28,6 +29,9 @@ export interface Company {
   /** The price list its quotes and invoices use, or null for the usual prices. */
   priceListId: string | null;
   custom: CustomValues;
+  labels: string[];
+  /** Which AI made it (and who approved that), or null when people did. */
+  madeByAi: string | null;
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
@@ -46,6 +50,8 @@ interface CompanyRow {
   employees: number | null;
   price_list_id: string | null;
   custom: string;
+  labels: string;
+  made_by_ai: string | null;
   created_at: string;
   updated_at: string;
   archived_at: string | null;
@@ -88,6 +94,8 @@ function fromRow(r: CompanyRow): Company {
     employees: r.employees,
     priceListId: r.price_list_id,
     custom: JSON.parse(r.custom) as CustomValues,
+    labels: JSON.parse(r.labels) as string[],
+    madeByAi: r.made_by_ai,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     archivedAt: r.archived_at,
@@ -189,6 +197,8 @@ export function createCompany(ctx: Ctx, input: CompanyInput): Company {
     employees: v.employees ?? null,
     price_list_id: v.priceListId ?? null,
     custom: JSON.stringify(custom),
+    labels: '[]',
+    made_by_ai: madeByAi(ctx),
     created_at: at,
     updated_at: at,
     archived_at: null,
@@ -198,9 +208,11 @@ export function createCompany(ctx: Ctx, input: CompanyInput): Company {
     ctx.db
       .prepare(
         `INSERT INTO companies (id, name, domain, industry, owner_id, parent_id, country, region,
-           postcode, employees, price_list_id, custom, created_at, updated_at, archived_at)
+           postcode, employees, price_list_id, custom, made_by_ai, created_at,
+           updated_at, archived_at)
          VALUES (@id, @name, @domain, @industry, @owner_id, @parent_id, @country, @region,
-           @postcode, @employees, @price_list_id, @custom, @created_at, @updated_at, @archived_at)`,
+           @postcode, @employees, @price_list_id, @custom, @made_by_ai, @created_at,
+           @updated_at, @archived_at)`,
       )
       .run(row);
     recordEvent(ctx, {
@@ -283,7 +295,13 @@ export function setCompanyArchived(ctx: Ctx, id: string, archived: boolean): Com
   return getCompany(ctx, id);
 }
 
-const listSchema = z.object({ ...pageInput, search: z.string().trim().min(1).optional() }).strict();
+const listSchema = z
+  .object({
+    ...pageInput,
+    search: z.string().trim().min(1).optional(),
+    label: z.string().min(1).optional(),
+  })
+  .strict();
 export type CompanyListOptions = z.input<typeof listSchema>;
 
 export function listCompanies(ctx: Ctx, options: CompanyListOptions = {}): Page<Company> {
@@ -296,6 +314,10 @@ export function listCompanies(ctx: Ctx, options: CompanyListOptions = {}): Page<
     where.push('id > ?');
     params.push(v.after);
   }
+  if (v.label !== undefined) {
+    where.push(hasLabelSql('labels'));
+    params.push(v.label);
+  }
   if (v.search !== undefined) {
     where.push("(name LIKE ? ESCAPE '\\' OR domain LIKE ? ESCAPE '\\')");
     const p = likePattern(v.search);
@@ -306,3 +328,6 @@ export function listCompanies(ctx: Ctx, options: CompanyListOptions = {}): Page<
   const rows = ctx.db.prepare(sql).all(...params, limit + 1) as CompanyRow[];
   return toPage(rows, limit, fromRow);
 }
+
+/** What the public API's description is made from. */
+export const companySchemas = { create: createSchema, update: updateSchema, list: listSchema };

@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light dark;
+}
+body {
+  width: 300px;
+  margin: 16px;
+  font:
+    14px/1.4 system-ui,
+    sans-serif;
+}
+h1 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+[hidden] {
+  display: none;
+}
+label {
+  display: block;
+  margin: 8px 0 2px;
+}
+input,
+select,
+textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px;
+  font: inherit;
+}
+button {
+  margin-top: 12px;
+  padding: 7px 14px;
+  font: inherit;
+}
+button.plain {
+  float: right;
+  border: 0;
+  background: none;
+  text-decoration: underline;
+  cursor: pointer;
+}

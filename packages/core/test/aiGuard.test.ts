@@ -219,7 +219,7 @@ describe('writing in the chat', () => {
       scripted(call('create_task', { title: 'Buy stamps' }), 'Done, I have emailed them.').model,
       'Add a to-do: buy stamps',
     );
-    expect(some.reply).toContain('Press OK');
+    expect(some.reply).toContain('Press Do it');
   });
 });
 

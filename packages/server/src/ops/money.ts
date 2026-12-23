@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  askForCard,
   cancelRecurringInvoice,
   currencySetup,
   fetchExchangeRates,
@@ -21,12 +22,15 @@ import {
   getQuote,
   getRecurringInvoice,
   invoiceFromQuote,
+  invoiceLabel,
   issueInvoice,
   listInvoices,
   listOrders,
   listPayments,
   listProducts,
   listQuotes,
+  listCardAgreements,
+  listCardCharges,
   listRecurringInvoices,
   pauseRecurringInvoice,
   quoteLink,
@@ -35,7 +39,11 @@ import {
   recurringRevenue,
   requestQuoteApproval,
   saveApprovalRule,
+  relayCan,
   resumeRecurringInvoice,
+  retryCardCharge,
+  stopCardAgreement,
+  stripeStatus,
   SamError,
   sendInvoice,
   sendPaymentReminder,
@@ -45,10 +53,18 @@ import {
   updateQuote,
   updateRecurringInvoice,
   voidInvoice,
+  hasChoices,
+  onlinePayView,
+  preparePayLinks,
+  publishBookingPages,
+  publishFormStates,
+  publishQuotePages,
+  sendPayRequest,
+  setOnlinePrice,
   type EmailTransport,
 } from '@sam/core';
 import type { AppOptions } from '../api.js';
-import { as, bool, checked, obj, optStr, str, type Operation } from '../opkit.js';
+import { as, bool, checked, goLive, obj, optStr, str, type Operation } from '../opkit.js';
 
 const id = z.string().min(1).max(100);
 const invoiceFilter = z
@@ -68,7 +84,7 @@ const quoteFilter = z
 const decision = z.enum(['accepted', 'declined']);
 const repeatStatus = z.enum(['active', 'paused', 'cancelled', 'ended']);
 
-function mailbox(options: AppOptions): EmailTransport {
+export function mailbox(options: AppOptions): EmailTransport {
   const email = options.channels?.email;
   if (email === undefined) {
     throw new SamError('CONFLICT', 'Connect your mailbox in Settings > Connections first');
@@ -122,7 +138,14 @@ export const moneyOps: Record<string, Operation> = {
   },
   sendQuote: {
     permission: 'write',
-    run: (c, a, { options }) => sendQuote(c, mailbox(options), str(a, 'id')),
+    run: async (c, a, { options }) => {
+      const message = await sendQuote(c, mailbox(options), str(a, 'id'));
+      // Put the choices online now; the publish job tries again if this fails.
+      if (hasChoices(getQuote(c, str(a, 'id')).lines)) {
+        await goLive(c, (x) => publishQuotePages(x, options.fetch ?? globalThis.fetch));
+      }
+      return message;
+    },
   },
   decideQuote: {
     permission: 'write',
@@ -131,6 +154,9 @@ export const moneyOps: Record<string, Operation> = {
       return decideQuote(c, str(a, 'id'), {
         decision: checked(decision, a.decision, 'decision'),
         by: user.name,
+        ...(a.picks === undefined
+          ? {}
+          : { picks: checked(z.array(id).max(200), a.picks, 'choices') }),
         ...(note === undefined || note.trim() === '' ? {} : { note }),
       });
     },
@@ -259,6 +285,58 @@ export const moneyOps: Record<string, Operation> = {
         ),
       };
     },
+  },
+  // ---- Paying on the website: a form, an event, a deposit for a booking ----
+  onlinePay: { permission: 'read', reads: true, run: (c, a) => onlinePayView(c, a.target) },
+  setOnlinePrice: {
+    permission: 'write',
+    run: async (c, a, { options }) => {
+      setOnlinePrice(c, a.target, a.price);
+      const fetchImpl = options.fetch ?? globalThis.fetch;
+      await preparePayLinks(c, fetchImpl);
+      await goLive(c, async (x) => {
+        await publishFormStates(x, fetchImpl);
+        await publishBookingPages(x, fetchImpl);
+      });
+      return onlinePayView(c, a.target);
+    },
+  },
+  sendPayRequest: {
+    permission: 'write',
+    run: (c, a, { options }) => sendPayRequest(c, mailbox(options), str(a, 'id')),
+  },
+  /** Automatic card payments for one repeat invoice. */
+  cardPayments: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const sub = getRecurringInvoice(c, str(a, 'recurringId'));
+      const numbers = new Map(
+        listInvoices(c, { contactId: sub.contactId }).map((i) => [i.id, invoiceLabel(i)]),
+      );
+      return {
+        ready: stripeStatus(c).connected && relayCan(c, 'cards'),
+        agreements: listCardAgreements(c, sub.id).slice(0, 10),
+        charges: listCardCharges(c, sub.id).map((x) => ({
+          ...x,
+          number: numbers.get(x.invoiceId) ?? null,
+        })),
+      };
+    },
+  },
+  askForCard: {
+    permission: 'write',
+    run: (c, a, { options }) =>
+      askForCard(c, mailbox(options), as(obj(a, 'ask')), options.fetch ?? globalThis.fetch),
+  },
+  stopCardPayments: {
+    permission: 'write',
+    run: (c, a) => stopCardAgreement(c, str(a, 'id')),
+  },
+  retryCardCharge: {
+    permission: 'write',
+    run: (c, a, { options }) =>
+      retryCardCharge(c, str(a, 'invoiceId'), options.fetch ?? globalThis.fetch),
   },
   createRecurringInvoice: {
     permission: 'write',

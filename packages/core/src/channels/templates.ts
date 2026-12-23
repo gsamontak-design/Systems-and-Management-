@@ -7,6 +7,8 @@ import { listCustomFields } from '../crm/customFields.js';
 import { getSegment, isInSegment } from '../crm/segments.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { sharedFieldValues } from '../workflows/sharedValues.js';
+import { recordFieldNames } from './recordFields.js';
+import { expandSaved, savedIn } from './savedBlockText.js';
 import { clearContentApproval } from '../marketing/contentApprovals.js';
 
 /**
@@ -51,7 +53,8 @@ const fromRow = (r: Row): EmailTemplate => ({
   updatedAt: r.updated_at,
 });
 
-const TAG = /\{\{\s*([a-zA-Z0-9_.-]+)\s*(?:\|\s*([^}]*?)\s*)?\}\}/g;
+/** A {{tag}} with an optional | fallback. */
+export const TEMPLATE_TAG = /\{\{\s*([a-zA-Z0-9_.-]+)\s*(?:\|\s*([^}]*?)\s*)?\}\}/g;
 const BUILT_IN_FIELDS = [
   'firstName',
   'lastName',
@@ -62,12 +65,13 @@ const BUILT_IN_FIELDS = [
   'business.name',
 ];
 
-/** Fields a template may use, including this workspace's custom contact fields. */
+/** Fields a template may use, this workspace's custom ones and a deal's or ticket's included. */
 export function templateFields(ctx: Ctx): string[] {
   return [
     ...BUILT_IN_FIELDS,
     ...listCustomFields(ctx, 'contact').map((d) => `custom.${d.key}`),
     ...Object.keys(sharedFieldValues(ctx)),
+    ...recordFieldNames(ctx),
   ];
 }
 
@@ -75,7 +79,7 @@ function unknownTags(ctx: Ctx, ...texts: string[]): string[] {
   const allowed = new Set(templateFields(ctx));
   const bad = new Set<string>();
   for (const text of texts) {
-    for (const m of text.matchAll(TAG)) {
+    for (const m of text.matchAll(TEMPLATE_TAG)) {
       const field = m[1] ?? '';
       if (!allowed.has(field)) bad.add(field);
     }
@@ -99,7 +103,7 @@ const templateInput = z
   .strict();
 export type TemplateInput = z.input<typeof templateInput>;
 
-function checkTags(ctx: Ctx, subject: string, body: string): void {
+export function assertKnownTags(ctx: Ctx, subject: string, body: string): void {
   const bad = unknownTags(ctx, subject, body);
   if (bad.length > 0) {
     throw new SamError(
@@ -108,6 +112,16 @@ function checkTags(ctx: Ctx, subject: string, body: string): void {
       {
         details: { issues: bad.map((b) => ({ path: 'body', message: `unknown field ${b}` })) },
       },
+    );
+  }
+}
+
+function checkSaved(ctx: Ctx, body: string): void {
+  const there = ctx.db.prepare('SELECT 1 FROM email_saved_blocks WHERE id = ?');
+  if (savedIn(body).some((id) => there.get(id) === undefined)) {
+    throw new SamError(
+      'VALIDATION',
+      'A saved block in this email is gone. Take it out and save again',
     );
   }
 }
@@ -131,7 +145,8 @@ function assertNameFree(ctx: Ctx, name: string, selfId?: string): void {
 
 export function createTemplate(ctx: Ctx, input: TemplateInput): EmailTemplate {
   const v = parseInput(templateInput, input, 'email template');
-  checkTags(ctx, v.subject, v.body);
+  assertKnownTags(ctx, v.subject, v.body);
+  checkSaved(ctx, v.body);
   checkTopic(ctx, v.topic);
   assertNameFree(ctx, v.name);
   const at = timestamp(ctx);
@@ -180,7 +195,8 @@ export function updateTemplate(ctx: Ctx, id: string, patch: Partial<TemplateInpu
     },
     'email template',
   );
-  checkTags(ctx, v.subject, v.body);
+  assertKnownTags(ctx, v.subject, v.body);
+  checkSaved(ctx, v.body);
   checkTopic(ctx, v.topic);
   assertNameFree(ctx, v.name, id);
   ctx.db
@@ -221,7 +237,7 @@ export function fieldValues(
 
 /** Fills in {{fields}}. Values are inserted as plain text; escaping happens when HTML is built. */
 export function fillFields(text: string, values: Record<string, string>): string {
-  return text.replace(TAG, (_m, field: string, fallback: string | undefined) => {
+  return text.replace(TEMPLATE_TAG, (_m, field: string, fallback: string | undefined) => {
     const value = values[field] ?? '';
     return value.trim() === '' ? (fallback ?? '') : value;
   });
@@ -307,11 +323,12 @@ const splitBlocks = (source: string): string[] =>
     .filter((b) => b !== '');
 
 /**
- * The email body for one contact, without the blocks meant for other people. A block whose
+ * The email body for one contact, with saved blocks in place and without the blocks meant for
+ * other people. A block whose
  * list is gone (or whose rules no longer work) is left out. Empty when nothing is left.
  */
 export function bodyFor(ctx: Ctx, body: string, contactId: string): string {
-  const kept = splitBlocks(body).flatMap((whole) => {
+  const kept = splitBlocks(expandSaved(ctx, body)).flatMap((whole) => {
     const { condition, block } = splitCondition(whole);
     if (condition === null) return [block];
     try {

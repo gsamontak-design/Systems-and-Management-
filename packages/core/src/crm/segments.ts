@@ -131,7 +131,7 @@ export function deleteSegment(ctx: Ctx, id: string): void {
         `SELECT name FROM segments WHERE id <> @id AND instr(filter, @rule) > 0
          UNION ALL SELECT name FROM score_rules WHERE instr(filter, @rule) > 0
          UNION ALL SELECT w.name FROM workflows w JOIN workflow_versions v
-           ON v.workflow_id = w.id AND v.version = w.current_version WHERE instr(v.definition, @rule) > 0
+           ON v.workflow_id = w.id AND v.version IN (w.current_version, w.live_version) WHERE instr(v.definition, @rule) > 0
          LIMIT 1`,
       )
       .get({ id, rule: JSON.stringify(segment.filter).slice(1, -1) }) as

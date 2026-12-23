@@ -10,6 +10,7 @@ import {
   type CustomField,
 } from '../recordFields.js';
 import { Card, ErrorNote, Field, Loading, useAction, useLoad } from '../ui.js';
+import { saveRecord } from '../saveRecord.js';
 
 type Can = (op: string) => boolean;
 
@@ -40,7 +41,7 @@ export function DealFields({ deal, done }: { deal: Deal; done: () => void }) {
         setEditing(false);
       }}
       onSubmit={async (values) => {
-        await call('updateDeal', { id: deal.id, patch: recordPatch(specs, values) });
+        await saveRecord('updateDeal', deal.id, recordPatch(specs, values), deal);
         setEditing(false);
         done();
       }}

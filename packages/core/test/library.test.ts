@@ -31,7 +31,7 @@ describe('ready-made automations', () => {
       needs: ['Turn on the local AI in Settings > Connections'],
     });
     expect(list.find((r) => r.id === 'welcome-leads')?.says).toBe(
-      'When form.submitted: Update contact, then Give the contact an owner, then Create a task',
+      'When form submitted: Update contact, then Give the contact an owner, then Create a task',
     );
     // Without the AI and email steps, the ones that use them are left out.
     const basic = readyMade(ctx, builtInActions()).map((r) => r.id);

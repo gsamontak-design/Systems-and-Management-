@@ -41,10 +41,12 @@ import {
   call,
   day,
   personName,
+  practising,
   saveFile,
   when,
   type ActionInfo,
   type Contact,
+  type JsonSchema,
   type Page,
   type PlannedChange,
   type Workflow,
@@ -59,6 +61,10 @@ import {
   durationText,
   emptyDefinition,
   freshId,
+  groupFrame,
+  layout,
+  moveGroup,
+  setNotes,
   moveStep,
   newStep,
   outlets,
@@ -96,9 +102,38 @@ import { cheer } from '../mobius.js';
 import { ActionButton } from '../kit.js';
 import { CodeEditor, SettingsForm } from './SettingsForm.js';
 import { FilterRules, isSimpleFilter } from './ContactTools.js';
+import { AgentPicker } from './Agents.js';
+import { AppStepFields } from './AppAccounts.js';
+import { PdfStepFields } from './PdfLayouts.js';
+import { CheckCard, PracticeMoves } from './AutomationChecks.js';
+import { FixWithAi } from './FixWithAi.js';
+import { CompareVersions } from './FlowChanges.js';
+import {
+  addNote,
+  groupOf,
+  ItemEditor,
+  NOTE_TYPES,
+  noteItems,
+  noteOf,
+  removeItem,
+  StepGroup,
+  type FrameItem,
+  type NoteItem,
+} from './FlowNotes.js';
+import { StartRules } from './AutomationStart.js';
 import { AutomationTabs, LookupFields } from './AutomationData.js';
+import { DocumentFactsFields } from './DocumentFacts.js';
+import { insertAfter, takeOut } from '../flowList.js';
+import { StepList, useShowSettings } from './StepList.js';
 
 type Can = (op: string) => boolean;
+
+/** A step that sends words the AI wrote (core's ReviewedStep). */
+interface ReviewedStep {
+  nodeId: string;
+  /** False when an owner lets it send without anyone reading first. */
+  waits: boolean;
+}
 
 const STEP_KINDS: { type: StepType; label: string; hint: string }[] = [
   { type: 'wait', label: 'Wait', hint: 'Pause for a while' },
@@ -133,6 +168,7 @@ export function Automations({ can }: { can: Can }) {
         Draw what should happen, step by step. Nothing runs until you switch an automation on.
       </p>
       {can('importWorkflow') ? <ImportFile done={list.reload} /> : null}
+      {practising && can('practiceMoves') ? <PracticeMoves can={can} /> : null}
       <ErrorNote error={list.error ?? rates.error} />
       {list.data === null ? (
         list.error === null ? (
@@ -273,6 +309,7 @@ interface BoxData extends Record<string, unknown> {
   ran?: RunMark | undefined;
 }
 type Box = Node<BoxData, 'box'>;
+type CanvasItem = Box | NoteItem | FrameItem;
 
 const KIND_NAMES: Record<string, string> = {
   action: 'Do',
@@ -316,6 +353,11 @@ function StepBox({ data, selected }: NodeProps<Box>) {
         <span className="box-kind">{KIND_NAMES[data.kind] ?? data.kind}</span>
       </span>
       <span className="box-title">{data.title}</span>
+      {data.review === undefined ? null : (
+        <span className="box-note">
+          {data.review ? 'AI text: waits for your OK' : 'AI text: sent unread'}
+        </span>
+      )}
       <div className="box-outs">
         {data.outs.map((o, i) => (
           <span
@@ -331,14 +373,15 @@ function StepBox({ data, selected }: NodeProps<Box>) {
     </div>
   );
 }
-const NODE_TYPES = { box: StepBox };
+const NODE_TYPES = { box: StepBox, ...NOTE_TYPES };
 
 function boxes(
   def: Definition,
   labels: Record<string, string>,
   startAt: XY,
-  prev: Box[],
+  prev: CanvasItem[],
   ran?: Map<string, RunMark>,
+  review?: ReviewedStep[],
 ): Box[] {
   const old = new Map(prev.map((n) => [n.id, n]));
   return toCanvas(def, startAt).nodes.map((n) => {
@@ -364,6 +407,7 @@ function boxes(
               outs: outlets(n.step).map((o) => ({ handle: o.handle, label: o.label })),
               start: false,
               ran: ran?.get(n.id),
+              review: review?.find((r) => r.nodeId === n.id)?.waits,
             },
     };
   });
@@ -394,6 +438,8 @@ interface CanvasProps {
   toolbar?: ReactNode | undefined;
   /** How each step went in the last run. */
   ran?: Map<string, RunMark> | undefined;
+  /** The steps that send words the AI wrote. */
+  review?: ReviewedStep[] | undefined;
 }
 
 function Canvas({
@@ -406,16 +452,20 @@ function Canvas({
   onStartMoved,
   toolbar,
   ran,
+  review,
 }: CanvasProps) {
-  const [nodes, setNodes, onNodesChange] = useNodesState<Box>([]);
+  const [nodes, setNodes, onNodesChange] = useNodesState<CanvasItem>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const flow = useReactFlow();
   useEffect(() => {
-    setNodes((prev) => boxes(def, labels, startAt, prev, ran));
+    setNodes((prev) => [
+      ...noteItems(def, prev),
+      ...boxes(def, labels, startAt, prev, ran, review),
+    ]);
     setEdges((prev) => arrows(def, prev));
-  }, [def, labels, startAt, ran, setNodes, setEdges]);
+  }, [def, labels, startAt, ran, review, setNodes, setEdges]);
   // Keep every step in view as steps are added or drawn, so none hide under the map.
-  const count = def.nodes.length;
+  const count = def.nodes.length + (def.notes?.length ?? 0);
   useEffect(() => {
     const t = setTimeout(() => {
       void flow.fitView({ padding: 0.3, maxZoom: 1 });
@@ -450,12 +500,13 @@ function Canvas({
         e.preventDefault();
       }}
     >
-      <ReactFlow<Box, Edge>
+      <ReactFlow<CanvasItem, Edge>
         nodes={nodes}
         edges={edges}
         nodeTypes={NODE_TYPES}
         onNodesChange={(changes) => {
-          for (const r of changes.getByType('remove')) change((d) => removeStep(d, r.id));
+          for (const r of changes.getByType('remove'))
+            change((d) => (r.id.includes(':') ? removeItem(d, r.id) : removeStep(d, r.id)));
           for (const s of changes.getByType('select')) if (s.selected) onSelect?.(s.id);
           onNodesChange(changes);
         }}
@@ -469,9 +520,46 @@ function Canvas({
         onConnect={(c) => {
           change((d) => connect(d, c.source, c.sourceHandle ?? 'next', c.target));
         }}
+        onNodeDrag={(_e, node) => {
+          // The steps in a frame move along with it.
+          const group = node.type === 'frame' ? groupOf(node.id, def) : undefined;
+          const from = group === undefined ? null : groupFrame(def, group);
+          if (group === undefined || from === null) return;
+          const places = layout(def);
+          setNodes((prev) =>
+            prev.map((n) => {
+              const at = group.steps.includes(n.id) ? places.get(n.id) : undefined;
+              return at === undefined
+                ? n
+                : {
+                    ...n,
+                    position: {
+                      x: at.x + node.position.x - from.x,
+                      y: at.y + node.position.y - from.y,
+                    },
+                  };
+            }),
+          );
+        }}
         onNodeDragStop={(_e, node) => {
+          const { x, y } = node.position;
           if (node.id === START) onStartMoved?.(node.position);
-          else change((d) => moveStep(d, node.id, node.position));
+          else if (node.type === 'frame') {
+            const group = groupOf(node.id, def);
+            const from = group === undefined ? null : groupFrame(def, group);
+            if (group === undefined || from === null) return;
+            change((d) => moveGroup(d, group.id, { x: x - from.x, y: y - from.y }));
+          } else if (node.type === 'note') {
+            const note = noteOf(node.id, def);
+            change((d) =>
+              setNotes(
+                d,
+                (d.notes ?? []).map((n) =>
+                  n.id === note?.id ? { ...n, ui: { x: Math.round(x), y: Math.round(y) } } : n,
+                ),
+              ),
+            );
+          } else change((d) => moveStep(d, node.id, node.position));
         }}
         onPaneClick={() => onSelect?.(null)}
         nodesDraggable={editable}
@@ -603,6 +691,9 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
   const [sizes, setSizes] = useState<Sizes>(savedSizes);
   const [full, setFull] = useState(false);
   const editorRef = useRef<HTMLDivElement>(null);
+  // A list to begin with on a phone, where dragging boxes and arrows is hard.
+  const [asList, setAsList] = useState(() => window.matchMedia('(max-width: 640px)').matches);
+  const settingsRef = useShowSettings(asList, selected);
   const resize = (side: keyof Sizes, px: number) => {
     setSizes((s) => ({ ...s, [side]: clampWidth(px, editorRef.current?.clientWidth ?? 1200) }));
   };
@@ -622,6 +713,7 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
     [actions.data],
   );
   const step = def.nodes.find((n) => n.id === selected) ?? null;
+  const review = useLoad<ReviewedStep[]>('aiReviewSteps', { definition: def });
   const issues = problems(def);
   const workflow = loaded.data?.workflow;
 
@@ -638,6 +730,11 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
       setSelected(id2);
       // Join it to the open step if it has a free path, otherwise to the last step.
       const open = d.nodes.find((n) => n.id === selected);
+      if (asList && open !== undefined) {
+        const place = { x: (open.ui?.x ?? 0) + 40, y: (open.ui?.y ?? 0) + 75 };
+        const between = insertAfter(d, open.id, newStep(type, id2, place, actionName));
+        if (between !== d) return between;
+      }
       const freeOf = (n: Step | undefined) =>
         n === undefined ? undefined : outlets(n).find((o) => o.target === null);
       const from = freeOf(open) === undefined ? d.nodes.at(-1) : open;
@@ -791,9 +888,33 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
           }}
         />
       ) : null}
+      <div className="row step-view" role="group" aria-label="How to show the steps">
+        {(['Drawing', 'List'] as const).map((view) => (
+          <button
+            key={view}
+            type="button"
+            aria-pressed={asList === (view === 'List')}
+            onClick={() => {
+              setAsList(view === 'List');
+            }}
+          >
+            {view}
+          </button>
+        ))}
+        {asList && editable ? (
+          <button
+            type="button"
+            className="primary"
+            disabled={!canSave || (!isNew && !dirty)}
+            onClick={() => void save()}
+          >
+            {isNew ? 'Create draft' : dirty ? 'Save changes' : 'Saved'}
+          </button>
+        ) : null}
+      </div>
       <div
         ref={editorRef}
-        className={full ? 'editor full' : 'editor'}
+        className={asList ? 'editor as-list' : full ? 'editor full' : 'editor'}
         style={{ '--pal': `${sizes.pal}px`, '--insp': `${sizes.insp}px` } as CSSProperties}
         onKeyDown={(e) => {
           if (e.key === 'Escape' && full) setFull(false);
@@ -803,7 +924,24 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
           }
         }}
       >
-        {editable ? (
+        {asList ? (
+          <StepList
+            def={def}
+            labels={labels}
+            editable={editable}
+            selected={selected}
+            onSelect={setSelected}
+            onChange={edit}
+            tools={[
+              ...(actions.data ?? []).map((a) => ({
+                ...{ type: 'action' as const, action: a.name, label: a.label },
+              })),
+              ...STEP_KINDS,
+            ]}
+            onAdd={addFromPalette}
+          />
+        ) : null}
+        {editable && !asList ? (
           <aside className="palette" aria-label="Steps you can add">
             <h3>Do something</h3>
             {(actions.data ?? []).map((a) => (
@@ -844,73 +982,100 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
                 {k.label}
               </button>
             ))}
+            <h3>For people</h3>
+            <button
+              type="button"
+              className="tool"
+              title="A note on the canvas for whoever reads this next"
+              onClick={() => {
+                const added = addNote(def);
+                edit(() => added.def);
+                setSelected(added.key);
+              }}
+            >
+              Sticky note
+            </button>
             <p className="muted small">
               Click or drag a step onto the canvas, then drag from a dot to join steps.
             </p>
           </aside>
         ) : null}
-        {editable ? <Splitter side="pal" value={sizes.pal} onResize={resize} /> : null}
-        <Splitter side="insp" value={sizes.insp} onResize={resize} />
-        <ReactFlowProvider>
-          <Canvas
-            def={def}
-            labels={labels}
-            editable={editable}
-            onChange={edit}
-            selected={selected}
-            onSelect={setSelected}
-            startAt={startAt}
-            onStartMoved={setStartAt}
-            ran={ran}
-            toolbar={
-              <>
-                <button
-                  type="button"
-                  aria-pressed={full}
-                  title={full ? 'Exit full view (Esc)' : 'Full view'}
-                  onClick={() => {
-                    setFull(!full);
-                  }}
-                >
-                  {full ? (
-                    <Minimize2 size={14} aria-hidden="true" />
-                  ) : (
-                    <Maximize2 size={14} aria-hidden="true" />
-                  )}{' '}
-                  {full ? 'Exit full view' : 'Full view'}
-                </button>
-                {editable || can('runWorkflow') ? (
-                  <>
-                    {editable ? (
-                      <button
-                        type="button"
-                        disabled={!canSave || (!isNew && !dirty)}
-                        title="Save (⌘S / Ctrl+S)"
-                        onClick={() => void save()}
-                      >
-                        <Save size={14} aria-hidden="true" />{' '}
-                        {isNew ? 'Create draft' : dirty ? 'Save changes' : 'Saved'}
-                      </button>
-                    ) : null}
-                    {can('runWorkflow') ? (
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={!canRun || action.busy}
-                        title="Run it for someone now"
-                        onClick={runIt}
-                      >
-                        <Play size={14} aria-hidden="true" /> Run
-                      </button>
-                    ) : null}
-                  </>
-                ) : null}
-              </>
-            }
-          />
-        </ReactFlowProvider>
-        <aside className="inspector" aria-label="Settings">
-          {step === null ? (
+        {editable && !asList ? <Splitter side="pal" value={sizes.pal} onResize={resize} /> : null}
+        {asList ? null : <Splitter side="insp" value={sizes.insp} onResize={resize} />}
+        {asList ? null : (
+          <ReactFlowProvider>
+            <Canvas
+              def={def}
+              labels={labels}
+              editable={editable}
+              onChange={edit}
+              selected={selected}
+              onSelect={setSelected}
+              startAt={startAt}
+              onStartMoved={setStartAt}
+              ran={ran}
+              review={review.data ?? undefined}
+              toolbar={
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={full}
+                    title={full ? 'Exit full view (Esc)' : 'Full view'}
+                    onClick={() => {
+                      setFull(!full);
+                    }}
+                  >
+                    {full ? (
+                      <Minimize2 size={14} aria-hidden="true" />
+                    ) : (
+                      <Maximize2 size={14} aria-hidden="true" />
+                    )}{' '}
+                    {full ? 'Exit full view' : 'Full view'}
+                  </button>
+                  {editable || can('runWorkflow') ? (
+                    <>
+                      {editable ? (
+                        <button
+                          type="button"
+                          disabled={!canSave || (!isNew && !dirty)}
+                          title="Save (⌘S / Ctrl+S)"
+                          onClick={() => void save()}
+                        >
+                          <Save size={14} aria-hidden="true" />{' '}
+                          {isNew ? 'Create draft' : dirty ? 'Save changes' : 'Saved'}
+                        </button>
+                      ) : null}
+                      {can('runWorkflow') ? (
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={!canRun || action.busy}
+                          title="Run it for someone now"
+                          onClick={runIt}
+                        >
+                          <Play size={14} aria-hidden="true" /> Run
+                        </button>
+                      ) : null}
+                    </>
+                  ) : null}
+                </>
+              }
+            />
+          </ReactFlowProvider>
+        )}
+        <aside ref={settingsRef} className="inspector" aria-label="Settings">
+          {selected !== null &&
+          (noteOf(selected, def) !== undefined || groupOf(selected, def) !== undefined) ? (
+            <ItemEditor
+              item={selected}
+              def={def}
+              disabled={!editable}
+              edit={edit}
+              onClose={() => {
+                setSelected(null);
+              }}
+            />
+          ) : step === null ? (
             <>
               <h3>Automation</h3>
               <Field label="Name">
@@ -977,6 +1142,9 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
               {loaded.data === null ? null : (
                 <RunHistory
                   runs={loaded.data.enrollments}
+                  onFix={(nodeId, params) => {
+                    edit((d) => updateStep(d, nodeId, { params }));
+                  }}
                   reload={loaded.reload}
                   can={can}
                   stepName={(nodeId) => {
@@ -998,6 +1166,16 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
                 />
               )}
               {workflow === undefined ? null : (
+                <CheckCard
+                  id={id}
+                  version={workflow.version}
+                  definition={workflow.definition as Definition}
+                  dirty={dirty}
+                  can={can}
+                  done={loaded.reload}
+                />
+              )}
+              {workflow === undefined ? null : (
                 <Versions
                   id={id}
                   version={workflow.version}
@@ -1015,23 +1193,28 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
               ) : null}
             </>
           ) : (
-            <StepEditor
-              key={step.id}
-              step={step}
-              actions={actions.data ?? []}
-              events={events.data ?? []}
-              disabled={!editable}
-              onChange={(patch) => {
-                edit((d) => updateStep(d, step.id, patch));
-              }}
-              onRemove={() => {
-                edit((d) => removeStep(d, step.id));
-                setSelected(null);
-              }}
-              onClose={() => {
-                setSelected(null);
-              }}
-            />
+            <>
+              <StepEditor
+                key={step.id}
+                review={review.data?.find((r) => r.nodeId === step.id)}
+                owner={can('createUser')}
+                step={step}
+                actions={actions.data ?? []}
+                events={events.data ?? []}
+                disabled={!editable}
+                onChange={(patch) => {
+                  edit((d) => updateStep(d, step.id, patch));
+                }}
+                onRemove={() => {
+                  edit((d) => (asList ? takeOut : removeStep)(d, step.id));
+                  setSelected(null);
+                }}
+                onClose={() => {
+                  setSelected(null);
+                }}
+              />
+              <StepGroup step={step} def={def} disabled={!editable} edit={edit} />
+            </>
           )}
         </aside>
       </div>
@@ -1097,6 +1280,9 @@ function TriggerEditor({
           ) : null}
         </select>
       </Field>
+      {trigger.type === 'event' ? (
+        <StartRules trigger={trigger} disabled={disabled} onChange={onChange} />
+      ) : null}
       {trigger.type === 'date' ? (
         <DateTriggerFields trigger={trigger} disabled={disabled} onChange={onChange} />
       ) : null}
@@ -1359,6 +1545,8 @@ function DurationInput({
 
 function StepEditor({
   step,
+  review,
+  owner,
   actions,
   events,
   disabled,
@@ -1367,6 +1555,10 @@ function StepEditor({
   onClose,
 }: {
   step: Step;
+  /** Set when this step sends words the AI wrote. */
+  review: ReviewedStep | undefined;
+  /** Only an owner may switch the check off. */
+  owner: boolean;
   actions: ActionInfo[];
   events: string[];
   disabled: boolean;
@@ -1413,6 +1605,26 @@ function StepEditor({
             </select>
           </Field>
           <p className="muted small">{actions.find((a) => a.name === step.action)?.description}</p>
+          {review === undefined ? null : (
+            <div className="ai-review" role="note">
+              <p>
+                {review.waits
+                  ? 'The AI writes part of this message, so it waits under Approvals until someone reads it and says yes. After 7 days without an answer it is not sent.'
+                  : 'The AI writes part of this message, and it is sent without anyone reading it first.'}
+              </p>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  disabled={disabled || (!owner && step.aiReview !== false)}
+                  checked={step.aiReview === false}
+                  onChange={(e) => {
+                    onChange({ aiReview: e.target.checked ? false : undefined });
+                  }}
+                />
+                Send without a person reading it{owner ? '' : ' (only an owner can choose this)'}
+              </label>
+            </div>
+          )}
           <p className="muted small">
             Text can use {'{{firstName}}'} and other contact fields, {'{{trigger.…}}'} for what
             started the run (e.g. {'{{trigger.answers.message}}'}), and {'{{steps.<step id>.…}}'}{' '}
@@ -1433,6 +1645,45 @@ function StepEditor({
               action={step.action}
               params={step.params ?? {}}
               stepId={step.id}
+              disabled={disabled}
+              onChange={(params) => {
+                onChange({ params });
+              }}
+            />
+          ) : step.action === 'read_document' ? (
+            <DocumentFactsFields
+              key={step.id}
+              params={step.params ?? {}}
+              stepId={step.id}
+              disabled={disabled}
+              onChange={(params) => {
+                onChange({ params });
+              }}
+            />
+          ) : step.action === 'ai_agent' ? (
+            <AgentStepFields
+              schema={actions.find((a) => a.name === step.action)?.settings ?? {}}
+              params={step.params ?? {}}
+              disabled={disabled}
+              onChange={(params) => {
+                onChange({ params });
+              }}
+            />
+          ) : step.action === 'make_pdf' ? (
+            <PdfStepFields
+              params={step.params ?? {}}
+              disabled={disabled}
+              onChange={(params) => {
+                onChange({ params });
+              }}
+            />
+          ) : actions.find((a) => a.name === step.action)?.settings.properties?.login !==
+            undefined ? (
+            <AppStepFields
+              key={step.action}
+              action={step.action}
+              schema={actions.find((a) => a.name === step.action)?.settings ?? {}}
+              params={step.params ?? {}}
               disabled={disabled}
               onChange={(params) => {
                 onChange({ params });
@@ -1771,6 +2022,34 @@ function RepeatFields({
                 onChange({ ...params, params: p });
               }}
             />
+          ) : inner.name === 'ai_agent' ? (
+            <AgentStepFields
+              schema={inner.settings}
+              params={(params.params ?? {}) as Record<string, unknown>}
+              disabled={disabled}
+              onChange={(p) => {
+                onChange({ ...params, params: p });
+              }}
+            />
+          ) : inner.name === 'make_pdf' ? (
+            <PdfStepFields
+              params={(params.params ?? {}) as Record<string, unknown>}
+              disabled={disabled}
+              onChange={(p) => {
+                onChange({ ...params, params: p });
+              }}
+            />
+          ) : inner.settings.properties?.login !== undefined ? (
+            <AppStepFields
+              key={inner.name}
+              action={inner.name}
+              schema={inner.settings}
+              params={(params.params ?? {}) as Record<string, unknown>}
+              disabled={disabled}
+              onChange={(p) => {
+                onChange({ ...params, params: p });
+              }}
+            />
           ) : (
             <SettingsForm
               key={inner.name}
@@ -1785,6 +2064,51 @@ function RepeatFields({
         </>
       )}
     </div>
+  );
+}
+
+/** An AI step: one of the named agents with something extra to do, or a goal of its own. */
+function AgentStepFields({
+  schema,
+  params,
+  disabled,
+  onChange,
+}: {
+  schema: JsonSchema;
+  params: Record<string, unknown>;
+  disabled: boolean;
+  onChange: (params: Record<string, unknown>) => void;
+}) {
+  const named = typeof params.agent === 'string' ? params.agent : '';
+  const all = Object.entries(schema.properties ?? {}).filter(([k]) => k !== 'agent');
+  return (
+    <>
+      <AgentPicker
+        value={named}
+        disabled={disabled}
+        onChange={(agent) => {
+          const goal = params.goal === undefined ? {} : { goal: params.goal };
+          onChange(agent === undefined ? goal : { ...goal, agent });
+        }}
+      />
+      {named === '' ? null : (
+        <p className="muted small">
+          It works on the person this automation runs for, with its own goal, tools and limits. A
+          goal here is extra, just for this step.
+        </p>
+      )}
+      <SettingsForm
+        key={named === '' ? 'own' : 'named'}
+        schema={{
+          ...schema,
+          properties: Object.fromEntries(named === '' ? all : all.filter(([k]) => k === 'goal')),
+          required: named === '' ? ['goal'] : [],
+        }}
+        value={params}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    </>
   );
 }
 
@@ -2233,6 +2557,7 @@ function Results({
 /** Who went through this automation, what happened at each step, and a retry for failures. */
 function RunHistory({
   runs,
+  onFix,
   reload,
   can,
   stepName,
@@ -2241,6 +2566,7 @@ function RunHistory({
   reload: () => void;
   can: Can;
   stepName: (nodeId: string) => string;
+  onFix: (nodeId: string, params: Record<string, unknown>) => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const steps = useLoad<{ steps: RunStep[] }>(open === null ? null : 'enrollment', { id: open });
@@ -2327,6 +2653,9 @@ function RunHistory({
                           >
                             Try again from here
                           </button>
+                        ) : null}
+                        {lastFailure && s.nodeId !== null && can('proposeFix') ? (
+                          <FixWithAi runId={r.id} onUse={onFix} />
                         ) : null}
                       </li>
                     );
@@ -2457,6 +2786,13 @@ function Versions({
           </li>
         ))}
       </ul>
+      {list.data === null ? null : (
+        <CompareVersions
+          key={list.data.length}
+          id={id}
+          versions={list.data.map((v) => v.version)}
+        />
+      )}
       <ErrorNote error={action.error ?? list.error} />
     </Card>
   );

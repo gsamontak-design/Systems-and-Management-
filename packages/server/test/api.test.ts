@@ -581,7 +581,6 @@ describe('the app API: the screens’ operations', () => {
         content: '',
         toolCalls: [{ id: 'c1', name: 'create_task', arguments: { title: 'Buy vases' } }],
       },
-      { content: 'I’ve prepared a task to buy vases.', toolCalls: [] },
       { content: 'Hi Ann, sorry about the roses.', toolCalls: [] },
     );
     const { ctx, sam } = await signedIn({ model });
@@ -589,7 +588,7 @@ describe('the app API: the screens’ operations', () => {
       'ask',
       { request: 'Remind me to buy vases', history: [{ role: 'user', content: 'hi' }] },
     );
-    expect(answer.reply).toBe('I’ve prepared a task to buy vases.');
+    expect(answer.reply).toContain('Create task “Buy vases”');
     expect(answer.changes).toHaveLength(1);
     expect(listTasks(ctx, { status: 'open' }).items.some((t) => t.title === 'Buy vases')).toBe(
       false,

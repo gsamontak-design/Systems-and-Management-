@@ -128,6 +128,7 @@ export function recordEvent(ctx: Ctx, input: RecordEventInput): SamEvent {
     source = 'workflow';
     properties = { ...properties, workflowId: ctx.origin.workflowId };
   }
+  if (ctx.past === true) source = 'import';
   const json = JSON.stringify(properties);
   if (Buffer.byteLength(json) > MAX_PROPERTIES_BYTES)
     throw invalid('properties are larger than 32 KB');
@@ -316,6 +317,10 @@ export function dealTimeline(
   return timelineFor(ctx, 'deal_id = ?', [dealId], options);
 }
 
+/** Nothing SAM made up as sample data (see start/sampleData.ts), and no moved-in history. */
+const REAL = `source <> 'import' AND NOT EXISTS (SELECT 1 FROM sample_records s
+  WHERE s.record_id IN (events.contact_id, events.company_id, events.deal_id))`;
+
 /**
  * Reads events in the order they were recorded, after a cursor (an event id). Workflow
  * triggers use this to process every event exactly once, even across restarts.
@@ -323,8 +328,10 @@ export function dealTimeline(
 export function eventsAfter(ctx: Ctx, afterId: string | null, limit = 500): SamEvent[] {
   const rows = (
     afterId === null
-      ? ctx.db.prepare('SELECT * FROM events ORDER BY id LIMIT ?').all(limit)
-      : ctx.db.prepare('SELECT * FROM events WHERE id > ? ORDER BY id LIMIT ?').all(afterId, limit)
+      ? ctx.db.prepare(`SELECT * FROM events WHERE ${REAL} ORDER BY id LIMIT ?`).all(limit)
+      : ctx.db
+          .prepare(`SELECT * FROM events WHERE id > ? AND ${REAL} ORDER BY id LIMIT ?`)
+          .all(afterId, limit)
   ) as EventRow[];
   return rows.map(fromRow);
 }

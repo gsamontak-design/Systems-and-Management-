@@ -1,3 +1,5 @@
+import { say } from './language.js';
+
 /** A contact's lifecycle stages, in order. */
 export const STAGES = [
   'subscriber',
@@ -9,4 +11,4 @@ export const STAGES = [
   'evangelist',
   'other',
 ];
-export const stageText = (s: string) => s.replaceAll('_', ' ');
+export const stageText = (s: string) => say(s.replaceAll('_', ' '));

@@ -143,7 +143,7 @@ describe('eraseContact', () => {
     eraseContact(ctx, bo, 'bo@chen.example');
     expect(
       ctx.db.prepare("SELECT count(*) AS n FROM suppressions WHERE address LIKE 'erased:%'").get(),
-    ).toEqual({ n: 2 });
+    ).toEqual({ n: 3 });
     expect(suppressionReason(ctx, 'email', 'BO@chen.example')).toBe('manual');
     expect(suppressionReason(ctx, 'sms', '+44 7700 900222')).toBe('manual');
     const report = importContacts(

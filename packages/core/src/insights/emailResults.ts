@@ -1,4 +1,6 @@
 import type { Ctx } from '../crm/context.js';
+import { robotCounts, type RobotCounts } from '../inbound/robots.js';
+import { subjectVerdict, type SubjectVerdict } from './subjectTest.js';
 import { getTemplate } from '../channels/templates.js';
 
 /**
@@ -16,6 +18,8 @@ export interface EmailResults {
   replied: number;
   bounced: number;
   unsubscribed: number;
+  /** Left out of the numbers above: emails only a program opened or clicked (see robots.ts). */
+  robots: RobotCounts;
   /** Percentages of the emails sent, to one decimal place; 0 when none were sent. */
   rates: {
     opened: number;
@@ -32,6 +36,8 @@ export interface EmailResults {
   lastSentAt: string | null;
   /** With an A/B test of subject lines: how each subject did. Empty otherwise. */
   subjects: SubjectResult[];
+  /** What the test shows, or null without one. */
+  subjectTest: SubjectVerdict | null;
 }
 
 export interface SubjectResult {
@@ -131,6 +137,7 @@ export function emailResults(ctx: Ctx, templateId: string): EmailResults {
   }[];
   const did = (n: Outcome, id: string) => byOutcome.get(n)?.has(id) ?? false;
 
+  const subjects = subjectResults(ctx, templateId);
   return {
     templateId,
     sent,
@@ -140,6 +147,7 @@ export function emailResults(ctx: Ctx, templateId: string): EmailResults {
     replied: count('replied'),
     bounced: count('bounced'),
     unsubscribed: count('unsubscribed'),
+    robots: robotCounts(ctx, templateId),
     rates: {
       opened: rate('opened'),
       clicked: rate('clicked'),
@@ -164,7 +172,8 @@ export function emailResults(ctx: Ctx, templateId: string): EmailResults {
     })),
     firstSentAt: totals.firstSentAt,
     lastSentAt: totals.lastSentAt,
-    subjects: subjectResults(ctx, templateId),
+    subjects,
+    subjectTest: subjectVerdict(subjects),
   };
 }
 

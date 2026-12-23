@@ -165,7 +165,7 @@ function unbilled(ctx: Ctx, id: string): TimeEntry {
 
 /** Only the person who logged the time, or someone who may delete things, can change it. */
 export function canChangeTimeEntry(entry: TimeEntry, by: Pick<User, 'id' | 'role'>): boolean {
-  return entry.userId === by.id || can(by.role, 'delete');
+  return entry.userId === by.id || can(by, 'delete');
 }
 
 function mustBeAllowed(entry: TimeEntry, by: Pick<User, 'id' | 'role'>): void {
@@ -571,3 +571,6 @@ export function billTime(ctx: Ctx, companyId: string): Invoice {
     return invoice;
   })();
 }
+
+/** What the public API's description is made from. */
+export const timeSchemas = { create: logSchema, update: patchSchema, list: filterSchema };

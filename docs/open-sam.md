@@ -19,6 +19,7 @@ and Settings > Local AI downloads the model with one button.
   notarization, which removes that step, costs $99 a year.
 - For Claude or Codex, the MCP connector is inside the app:
   `/Applications/SAM.app/Contents/Resources/node /Applications/SAM.app/Contents/Resources/app/mcp.mjs`.
+  It needs a private key, which SAM makes under Your sign-in > AI apps outside SAM.
 
 ## From the source code
 

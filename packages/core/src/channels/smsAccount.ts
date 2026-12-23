@@ -3,8 +3,10 @@ import { z } from 'zod';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
+import { readSecret, saveSecret } from '../security/secretBox.js';
 import { safeEqual } from '../security/secrets.js';
 import { receiveSms } from './sms.js';
+import { takeTeamText } from './teamTexts.js';
 
 /**
  * The business's own text-message account (Twilio). SAM never shares one account between
@@ -32,18 +34,13 @@ const KEY = 'sms_account';
 
 export function saveSmsAccount(ctx: Ctx, input: SmsAccount): SmsAccount {
   const v = parseInput(accountSchema, input, 'text message account');
-  ctx.db
-    .prepare(
-      'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    )
-    .run(KEY, JSON.stringify(v));
+  saveSecret(ctx, KEY, JSON.stringify(v));
   return v;
 }
 
 export function getSmsAccount(ctx: Ctx): SmsAccount | null {
-  const row = ctx.db.prepare('SELECT value FROM workspace_meta WHERE key = ?').get(KEY) as
-    { value: string } | undefined;
-  return row === undefined ? null : accountSchema.parse(JSON.parse(row.value));
+  const saved = readSecret(ctx, KEY);
+  return saved === null ? null : accountSchema.parse(JSON.parse(saved));
 }
 
 /**
@@ -92,11 +89,22 @@ export function receiveTwilioSms(
   const sid = params.MessageSid ?? params.SmsSid;
   if (sid === undefined || sid === '') throw new SamError('VALIDATION', 'The text has no id');
   const whatsapp = from.startsWith('whatsapp:');
-  return receiveSms(ctx, {
+  const media = Array.from({ length: Math.min(Number(params.NumMedia ?? 0) || 0, 10) }, (_, i) =>
+    (params[`MediaUrl${String(i)}`] ?? '').slice(0, 500),
+  ).filter((url) => url !== '');
+  const text = {
     from: whatsapp ? from.slice('whatsapp:'.length) : from,
     text: params.Body ?? '',
-    via: whatsapp ? 'whatsapp' : 'sms',
+    via: whatsapp ? ('whatsapp' as const) : ('sms' as const),
     key: sid,
+  };
+  // A team member asking SAM something from their own phone, not a customer.
+  if (takeTeamText(ctx, { ...text, ...(input.at === undefined ? {} : { at: input.at }) })) {
+    return { action: 'recorded', contactId: null };
+  }
+  return receiveSms(ctx, {
+    ...text,
+    ...(media.length === 0 ? {} : { media }),
     ...(input.at === undefined ? {} : { at: input.at }),
   });
 }

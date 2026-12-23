@@ -43,7 +43,7 @@ export function SettingsForm({
   return (
     <div className="settings-form">
       {props.map(([key, s]) => {
-        const label = `${words(key)}${required.has(key) ? ' *' : ''}`;
+        const label = `${s.title ?? words(key)}${required.has(key) ? ' *' : ''}`;
         const current = value[key];
         switch (kind(s)) {
           case 'enum':

@@ -28,6 +28,12 @@
   <string>NSApplication</string>
   <key>NSHumanReadableCopyright</key>
   <string>SAM: Systems and Management Software</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>SAM's AI model, or your backup copies, are on this drive. SAM asks again after each update.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>SAM records a call, meeting or visit when you press Record, and turns it into text on this Mac.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>SAM turns your recordings into text on this Mac. They are not sent anywhere.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

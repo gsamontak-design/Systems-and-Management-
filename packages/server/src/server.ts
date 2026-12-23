@@ -1,14 +1,32 @@
 import { readFileSync, statSync } from 'node:fs';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import {
+  createServer,
+  type IncomingMessage,
+  type RequestListener,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import {
+  assertMaySendEvents,
+  doorOf,
   authenticateApiKey,
   cancelBookingByToken,
+  bookingToChange,
+  moveBookingByToken,
+  timesToMoveTo,
+  formatBookingTime,
   confirmOptIn,
   answerQuote,
   quoteForToken,
   quoteSummary,
+  recordQuoteOpened,
+  quotePageOf,
+  choicesHtml,
+  pickedIds,
+  pickedCents,
+  type Quote,
   contactForEmail,
   escapeHtml,
   getContact,
@@ -37,7 +55,9 @@ import {
   sendJson,
   sendRaw,
 } from './http.js';
-import { handleApi, type AppOptions } from './api.js';
+import { handleApi, signedInAt, type AppOptions, type CameBy } from './api.js';
+import { savePersonFromAddon } from './addon.js';
+import { handlePublicApi } from './publicApi/handle.js';
 
 export interface SamServerOptions {
   ctx: Ctx;
@@ -156,7 +176,13 @@ function parse<S extends z.ZodType>(schema: S, value: unknown): z.output<S> {
 }
 
 /** A small, self-contained page (no scripts, no outside files). */
-function sendPage(res: ServerResponse, status: number, title: string, inner: string): void {
+function sendPage(
+  res: ServerResponse,
+  status: number,
+  title: string,
+  inner: string,
+  images = '',
+): void {
   const html =
     `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>` +
@@ -169,8 +195,7 @@ function sendPage(res: ServerResponse, status: number, title: string, inner: str
     {
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Length': Buffer.byteLength(html),
-      'Content-Security-Policy':
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+      'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; ${images}form-action 'self'; frame-ancestors 'none'`,
     },
     html,
   );
@@ -198,19 +223,49 @@ function unsubscribeToken(ctx: Ctx, token: string) {
 /** Twin of the relay's BAD_CONFIRM (packages/relay/src/site.ts). */
 const BAD_CONFIRM =
   '<h1>This link doesn’t work</h1><p>It may be more than a week old or copied wrongly. Fill in the form again to get a new one.</p>';
+/** A booking's own page: pick another free time, or cancel. Twin of the relay's (relay/src/site.ts). */
+function changeBookingHtml(ctx: Ctx, token: string, notice = ''): string {
+  const booking = bookingToChange(ctx, token);
+  const days = new Map<string, string[]>();
+  for (const t of booking === null ? [] : timesToMoveTo(ctx, booking)) {
+    const label = `<label style="display:inline-block;margin:3px;padding:.3em .6em;border:1px solid #ccc;border-radius:6px"><input type="radio" name="start" value="${escapeHtml(t.start)}" required> ${escapeHtml(t.time)}</label>`;
+    days.set(t.day, [...(days.get(t.day) ?? []), label]);
+  }
+  const times = [...days]
+    .map(([day, list]) => `<h3>${escapeHtml(day)}</h3><p>${list.join('')}</p>`)
+    .join('');
+  return (
+    `<h1>Change your booking with ${escapeHtml(businessName(ctx))}</h1>` +
+    (notice === '' ? '' : `<p role="alert"><strong>${escapeHtml(notice)}</strong></p>`) +
+    (times === ''
+      ? ''
+      : `<p><a href="#cancel">Cancel it instead</a></p><form method="post"><h2>Move it to another time</h2>${times}<button type="submit" name="do" value="move">Move my booking</button></form><hr>`) +
+    `<h2 id="cancel">Cancel your booking?</h2><form method="post"><button type="submit">Yes, cancel it</button></form>`
+  );
+}
+
 const BAD_BOOKING =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to your confirmation email instead.</p>';
 const BAD_QUOTE =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to the quote email instead.</p>';
 
-function quoteForm(summary: string, notice: string): string {
+function quoteForm(
+  quote: Quote,
+  notice: string,
+  o: { picks?: string[]; name?: string; note?: string; seen?: string; preview?: boolean } = {},
+): string {
+  const q = quotePageOf(quote);
   return (
-    `<h1>Your quote</h1><p><strong>${escapeHtml(summary)}</strong></p>` +
+    `<h1>Your quote</h1><p><strong>${escapeHtml(q?.label ?? quoteSummary(quote))}</strong></p>` +
     (notice === '' ? '' : `<p role="alert"><strong>${escapeHtml(notice)}</strong></p>`) +
-    `<form method="post"><p><label>Your name<br><input type="text" name="name" maxlength="200" required></label></p>` +
-    `<p><label>Anything to add? (optional)<br><textarea name="note" maxlength="2000" rows="3"></textarea></label></p>` +
-    `<p><button type="submit" name="decision" value="accept">Accept quote</button> ` +
-    `<button type="submit" name="decision" value="decline">Decline</button></p></form>`
+    `<form method="post">${q === null ? '' : choicesHtml(q, o.picks ?? pickedIds(q, null))}` +
+    (o.preview === true
+      ? `<p><strong>This is a preview.</strong> Your customer types their name here, and accepts or declines.</p></form>`
+      : `<p><label>Your name<br><input type="text" name="name" value="${escapeHtml(o.name ?? '')}" maxlength="200" required></label></p>` +
+        `<p><label>Anything to add? (optional)<br><textarea name="note" maxlength="2000" rows="3">${escapeHtml(o.note ?? '')}</textarea></label></p>` +
+        `<p><button type="submit" name="decision" value="accept">Accept quote</button> ` +
+        `<button type="submit" name="decision" value="decline">Decline</button></p></form>`) +
+    (o.seen === undefined ? '' : `<img src="${escapeHtml(o.seen)}" alt="" width="1" height="1">`)
   );
 }
 
@@ -241,7 +296,7 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
     method: 'POST',
     pattern: /^\/v1\/events$/,
     handler: (ctx, req, res, _param, body) => {
-      authenticateApiKey(ctx, bearerToken(req));
+      assertMaySendEvents(authenticateApiKey(ctx, bearerToken(req)));
       const v = parse(eventBody, parseJsonObject(body));
       const event = ctx.db.transaction(() => {
         const contactId =
@@ -263,7 +318,7 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
     method: 'POST',
     pattern: /^\/v1\/identify$/,
     handler: (ctx, req, res, _param, body) => {
-      authenticateApiKey(ctx, bearerToken(req));
+      assertMaySendEvents(authenticateApiKey(ctx, bearerToken(req)));
       const v = parse(identifyBody, parseJsonObject(body));
       const result = ctx.db.transaction(() => {
         const contactId = contactForEmail(ctx, v.email, v.traits ?? {}).id;
@@ -276,8 +331,9 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
   {
     method: 'GET',
     pattern: /^\/t\/o\/([A-Za-z0-9_.-]+)$/,
-    handler: (ctx, _req, res, token) => {
-      if (verifyTrackingToken(ctx, token)?.kind === 'open') recordTrackingHit(ctx, token);
+    handler: (ctx, req, res, token) => {
+      if (verifyTrackingToken(ctx, token)?.kind === 'open')
+        recordTrackingHit(ctx, token, undefined, req.headers['user-agent']);
       // Always answer with the pixel so a bad token reveals nothing.
       sendRaw(res, 200, { 'Content-Type': 'image/gif', 'Content-Length': PIXEL.length }, PIXEL);
     },
@@ -285,10 +341,10 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
   {
     method: 'GET',
     pattern: /^\/t\/c\/([A-Za-z0-9_.-]+)$/,
-    handler: (ctx, _req, res, token) => {
+    handler: (ctx, req, res, token) => {
       const payload = verifyTrackingToken(ctx, token);
       if (payload?.kind !== 'click') throw new HttpError(400, 'This link is not valid');
-      recordTrackingHit(ctx, token);
+      recordTrackingHit(ctx, token, undefined, req.headers['user-agent']);
       sendRaw(res, 302, { Location: payload.url });
     },
   },
@@ -422,19 +478,35 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
         sendPage(res, 400, 'Link not valid', BAD_BOOKING);
         return;
       }
-      sendPage(
-        res,
-        200,
-        'Cancel your booking',
-        `<h1>Cancel your booking with ${escapeHtml(businessName(ctx))}?</h1>` +
-          `<form method="post"><button type="submit">Yes, cancel it</button></form>`,
-      );
+      sendPage(res, 200, 'Change your booking', changeBookingHtml(ctx, token));
     },
   },
   {
     method: 'POST',
     pattern: /^\/b\/([A-Za-z0-9_.-]+)$/,
-    handler: (ctx, _req, res, token) => {
+    handler: (ctx, _req, res, token, body) => {
+      const form = new URLSearchParams(body.toString('utf8'));
+      if (form.get('do') === 'move') {
+        try {
+          const b = moveBookingByToken(ctx, token, form.get('start') ?? '');
+          if (b === null) {
+            sendPage(res, 400, 'Link not valid', BAD_BOOKING);
+            return;
+          }
+          const when = formatBookingTime(b.startsAt, getSettings(ctx)?.timezone ?? 'UTC');
+          sendPage(
+            res,
+            200,
+            'Your booking is moved',
+            `<h1>Your booking is moved</h1><p><strong>${escapeHtml(when)}</strong></p>` +
+              `<p>You’ll get an updated calendar invitation by email. ${escapeHtml(businessName(ctx))}</p>`,
+          );
+        } catch (error) {
+          if (!isSamError(error, 'CONFLICT')) throw error;
+          sendPage(res, 409, 'Change your booking', changeBookingHtml(ctx, token, error.message));
+        }
+        return;
+      }
       if (cancelBookingByToken(ctx, token) === null) {
         sendPage(res, 400, 'Link not valid', BAD_BOOKING);
         return;
@@ -486,13 +558,32 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
     // A quote's accept link: nothing happens until a button is pressed.
     method: 'GET',
     pattern: /^\/q\/([A-Za-z0-9_.-]+)$/,
-    handler: (ctx, _req, res, token) => {
+    handler: (ctx, req, res, token) => {
       const quote = quoteForToken(ctx, token);
       if (quote === null) {
         sendPage(res, 400, 'Link not valid', BAD_QUOTE);
         return;
       }
-      sendPage(res, 200, 'Your quote', quoteForm(quoteSummary(quote), ''));
+      const preview = new URL(req.url ?? '/', 'http://localhost').searchParams.has('preview');
+      sendPage(
+        res,
+        200,
+        'Your quote',
+        quoteForm(quote, '', preview ? { preview } : { seen: `${token}/seen` }),
+        "img-src 'self'; ",
+      );
+    },
+  },
+  {
+    // The page's own picture: only a person's browser asks for it, not an email scanner. The
+    // seller looking at it on this computer doesn't count.
+    method: 'GET',
+    pattern: /^\/q\/([A-Za-z0-9_.-]+)\/seen$/,
+    handler: (ctx, req, res, token) => {
+      if (!isLocalHost(req.headers.host) && quoteForToken(ctx, token) !== null) {
+        recordQuoteOpened(ctx, token);
+      }
+      sendRaw(res, 200, { 'Content-Type': 'image/gif', 'Cache-Control': 'no-store' }, PIXEL);
     },
   },
   {
@@ -506,19 +597,40 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
       }
       const form = new URLSearchParams(body.toString('utf8'));
       const name = form.get('name')?.trim() ?? '';
+      const note = form.get('note')?.trim().slice(0, 2000) ?? '';
       const choice = form.get('decision');
+      const q = quotePageOf(quote);
+      const fields = Object.fromEntries(
+        [...form.keys()].map((k) => [k, form.getAll(k).join('\n')]),
+      );
+      const picks = q === null ? [] : pickedIds(q, fields);
+      if (q !== null && choice === 'update') {
+        sendPage(res, 200, 'Your quote', quoteForm(quote, '', { picks, name, note }));
+        return;
+      }
       const decision = choice === 'accept' ? 'accepted' : choice === 'decline' ? 'declined' : null;
       if (name === '' || decision === null) {
         sendPage(
           res,
           400,
           'Your quote',
-          quoteForm(quoteSummary(quote), 'Please type your name, then choose.'),
+          quoteForm(quote, 'Please type your name, then choose.', { picks, name, note }),
         );
         return;
       }
+      const totalCents = q === null ? 0 : pickedCents(q, picks);
+      if (q !== null && decision === 'accepted' && form.get('shown') !== String(totalCents)) {
+        const notice = 'The total has changed with your choices. Check it, then accept again.';
+        sendPage(res, 200, 'Your quote', quoteForm(quote, notice, { picks, name, note }));
+        return;
+      }
       try {
-        answerQuote(ctx, token, { decision, name, note: form.get('note') });
+        answerQuote(ctx, token, {
+          decision,
+          name,
+          note,
+          ...(q === null || decision !== 'accepted' ? {} : { picks, totalCents }),
+        });
       } catch (error) {
         if (!isSamError(error, 'CONFLICT')) throw error;
         sendPage(res, 409, 'Your quote', `<h1>${escapeHtml(error.message)}</h1>`);
@@ -564,34 +676,125 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
   },
 ];
 
+/** The largest request each operation takes. */
+function bodyLimit(operation: string): number {
+  // A recording of a call up to 45 MB (MAX_SOUND_BYTES) arrives base64 encoded (a third larger).
+  if (operation === 'addCallNote') return 61 * 1024 * 1024;
+  // A file up to 10 MB comes the same way.
+  return [
+    'attachFile',
+    'addTemplateFile',
+    'sendChatFile',
+    'addKnowledgeDocument',
+    'addEtsyFile',
+    'moveIn',
+  ].includes(operation)
+    ? 14 * 1024 * 1024 + 4096
+    : 1024 * 1024;
+}
+
 /**
  * SAM's local HTTP server: the events API for websites and apps, email open/click tracking,
  * unsubscribe pages and inbound webhooks. No framework, no outside services.
  */
 export function createSamServer(options: SamServerOptions): Server {
+  return createServer(samListener(options));
+}
+
+const oneHeader = (v: string | string[] | undefined) => (Array.isArray(v) ? v.join(',') : v);
+
+/**
+ * How a request got here and from which address, or null when no way in fits. While the owner
+ * has not opened one, that is "here" for this computer's own names and null for the rest.
+ */
+function cameBy(
+  options: SamServerOptions,
+  req: IncomingMessage,
+  overNetwork: boolean,
+): CameBy | null {
+  const { headers } = req;
+  const via = oneHeader(headers['x-forwarded-for']);
+  const door = doorOf(
+    options.ctx,
+    {
+      overNetwork,
+      host: headers.host,
+      forwardedProto: oneHeader(headers['x-forwarded-proto']),
+      forwarded: ['x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'forwarded'].some(
+        (h) => headers[h] !== undefined,
+      ),
+    },
+    isLocalHost(headers.host),
+    options.app?.outside?.networkHosts() ?? [],
+  );
+  if (door === null) return null;
+  // The last one is what the program in front of SAM saw itself; earlier ones can be made up.
+  const address = door === 'elsewhere' ? via?.split(',').at(-1)?.trim() : undefined;
+  return { door, address: address ?? req.socket.remoteAddress ?? '' };
+}
+
+/** Answers requests; `overNetwork` for the listener other computers reach (see outside.ts). */
+export function samListener(options: SamServerOptions, overNetwork = false): RequestListener {
   const maxBody = options.maxBodyBytes ?? 64 * 1024;
-  return createServer((req, res) => {
+  return (req, res) => {
     void (async () => {
       try {
-        const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+        const from = cameBy(options, req, overNetwork);
+        const here = from?.door === 'here';
+        const asked = new URL(req.url ?? '/', 'http://localhost').pathname;
+        // The practice copy: the same screens, on data of its own (see practice.ts).
+        const practising = asked.startsWith('/practice/');
+        const path = practising ? asked.slice('/practice'.length) : asked;
         const api = /^\/api\/([A-Za-z]{1,40})$/.exec(path);
         if (api !== null) {
-          if (!isLocalHost(req.headers.host)) {
+          if (from === null || (practising && !here)) {
             throw new HttpError(403, 'Open SAM at http://127.0.0.1');
           }
-          // A file up to 10 MB arrives base64 encoded (a third larger) in attachFile.
-          const limit = api[1] === 'attachFile' ? 14 * 1024 * 1024 + 4096 : 1024 * 1024;
+          // From outside, nobody sends anything big before signing in.
+          const limit =
+            here || signedInAt(options.ctx, req, from.door) ? bodyLimit(api[1] ?? '') : 16 * 1024;
           const body = req.method === 'POST' ? await readBody(req, limit) : Buffer.alloc(0);
-          await handleApi(options.ctx, req, res, api[1] ?? '', body, options.app ?? {});
+          const copy = practising ? (options.app?.practice?.open() ?? null) : null;
+          if (practising && copy === null) {
+            throw new HttpError(409, 'The practice copy was thrown away. Go back to the real SAM.');
+          }
+          const { ctx, app } = copy ?? options;
+          await handleApi(ctx, req, res, api[1] ?? '', body, app ?? {}, from);
           return;
         }
-        const matches = routes.filter((r) => r.pattern.test(path));
+        // The browser add-on, in a browser on this computer (see addon.ts).
+        if (path === '/add-on/person' && !overNetwork && !practising) {
+          if (!here) throw new HttpError(403, 'Open SAM at http://127.0.0.1');
+          const body = await readBody(req, 16 * 1024);
+          await savePersonFromAddon(options.ctx, req, res, body, options.app ?? {});
+          return;
+        }
+        // The public API: for programs on this computer that hold a key (see publicApi/).
+        if (
+          !overNetwork &&
+          !practising &&
+          path.startsWith('/v1/') &&
+          !routes.some((r) => r.pattern.test(path))
+        ) {
+          if (!here) {
+            throw new HttpError(403, 'Open SAM at http://127.0.0.1');
+          }
+          const body =
+            req.method === 'GET'
+              ? Buffer.alloc(0)
+              : await readBody(req, bodyLimit(path.slice('/v1/actions/'.length)));
+          const url = new URL(req.url ?? '/', 'http://localhost');
+          await handlePublicApi(options.ctx, req, res, url, body, options.app ?? {});
+          return;
+        }
+        const matches = practising || overNetwork ? [] : routes.filter((r) => r.pattern.test(path));
         if (matches.length === 0) {
           const isRead = req.method === 'GET' || req.method === 'HEAD';
           if (
             isRead &&
             options.webDir !== undefined &&
-            isLocalHost(req.headers.host) &&
+            from !== null &&
+            (here || !practising) &&
             sendWebFile(res, options.webDir, path)
           ) {
             return;
@@ -610,5 +813,5 @@ export function createSamServer(options: SamServerOptions): Server {
         sendError(res, error);
       }
     })();
-  });
+  };
 }

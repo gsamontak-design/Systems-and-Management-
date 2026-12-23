@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Save to SAM",
+  "version": "1.0",
+  "minimum_chrome_version": "126",
+  "description": "Saves a person from the page you are on to the SAM on this computer.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "action": { "default_title": "Save this person to SAM", "default_popup": "popup.html" }
+}

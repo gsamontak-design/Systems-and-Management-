@@ -1,8 +1,23 @@
 import { isIP } from 'node:net';
 import { ImapFlow } from 'imapflow';
-import { simpleParser, type AddressObject } from 'mailparser';
+import { simpleParser, type AddressObject, type ParsedMail } from 'mailparser';
 import { z } from 'zod';
-import { getSettings, parseInput, receiveEmail, type Ctx, type ReplyAction } from '@sam/core';
+import {
+  getSettings,
+  isAutoReply,
+  isLogMail,
+  listMailboxes,
+  logMail,
+  maySaveMail,
+  parseInput,
+  receiveEmail,
+  saveMail,
+  wantsNoEmail,
+  type Ctx,
+  type MailToSave,
+  type ReplyAction,
+} from '@sam/core';
+import { isReallyFrom } from './mailCheck.js';
 
 /**
  * Reads the business's own mailbox (IMAP, always over TLS) to spot replies, "unsubscribe"
@@ -45,6 +60,21 @@ export type ImapConfig = z.input<typeof imapConfigSchema>;
 export interface MailboxCheck {
   checked: number;
   counts: Record<ReplyAction | 'skipped', number>;
+  /** Emails put on contacts' timelines, when saving is on. */
+  saved?: number;
+  /** Saving is on, but there is no folder with sent email to read. */
+  noSentFolder?: boolean;
+}
+
+/** Saving email with contacts (see core's teamInbox). */
+export interface SaveOptions {
+  mailboxId: string;
+  /** Who looks after new conversations. */
+  ownerId?: string | null;
+  /** Read back to this moment. */
+  from: string;
+  /** Email since this moment is new; older email is only kept. */
+  since: string;
 }
 
 /** The parts of ImapFlow SAM uses, so tests can check failure handling. */
@@ -100,6 +130,150 @@ function writeCursor(ctx: Ctx, key: string, uidValidity: string, lastUid: number
 const firstAddress = (a: AddressObject | AddressObject[] | undefined) =>
   (Array.isArray(a) ? a[0] : a)?.value[0]?.address ?? '';
 
+const addressesIn = (text: string) => text.match(/[^\s<>"'(),;:[\]]+@[^\s<>"'(),;:[\]]+/g) ?? [];
+
+/** Every address the email was delivered to, also when we got a hidden copy. */
+function deliveredTo(parsed: ParsedMail): string[] {
+  return parsed.headerLines.flatMap(({ key, line }) => {
+    if (key === 'received') return /\bfor\s+<([^<>\s]+)>/i.exec(line)?.[1] ?? [];
+    return ['to', 'cc', 'bcc', 'delivered-to', 'x-original-to', 'envelope-to'].includes(key)
+      ? addressesIn(line.slice(line.indexOf(':') + 1))
+      : [];
+  });
+}
+
+function headersOf(parsed: ParsedMail): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const [k, v] of parsed.headers) {
+    if (typeof v === 'string') headers[k.toLowerCase()] = v;
+  }
+  // The parser gathers the List-... headers of newsletters under one name.
+  if (parsed.headers.has('list')) headers.list = 'yes';
+  return headers;
+}
+
+const everyAddress = (a: AddressObject | AddressObject[] | undefined) =>
+  [a ?? []]
+    .flat()
+    .flatMap((o) => o.value)
+    .flatMap((v) => [v, ...(v.group ?? [])])
+    .flatMap((v) => (v.address === undefined || v.address === '' ? [] : [v.address]));
+
+/** An email as core saves it. */
+const toSave = (ctx: Ctx, parsed: ParsedMail): MailToSave => ({
+  messageId: parsed.messageId ?? null,
+  refs: [...ids(parsed.references), ...ids(parsed.inReplyTo)],
+  from: firstAddress(parsed.from),
+  to: everyAddress(parsed.to),
+  cc: everyAddress(parsed.cc),
+  bcc: everyAddress(parsed.bcc),
+  subject: parsed.subject ?? '',
+  text: parsed.text ?? '',
+  at: parsed.date ?? ctx.now(),
+  attachments: parsed.attachments.flatMap((a) => a.filename ?? []),
+});
+
+/** Downloads and reads one email; null when it was deleted while we were reading. */
+async function read(client: ImapFlow, uid: number): Promise<ParsedMail | null> {
+  const msg = await client.fetchOne(
+    String(uid),
+    { source: { maxLength: MAX_SOURCE } },
+    { uid: true },
+  );
+  const source = msg === false ? undefined : msg.source;
+  return source === undefined ? null : simpleParser(source, { skipHtmlToText: false });
+}
+
+async function sentFolder(client: ImapFlow): Promise<string | null> {
+  const folders = await client.list();
+  return (
+    (
+      folders.find((f) => f.specialUse === '\\Sent') ??
+      folders.find((f) => /^sent( (items|messages|mail))?$/i.test(f.name))
+    )?.path ?? null
+  );
+}
+
+/** How much of a folder one check looks through, so SAM stays quick; the next one goes on. */
+const LOOK = 300;
+const DOWNLOADS = 50;
+
+/**
+ * Saves the email with contacts in one folder, going on where the last check stopped. Only
+ * the addresses are read first: email with anybody else is never downloaded.
+ */
+async function saveFolder(
+  ctx: Ctx,
+  client: ImapFlow,
+  folder: { path: string; user: string; sent: boolean; upTo: number },
+  save: SaveOptions,
+): Promise<number> {
+  const box = await client.mailboxOpen(folder.path, { readOnly: true });
+  const key = `imap_save:${folder.user.toLowerCase()}:${folder.path}`;
+  // Another start date, or a folder the server made anew, is read from the start again.
+  const validity = `${box.uidValidity.toString()} ${save.from}`;
+  const cursor = readCursor(ctx, key);
+  const last = cursor?.uidValidity === validity ? cursor.lastUid : 0;
+  const uids = asList(
+    await client.search(
+      last === 0 ? { since: new Date(save.from) } : { uid: `${String(last + 1)}:*` },
+      { uid: true },
+    ),
+  )
+    .filter((u) => u > last && u <= folder.upTo)
+    .sort((a, b) => a - b)
+    .slice(0, LOOK);
+  if (uids.length === 0) return 0;
+  const messages = await client.fetchAll(
+    uids.join(','),
+    { envelope: true, internalDate: true },
+    { uid: true },
+  );
+  let downloads = 0;
+  let saved = 0;
+  for (const m of messages.sort((a, b) => a.uid - b.uid)) {
+    const people = (list: { address?: string | undefined }[] | undefined) =>
+      (list ?? []).flatMap((a) => a.address ?? []);
+    const e = m.envelope;
+    const about = {
+      messageId: e?.messageId ?? null,
+      from: people(e?.from)[0] ?? '',
+      to: people(e?.to),
+      cc: people(e?.cc),
+      bcc: people(e?.bcc),
+    };
+    const came = new Date(m.internalDate ?? ctx.now());
+    const log =
+      folder.sent &&
+      isLogMail(ctx, {
+        from: about.from,
+        subject: e?.subject ?? '',
+        delivered: [...about.to, ...about.cc, ...about.bcc],
+      });
+    if (came.toISOString() >= save.from && (log || maySaveMail(ctx, folder.sent, about))) {
+      if (downloads === DOWNLOADS) return saved;
+      downloads++;
+      const parsed = await read(client, m.uid);
+      if (parsed !== null) {
+        const mail = toSave(ctx, parsed);
+        const quiet = isAutoReply({ headers: headersOf(parsed), subject: mail.subject });
+        // Nobody else can put email in our Sent folder.
+        const done = log
+          ? logMail(ctx, mail, { checked: true, mailboxId: save.mailboxId }) === 'saved'
+          : saveMail(ctx, mail, {
+              sent: folder.sent,
+              mailboxId: save.mailboxId,
+              ownerId: save.ownerId ?? null,
+              fresh: came.toISOString() >= save.since && !quiet && !wantsNoEmail(mail),
+            }) !== null;
+        if (done) saved++;
+      }
+    }
+    writeCursor(ctx, key, validity, m.uid);
+  }
+  return saved;
+}
+
 const asList = (r: number[] | false | undefined): number[] => (Array.isArray(r) ? r : []);
 
 const ids = (v: string | string[] | undefined) =>
@@ -118,6 +292,12 @@ export async function checkMailbox(
     client?: ImapClientFactory;
     /** For a support mailbox: new emails become tickets. */
     newMailTickets?: boolean;
+    /** Whether someone new who writes becomes a contact (see core's ReceiveEmailOptions). */
+    newMailContacts?: boolean;
+    /** Which mailbox it is, when there are several. */
+    mailboxId?: string;
+    /** Save email with contacts too, received and sent. */
+    save?: SaveOptions | null;
   } = {},
 ): Promise<MailboxCheck> {
   const config = parseInput(imapConfigSchema, input, 'mailbox settings');
@@ -157,7 +337,13 @@ export async function checkMailbox(
       skipped: 0,
     },
   };
-  const own = getSettings(ctx)?.fromEmail.toLowerCase();
+  const own = new Set(
+    [getSettings(ctx)?.fromEmail, ...listMailboxes(ctx).map((m) => m.email)].map((a) =>
+      a?.toLowerCase(),
+    ),
+  );
+  /** Sent in to be logged from this very mailbox: our Sent folder has the real one. */
+  const inSent: string[] = [];
   try {
     await client.connect();
     const box = await client.mailboxOpen(mailbox, { readOnly: true });
@@ -177,35 +363,42 @@ export async function checkMailbox(
     uids = uids.sort((a, b) => a - b).slice(0, options.maxMessages ?? 200);
     if (uids.length === 0 && cursor === null) writeCursor(ctx, key, validity, box.uidNext - 1);
     for (const uid of uids) {
-      const msg = await client.fetchOne(
-        String(uid),
-        { source: { maxLength: MAX_SOURCE } },
-        { uid: true },
-      );
-      // A message deleted while we were reading it has nothing to fetch.
-      const source = msg === false ? undefined : msg.source;
-      if (source !== undefined) {
-        const parsed = await simpleParser(source, { skipHtmlToText: false });
+      const parsed = await read(client, uid);
+      if (parsed !== null) {
         const from = firstAddress(parsed.from);
-        if (from.toLowerCase() === own) {
+        const subject = parsed.subject ?? '';
+        if (isLogMail(ctx, { from, subject, delivered: deliveredTo(parsed) })) {
+          const checked = isReallyFrom(parsed.headerLines, from, host);
+          const { mailboxId } = options;
+          logMail(ctx, toSave(ctx, parsed), {
+            checked,
+            ...(mailboxId === undefined ? {} : { mailboxId }),
+          });
+          if (!checked && own.has(from.toLowerCase()) && parsed.messageId !== undefined) {
+            inSent.push(parsed.messageId);
+          }
+          result.counts.skipped++;
+        } else if (own.has(from.toLowerCase())) {
           result.counts.skipped++;
         } else {
-          const headers: Record<string, string> = {};
-          for (const [k, v] of parsed.headers) {
-            if (typeof v === 'string') headers[k.toLowerCase()] = v;
-          }
           const { action } = receiveEmail(
             ctx,
             {
               messageId: parsed.messageId ?? null,
               from,
-              subject: parsed.subject ?? '',
+              subject,
               replyTo: [...ids(parsed.inReplyTo), ...ids(parsed.references)],
               text: parsed.text ?? '',
-              headers,
+              headers: headersOf(parsed),
+              to: [...everyAddress(parsed.to), ...everyAddress(parsed.cc)],
               ...(parsed.date === undefined ? {} : { at: parsed.date }),
             },
-            { newMailTickets: options.newMailTickets === true },
+            {
+              newMailTickets: options.newMailTickets === true,
+              ...(options.newMailContacts === undefined
+                ? {}
+                : { newMailContacts: options.newMailContacts }),
+            },
           );
           result.counts[action]++;
         }
@@ -214,6 +407,31 @@ export async function checkMailbox(
       }
       result.checked++;
       writeCursor(ctx, key, validity, uid);
+    }
+    const { save } = options;
+    if (save != null || inSent.length > 0) {
+      const sent = await sentFolder(client);
+      if (save != null) {
+        result.noSentFolder = sent === null;
+        // Never ahead of the replies above: those also stop automations and sign people out.
+        const upTo = readCursor(ctx, key)?.lastUid ?? 0;
+        const inbox = { path: mailbox, user: config.user, sent: false, upTo };
+        result.saved = await saveFolder(ctx, client, inbox, save);
+        if (sent !== null) {
+          const ours = { path: sent, user: config.user, sent: true, upTo: Infinity };
+          result.saved += await saveFolder(ctx, client, ours, save);
+        }
+      }
+      if (sent !== null && inSent.length > 0) {
+        await client.mailboxOpen(sent, { readOnly: true });
+        for (const messageId of inSent) {
+          const [uid] = asList(
+            await client.search({ header: { 'message-id': messageId } }, { uid: true }),
+          );
+          const parsed = uid === undefined ? null : await read(client, uid);
+          if (parsed !== null) logMail(ctx, toSave(ctx, parsed), { checked: true });
+        }
+      }
     }
   } catch (error) {
     throw new Error(explainImapError(error), { cause: error });

@@ -1,8 +1,13 @@
+import { restoreLink } from './Restore.js';
 import { useState } from 'react';
 import { ago, call, day, downloadFrom, when, type RecordChange, type Task } from '../api.js';
 import { show } from '../kit.js';
 import { Card, Empty, ErrorNote, useAction, useLoad } from '../ui.js';
+import { AiBadge } from '../care.js';
+import { useTeam } from '../owners.js';
+import { UndoOne } from './AiControl.js';
 import { FileLinks } from './FileLinks.js';
+import { TaskMore } from './Work.js';
 
 type Can = (op: string) => boolean;
 /** The record the notes or tasks belong to. */
@@ -13,7 +18,7 @@ export function OwnFields({
   objectType,
   custom = {},
 }: {
-  objectType: 'contact' | 'company' | 'deal';
+  objectType: 'contact' | 'company' | 'deal' | 'activity';
   custom?: Record<string, unknown> | undefined;
 }) {
   const fields = useLoad<{ key: string; label: string }[]>('customFields', { objectType });
@@ -56,7 +61,7 @@ export function NotesCard({
         >
           <input
             aria-label="New note"
-            placeholder="Add a note (type @ and a name to tell a teammate)"
+            placeholder="Add a note (type @ and a name to tell a teammate, or @everyone)"
             value={note}
             onChange={(e) => {
               setNote(e.target.value);
@@ -106,6 +111,7 @@ export function TasksCard({
   saved: () => void;
 }) {
   const [task, setTask] = useState('');
+  const team = useTeam();
   const action = useAction();
   return (
     <Card title="Tasks">
@@ -145,11 +151,15 @@ export function TasksCard({
                 checked={t.status === 'done'}
                 disabled={!can('setTaskDone')}
                 onChange={() => {
-                  void call('setTaskDone', { id: t.id, done: t.status !== 'done' }).then(saved);
+                  void action
+                    .run(() => call('setTaskDone', { id: t.id, done: t.status !== 'done' }))
+                    .then(saved);
                 }}
               />
               <span className={t.status === 'done' ? 'struck' : ''}>{t.title}</span>
+              <AiBadge by={t.madeByAi} />
             </label>
+            <TaskMore task={t} team={team} can={can} saved={saved} />
             {can('deleteTask') ? (
               <button
                 type="button"
@@ -195,6 +205,42 @@ export function TimelineCard({ items, error }: { items: SamEvent[]; error: strin
                 {typeof e.properties.notes === 'string' ? `: ${e.properties.notes}` : ''}
               </span>
             ) : null}
+            {e.type === 'email.saved' ? (
+              <span className="muted">
+                {' '}
+                · {e.properties.direction === 'out' ? 'we wrote' : 'they wrote'}{' '}
+                {typeof e.properties.conversationId === 'string' ? (
+                  <a href={`#/inbox/${e.properties.conversationId}`}>
+                    {show(e.properties.subject)}
+                  </a>
+                ) : (
+                  show(e.properties.subject)
+                )}
+                {typeof e.properties.text === 'string'
+                  ? `: ${e.properties.text.slice(0, 200)}`
+                  : ''}
+              </span>
+            ) : null}
+            {typeof e.properties.callNoteId === 'string' ? (
+              <>
+                {' '}
+                <a href={`#/call-notes/${e.properties.callNoteId}`}>What was said</a>
+              </>
+            ) : null}
+            {e.type === 'deal.progress_noticed' ? (
+              <span className="muted">
+                {' '}
+                · moved to {String(e.properties.stage)} because of: “{String(e.properties.reason)}”
+              </span>
+            ) : null}
+            {typeof e.properties.custom === 'object' && e.properties.custom !== null ? (
+              <dl className="details small">
+                <OwnFields
+                  objectType="activity"
+                  custom={e.properties.custom as Record<string, unknown>}
+                />
+              </dl>
+            ) : null}
           </li>
         ))}
       </ol>
@@ -212,7 +258,7 @@ interface RecordFile {
   canDelete: boolean;
 }
 
-function size(bytes: number): string {
+export function size(bytes: number): string {
   return bytes < 1024 * 1024
     ? `${String(Math.max(1, Math.round(bytes / 1024)))} KB`
     : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -249,6 +295,14 @@ export function FilesCard({
 }) {
   const files = useLoad<RecordFile[]>('files', { recordType, recordId });
   const [sharing, setSharing] = useState<string | null>(null);
+  const portal = recordType === 'contact' || recordType === 'ticket';
+  const shares = useLoad<string[]>(
+    portal && can('portalShares') && (files.data ?? []).length > 0 ? 'portalShares' : null,
+    { fileIds: (files.data ?? []).map((f) => f.id) },
+  );
+  /** What was ticked on this screen, which wins over what was loaded. */
+  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const [online, setOnline] = useState<{ live: boolean; problem: string | null } | null>(null);
   const action = useAction();
   return (
     <Card title="Files">
@@ -285,6 +339,11 @@ export function FilesCard({
       ) : null}
       <ErrorNote error={action.error ?? files.error} />
       {files.data?.length === 0 ? <Empty>No files yet.</Empty> : null}
+      {online?.live === false ? (
+        <p className="muted" role="status">
+          {online.problem ?? 'Saved, but not online yet. SAM will try again soon.'}
+        </p>
+      ) : null}
       <ul className="list">
         {(files.data ?? []).map((f) => (
           <li key={f.id}>
@@ -314,6 +373,27 @@ export function FilesCard({
                 Share by link
               </button>
             ) : null}{' '}
+            {shares.data !== null && can('sharePortalFile') ? (
+              <label className="check inline">
+                <input
+                  type="checkbox"
+                  aria-label={`Show ${f.name} in the customer portal`}
+                  checked={ticked[f.id] ?? shares.data.includes(f.id)}
+                  onChange={(e) => {
+                    const shared = e.target.checked;
+                    setTicked((old) => ({ ...old, [f.id]: shared }));
+                    void action
+                      .run(async () => {
+                        setOnline(await call('sharePortalFile', { fileId: f.id, shared }));
+                      })
+                      .then((ok) => {
+                        if (!ok) setTicked((old) => ({ ...old, [f.id]: !shared }));
+                      });
+                  }}
+                />
+                In their portal
+              </label>
+            ) : null}{' '}
             {f.canDelete && can('deleteFile') ? (
               <button
                 type="button"
@@ -339,11 +419,16 @@ export function HistoryCard({
   recordType,
   recordId,
   version,
+  can,
+  undone,
 }: {
   recordType: 'contact' | 'company' | 'deal';
   recordId: string;
   /** The record's last change time, so the list loads again after an edit. */
   version: string | undefined;
+  can: Can;
+  /** After an AI change was put back, so the record loads again. */
+  undone: () => void;
 }) {
   const first = useLoad<{ items: RecordChange[]; nextCursor: string | null }>(
     'history',
@@ -361,13 +446,28 @@ export function HistoryCard({
     <Card title="History">
       <ErrorNote error={action.error ?? first.error} />
       {first.data?.items.length === 0 ? <Empty>No changes yet.</Empty> : null}
+      {can('restoreRecords') && items.length > 0 ? (
+        <p>
+          <a href={restoreLink(recordType, [recordId])}>Bring this back to a past date</a>
+        </p>
+      ) : null}
       <ul className="list" aria-label="Change history">
         {items.map((c) => (
           <li key={c.id}>
             <strong>{c.label}:</strong> {c.from ?? 'empty'} → {c.to ?? 'empty'}
             <span className="muted small">
               , by {c.changedByName}, <span title={when(c.changedAt)}>{ago(c.changedAt)}</span>
-            </span>
+            </span>{' '}
+            {c.changedBy === 'ai' && can('undoAiChanges') ? (
+              <UndoOne
+                changeId={c.id}
+                label={c.label}
+                done={() => {
+                  first.reload();
+                  undone();
+                }}
+              />
+            ) : null}
           </li>
         ))}
       </ul>

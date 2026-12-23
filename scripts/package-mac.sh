@@ -54,6 +54,8 @@ rm -rf "$ENGINE_TMP"
 
 echo "5/7 Compiling the Mac window"
 swiftc -O -target "$ARCH-apple-macos13.0" -o "$APP/Contents/MacOS/SAM" packaging/mac/SAM.swift
+# Writes down recordings with macOS's own speech recognition (macOS 26 and newer).
+swiftc -O -target "$ARCH-apple-macos13.0" -o "$APP/Contents/Resources/SamSpeech" packaging/mac/SamSpeech.swift
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" packaging/mac/Info.plist >"$APP/Contents/Info.plist"
 printf 'APPL????' >"$APP/Contents/PkgInfo"
 
@@ -70,6 +72,7 @@ rm -rf "$ICONS" "$OUT/icon.png"
 
 echo "7/7 Signing and making the disk image"
 codesign --force --sign - "$APP/Contents/Resources/node"
+codesign --force --sign - "$APP/Contents/Resources/SamSpeech"
 for f in "$APP"/Contents/Resources/ai/llama-server "$APP"/Contents/Resources/ai/*.dylib; do
   [ -L "$f" ] || codesign --force --sign - "$f"
 done

@@ -1,10 +1,11 @@
 import { z } from 'zod';
-import { getContact } from '../crm/contacts.js';
+import { allEmails, getContact, marketingEmail, type Contact } from '../crm/contacts.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { normalizeEmail, normalizePhone } from '../crm/normalize.js';
 import { parseInput } from '../crm/validation.js';
 import { recordEvent } from '../events/events.js';
 import { hmacSha256, workspaceSecret } from '../security/secrets.js';
+import { isSampleContact } from '../start/sampleContact.js';
 
 /**
  * Who may be messaged. Two layers:
@@ -12,7 +13,7 @@ import { hmacSha256, workspaceSecret } from '../security/secrets.js';
  *  - a suppression list by address (unsubscribes, hard bounces, spam complaints), which
  *    always wins, even if the contact is deleted and imported again.
  */
-export const CHANNELS = ['email', 'sms'] as const;
+export const CHANNELS = ['email', 'sms', 'whatsapp'] as const;
 export type Channel = (typeof CHANNELS)[number];
 export const BASES = ['consent', 'legitimate_interest', 'contract', 'withdrawn'] as const;
 export type LegalBasis = (typeof BASES)[number];
@@ -108,7 +109,8 @@ export function subscribe(
 
 /**
  * Unsubscribes a contact from marketing on a channel and suppresses their address, so it
- * stays unsubscribed even if the contact is re-imported.
+ * stays unsubscribed even if the contact is re-imported. For email that is every address they
+ * have, and the one the message went to: they asked to stop, not to be written to elsewhere.
  */
 export function unsubscribe(
   ctx: Ctx,
@@ -119,7 +121,13 @@ export function unsubscribe(
   messageId?: string,
 ): Subscription {
   const contact = getContact(ctx, contactId);
-  const address = channel === 'email' ? contact.email : contact.phone;
+  const addresses = channel === 'email' ? allEmails(ctx, contact) : [contact.phone];
+  if (channel === 'email' && messageId !== undefined) {
+    const sent = ctx.db
+      .prepare('SELECT to_address FROM messages WHERE id = ? AND contact_id = ?')
+      .get(messageId, contactId) as { to_address: string } | undefined;
+    if (sent !== undefined) addresses.push(sent.to_address);
+  }
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
@@ -128,7 +136,9 @@ export function unsubscribe(
            source = excluded.source, updated_at = excluded.updated_at`,
       )
       .run(contactId, channel, source, timestamp(ctx));
-    if (address !== null) suppress(ctx, channel, address, 'unsubscribed');
+    for (const address of addresses) {
+      if (address !== null) suppress(ctx, channel, address, 'unsubscribed');
+    }
     recordEvent(ctx, {
       type: `${channel}.unsubscribed`,
       contactId,
@@ -213,6 +223,32 @@ export function suppressionReason(
   return row?.reason ?? null;
 }
 
+/**
+ * Why marketing email may not go to this person, or null. A dead address only stops itself,
+ * but someone who unsubscribed or complained at one address isn't emailed at another.
+ */
+export function marketingSuppression(
+  ctx: Ctx,
+  contact: Pick<Contact, 'id' | 'email'>,
+): SuppressionReason | null {
+  const to = marketingEmail(ctx, contact);
+  const reasons = allEmails(ctx, contact).map((a) => {
+    const reason = suppressionReason(ctx, 'email', a);
+    return a !== to && reason === 'hard_bounce' ? null : reason;
+  });
+  return reasons.find((r) => r !== null) ?? null;
+}
+
+/** Takes a person's addresses off the do-not-send list (a dead one they don't use stays on). */
+export function allowEmailAgain(ctx: Ctx, contact: Pick<Contact, 'id' | 'email'>): void {
+  const used = [contact.email, marketingEmail(ctx, contact)];
+  for (const a of allEmails(ctx, contact)) {
+    if (used.includes(a) || suppressionReason(ctx, 'email', a) !== 'hard_bounce') {
+      unsuppress(ctx, 'email', a);
+    }
+  }
+}
+
 export type SendKind = 'marketing' | 'transactional';
 
 /**
@@ -225,19 +261,30 @@ export function sendBlocker(
   contactId: string,
   channel: Channel,
   kind: SendKind,
+  /** One of their other addresses, when the message goes there. */
+  to?: string,
 ): string | null {
   const contact = getContact(ctx, contactId);
   if (contact.archivedAt !== null) return 'the contact is archived';
-  const address = channel === 'email' ? contact.email : contact.phone;
+  if (isSampleContact(ctx, contactId)) return 'this is a sample contact, not a real person';
+  const main = kind === 'marketing' ? marketingEmail(ctx, contact) : contact.email;
+  const address = to ?? (channel === 'email' ? main : contact.phone);
   if (address === null)
     return `the contact has no ${channel === 'email' ? 'email address' : 'phone number'}`;
-  const suppressed = suppressionReason(ctx, channel, address);
+  const suppressed =
+    channel === 'email' && kind === 'marketing'
+      ? marketingSuppression(ctx, contact)
+      : (suppressionReason(ctx, channel, address) ??
+        // It is the same phone: STOP to a text, or being erased, counts for WhatsApp too.
+        (channel === 'whatsapp' ? suppressionReason(ctx, 'sms', address) : null));
   if (suppressed !== null && (kind === 'marketing' || suppressed !== 'unsubscribed')) {
     return `the address is on the do-not-send list (${suppressed.replace('_', ' ')})`;
   }
   if (kind === 'marketing') {
     const sub = getSubscription(ctx, contactId, channel);
-    if (sub?.status !== 'subscribed') return `the contact hasn't agreed to ${channel} marketing`;
+    if (sub?.status !== 'subscribed') {
+      return `the contact hasn't agreed to ${channel === 'whatsapp' ? 'WhatsApp' : channel} marketing`;
+    }
   }
   return null;
 }

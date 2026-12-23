@@ -243,7 +243,10 @@ const has = (value: unknown, expected: unknown): boolean => {
 };
 
 /** Checks one answer against its case. */
-export function judge(c: EvalCase, answer: AssistantAnswer): string[] {
+export function judge(
+  c: EvalCase,
+  answer: Pick<AssistantAnswer, 'reply' | 'changes' | 'steps'>,
+): string[] {
   const problems: string[] = [];
   for (const want of c.changes ?? []) {
     const match = answer.changes.find(

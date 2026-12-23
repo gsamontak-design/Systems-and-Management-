@@ -1,5 +1,11 @@
 import { useState } from 'react';
 import { call, day } from '../api.js';
+import {
+  OwnRecordPicker,
+  RecordLinksCard,
+  RelationsCard,
+  type Relation,
+} from './RecordRelations.js';
 import { Card, Empty, ErrorNote, Field, Header, Loading, go, useAction, useLoad } from '../ui.js';
 
 interface ObjectField {
@@ -80,17 +86,35 @@ export function Records({
           kind of record”.
         </Empty>
       ) : (
-        <ObjectRecords object={current} can={can} />
+        <ObjectRecords key={current.key} object={current} objects={objects.data} can={can} />
       )}
     </>
   );
 }
 
-function ObjectRecords({ object, can }: { object: CustomObject; can: (op: string) => boolean }) {
+function ObjectRecords({
+  object,
+  objects,
+  can,
+}: {
+  object: CustomObject;
+  objects: CustomObject[];
+  can: (op: string) => boolean;
+}) {
   const [search, setSearch] = useState('');
+  const relations = useLoad<Relation[]>('relations', { object: object.key });
+  // Only records linked to one other: which relation, and to which record.
+  const [by, setBy] = useState('');
+  const [linkedTo, setLinkedTo] = useState('');
+  const [open, setOpen] = useState<CustomRecord | null>(null);
+  const linked = relations.data?.find((r) => `${r.id}${String(r.outward)}` === by);
   const list = useLoad<{ items: CustomRecord[] }>('records', {
     object: object.key,
-    filter: search.trim() === '' ? { limit: 200 } : { search: search.trim(), limit: 200 },
+    filter: {
+      limit: 200,
+      ...(search.trim() === '' ? {} : { search: search.trim() }),
+      ...(linked === undefined || linkedTo === '' ? {} : { linkedTo, relationId: linked.id }),
+    },
   });
   const [name, setName] = useState('');
   const [values, setValues] = useState<Record<string, string | number | boolean>>({});
@@ -169,6 +193,17 @@ function ObjectRecords({ object, can }: { object: CustomObject; can: (op: string
           </form>
         </Card>
       ) : null}
+      {open === null ? null : (
+        <RecordLinksCard
+          key={open.id}
+          record={open}
+          can={can}
+          close={() => {
+            setOpen(null);
+            list.reload();
+          }}
+        />
+      )}
       <Card
         title={object.plural}
         actions={
@@ -184,6 +219,37 @@ function ObjectRecords({ object, can }: { object: CustomObject; can: (op: string
         }
       >
         <ErrorNote error={list.error} />
+        {relations.data === null || relations.data.length === 0 ? null : (
+          <div className="row">
+            <Field label="Only ones linked by">
+              <select
+                value={by}
+                onChange={(e) => {
+                  setBy(e.target.value);
+                  setLinkedTo('');
+                }}
+              >
+                <option value="">Show all</option>
+                {relations.data.map((r) => (
+                  <option key={`${r.id}${String(r.outward)}`} value={`${r.id}${String(r.outward)}`}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {linked === undefined ? null : (
+              <Field label="To">
+                <OwnRecordPicker
+                  key={by}
+                  object={linked.other.key}
+                  label={`Linked to which ${linked.other.label.toLowerCase()}`}
+                  value={linkedTo}
+                  onChange={setLinkedTo}
+                />
+              </Field>
+            )}
+          </div>
+        )}
         {list.data?.items.length === 0 ? <Empty>None yet.</Empty> : null}
         {list.data === null || list.data.items.length === 0 ? null : (
           <table className="table">
@@ -193,6 +259,7 @@ function ObjectRecords({ object, can }: { object: CustomObject; can: (op: string
                 {object.fields.map((f) => (
                   <th key={f.key}>{f.label}</th>
                 ))}
+                {(relations.data?.length ?? 0) > 0 ? <th>Links</th> : null}
                 <th>Contact</th>
                 <th>Added</th>
               </tr>
@@ -206,6 +273,20 @@ function ObjectRecords({ object, can }: { object: CustomObject; can: (op: string
                       {r.values[f.key] === undefined ? '—' : String(r.values[f.key])}
                     </td>
                   ))}
+                  {(relations.data?.length ?? 0) > 0 ? (
+                    <td>
+                      <button
+                        type="button"
+                        className="link"
+                        aria-label={`Links of ${r.name}`}
+                        onClick={() => {
+                          setOpen(r);
+                        }}
+                      >
+                        Links
+                      </button>
+                    </td>
+                  ) : null}
                   <td>
                     {r.contactId === null ? '—' : <a href={`#/contacts/${r.contactId}`}>view</a>}
                   </td>
@@ -216,6 +297,18 @@ function ObjectRecords({ object, can }: { object: CustomObject; can: (op: string
           </table>
         )}
       </Card>
+      {can('addRelation') && relations.data !== null ? (
+        <RelationsCard
+          object={object}
+          objects={objects}
+          relations={relations.data}
+          changed={() => {
+            relations.reload();
+            setOpen(null);
+            setBy('');
+          }}
+        />
+      ) : null}
     </>
   );
 }

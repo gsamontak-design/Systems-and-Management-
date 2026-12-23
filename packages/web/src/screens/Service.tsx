@@ -17,6 +17,17 @@ import {
 import { ownerName, useTeam } from '../owners.js';
 import { SnippetPicker } from './Snippets.js';
 import { KnowledgeFiles } from './KnowledgeFiles.js';
+import {
+  ArticleLanguages,
+  ChatAnswerCard,
+  LiveVisitors,
+  LookByMeaning,
+  MessageExtras,
+  ReplyTools,
+  useChatExtras,
+} from './Answers.js';
+import { BookingResourcesCard } from './BookingResources.js';
+import { OnlinePayCard } from './OnlinePay.js';
 
 type Can = (op: string) => boolean;
 
@@ -26,10 +37,14 @@ export function SupportTabs({ current, can }: { current: string; can: Can }) {
       current={current}
       tabs={[
         { path: 'tickets', label: 'Tickets' },
+        { path: 'inbox', label: 'Team inbox', show: can('inbox') },
         { path: 'chats', label: 'Website chat', show: can('chats') },
+        { path: 'ai-answers', label: 'AI answers', show: can('aiAnswers') },
         { path: 'help', label: 'Help centre', show: can('articles') },
         { path: 'bookings', label: 'Bookings', show: can('bookingPages') },
+        { path: 'visits', label: 'Visits', show: can('fieldJobs') },
         { path: 'targets', label: 'Response targets', show: can('servicePolicy') },
+        { path: 'ticket-kinds', label: 'Kinds of ticket', show: can('ticketTypes') },
         { path: 'ticket-templates', label: 'Templates', show: can('ticketTemplates') },
         { path: 'snippets', label: 'Snippets', show: can('snippets') },
         { path: 'equipment', label: 'Equipment', show: can('assets') },
@@ -115,6 +130,7 @@ export function Chats({ can }: { can: Can }) {
           </tbody>
         </table>
       )}
+      <LiveVisitors can={can} />
       <ChatHelper can={can} />
       <Card title="Chat bubble for your website">
         {snippet.data === null ? (
@@ -225,10 +241,17 @@ function ChatHelper({ can }: { can: Can }) {
 export function ChatPage({ id, can }: { id: string; can: Can }) {
   const data = useLoad<{ chat: Chat; messages: ChatMessage[] }>('chat', { id });
   const [text, setText] = useState('');
+  /** What the reply was before the AI translated it. */
+  const [teamText, setTeamText] = useState<string | null>(null);
   const action = useAction();
+  const more = useChatExtras(id, can, data.reload);
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="chat" />;
   const { chat, messages } = data.data;
+  const reload = () => {
+    data.reload();
+    more.reload();
+  };
   if (chat.unread > 0 && can('markChatRead')) void call('markChatRead', { id });
   return (
     <>
@@ -267,6 +290,7 @@ export function ChatPage({ id, can }: { id: string; can: Can }) {
           {messages.map((m) => (
             <li key={m.id} className={m.direction === 'in' ? 'in' : 'out'}>
               <p className="pre">{m.text}</p>
+              <MessageExtras id={m.id} extras={more.extras} can={can} onChange={more.reload} />
               <span className="muted small">
                 {when(m.createdAt)}
                 {m.direction === 'out' && m.status !== 'sent' ? ` · ${m.status}` : ''}
@@ -280,10 +304,15 @@ export function ChatPage({ id, can }: { id: string; can: Can }) {
             onSubmit={(e) => {
               e.preventDefault();
               void action
-                .run(() => call('replyToChat', { id, text }))
+                .run(() =>
+                  call('replyToChat', { id, text, ...(teamText === null ? {} : { teamText }) }),
+                )
                 .then((ok) => {
-                  if (ok) setText('');
-                  data.reload();
+                  if (ok) {
+                    setText('');
+                    setTeamText(null);
+                  }
+                  reload();
                 });
             }}
           >
@@ -293,6 +322,7 @@ export function ChatPage({ id, can }: { id: string; can: Can }) {
               value={text}
               onChange={(e) => {
                 setText(e.target.value);
+                if (e.target.value === '') setTeamText(null);
               }}
             />
             <SnippetPicker
@@ -307,8 +337,28 @@ export function ChatPage({ id, can }: { id: string; can: Can }) {
             </button>
           </form>
         ) : null}
-        <ErrorNote error={action.error} />
+        <ErrorNote error={action.error ?? more.error} />
+        <ReplyTools
+          id={id}
+          text={text}
+          extras={more.extras}
+          hasModel={more.hasModel}
+          can={can}
+          onTranslated={(translated) => {
+            setTeamText(text);
+            setText(translated);
+          }}
+          onChange={reload}
+        />
       </Card>
+      <ChatAnswerCard
+        id={id}
+        open={chat.status === 'open'}
+        aiOn={more.aiOn}
+        extras={more.extras}
+        can={can}
+        onChange={reload}
+      />
     </>
   );
 }
@@ -406,7 +456,10 @@ export function HelpCentre({ can }: { can: Can }) {
       {list.data === null ? (
         <Loading what="articles" />
       ) : list.data.length === 0 ? (
-        <Empty>No articles {search === '' ? 'yet' : 'match'}.</Empty>
+        <>
+          <Empty>No articles {search === '' ? 'yet' : 'match'}.</Empty>
+          {search.trim() === '' ? null : <LookByMeaning search={search.trim()} can={can} />}
+        </>
       ) : (
         <table className="table">
           <thead>
@@ -526,6 +579,7 @@ export function ArticlePage({ id, can }: { id: string; can: Can }) {
           </p>
         </Card>
       )}
+      <ArticleLanguages id={id} changed={a.updatedAt} can={can} />
     </>
   );
 }
@@ -545,6 +599,10 @@ interface BookingPage {
   location: string | null;
   active: boolean;
   hostIds: string[];
+  dailyLimit: number | null;
+  capacity: number;
+  remindMinutes: number | null;
+  remindBy: 'email' | 'text' | 'both';
 }
 
 interface Booking {
@@ -558,6 +616,7 @@ interface Booking {
   status: 'confirmed' | 'cancelled';
   clash: boolean;
   notifyError: string | null;
+  remindError: string | null;
   contactId: string | null;
   hostId: string | null;
 }
@@ -586,6 +645,39 @@ function BookingPageForm({
         { key: 'bufferMinutes', label: 'Break between meetings (minutes)', type: 'number' },
         { key: 'noticeMinutes', label: 'Earliest booking, minutes from now', type: 'number' },
         { key: 'daysAhead', label: 'Bookable up to (days ahead)', type: 'number' },
+        {
+          key: 'capacity',
+          label: 'People who can book the same time (1, or more for a class)',
+          type: 'number',
+        },
+        {
+          key: 'dailyLimit',
+          label: 'Most bookings in one day (empty for no limit)',
+          type: 'number',
+        },
+        {
+          key: 'remindMinutes',
+          label: 'Remind people',
+          type: 'select',
+          options: [
+            { value: '60', label: '1 hour before' },
+            { value: '120', label: '2 hours before' },
+            { value: '1440', label: '1 day before' },
+            { value: '2880', label: '2 days before' },
+            { value: '10080', label: '1 week before' },
+          ],
+        },
+        {
+          key: 'remindBy',
+          label: 'Send the reminder by',
+          type: 'select',
+          required: true,
+          options: [
+            { value: 'email', label: 'Email' },
+            { value: 'text', label: 'Text, or email if a text can’t go' },
+            { value: 'both', label: 'Email and text' },
+          ],
+        },
         { key: 'location', label: 'Where (address or video link)' },
         { key: 'description', label: 'Description', type: 'textarea' },
       ]}
@@ -595,6 +687,10 @@ function BookingPageForm({
         bufferMinutes: String(initial?.bufferMinutes ?? 0),
         noticeMinutes: String(initial?.noticeMinutes ?? 240),
         daysAhead: String(initial?.daysAhead ?? 30),
+        capacity: String(initial?.capacity ?? 1),
+        dailyLimit: String(initial?.dailyLimit ?? ''),
+        remindMinutes: String(initial === undefined ? 1440 : (initial.remindMinutes ?? '')),
+        remindBy: initial?.remindBy ?? 'email',
         location: initial?.location ?? '',
         description: initial?.description ?? '',
       }}
@@ -605,11 +701,17 @@ function BookingPageForm({
           ...v,
           location: v.location ?? null,
           description: v.description ?? null,
+          dailyLimit: v.dailyLimit ?? null,
+          remindMinutes: v.remindMinutes === undefined ? null : Number(v.remindMinutes),
           availability: { days: [...days].sort(), start, end },
           hostIds: hosts,
         })
       }
     >
+      <p className="muted wide">
+        In a class, each person counts as one booking. Reminders by text go only to people who
+        agreed to texts, once Twilio is connected in Settings.
+      </p>
       {team.members.length < 2 ? null : (
         <div className="wide">
           <span>Who takes these bookings (shared out in turn; none means anyone)</span>
@@ -726,8 +828,22 @@ export function Bookings({ can }: { can: Can }) {
                       <span className="muted"> · {ownerName(team, b.hostId)}</span>
                     )}
                     {b.clash ? <Badge tone="bad">clashes with your calendar</Badge> : null}
+                    {b.remindError === null ? null : (
+                      <Badge tone="warn">reminder not sent: {b.remindError}</Badge>
+                    )}
                   </td>
-                  <td>
+                  <td className="row">
+                    {can('fieldJobFromBooking') ? (
+                      <ActionButton
+                        label="Make it a visit"
+                        run={async () => {
+                          const v = await call<{ id: string }>('fieldJobFromBooking', {
+                            bookingId: b.id,
+                          });
+                          go(`/visits/${v.id}`);
+                        }}
+                      />
+                    ) : null}
                     {can('cancelBooking') ? (
                       <ActionButton
                         label="Cancel"
@@ -753,6 +869,8 @@ export function Bookings({ can }: { can: Can }) {
                 <a href={`#/bookings/${p.id}`}>{p.title}</a>{' '}
                 <span className="muted">
                   {p.durationMinutes} min · /{p.slug}
+                  {p.capacity > 1 ? ` · class of ${String(p.capacity)}` : ''}
+                  {p.dailyLimit === null ? '' : ` · at most ${String(p.dailyLimit)} a day`}
                 </span>{' '}
                 {p.active ? null : <Badge>off</Badge>}
               </li>
@@ -807,7 +925,7 @@ export function Bookings({ can }: { can: Can }) {
 export function BookingPageView({ id, can }: { id: string; can: Can }) {
   const data = useLoad<{
     page: BookingPage;
-    slots: { start: string; end: string }[];
+    slots: { start: string; end: string; left?: number }[];
     address: string | null;
   }>('bookingPage', { id });
   const [editing, setEditing] = useState(false);
@@ -870,6 +988,10 @@ export function BookingPageView({ id, can }: { id: string; can: Can }) {
       ) : (
         <CopyBox label="Booking link for customers" value={address} />
       )}
+      {can('onlinePay') ? <OnlinePayCard target={{ pageId: page.id }} can={can} /> : null}
+      {can('bookingResources') ? (
+        <BookingResourcesCard pageId={page.id} can={can} onChanged={data.reload} />
+      ) : null}
       <Card title="Free times">
         {slots.length === 0 ? (
           <Empty>No free times in the coming days.</Empty>
@@ -886,6 +1008,7 @@ export function BookingPageView({ id, can }: { id: string; can: Can }) {
                 }}
               >
                 {when(s.start)}
+                {s.left === undefined ? null : ` · ${String(s.left)} left`}
               </button>
             ))}
           </div>
@@ -1358,6 +1481,28 @@ interface PortalLink {
   createdAt: string;
 }
 
+/** Files the customer sent that are not among their files (yet). */
+function PortalUploads({ contactId, can }: { contactId: string; can: Can }) {
+  const sent = useLoad<{ id: string; name: string; status: string; at: string }[]>(
+    can('portalUploads') ? 'portalUploads' : null,
+    { contactId },
+  );
+  const missing = (sent.data ?? []).filter((u) => u.status !== 'ready');
+  if (missing.length === 0) return null;
+  return (
+    <ul className="plain">
+      {missing.map((u) => (
+        <li key={u.id}>
+          {u.name}, sent {day(u.at)}:{' '}
+          {u.status === 'waiting'
+            ? 'on its way to you'
+            : 'not kept, because it was not a picture or PDF, or was gone'}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function PortalCard({ contactId, can }: { contactId: string; can: Can }) {
   const links = useLoad<PortalLink[]>('portalLinks', { contactId });
   const [note, setNote] = useState<string | null>(null);
@@ -1368,9 +1513,10 @@ export function PortalCard({ contactId, can }: { contactId: string; can: Can }) 
   return (
     <Card title="Customer portal">
       <p className="muted">
-        A private link where this customer sees their tickets, invoices and quotes, and can write to
-        you.
+        A private link where this customer sees only their own tickets, invoices, quotes, plans and
+        the files you tick “In their portal”. They can pay, accept, write to you and send you files.
       </p>
+      <PortalUploads contactId={contactId} can={can} />
       {live.map((l) => (
         <div key={l.id} className="row">
           {l.url === null ? (

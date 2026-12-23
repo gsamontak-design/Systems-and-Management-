@@ -74,19 +74,65 @@ const STATUS_BY_CODE: Partial<Record<SamErrorCode, number>> = {
 };
 
 /** Known errors become clear JSON answers; anything unexpected is a plain 500 with no internals. */
-export function sendError(res: ServerResponse, error: unknown): void {
+function errorAnswer(error: unknown): {
+  status: number;
+  body: { error: { code: string; message: string; changed?: unknown } };
+} {
   if (error instanceof HttpError) {
-    sendJson(res, error.status, { error: { code: 'HTTP_ERROR', message: error.message } });
-    return;
+    return {
+      status: error.status,
+      body: { error: { code: 'HTTP_ERROR', message: error.message } },
+    };
   }
   if (isSamError(error)) {
     const status = STATUS_BY_CODE[error.code];
     if (status !== undefined) {
-      sendJson(res, status, { error: { code: error.code, message: error.message } });
-      return;
+      // What somebody else changed meanwhile (see overwrite.ts); other details stay here.
+      const changed = error.details?.changed;
+      return {
+        status,
+        body: {
+          error: {
+            code: error.code,
+            message: error.message,
+            ...(changed === undefined ? {} : { changed }),
+          },
+        },
+      };
     }
   }
-  sendJson(res, 500, { error: { code: 'INTERNAL', message: 'Something went wrong' } });
+  return { status: 500, body: { error: { code: 'INTERNAL', message: 'Something went wrong' } } };
+}
+
+export function sendError(res: ServerResponse, error: unknown): void {
+  const { status, body } = errorAnswer(error);
+  sendJson(res, status, body);
+}
+
+/**
+ * Answers in pieces, a line of JSON each: {"progress": ...} while it is being made, then
+ * {"result": ...} or {"error": ...}. The status is always 200, so the last line says how it went.
+ */
+export async function sendInPieces(
+  res: ServerResponse,
+  run: (progress: (p: unknown) => void) => Promise<unknown>,
+): Promise<void> {
+  res.writeHead(200, { ...BASE_HEADERS, 'Content-Type': 'application/x-ndjson; charset=utf-8' });
+  // So the screen knows at once that the answer has started.
+  res.flushHeaders();
+  const line = (value: unknown) => {
+    if (!res.destroyed) res.write(`${JSON.stringify(value)}\n`);
+  };
+  try {
+    const result = await run((p) => {
+      line({ progress: p });
+    });
+    line({ result: result ?? null });
+  } catch (error) {
+    const { status, body } = errorAnswer(error);
+    line({ ...body, status });
+  }
+  res.end();
 }
 
 export function bearerToken(req: IncomingMessage): string | undefined {

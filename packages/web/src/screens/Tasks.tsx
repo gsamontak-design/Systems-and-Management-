@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react';
-import { call, day, type Page, type Task } from '../api.js';
+import { say } from '../language.js';
+import { call, day, typedTime, type Page, type Task } from '../api.js';
+import { AiBadge } from '../care.js';
+import { OwnerFilter, OwnerSelect, useTeam } from '../owners.js';
+import { TaskMore, TaskTypes } from './Work.js';
 import { Badge, Empty, ErrorNote, Header, Loading, useAction, useLoad } from '../ui.js';
 
 /** The team's tasks. `focus` (from #/tasks/<id>, e.g. a search result) is shown and marked. */
@@ -11,7 +15,14 @@ export function Tasks({
   focus?: string | undefined;
 }) {
   const [status, setStatus] = useState<'open' | 'done'>('open');
-  const list = useLoad<Page<Task>>('tasks', { status, limit: 200 });
+  const team = useTeam();
+  const [whose, setWhose] = useState('');
+  const list = useLoad<Page<Task>>('tasks', {
+    status,
+    limit: 200,
+    ...(whose === '' ? {} : { ownerId: whose }),
+  });
+  const types = useLoad<string[]>('taskTypes');
   const found = focus !== undefined && list.data?.items.some((t) => t.id === focus) === true;
   // A finished task is under "Done": look there when it is not in the to-do list.
   useEffect(() => {
@@ -23,6 +34,8 @@ export function Tasks({
   const [priority, setPriority] = useState('normal');
   const [due, setDue] = useState('');
   const [repeat, setRepeat] = useState('');
+  const [type, setType] = useState('');
+  const [ownerId, setOwnerId] = useState<string | null>(null);
   const action = useAction();
   return (
     <>
@@ -37,6 +50,7 @@ export function Tasks({
           <option value="open">To do</option>
           <option value="done">Done</option>
         </select>
+        <OwnerFilter team={team} value={whose} onChange={setWhose} />
       </Header>
       {can('createTask') ? (
         <form
@@ -49,8 +63,10 @@ export function Tasks({
                   task: {
                     title,
                     priority,
-                    ...(due === '' ? {} : { dueAt: new Date(`${due}T09:00:00`).toISOString() }),
+                    ...(due === '' ? {} : { dueAt: typedTime(`${due}T09:00`) }),
                     ...(repeat === '' ? {} : { repeat }),
+                    ...(type === '' ? {} : { type }),
+                    ...(ownerId === null ? {} : { ownerId }),
                   },
                 }),
               )
@@ -59,6 +75,8 @@ export function Tasks({
                   setTitle('');
                   setDue('');
                   setRepeat('');
+                  setType('');
+                  setOwnerId(null);
                 }
                 list.reload();
               });
@@ -103,6 +121,25 @@ export function Tasks({
             <option value="week">every week</option>
             <option value="month">every month</option>
           </select>
+          <select
+            aria-label="Kind of task"
+            value={type}
+            onChange={(e) => {
+              setType(e.target.value);
+            }}
+          >
+            <option value="">any kind</option>
+            {types.data?.map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+          <OwnerSelect
+            team={team}
+            label="Who does it"
+            nobody="Anyone"
+            value={ownerId}
+            onChange={setOwnerId}
+          />
           <button type="submit" className="primary" disabled={title.trim() === '' || action.busy}>
             Add task
           </button>
@@ -139,6 +176,7 @@ export function Tasks({
                     }}
                   />
                   <span className={t.status === 'done' ? 'struck' : ''}>{t.title}</span>
+                  <AiBadge by={t.madeByAi} />
                   {t.contactId === null ? null : (
                     <a href={`#/contacts/${t.contactId}`} className="small">
                       contact
@@ -152,18 +190,20 @@ export function Tasks({
                 </label>
                 <span className="row">
                   {t.priority === 'normal' ? null : (
-                    <Badge tone={t.priority === 'high' ? 'warn' : 'plain'}>{t.priority}</Badge>
+                    <Badge tone={t.priority === 'high' ? 'warn' : 'plain'}>{say(t.priority)}</Badge>
                   )}
                   {t.dueAt === null ? null : (
                     <Badge tone={late ? 'bad' : 'plain'}>due {day(t.dueAt)}</Badge>
                   )}
-                  {t.repeat == null ? null : <Badge>every {t.repeat}</Badge>}
+                  {t.repeat == null ? null : <Badge>{say(`every ${t.repeat}`)}</Badge>}
                 </span>
+                <TaskMore task={t} team={team} can={can} saved={list.reload} />
               </li>
             );
           })}
         </ul>
       )}
+      {can('saveTaskTypes') ? <TaskTypes saved={types.reload} /> : null}
     </>
   );
 }

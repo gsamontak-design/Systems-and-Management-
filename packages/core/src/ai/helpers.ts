@@ -2,6 +2,7 @@ import { SamError } from '../errors.js';
 import { getContact, type Contact } from '../crm/contacts.js';
 import type { Ctx } from '../crm/context.js';
 import { listNotes, listTasks } from '../crm/activities.js';
+import { getCompany } from '../crm/companies.js';
 import { listDeals } from '../crm/deals.js';
 import { chatMessages, getChat } from '../channels/chat.js';
 import { contactTimeline } from '../events/events.js';
@@ -11,9 +12,14 @@ import { searchArticles } from '../service/knowledge.js';
 import { searchFiles } from '../service/knowledgeFiles.js';
 import { getTicket, listTickets, ticketMessages } from '../service/tickets.js';
 import { getSettings } from '../settings/settings.js';
+import { listUsers } from '../team/users.js';
+import { hideWords } from '../util/hideWords.js';
+import { assertAiOn } from './aiSwitch.js';
 import { asData } from './assistant.js';
 import { businessFacts, checkWriting, describeProblems, writeChecked } from './guard.js';
+import { memoryNote } from './memory.js';
 import type { ChatModel } from './model.js';
+import { styleNote } from './style.js';
 
 /**
  * Small AI helpers for everyday jobs: draft a reply, sum up a customer, write an email.
@@ -44,19 +50,26 @@ async function write(
   trusted: string[] = [],
   tags: readonly string[] = [],
 ): Promise<Written> {
+  assertAiOn(ctx);
   const wrapped = asData(data);
   const { text, problems } = await writeChecked(
     model,
     [
       {
         role: 'system',
-        content: `You write for a small business in SAM, its customer app. ${RULES}`,
+        content: [
+          `You write for a small business in SAM, its customer app. ${RULES}`,
+          memoryNote(ctx),
+          styleNote(ctx),
+        ]
+          .filter((part) => part !== '')
+          .join('\n'),
       },
       { role: 'user', content: `${task}\n${wrapped}` },
     ],
     (t) =>
       checkWriting(t, {
-        trusted: [task, businessFacts(ctx), ...trusted],
+        trusted: [task, businessFacts(ctx), memoryNote(ctx), ...trusted],
         context: [JSON.stringify(data)],
         tags,
       }),
@@ -85,6 +98,29 @@ export interface ReplyDraft {
   files: string[];
   /** Details the AI added that SAM could not find in the records: check them first. */
   warnings: string[];
+}
+
+/**
+ * Sums up what was said in a call, a meeting or on a visit. A long one is read in pieces, and
+ * the pieces' summaries are put together.
+ */
+export async function summarizeTalk(
+  ctx: Ctx,
+  model: ChatModel,
+  kind: string,
+  pieces: string[],
+): Promise<Written> {
+  const task =
+    `Sum up these notes of a ${kind} with a customer in two to five short sentences for a busy owner: ` +
+    'who it was with, what they want, what was agreed and what is still open. Use only what the notes say, and leave out what they do not say.';
+  const parts: Written[] = [];
+  for (const piece of pieces) parts.push(await write(ctx, model, task, { notes: piece }));
+  const warnings = parts.flatMap((p) => p.warnings);
+  if (parts.length < 2) return { text: parts[0]?.text ?? '', warnings };
+  const all = await write(ctx, model, task, {
+    notesInParts: parts.map((p) => p.text.slice(0, Math.floor(5000 / parts.length))),
+  });
+  return { text: all.text, warnings: [...new Set([...warnings, ...all.warnings])] };
 }
 
 /** Drafts an answer to a support ticket from its messages and the help articles. */
@@ -133,6 +169,70 @@ export async function draftTicketReply(
     draft: written.text,
     articles: matches.map((m) => ({ title: m.article.title, slug: m.article.slug })),
     files: [...new Set(files.map((f) => f.file))],
+    warnings: written.warnings,
+  };
+}
+
+export interface ArticleDraft {
+  title: string;
+  body: string;
+  /** Articles that may say this already. */
+  similar: { id: string; title: string }[];
+  warnings: string[];
+}
+
+/**
+ * Turns a solved ticket into a draft help article that names nobody. Who the customer is goes
+ * neither into what the AI reads nor into what it wrote; a person reads and publishes it.
+ */
+export async function draftTicketArticle(
+  ctx: Ctx,
+  model: ChatModel,
+  ticketId: string,
+): Promise<ArticleDraft> {
+  const t = getTicket(ctx, ticketId);
+  if (t.status !== 'solved' && t.status !== 'closed') {
+    throw new SamError('CONFLICT', 'Solve the ticket first: then the article can say what helped');
+  }
+  const messages = ticketMessages(ctx, t.id);
+  if (!messages.some((m) => m.kind === 'reply')) {
+    throw new SamError('CONFLICT', 'Nobody answered this ticket, so there is nothing to explain');
+  }
+  const c = t.contactId === null ? null : getContact(ctx, t.contactId);
+  const who = [
+    ...(c === null
+      ? []
+      : [`${c.firstName ?? ''} ${c.lastName ?? ''}`, c.firstName, c.lastName, c.email, c.phone]),
+    t.companyId === null ? null : getCompany(ctx, t.companyId).name,
+    ...listUsers(ctx).flatMap((u) => [u.name, u.name.split(' ')[0] ?? null]),
+  ].filter((x) => x !== null);
+  const clean = (text: string) => hideWords(text, who);
+  const written = await write(
+    ctx,
+    model,
+    'Write a help article for the public website from this solved support request, so other customers can solve the same problem themselves. ' +
+      'First line: "Title: " and a short question as the title. Then a blank line, then one sentence about the problem and the steps that solved it, numbered. ' +
+      'Never mention this customer, a person, an address, an order or a date. Leave out anything only true for this one customer. […] marks something taken out: do not guess it.',
+    {
+      subject: clean(t.subject),
+      messages: messages
+        .filter((m) => m.kind !== 'note')
+        .slice(-20)
+        .map((m) => ({
+          from: m.kind === 'customer' ? 'customer' : 'us',
+          text: clean(m.body.slice(0, 3000)),
+        })),
+    },
+    messages.filter((m) => m.kind === 'reply').map((m) => clean(m.body)),
+  );
+  const m = /^\s*\**title:\**\s*(.+)\n+([\s\S]+)$/i.exec(clean(written.text));
+  return {
+    title: (m?.[1] ?? clean(t.subject)).trim().slice(0, 200),
+    body: (m?.[2] ?? clean(written.text)).trim(),
+    similar: searchArticles(ctx, t.subject.slice(0, 500), { limit: 3 }).map((x) => ({
+      id: x.article.id,
+      title: x.article.title,
+    })),
     warnings: written.warnings,
   };
 }

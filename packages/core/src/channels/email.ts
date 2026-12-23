@@ -1,5 +1,7 @@
 import { SamError } from '../errors.js';
-import { getContact } from '../crm/contacts.js';
+import type { Workspace } from '../config/workspace.js';
+import { allEmails, getContact, marketingEmail } from '../crm/contacts.js';
+import { normalizeEmail } from '../crm/normalize.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { recordEvent } from '../events/events.js';
 import { getSettings, type Settings } from '../settings/settings.js';
@@ -7,14 +9,17 @@ import { signTrackingToken } from '../security/tracking.js';
 import { RetryLater } from '../workflows/actions.js';
 import { z } from 'zod';
 import { parseInput } from '../crm/validation.js';
-import { sendBlocker } from './consent.js';
+import { emailFiles, type EmailFile } from './attachments.js';
+import { sendBlocker, suppressionReason, type SendKind } from './consent.js';
 import { getEmailPicture, pictureIds } from './emailPictures.js';
+import { emailContent, sampleContent, type EmailContent } from './emailContent.js';
+import type { RecordChoice } from './recordFields.js';
+import { senderFor, type SendAs } from './mailboxes.js';
+import { signatureParts } from './signature.js';
 import { listTopics, topicBlocker } from './topics.js';
 import { emailApprovalBlocker } from '../marketing/contentApprovals.js';
 import {
-  bodyFor,
   escapeHtml,
-  fieldValues,
   fillFields,
   getTemplate,
   renderBody,
@@ -26,6 +31,13 @@ export interface OutgoingEmail {
   from: { name: string; address: string };
   replyTo?: string;
   to: string;
+  /** People shown as getting a copy. Hidden copies are never named anywhere in the email. */
+  cc?: string[];
+  /**
+   * Who this really goes to, when that isn't just `to`: the person and the people copied get
+   * separate sends, because only the person's has their tracking and unsubscribe links.
+   */
+  deliverTo?: string[];
   subject: string;
   text: string;
   html: string;
@@ -36,6 +48,10 @@ export interface OutgoingEmail {
   calendar?: { method: 'REQUEST' | 'CANCEL'; content: string };
   /** Pictures added in the designer, shown in the email from `cid:<cid>`. */
   inline?: { cid: string; filename: string; contentType: string; content: Buffer }[];
+  /** Files to open or save. */
+  attachments?: EmailFile[];
+  /** Which mailbox delivers it (see mailboxes.ts); left out for the default one. */
+  mailbox?: string;
 }
 
 /** The added pictures an email body uses, as inline attachments (see renderBody's cid:). */
@@ -65,6 +81,13 @@ export interface Message {
   status: 'sending' | 'sent' | 'failed' | 'suppressed';
   statusReason: string | null;
   providerMessageId: string | null;
+  /** Who else got a one-to-one email, openly and hidden, and the names of its files. */
+  cc: string[];
+  bcc: string[];
+  attachments: string[];
+  /** The deal and ticket whose details it used, if any. */
+  dealId: string | null;
+  ticketId: string | null;
   createdAt: string;
   sentAt: string | null;
 }
@@ -80,9 +103,16 @@ interface MessageRow {
   status_reason: string | null;
   provider_message_id: string | null;
   idempotency_key: string | null;
+  cc: string | null;
+  bcc: string | null;
+  attachments: string | null;
+  deal_id: string | null;
+  ticket_id: string | null;
   created_at: string;
   sent_at: string | null;
 }
+
+const list = (json: string | null) => JSON.parse(json ?? '[]') as string[];
 
 const fromRow = (r: MessageRow): Message => ({
   id: r.id,
@@ -94,6 +124,11 @@ const fromRow = (r: MessageRow): Message => ({
   status: r.status,
   statusReason: r.status_reason,
   providerMessageId: r.provider_message_id,
+  cc: list(r.cc),
+  bcc: list(r.bcc),
+  attachments: list(r.attachments),
+  dealId: r.deal_id,
+  ticketId: r.ticket_id,
   createdAt: r.created_at,
   sentAt: r.sent_at,
 });
@@ -137,25 +172,58 @@ export function composeEmail(
   messageId: string,
   /** Another subject line to use instead of the template's (an A/B test). */
   subjectOverride?: string,
+  extra: {
+    /** The team member sending it to one person, whose signature goes below it. */
+    signatureOf?: string | undefined;
+    /** For the people copied: no tracking, and no way to unsubscribe the person it is for. */
+    copy?: boolean;
+    /** Whose email it is; left out, it comes from the default mailbox. */
+    sendAs?: SendAs | undefined;
+    /** Only to look at: no open pixel, and links that lead nowhere, so nothing is recorded. */
+    preview?: boolean;
+    /** Already made for this person (sendEmail does); left out, it is made here. */
+    content?: EmailContent;
+    /** The deal and ticket whose details to use, when the content is made here. */
+    about?: RecordChoice;
+  } = {},
 ): OutgoingEmail {
   const settings = requireSettings(ctx);
+  const sender = senderFor(ctx, settings, extra.sendAs);
+  const answers = sender.replyTo ?? sender.from.address;
   const template = getTemplate(ctx, templateId);
   const contact = getContact(ctx, contactId);
-  if (contact.email === null) throw new SamError('VALIDATION', 'The contact has no email address');
-  const values = fieldValues(ctx, contact, settings.businessName);
-  const base = settings.publicBaseUrl?.replace(/\/+$/, '');
   const marketing = template.kind === 'marketing';
+  const to = marketing ? marketingEmail(ctx, contact) : contact.email;
+  if (to === null) throw new SamError('VALIDATION', 'The contact has no email address');
+  const { source, subject } =
+    extra.content ??
+    emailContent(
+      ctx,
+      { subject: subjectOverride ?? template.subject, body: template.body },
+      contact,
+      settings.businessName,
+      extra.about,
+    );
+  const base = extra.copy === true ? undefined : settings.publicBaseUrl?.replace(/\/+$/, '');
   const track = (url: string) =>
-    base === undefined
+    base === undefined || extra.preview === true
       ? url
       : `${base}/t/c/${signTrackingToken(ctx, { kind: 'click', contactId, messageId, url })}`;
-  const source = bodyFor(ctx, template.body, contactId);
-  const body = renderBody(fillFields(source, values), track);
+  const body = renderBody(source, track);
   const headers: Record<string, string> = { 'X-SAM-Message-Id': messageId };
-  let text = body.text;
-  let html = body.html;
-  if (marketing) {
-    const mailto = `mailto:${settings.replyTo ?? settings.fromEmail}?subject=unsubscribe`;
+  // In a colleague's name, it ends with their signature too.
+  const signs = !marketing || extra.sendAs?.inTheirName === true;
+  const signature = signatureParts(ctx, signs ? extra.signatureOf : undefined);
+  let text = body.text + signature.text;
+  let html = body.html + signature.html;
+  if (marketing && extra.copy === true) {
+    const note = `This is a copy of an email to ${to}.`;
+    text += `\n\n--\n${settings.businessName}, ${settings.postalAddress}\n${note}`;
+    html +=
+      `\n<p style="font-size:12px;color:#666">${escapeHtml(settings.businessName)}, ` +
+      `${escapeHtml(settings.postalAddress)}<br>${escapeHtml(note)}</p>`;
+  } else if (marketing) {
+    const mailto = `mailto:${answers}?subject=unsubscribe`;
     const unsubscribeUrl =
       base === undefined
         ? null
@@ -163,8 +231,7 @@ export function composeEmail(
     headers['List-Unsubscribe'] =
       unsubscribeUrl === null ? `<${mailto}>` : `<${unsubscribeUrl}>, <${mailto}>`;
     if (unsubscribeUrl !== null) headers['List-Unsubscribe-Post'] = 'List-Unsubscribe=One-Click';
-    const how =
-      unsubscribeUrl ?? `reply with "unsubscribe" to ${settings.replyTo ?? settings.fromEmail}`;
+    const how = unsubscribeUrl ?? `reply with "unsubscribe" to ${answers}`;
     // With email topics, the link opens a page to choose which emails to keep.
     const choose = unsubscribeUrl !== null && listTopics(ctx).length > 0;
     const linkText = choose ? 'Unsubscribe or choose which emails you get' : 'Unsubscribe';
@@ -176,15 +243,14 @@ export function composeEmail(
         : `<a href="${escapeHtml(unsubscribeUrl)}">${linkText}</a>`) +
       '</p>';
   }
-  if (base !== undefined) {
+  if (base !== undefined && extra.preview !== true) {
     const pixel = `${base}/t/o/${signTrackingToken(ctx, { kind: 'open', contactId, messageId })}`;
     html += `\n<img src="${escapeHtml(pixel)}" width="1" height="1" alt="" style="display:none">`;
   }
   return {
-    from: { name: oneLine(settings.fromName), address: settings.fromEmail },
-    ...(settings.replyTo === undefined ? {} : { replyTo: settings.replyTo }),
-    to: contact.email,
-    subject: oneLine(fillFields(subjectOverride ?? template.subject, values)),
+    ...sender,
+    to,
+    subject: oneLine(subject),
     text,
     html: `<!doctype html><html><body>\n${html}\n</body></html>`,
     headers,
@@ -212,7 +278,9 @@ export async function sendTestEmail(
 ): Promise<{ sentTo: string }> {
   const v = parseInput(testSchema, input, 'test email');
   const settings = requireSettings(ctx);
-  const filled = fillFields(v.body, { 'business.name': settings.businessName });
+  const filled = fillFields(sampleContent(ctx, v.body), {
+    'business.name': settings.businessName,
+  });
   const body = renderBody(filled);
   await transport.send({
     from: { name: oneLine(settings.fromName), address: settings.fromEmail },
@@ -280,6 +348,42 @@ function checkHourlyLimit(ctx: Ctx): void {
   );
 }
 
+/** The most people one email can be copied to. */
+export const MAX_COPIES = 10;
+
+const copySchema = z.array(z.email().max(254)).max(MAX_COPIES, 'at most 10 people');
+
+/**
+ * Who gets a copy: each address once, not the person themselves, and nobody who must not be
+ * emailed (`left` says who that was and why).
+ */
+export function copiesFor(
+  ctx: Ctx,
+  own: string[],
+  kind: SendKind,
+  input: { cc?: readonly string[] | undefined; bcc?: readonly string[] | undefined },
+): { cc: string[]; bcc: string[]; left: string[] } {
+  const seen = new Set(own);
+  const left: string[] = [];
+  const clean = (addresses: readonly string[] | undefined, what: string) =>
+    parseInput(copySchema, addresses ?? [], what)
+      .map((a) => normalizeEmail(a) ?? a.toLowerCase())
+      .filter((a) => {
+        if (seen.has(a)) return false;
+        seen.add(a);
+        const reason = suppressionReason(ctx, 'email', a);
+        if (reason === null || (kind !== 'marketing' && reason === 'unsubscribed')) return true;
+        left.push(`${a} got no copy: on the do-not-send list (${reason.replace('_', ' ')})`);
+        return false;
+      });
+  const cc = clean(input.cc, 'copy address');
+  const bcc = clean(input.bcc, 'hidden copy address');
+  if (cc.length + bcc.length > MAX_COPIES) {
+    throw new SamError('VALIDATION', 'One email can be copied to at most 10 people');
+  }
+  return { cc, bcc, left };
+}
+
 /**
  * Sends a template to a contact, after checking consent and the do-not-send list.
  * A blocked send is recorded as "suppressed" (not an error), so workflows carry on.
@@ -290,7 +394,27 @@ function checkHourlyLimit(ctx: Ctx): void {
 export async function sendEmail(
   ctx: Ctx,
   transport: EmailTransport,
-  input: { contactId: string; templateId: string; idempotencyKey?: string; subject?: string },
+  input: {
+    contactId: string;
+    templateId: string;
+    idempotencyKey?: string;
+    subject?: string;
+    /** People who get a copy: named in the email, or hidden. */
+    cc?: readonly string[] | undefined;
+    bcc?: readonly string[] | undefined;
+    /** Files of this person to attach, besides the saved email's own. */
+    fileIds?: readonly string[] | undefined;
+    signatureOf?: string | undefined;
+    sendAs?: SendAs | undefined;
+    /** The deal and ticket whose details to use; left out, the person's newest open ones. */
+    about?: RecordChoice | undefined;
+    /** Whether a deal or ticket of someone else is refused (the default) or passed over. */
+    strictAbout?: boolean | undefined;
+    /** Where the files are; needed when there are any. */
+    workspace?: Workspace | undefined;
+    /** More text for this person alone, written like a template, put under the email's own. */
+    addBelow?: string | undefined;
+  },
 ): Promise<Message> {
   if (input.idempotencyKey !== undefined) {
     const existing = ctx.db
@@ -302,29 +426,40 @@ export async function sendEmail(
   }
   const template = getTemplate(ctx, input.templateId);
   const contact = getContact(ctx, input.contactId);
+  const to = template.kind === 'marketing' ? marketingEmail(ctx, contact) : contact.email;
+  const copies = copiesFor(ctx, allEmails(ctx, contact), template.kind, input);
   const id = ctx.newId();
-  const blocker =
-    emailBlocker(ctx, contact.id, template) ??
-    (bodyFor(ctx, template.body, contact.id) === ''
-      ? 'every part of it is for other people'
-      : null);
+  const content = emailContent(
+    ctx,
+    { subject: input.subject ?? template.subject, body: template.body },
+    contact,
+    getSettings(ctx)?.businessName ?? '',
+    input.about,
+    input.strictAbout,
+  );
+  if (input.addBelow !== undefined && content.source !== '') {
+    content.source += `\n\n${input.addBelow}`;
+  }
+  const blocker = emailBlocker(ctx, contact.id, template) ?? content.problem;
   const insert = (status: Message['status'], reason: string | null, subject: string | null) => {
     ctx.db
       .prepare(
-        `INSERT INTO messages (id, channel, contact_id, template_id, to_address, subject, status, status_reason, idempotency_key, created_at, variant)
-         VALUES (?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, channel, contact_id, template_id, to_address, subject, status, status_reason, idempotency_key, created_at, variant, deal_id, ticket_id)
+         VALUES (?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
         contact.id,
         template.id,
-        contact.email ?? '',
+        to ?? '',
         subject,
         status,
         reason,
         input.idempotencyKey ?? null,
         timestamp(ctx),
         input.subject ?? null,
+        content.deal?.id ?? null,
+        content.ticket?.id ?? null,
       );
   };
   if (blocker !== null) {
@@ -345,10 +480,36 @@ export async function sendEmail(
     throw new RetryLater(unapproved, new Date(ctx.now().getTime() + HOUR_MS));
   }
   if (template.kind === 'marketing') checkHourlyLimit(ctx);
-  const email = composeEmail(ctx, template.id, contact.id, id, input.subject);
+  const attachments = emailFiles(ctx, input.workspace, {
+    templateId: template.id,
+    contactId: contact.id,
+    fileIds: input.fileIds,
+  });
+  const copied = [...copies.cc, ...copies.bcc];
+  const compose = (copy: boolean): OutgoingEmail => ({
+    ...composeEmail(ctx, template.id, contact.id, id, input.subject, {
+      signatureOf: input.signatureOf,
+      sendAs: input.sendAs,
+      content,
+      copy,
+    }),
+    ...(copies.cc.length === 0 ? {} : { cc: copies.cc }),
+    ...(attachments.length === 0 ? {} : { attachments }),
+  });
+  const email = compose(false);
   insert('sending', null, email.subject);
+  ctx.db
+    .prepare('UPDATE messages SET cc = ?, bcc = ?, attachments = ? WHERE id = ?')
+    .run(
+      ...[copies.cc, copies.bcc, attachments.map((a) => a.filename)].map((l) =>
+        l.length === 0 ? null : JSON.stringify(l),
+      ),
+      id,
+    );
   try {
-    const { providerMessageId } = await transport.send(email);
+    const { providerMessageId } = await transport.send(
+      copied.length === 0 ? email : { ...email, deliverTo: [email.to] },
+    );
     ctx.db.transaction(() => {
       ctx.db
         .prepare(
@@ -368,6 +529,22 @@ export async function sendEmail(
       .prepare("UPDATE messages SET status = 'failed', status_reason = ? WHERE id = ?")
       .run(reason.slice(0, 500), id);
     throw new SamError('CONFLICT', `Email could not be sent: ${reason}`, { cause: error });
+  }
+  const notes = [...copies.left];
+  if (copied.length > 0) {
+    try {
+      await transport.send({ ...compose(true), deliverTo: copied });
+    } catch (error) {
+      // The person has their email, so this is a note and not a failure that sends it again.
+      notes.push(
+        `The copies could not be sent: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  if (notes.length > 0) {
+    ctx.db
+      .prepare('UPDATE messages SET status_reason = ? WHERE id = ?')
+      .run(notes.join('. ').slice(0, 500), id);
   }
   return getMessage(ctx, id);
 }

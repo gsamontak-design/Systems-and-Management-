@@ -3,11 +3,12 @@ import { getContact } from '../crm/contacts.js';
 import type { Ctx } from '../crm/context.js';
 import { creditNoteLabel, getCreditNote } from './creditNotes.js';
 import { businessDate, formatDate, needSettings } from './documents.js';
-import { getInvoice, invoiceLabel } from './invoices.js';
-import type { NewLine, Totals } from './lines.js';
+import { getInvoice, invoiceLabel, type Invoice } from './invoices.js';
+import { EXTRAS, extraName, type NewLine, type Totals } from './lines.js';
 import { formatMoney } from './money.js';
-import { PAGE, PdfWriter, printable, textWidth, wrapText } from './pdf.js';
-import { getQuote, quoteLabel } from './quotes.js';
+import { drawPdf, PAGE, PdfWriter, printable, textWidth, wrapText } from './pdf.js';
+import { getQuote, quoteLabel, type Quote } from './quotes.js';
+import { stagesInWords } from './stages.js';
 
 /** Quotes, invoices and credit notes as PDF files, with the same numbers as on the screen. */
 export interface DocumentFile {
@@ -15,7 +16,7 @@ export interface DocumentFile {
   bytes: Buffer;
 }
 
-interface Doc extends Totals {
+export interface Doc extends Totals {
   /** "Invoice", "Quote" or "Credit note". */
   kind: string;
   label: string;
@@ -30,16 +31,18 @@ interface Doc extends Totals {
   notes: string[];
 }
 
-const LEFT = 48;
-const RIGHT = PAGE.width - 48;
-const BOTTOM = PAGE.height - 64;
+export const LEFT = 48;
+export const RIGHT = PAGE.width - 48;
+export const BOTTOM = PAGE.height - 64;
 const percent = (bp: number) => (bp === 0 ? '' : `${String(bp / 100)}%`);
 
-function build(ctx: Ctx, doc: Doc): DocumentFile {
+/** The top of a document: who it is from, what it is, and who it is for. Returns where it ends. */
+export function letterhead(
+  ctx: Ctx,
+  pdf: PdfWriter,
+  doc: Pick<Doc, 'kind' | 'label' | 'facts' | 'contactId' | 'companyId'>,
+): number {
   const settings = needSettings(ctx);
-  const money = (cents: number) => printable(formatMoney(cents, doc.currency), 'an amount');
-  const pdf = new PdfWriter();
-  pdf.addPage();
   let y = 64;
 
   // Who it is from, and what it is.
@@ -86,9 +89,28 @@ function build(ctx: Ctx, doc: Doc): DocumentFile {
     }
     y += 12;
   }
+  return y;
+}
+
+/** "INV-1001 · page 1 of 2" at the foot of every page. */
+export function pageNumbers(pdf: PdfWriter, label: string): void {
+  const pages = pdf.pageCount;
+  for (let p = 0; p < pages; p += 1) {
+    const foot = `${label}${pages === 1 ? '' : ` · page ${String(p + 1)} of ${String(pages)}`}`;
+    pdf.text(foot, RIGHT, PAGE.height - 32, { size: 8, gray: 0.45, right: true, page: p });
+  }
+}
+
+const build = (ctx: Ctx, doc: Doc): DocumentFile => drawPdf(() => layOut(ctx, doc));
+
+function layOut(ctx: Ctx, doc: Doc): DocumentFile {
+  const money = (cents: number) => printable(formatMoney(cents, doc.currency), 'an amount');
+  const pdf = new PdfWriter();
+  pdf.addPage();
+  let y = letterhead(ctx, pdf, doc);
   if (doc.title !== undefined) {
     for (const l of wrapText(printable(doc.title, 'the title'), RIGHT - LEFT, 12, true)) {
-      pdf.text(l, LEFT, y, { size: 12, bold: true });
+      pdf.text(l, LEFT, y, { size: 12, bold: true, within: RIGHT - LEFT });
       y += 16;
     }
     y += 6;
@@ -148,7 +170,7 @@ function build(ctx: Ctx, doc: Doc): DocumentFile {
     });
     for (const { t, gray } of text) {
       room(12, true);
-      pdf.text(t, LEFT, y, { size: gray === 0 ? 9 : 8, gray });
+      pdf.text(t, LEFT, y, { size: gray === 0 ? 9 : 8, gray, within: itemWidth });
       y += 12;
     }
     pdf.line(LEFT, RIGHT, y - 5, 0.88);
@@ -176,24 +198,27 @@ function build(ctx: Ctx, doc: Doc): DocumentFile {
   for (const note of doc.notes) {
     for (const l of wrapText(printable(note, 'the notes'), RIGHT - LEFT, 9)) {
       room(12);
-      pdf.text(l, LEFT, y, { size: 9 });
+      pdf.text(l, LEFT, y, { size: 9, within: RIGHT - LEFT });
       y += 12;
     }
     y += 8;
   }
 
-  const pages = pdf.pageCount;
-  for (let p = 0; p < pages; p += 1) {
-    const foot = `${doc.label}${pages === 1 ? '' : ` · page ${String(p + 1)} of ${String(pages)}`}`;
-    pdf.text(foot, RIGHT, PAGE.height - 32, { size: 8, gray: 0.45, right: true, page: p });
-  }
+  pageNumbers(pdf, doc.label);
   return { name: `${doc.label}.pdf`, bytes: pdf.finish(`${doc.kind} ${doc.label}`) };
 }
 
-export function quotePdf(ctx: Ctx, id: string): DocumentFile {
-  const q = getQuote(ctx, id);
-  return build(ctx, {
+/** `toSign`: a draft doesn't say so, because this is the file the customer signs. */
+export const quotePdf = (ctx: Ctx, id: string, toSign = false): DocumentFile =>
+  build(ctx, quoteDoc(ctx, getQuote(ctx, id), toSign));
+
+/** What a quote says, for its PDF and for the customer's portal. */
+export function quoteDoc(ctx: Ctx, q: Quote, toSign = false): Doc {
+  const extras = q.lines.filter((l) => l.picked === false);
+  const stages = stagesInWords(ctx, q.id);
+  return {
     ...q,
+    lines: q.lines.filter((l) => l.picked !== false),
     kind: 'Quote',
     label: quoteLabel(q),
     facts: [
@@ -201,15 +226,31 @@ export function quotePdf(ctx: Ctx, id: string): DocumentFile {
       ...(q.validUntil === null
         ? []
         : [['Valid until', formatDate(q.validUntil)] satisfies [string, string]]),
-      ...(q.status === 'draft' ? [['Status', 'draft'] satisfies [string, string]] : []),
+      ...(q.status === 'draft' && !toSign ? [['Status', 'draft'] satisfies [string, string]] : []),
     ],
     after: [],
-    notes: q.notes === null ? [] : [q.notes],
-  });
+    notes: [
+      ...(extras.length === 0 || q.status === 'accepted'
+        ? []
+        : [
+            [
+              EXTRAS,
+              ...extras.map(
+                (l) => `- ${extraName(l)}: ${formatMoney(l.netCents + l.taxCents, q.currency)}`,
+              ),
+            ].join('\n'),
+          ]),
+      ...(stages === null ? [] : [stages]),
+      ...(q.notes === null ? [] : [q.notes]),
+    ],
+  };
 }
 
-export function invoicePdf(ctx: Ctx, id: string): DocumentFile {
-  const inv = getInvoice(ctx, id);
+export const invoicePdf = (ctx: Ctx, id: string): DocumentFile =>
+  build(ctx, invoiceDoc(getInvoice(ctx, id)));
+
+/** What an invoice says, for its PDF and for the customer's portal. */
+export function invoiceDoc(inv: Invoice): Doc {
   const facts: [string, string][] = [];
   if (inv.issueDate !== null) facts.push(['Date', formatDate(inv.issueDate)]);
   if (inv.dueDate !== null) facts.push(['Due', formatDate(inv.dueDate)]);
@@ -219,14 +260,14 @@ export function invoicePdf(ctx: Ctx, id: string): DocumentFile {
   if (inv.paidCents > 0) after.push(['Paid', -inv.paidCents]);
   if (inv.creditedCents > 0) after.push(['Credit notes', -inv.creditedCents]);
   if (inv.status !== 'draft') after.push(['Still to pay', inv.balanceCents]);
-  return build(ctx, {
+  return {
     ...inv,
     kind: 'Invoice',
     label: invoiceLabel(inv),
     facts,
     after,
     notes: inv.notes === null ? [] : [inv.notes],
-  });
+  };
 }
 
 export function creditNotePdf(ctx: Ctx, id: string): DocumentFile {

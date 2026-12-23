@@ -3,7 +3,11 @@ import { call, when, type TwoStepStatus, type User } from '../api.js';
 import { ActionButton, CopyBox } from '../kit.js';
 import { Badge, Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { useTeam } from '../owners.js';
+import { SignatureCard } from './EmailExtras.js';
+import { LanguageCard } from './Language.js';
+import { AiAppsCard, PasskeyCard, RolesCard, useRoles, WhoSeesWhatCard } from './Safety.js';
 import { TerritoriesCard } from './Territories.js';
+import { AwayBadge, AwayCard } from './Work.js';
 
 const ROLES: Record<string, string> = {
   owner: 'Owner: everything, including the team',
@@ -15,6 +19,8 @@ const ROLES: Record<string, string> = {
 export function Team({ me }: { me: User }) {
   const manages = me.role === 'owner' || me.role === 'admin';
   const users = useLoad<User[]>(manages ? 'users' : null);
+  const roles = useRoles(manages);
+  const own = roles.data?.roles.filter((r) => !r.builtIn) ?? [];
   const [form, setForm] = useState({ name: '', email: '', role: 'staff', password: '' });
   const action = useAction();
   return (
@@ -39,24 +45,33 @@ export function Team({ me }: { me: User }) {
                   <tr key={u.id}>
                     <td>
                       {u.name} {u.disabledAt === null ? null : <Badge tone="bad">disabled</Badge>}{' '}
-                      {u.twoStepOn === true ? <Badge tone="good">two-step</Badge> : null}
+                      {u.twoStepOn === true ? <Badge tone="good">two-step</Badge> : null}{' '}
+                      <AwayBadge user={u} />
                     </td>
                     <td>{u.email}</td>
                     <td>
                       <select
                         aria-label={`Role for ${u.name}`}
-                        value={u.role}
+                        value={u.roleId ?? u.role}
                         disabled={u.id === me.id}
                         onChange={(e) => {
                           void action
                             .run(() =>
                               call('updateUser', { id: u.id, patch: { role: e.target.value } }),
                             )
-                            .then(users.reload);
+                            .then(() => {
+                              users.reload();
+                              roles.reload();
+                            });
                         }}
                       >
                         {Object.keys(ROLES).map((r) => (
                           <option key={r}>{r}</option>
+                        ))}
+                        {own.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
                         ))}
                       </select>
                     </td>
@@ -91,6 +106,8 @@ export function Team({ me }: { me: User }) {
               </tbody>
             </table>
           </Card>
+          <RolesCard roles={roles} changed={users.reload} />
+          <WhoSeesWhatCard users={users.data ?? []} changed={users.reload} />
           <LeadSharing />
           <TerritoriesCard />
           <Card title="Add someone">
@@ -138,6 +155,11 @@ export function Team({ me }: { me: User }) {
                       {text}
                     </option>
                   ))}
+                  {own.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}: your own role
+                    </option>
+                  ))}
                 </select>
               </Field>
               <Field label="First password (they can change it)">
@@ -161,6 +183,7 @@ export function Team({ me }: { me: User }) {
           </Card>
         </>
       ) : null}
+      <AwayCard manages={manages} saved={users.reload} />
       <ChangePassword />
       <TwoStepCard canRequire={me.role === 'owner'} />
     </>
@@ -168,7 +191,15 @@ export function Team({ me }: { me: User }) {
 }
 
 /** Your own sign-in: password and two-step sign-in (open to everyone on the team). */
-export function YourSignIn({ mustSetUp, onChange }: { mustSetUp: boolean; onChange: () => void }) {
+export function YourSignIn({
+  mustSetUp,
+  can,
+  onChange,
+}: {
+  mustSetUp: boolean;
+  can: (op: string) => boolean;
+  onChange: () => void;
+}) {
   return (
     <>
       <Header title="Your sign-in" />
@@ -179,6 +210,11 @@ export function YourSignIn({ mustSetUp, onChange }: { mustSetUp: boolean; onChan
       ) : null}
       <TwoStepCard canRequire={false} onChange={onChange} />
       <ChangePassword />
+      {mustSetUp ? null : <PasskeyCard />}
+      {mustSetUp ? null : <AiAppsCard />}
+      {can('saveSignature') && !mustSetUp ? <SignatureCard /> : null}
+      {mustSetUp ? null : <LanguageCard />}
+      {mustSetUp ? null : <AwayCard />}
     </>
   );
 }

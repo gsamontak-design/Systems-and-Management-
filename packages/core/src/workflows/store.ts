@@ -3,6 +3,8 @@ import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import type { ActionRegistry } from './actions.js';
+import { checksOn, isApproved, markApproved } from './checks.js';
+import { assertReviewKept } from './aiReview.js';
 import { validateDefinition, type WorkflowDefinition } from './definition.js';
 
 export const WORKFLOW_STATUSES = ['draft', 'active', 'paused'] as const;
@@ -30,6 +32,11 @@ interface Row {
 
 const SELECT = `SELECT w.*, v.definition FROM workflows w
   JOIN workflow_versions v ON v.workflow_id = w.id AND v.version = w.current_version`;
+/** The same with the version that runs: an older one while a change waits for its yes. */
+const RUNNING = `SELECT w.id, w.name, w.status, w.created_at, w.updated_at,
+    v.version AS current_version, v.definition FROM workflows w
+  JOIN workflow_versions v ON v.workflow_id = w.id
+    AND v.version = coalesce(w.live_version, w.current_version)`;
 
 function fromRow(r: Row): Workflow {
   return {
@@ -61,6 +68,26 @@ export function getWorkflow(ctx: Ctx, id: string): Workflow {
   return fromRow(row);
 }
 
+/** An automation as it runs now (see checks.ts). */
+export function runningWorkflow(ctx: Ctx, id: string): Workflow {
+  const row = ctx.db.prepare(`${RUNNING} WHERE w.id = ?`).get(id) as Row | undefined;
+  if (row === undefined) throw notFound('Workflow', id);
+  return fromRow(row);
+}
+
+/** Every automation that is switched on, as it runs now. */
+export function runningWorkflows(ctx: Ctx): Workflow[] {
+  return (
+    ctx.db.prepare(`${RUNNING} WHERE w.status = 'active' ORDER BY w.name`).all() as Row[]
+  ).map(fromRow);
+}
+
+/** The person making a change, for "a colleague looks at it first". */
+const madeBy = (ctx: Ctx): string | null =>
+  ctx.actor?.kind === 'user' && ctx.db.prepare('SELECT 1 FROM users WHERE id = ?').get(ctx.actor.id)
+    ? ctx.actor.id
+    : null;
+
 export function listWorkflows(ctx: Ctx, status?: WorkflowStatus): Workflow[] {
   const rows = (
     status === undefined
@@ -87,6 +114,7 @@ export function createWorkflow(
 ): Workflow {
   const name = parseInput(nameSchema, input.name, 'workflow name');
   const definition = validateDefinition(ctx, input.definition, registry);
+  assertReviewKept(ctx, definition, null);
   assertNameFree(ctx, name);
   const id = ctx.newId();
   const at = timestamp(ctx);
@@ -99,9 +127,9 @@ export function createWorkflow(
       .run(id, name, at, at);
     ctx.db
       .prepare(
-        'INSERT INTO workflow_versions (workflow_id, version, definition, created_at) VALUES (?, 1, ?, ?)',
+        'INSERT INTO workflow_versions (workflow_id, version, definition, created_at, made_by) VALUES (?, 1, ?, ?, ?)',
       )
-      .run(id, JSON.stringify(definition), at);
+      .run(id, JSON.stringify(definition), at, madeBy(ctx));
   })();
   return getWorkflow(ctx, id);
 }
@@ -125,12 +153,19 @@ export function updateWorkflow(
     let version = current.version;
     if (patch.definition !== undefined) {
       const definition = validateDefinition(ctx, patch.definition, registry);
+      assertReviewKept(ctx, definition, current.definition);
       version += 1;
       ctx.db
         .prepare(
-          'INSERT INTO workflow_versions (workflow_id, version, definition, created_at) VALUES (?, ?, ?, ?)',
+          'INSERT INTO workflow_versions (workflow_id, version, definition, created_at, made_by) VALUES (?, ?, ?, ?, ?)',
         )
-        .run(id, version, JSON.stringify(definition), at);
+        .run(id, version, JSON.stringify(definition), at, madeBy(ctx));
+      // The change waits for a colleague's yes; until then it runs as it was.
+      if (checksOn(ctx) && isApproved(ctx, id, current.version)) {
+        ctx.db
+          .prepare('UPDATE workflows SET live_version = coalesce(live_version, ?) WHERE id = ?')
+          .run(current.version, id);
+      }
     }
     ctx.db
       .prepare('UPDATE workflows SET name = ?, current_version = ?, updated_at = ? WHERE id = ?')
@@ -148,10 +183,24 @@ export function setWorkflowStatus(
   registry: ActionRegistry,
   id: string,
   status: WorkflowStatus,
+  /** Set by SAM's own sends: why nobody has to look at it first. */
+  noCheck?: string,
 ): Workflow {
   parseInput(z.enum(WORKFLOW_STATUSES), status, 'workflow status');
   const wf = getWorkflow(ctx, id);
-  if (status === 'active') validateDefinition(ctx, wf.definition, registry);
+  if (status === 'active') {
+    if (checksOn(ctx)) {
+      if (noCheck !== undefined) markApproved(ctx, id, wf.version, noCheck);
+      const runs = runningWorkflow(ctx, id);
+      if (!isApproved(ctx, id, runs.version)) {
+        throw new SamError(
+          'CONFLICT',
+          'A colleague has to look at this automation before it is switched on. Ask for a look first.',
+        );
+      }
+    }
+    validateDefinition(ctx, runningWorkflow(ctx, id).definition, registry);
+  }
   ctx.db
     .prepare('UPDATE workflows SET status = ?, updated_at = ? WHERE id = ?')
     .run(status, timestamp(ctx), id);

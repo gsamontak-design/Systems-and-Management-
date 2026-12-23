@@ -2206,4 +2206,2264 @@ export const migrations: readonly Migration[] = [
       DROP TABLE lookup_tables;
     `,
   },
+  {
+    version: 57,
+    name: 'email_extras',
+    up: `
+      -- A person's other email addresses; the main one stays in contacts.email. No address is
+      -- on two people (contacts.ts checks both tables). "marketing" marks the one that gets
+      -- marketing email instead of the main address.
+      CREATE TABLE contact_emails (
+        address TEXT PRIMARY KEY CHECK (address = lower(trim(address)) AND address <> ''),
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        label TEXT NOT NULL CHECK (label IN ('work', 'home', 'other')),
+        marketing INTEGER NOT NULL DEFAULT 0 CHECK (marketing IN (0, 1)),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX contact_emails_contact ON contact_emails(contact_id);
+      CREATE UNIQUE INDEX contact_emails_marketing ON contact_emails(contact_id) WHERE marketing = 1;
+      -- What kind of address the main one is.
+      ALTER TABLE contacts ADD COLUMN email_label TEXT CHECK (email_label IN ('work', 'home', 'other'));
+
+      -- Who else got a one-to-one email (lists of addresses), and the names of its files.
+      ALTER TABLE messages ADD COLUMN cc TEXT CHECK (json_valid(cc));
+      ALTER TABLE messages ADD COLUMN bcc TEXT CHECK (json_valid(bcc));
+      ALTER TABLE messages ADD COLUMN attachments TEXT CHECK (json_valid(attachments));
+
+      -- Files that go with every send of an email. The bytes are in the workspace's files folder.
+      CREATE TABLE template_files (
+        id TEXT PRIMARY KEY,
+        template_id TEXT NOT NULL REFERENCES email_templates(id) ON DELETE CASCADE,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        stored_as TEXT NOT NULL UNIQUE,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX template_files_template ON template_files(template_id);
+
+      -- Each team member's own ending for the emails they send to one person.
+      ALTER TABLE users ADD COLUMN email_signature TEXT;
+
+      -- The address typed on the form, which is the one that must confirm.
+      ALTER TABLE opt_in_requests ADD COLUMN email TEXT;
+    `,
+    down: `
+      ALTER TABLE opt_in_requests DROP COLUMN email;
+      ALTER TABLE users DROP COLUMN email_signature;
+      DROP TABLE template_files;
+      ALTER TABLE messages DROP COLUMN attachments;
+      ALTER TABLE messages DROP COLUMN bcc;
+      ALTER TABLE messages DROP COLUMN cc;
+      ALTER TABLE contacts DROP COLUMN email_label;
+      DROP TABLE contact_emails;
+    `,
+  },
+  {
+    version: 58,
+    name: 'data_care',
+    up: `
+      -- Which AI made the record (and who approved it), or NULL when people made it.
+      ALTER TABLE contacts ADD COLUMN made_by_ai TEXT;
+      ALTER TABLE companies ADD COLUMN made_by_ai TEXT;
+      ALTER TABLE deals ADD COLUMN made_by_ai TEXT;
+      ALTER TABLE tasks ADD COLUMN made_by_ai TEXT;
+      ALTER TABLE tickets ADD COLUMN made_by_ai TEXT;
+      ALTER TABLE contacts ADD COLUMN labels TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(labels));
+      ALTER TABLE companies ADD COLUMN labels TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(labels));
+      ALTER TABLE deals ADD COLUMN labels TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(labels));
+      -- "What did the AI change in this period" for the undo screen.
+      CREATE INDEX record_changes_by ON record_changes(changed_by, changed_at);
+      -- What the AI made before now is known from the activity log and the approved changes.
+      CREATE TEMP TABLE ai_made AS
+        SELECT json_extract(details, '$.tool') AS tool, json_extract(details, '$.result') AS id
+          FROM audit_log WHERE action = 'ai_change.applied'
+        UNION
+        SELECT tool, json_extract(result, '$') FROM pending_changes
+          WHERE status = 'applied' AND json_valid(result);
+      UPDATE contacts SET made_by_ai = 'AI'
+        WHERE source = 'assistant' OR id IN (SELECT id FROM ai_made WHERE tool = 'create_contact');
+      UPDATE deals SET made_by_ai = 'AI' WHERE id IN (SELECT id FROM ai_made WHERE tool = 'create_deal');
+      UPDATE tasks SET made_by_ai = 'AI' WHERE id IN (SELECT id FROM ai_made WHERE tool = 'create_task');
+      UPDATE tickets SET made_by_ai = 'AI'
+        WHERE id IN (SELECT id FROM ai_made WHERE tool = 'create_ticket');
+      DROP TABLE ai_made;
+    `,
+    down: `
+      DROP INDEX record_changes_by;
+      ALTER TABLE deals DROP COLUMN labels;
+      ALTER TABLE companies DROP COLUMN labels;
+      ALTER TABLE contacts DROP COLUMN labels;
+      ALTER TABLE tickets DROP COLUMN made_by_ai;
+      ALTER TABLE tasks DROP COLUMN made_by_ai;
+      ALTER TABLE deals DROP COLUMN made_by_ai;
+      ALTER TABLE companies DROP COLUMN made_by_ai;
+      ALTER TABLE contacts DROP COLUMN made_by_ai;
+    `,
+  },
+  {
+    version: 59,
+    name: 'money_extras',
+    up: `
+      -- What a product costs to buy, in the product's own currency; null means not known.
+      ALTER TABLE products ADD COLUMN cost_cents INTEGER CHECK (cost_cents >= 0);
+      -- The buying cost when an invoice was issued, in the invoice's currency.
+      CREATE TABLE invoice_costs (
+        invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        unit_cost_cents INTEGER NOT NULL CHECK (unit_cost_cents >= 0),
+        PRIMARY KEY (invoice_id, product_id)
+      ) STRICT;
+
+      -- Set when issuing, voiding or crediting an invoice moved the stock.
+      ALTER TABLE stock_movements ADD COLUMN invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL;
+      CREATE INDEX stock_movements_invoice ON stock_movements(invoice_id);
+      ALTER TABLE credit_notes ADD COLUMN restocked INTEGER NOT NULL DEFAULT 0 CHECK (restocked IN (0, 1));
+
+      -- Quote lines the customer picks: extras, and "choose one" groups (packages).
+      ALTER TABLE line_items ADD COLUMN optional INTEGER NOT NULL DEFAULT 0 CHECK (optional IN (0, 1));
+      ALTER TABLE line_items ADD COLUMN picked INTEGER NOT NULL DEFAULT 1 CHECK (picked IN (0, 1));
+      ALTER TABLE line_items ADD COLUMN choice_group TEXT;
+      -- The first time the customer opened the quote's page.
+      ALTER TABLE quotes ADD COLUMN opened_at TEXT;
+
+      CREATE TABLE quote_templates (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (length(trim(name)) > 0),
+        title TEXT NOT NULL,
+        currency TEXT NOT NULL,
+        valid_days INTEGER NOT NULL CHECK (valid_days BETWEEN 0 AND 365),
+        notes TEXT,
+        lines TEXT NOT NULL CHECK (json_valid(lines)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      -- A quote or an order invoiced in stages, such as 30% now and 70% on completion.
+      CREATE TABLE payment_stages (
+        id TEXT PRIMARY KEY,
+        quote_id TEXT REFERENCES quotes(id) ON DELETE CASCADE,
+        order_id TEXT REFERENCES sales_orders(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        share_bp INTEGER NOT NULL CHECK (share_bp BETWEEN 1 AND 10000),
+        invoice_id TEXT UNIQUE REFERENCES invoices(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        CHECK ((quote_id IS NULL) <> (order_id IS NULL))
+      ) STRICT;
+      CREATE INDEX payment_stages_quote ON payment_stages(quote_id, position);
+      CREATE INDEX payment_stages_order ON payment_stages(order_id, position);
+
+      -- One row for each overdue period that was charged for, so it is never charged twice.
+      CREATE TABLE late_fees (
+        id TEXT PRIMARY KEY,
+        invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+        period INTEGER NOT NULL CHECK (period >= 0),
+        charge_invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+        created_at TEXT NOT NULL,
+        UNIQUE (invoice_id, period)
+      ) STRICT;
+      CREATE INDEX late_fees_charge ON late_fees(charge_invoice_id);
+
+      -- The next deal SAM makes by itself: after a deal is won, or before a contract ends.
+      CREATE TABLE deal_renewals (
+        id TEXT PRIMARY KEY,
+        deal_id TEXT UNIQUE REFERENCES deals(id) ON DELETE CASCADE,
+        contract_id TEXT UNIQUE REFERENCES service_contracts(id) ON DELETE CASCADE,
+        months INTEGER CHECK (months BETWEEN 1 AND 120),
+        on_date TEXT,
+        days_before INTEGER CHECK (days_before BETWEEN 0 AND 365),
+        -- The date it was last made for, and the deal that came of it.
+        made_for TEXT,
+        made_deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK (
+          (deal_id IS NOT NULL AND contract_id IS NULL AND days_before IS NULL
+            AND (months IS NULL) <> (on_date IS NULL))
+          OR (contract_id IS NOT NULL AND deal_id IS NULL AND days_before IS NOT NULL
+            AND months IS NULL AND on_date IS NULL)
+        )
+      ) STRICT;
+
+      -- Money sent back to a card through Stripe. The id is Stripe's idempotency key.
+      CREATE TABLE refunds (
+        id TEXT PRIMARY KEY,
+        payment_id TEXT NOT NULL REFERENCES payments(id) ON DELETE CASCADE,
+        amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+        status TEXT NOT NULL CHECK (status IN ('sending', 'done', 'failed')),
+        stripe_id TEXT UNIQUE,
+        reason TEXT,
+        problem TEXT,
+        by_name TEXT,
+        created_at TEXT NOT NULL,
+        finished_at TEXT
+      ) STRICT;
+      CREATE INDEX refunds_payment ON refunds(payment_id);
+      -- Only one at a time, so two clicks can't both go out.
+      CREATE UNIQUE INDEX refunds_sending ON refunds(payment_id) WHERE status = 'sending';
+    `,
+    down: `
+      DROP TABLE refunds;
+      DROP TABLE deal_renewals;
+      DROP TABLE late_fees;
+      DROP TABLE payment_stages;
+      DROP TABLE quote_templates;
+      ALTER TABLE quotes DROP COLUMN opened_at;
+      ALTER TABLE line_items DROP COLUMN choice_group;
+      ALTER TABLE line_items DROP COLUMN picked;
+      ALTER TABLE line_items DROP COLUMN optional;
+      ALTER TABLE credit_notes DROP COLUMN restocked;
+      DROP INDEX stock_movements_invoice;
+      ALTER TABLE stock_movements DROP COLUMN invoice_id;
+      DROP TABLE invoice_costs;
+      ALTER TABLE products DROP COLUMN cost_cents;
+    `,
+  },
+  {
+    version: 60,
+    name: 'forms_and_bookings_extras',
+    up: `
+      -- Email addresses and whole domains whose form entries wait for a person.
+      CREATE TABLE blocked_senders (
+        address TEXT PRIMARY KEY CHECK (address = lower(trim(address)) AND address <> ''),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      -- Form entries that did not go straight in: nothing sent to the business is dropped, a
+      -- person adds each one or throws it away. Once decided, the answers are cleared.
+      CREATE TABLE held_entries (
+        id TEXT PRIMARY KEY,
+        form_id TEXT NOT NULL,
+        email TEXT,
+        reason TEXT NOT NULL CHECK (reason IN ('blocked', 'closed', 'too_fast', 'incomplete')),
+        detail TEXT,
+        fields TEXT NOT NULL CHECK (json_valid(fields)),
+        source_key TEXT NOT NULL UNIQUE,
+        received_at TEXT NOT NULL,
+        decision TEXT CHECK (decision IN ('added', 'thrown_away')),
+        decided_at TEXT,
+        CHECK ((decision IS NULL) = (decided_at IS NULL))
+      ) STRICT;
+      CREATE INDEX held_entries_waiting ON held_entries(received_at) WHERE decision IS NULL;
+      -- Most bookings a day, places in one time (a class), and when and how to remind people.
+      ALTER TABLE booking_pages ADD COLUMN daily_limit INTEGER CHECK (daily_limit IS NULL OR daily_limit BETWEEN 1 AND 500);
+      ALTER TABLE booking_pages ADD COLUMN capacity INTEGER NOT NULL DEFAULT 1 CHECK (capacity BETWEEN 1 AND 500);
+      ALTER TABLE booking_pages ADD COLUMN remind_minutes INTEGER CHECK (remind_minutes IS NULL OR remind_minutes BETWEEN 15 AND 20160);
+      ALTER TABLE booking_pages ADD COLUMN remind_by TEXT NOT NULL DEFAULT 'email' CHECK (remind_by IN ('email', 'text', 'both'));
+      -- The start time the person was last reminded of, so a moved booking is reminded again.
+      ALTER TABLE bookings ADD COLUMN reminded_start TEXT;
+      ALTER TABLE bookings ADD COLUMN remind_error TEXT;
+    `,
+    down: `
+      ALTER TABLE bookings DROP COLUMN remind_error;
+      ALTER TABLE bookings DROP COLUMN reminded_start;
+      ALTER TABLE booking_pages DROP COLUMN remind_by;
+      ALTER TABLE booking_pages DROP COLUMN remind_minutes;
+      ALTER TABLE booking_pages DROP COLUMN capacity;
+      ALTER TABLE booking_pages DROP COLUMN daily_limit;
+      DROP TABLE held_entries;
+      DROP TABLE blocked_senders;
+    `,
+  },
+  {
+    version: 61,
+    name: 'work_and_reports_extras',
+    up: `
+      -- Each person's own time zone, and when they are away and who covers for them.
+      ALTER TABLE users ADD COLUMN timezone TEXT;
+      ALTER TABLE users ADD COLUMN away_from TEXT;
+      ALTER TABLE users ADD COLUMN away_until TEXT;
+      ALTER TABLE users ADD COLUMN stand_in_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+
+      -- Tasks: who does it, what kind it is, own fields, smaller steps, and what it waits for.
+      ALTER TABLE tasks ADD COLUMN owner_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+      ALTER TABLE tasks ADD COLUMN type TEXT;
+      ALTER TABLE tasks ADD COLUMN custom TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(custom));
+      ALTER TABLE tasks ADD COLUMN parent_id TEXT REFERENCES tasks(id) ON DELETE CASCADE;
+      CREATE INDEX tasks_parent ON tasks(parent_id);
+      CREATE TABLE task_waits (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        waits_for_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        PRIMARY KEY (task_id, waits_for_id),
+        CHECK (task_id <> waits_for_id)
+      ) STRICT;
+      CREATE INDEX task_waits_for ON task_waits(waits_for_id);
+      CREATE TABLE project_templates (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+        tasks TEXT NOT NULL CHECK (json_valid(tasks)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      -- Own fields on more kinds of record.
+      ALTER TABLE tickets ADD COLUMN custom TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(custom));
+      ALTER TABLE quotes ADD COLUMN custom TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(custom));
+      ALTER TABLE invoices ADD COLUMN custom TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(custom));
+      CREATE TEMP TABLE field_defs_copy AS SELECT * FROM custom_field_defs;
+      DROP TABLE custom_field_defs;
+      CREATE TABLE custom_field_defs (
+        id TEXT PRIMARY KEY,
+        object_type TEXT NOT NULL CHECK (object_type IN (
+          'contact', 'company', 'deal', 'task', 'activity', 'ticket', 'quote', 'invoice'
+        )),
+        key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('text', 'number', 'boolean', 'date', 'select')),
+        options TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(options)),
+        required INTEGER NOT NULL DEFAULT 0 CHECK (required IN (0, 1)),
+        created_at TEXT NOT NULL,
+        formula TEXT,
+        UNIQUE (object_type, key)
+      ) STRICT;
+      INSERT INTO custom_field_defs
+        (id, object_type, key, label, type, options, required, created_at, formula)
+        SELECT id, object_type, key, label, type, options, required, created_at, formula
+        FROM field_defs_copy;
+      DROP TABLE field_defs_copy;
+
+      ALTER TABLE deals ADD COLUMN competitor TEXT;
+      -- Monthly goals that are a number of things done, not money.
+      CREATE TABLE activity_goals (
+        id TEXT PRIMARY KEY,
+        user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+        month TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('calls', 'meetings', 'tickets')),
+        target INTEGER NOT NULL CHECK (target > 0),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE UNIQUE INDEX activity_goals_one
+        ON activity_goals(coalesce(user_id, ''), month, kind);
+      -- Saved reports that are emailed to the team on a schedule.
+      CREATE TABLE report_schedules (
+        id TEXT PRIMARY KEY,
+        report_id TEXT NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+        every TEXT NOT NULL CHECK (every IN ('day', 'week', 'month')),
+        weekday INTEGER NOT NULL CHECK (weekday BETWEEN 0 AND 6),
+        day_of_month INTEGER NOT NULL CHECK (day_of_month BETWEEN 1 AND 28),
+        at TEXT NOT NULL,
+        user_ids TEXT NOT NULL CHECK (json_valid(user_ids)),
+        since TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX report_schedules_report ON report_schedules(report_id);
+    `,
+    down: `
+      DROP TABLE report_schedules;
+      DROP TABLE activity_goals;
+      ALTER TABLE deals DROP COLUMN competitor;
+      CREATE TEMP TABLE field_defs_copy AS SELECT * FROM custom_field_defs
+        WHERE object_type IN ('contact', 'company', 'deal');
+      DROP TABLE custom_field_defs;
+      CREATE TABLE custom_field_defs (
+        id TEXT PRIMARY KEY,
+        object_type TEXT NOT NULL CHECK (object_type IN ('contact', 'company', 'deal')),
+        key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('text', 'number', 'boolean', 'date', 'select')),
+        options TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(options)),
+        required INTEGER NOT NULL DEFAULT 0 CHECK (required IN (0, 1)),
+        created_at TEXT NOT NULL,
+        UNIQUE (object_type, key)
+      ) STRICT;
+      ALTER TABLE custom_field_defs ADD COLUMN formula TEXT;
+      INSERT INTO custom_field_defs
+        (id, object_type, key, label, type, options, required, created_at, formula)
+        SELECT id, object_type, key, label, type, options, required, created_at, formula
+        FROM field_defs_copy;
+      DROP TABLE field_defs_copy;
+      ALTER TABLE invoices DROP COLUMN custom;
+      ALTER TABLE quotes DROP COLUMN custom;
+      ALTER TABLE tickets DROP COLUMN custom;
+      DROP TABLE project_templates;
+      DROP TABLE task_waits;
+      DROP INDEX tasks_parent;
+      ALTER TABLE tasks DROP COLUMN parent_id;
+      ALTER TABLE tasks DROP COLUMN custom;
+      ALTER TABLE tasks DROP COLUMN type;
+      ALTER TABLE tasks DROP COLUMN owner_id;
+      ALTER TABLE users DROP COLUMN stand_in_id;
+      ALTER TABLE users DROP COLUMN away_until;
+      ALTER TABLE users DROP COLUMN away_from;
+      ALTER TABLE users DROP COLUMN timezone;
+    `,
+  },
+  {
+    version: 62,
+    name: 'agents',
+    up: `
+      CREATE TABLE ai_agents (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0),
+        goal TEXT NOT NULL CHECK (length(trim(goal)) > 0),
+        tools TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(tools)),
+        helpers TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(helpers)),
+        memory TEXT NOT NULL DEFAULT '',
+        max_rounds INTEGER NOT NULL CHECK (max_rounds BETWEEN 1 AND 30),
+        max_changes INTEGER NOT NULL CHECK (max_changes BETWEEN 0 AND 50),
+        max_minutes INTEGER NOT NULL CHECK (max_minutes BETWEEN 1 AND 60),
+        max_records INTEGER NOT NULL CHECK (max_records BETWEEN 1 AND 50),
+        schedule TEXT CHECK (schedule IS NULL OR json_valid(schedule)),
+        next_run_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE ai_agent_runs (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL REFERENCES ai_agents(id) ON DELETE CASCADE,
+        parent_id TEXT REFERENCES ai_agent_runs(id) ON DELETE CASCADE,
+        started_by TEXT NOT NULL
+          CHECK (started_by IN ('person', 'schedule', 'automation', 'agent')),
+        started_by_name TEXT,
+        -- The automation step that waits for this run, so the step never starts it twice.
+        for_step TEXT UNIQUE,
+        status TEXT NOT NULL CHECK (status IN ('running', 'done', 'stopped', 'failed')),
+        answer TEXT,
+        steps TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(steps)),
+        started_at TEXT NOT NULL,
+        finished_at TEXT
+      ) STRICT;
+      CREATE INDEX ai_agent_runs_agent ON ai_agent_runs(agent_id, started_at);
+      CREATE INDEX ai_agent_runs_parent ON ai_agent_runs(parent_id);
+      CREATE UNIQUE INDEX ai_agent_runs_one ON ai_agent_runs(agent_id) WHERE status = 'running';
+      CREATE TABLE ai_skills (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0),
+        use_when TEXT NOT NULL,
+        instructions TEXT NOT NULL CHECK (length(trim(instructions)) > 0),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE ai_tool_rules (
+        tool TEXT PRIMARY KEY,
+        rule TEXT NOT NULL CHECK (rule IN ('ask', 'allow', 'never')),
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE connected_apps (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0),
+        command TEXT,
+        args TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(args)),
+        url TEXT,
+        checked_at TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        CHECK ((command IS NULL) <> (url IS NULL))
+      ) STRICT;
+      CREATE TABLE connected_app_tools (
+        app_id TEXT NOT NULL REFERENCES connected_apps(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        parameters TEXT NOT NULL CHECK (json_valid(parameters)),
+        only_reads INTEGER NOT NULL CHECK (only_reads IN (0, 1)),
+        PRIMARY KEY (app_id, name)
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE connected_app_tools;
+      DROP TABLE connected_apps;
+      DROP TABLE ai_tool_rules;
+      DROP TABLE ai_skills;
+      DROP TABLE ai_agent_runs;
+      DROP TABLE ai_agents;
+    `,
+  },
+  {
+    version: 63,
+    name: 'ai_chat',
+    up: `
+      -- Who asked the AI what, and what it answered. Kept only for the time the owner picked.
+      CREATE TABLE ai_questions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        user_name TEXT NOT NULL,
+        question TEXT NOT NULL,
+        -- Empty when the AI could not answer; "problem" then says why.
+        answer TEXT NOT NULL,
+        problem TEXT,
+        -- What it did, in plain words, with how long each part took.
+        work TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(work)),
+        -- The changes it prepared, in words (made only if someone then pressed Do it).
+        changes TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(changes)),
+        took_ms INTEGER NOT NULL CHECK (took_ms >= 0),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX ai_questions_at ON ai_questions(created_at, id);
+
+      -- The owner's own test questions for the AI, with how the last run went.
+      CREATE TABLE ai_tests (
+        id TEXT PRIMARY KEY,
+        question TEXT NOT NULL CHECK (length(trim(question)) > 0),
+        expects TEXT NOT NULL CHECK (json_valid(expects)),
+        created_at TEXT NOT NULL,
+        last_run_at TEXT,
+        last_passed INTEGER CHECK (last_passed IN (0, 1)),
+        last_missing TEXT CHECK (json_valid(last_missing)),
+        last_answer TEXT,
+        last_ms INTEGER
+      ) STRICT;
+
+      -- Facts and preferences the AI is told each time. Only a person saves one.
+      CREATE TABLE ai_memories (
+        id TEXT PRIMARY KEY,
+        text TEXT NOT NULL UNIQUE CHECK (length(trim(text)) > 0),
+        suggested INTEGER NOT NULL DEFAULT 0 CHECK (suggested IN (0, 1)),
+        saved_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE ai_memories;
+      DROP TABLE ai_tests;
+      DROP TABLE ai_questions;
+    `,
+  },
+  {
+    version: 64,
+    name: 'ai_answers',
+    up: `
+      -- What a visitor writes in, and the secret that opens files sent to them.
+      ALTER TABLE chats ADD COLUMN language TEXT;
+      ALTER TABLE chats ADD COLUMN secret TEXT;
+      -- From here on a person answers and the AI stays quiet.
+      ALTER TABLE chats ADD COLUMN handed_over_at TEXT;
+      ALTER TABLE chats ADD COLUMN handed_over_why TEXT
+        CHECK (handed_over_why IN ('visitor', 'team', 'ai'));
+      -- The message in the team's language, when the visitor writes in another one.
+      ALTER TABLE chat_messages ADD COLUMN team_text TEXT;
+
+      CREATE TABLE chat_files (
+        id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL UNIQUE REFERENCES chat_messages(id) ON DELETE CASCADE,
+        -- Where a visitor's file waits on the relay.
+        relay_id TEXT,
+        name TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+        stored_as TEXT,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'ready', 'refused')),
+        created_at TEXT NOT NULL,
+        CHECK ((status = 'ready') = (stored_as IS NOT NULL))
+      ) STRICT;
+      CREATE INDEX chat_files_waiting ON chat_files(status) WHERE status = 'waiting';
+
+      -- One row for each question the AI looked at.
+      CREATE TABLE ai_answers (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL UNIQUE REFERENCES chat_messages(id) ON DELETE CASCADE,
+        question TEXT NOT NULL,
+        answer TEXT,
+        team_answer TEXT,
+        sources TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(sources)),
+        status TEXT NOT NULL
+          CHECK (status IN ('waiting', 'suggested', 'sent', 'dismissed', 'no_article', 'skipped')),
+        result TEXT CHECK (result IN ('solved', 'handed_over', 'wrong')),
+        reply_id TEXT REFERENCES chat_messages(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        CHECK (status NOT IN ('suggested', 'sent') OR answer IS NOT NULL)
+      ) STRICT;
+      CREATE INDEX ai_answers_chat ON ai_answers(chat_id, created_at);
+      CREATE INDEX ai_answers_status ON ai_answers(status, created_at);
+
+      -- One help article in other languages.
+      CREATE TABLE article_versions (
+        article_id TEXT NOT NULL REFERENCES kb_articles(id) ON DELETE CASCADE,
+        language TEXT NOT NULL,
+        title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+        body TEXT NOT NULL,
+        -- The article as it was when this version was written; it is out of date once they differ.
+        written_for TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (article_id, language)
+      ) STRICT;
+
+      -- Every word in the articles and files, to put right what someone mistyped.
+      CREATE VIRTUAL TABLE kb_words USING fts5vocab('kb_fts', 'row');
+      CREATE VIRTUAL TABLE knowledge_words USING fts5vocab('knowledge_fts', 'row');
+    `,
+    down: `
+      DROP TABLE knowledge_words;
+      DROP TABLE kb_words;
+      DROP TABLE article_versions;
+      DROP TABLE ai_answers;
+      DROP TABLE chat_files;
+      ALTER TABLE chat_messages DROP COLUMN team_text;
+      ALTER TABLE chats DROP COLUMN handed_over_why;
+      ALTER TABLE chats DROP COLUMN handed_over_at;
+      ALTER TABLE chats DROP COLUMN secret;
+      ALTER TABLE chats DROP COLUMN language;
+    `,
+  },
+  {
+    version: 65,
+    name: 'safety',
+    up: `
+      -- What each role may do and see. Owners and admins always see everything, so they have
+      -- no row. The rows "staff" and "viewer" are SAM's own roles; the rest are the business's.
+      CREATE TABLE roles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (length(trim(name)) > 0),
+        permissions TEXT NOT NULL CHECK (json_valid(permissions)),
+        sees TEXT NOT NULL DEFAULT 'all' CHECK (sees IN ('own', 'team', 'all')),
+        hidden_fields TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(hidden_fields)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO roles (id, name, permissions, created_at, updated_at) VALUES
+        ('staff', 'Staff', '["read","write"]', '2026-12-22T00:00:00.000Z', '2026-12-22T00:00:00.000Z'),
+        ('viewer', 'Viewer', '["read"]', '2026-12-22T00:00:00.000Z', '2026-12-22T00:00:00.000Z');
+
+      -- Someone with a role of the business's own keeps role = 'viewer', the least there is, so
+      -- anything that only knows SAM's own roles gives them too little, never too much.
+      ALTER TABLE users ADD COLUMN custom_role_id TEXT REFERENCES roles(id);
+      -- Set for one person, it wins over their role's.
+      ALTER TABLE users ADD COLUMN sees TEXT CHECK (sees IN ('own', 'team', 'all'));
+      ALTER TABLE users ADD COLUMN team TEXT CHECK (length(trim(team)) > 0);
+
+      -- Outside AI apps (Claude, Codex): each has its own key, for one person, that can be stopped.
+      CREATE TABLE ai_connections (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        prefix TEXT NOT NULL,
+        key_hash TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT,
+        revoked_at TEXT
+      ) STRICT;
+      CREATE INDEX ai_connections_user ON ai_connections(user_id);
+
+      CREATE TABLE passkeys (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        credential_id TEXT NOT NULL UNIQUE,
+        public_key TEXT NOT NULL CHECK (json_valid(public_key)),
+        sign_count INTEGER NOT NULL DEFAULT 0 CHECK (sign_count >= 0),
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
+      ) STRICT;
+      CREATE INDEX passkeys_user ON passkeys(user_id);
+    `,
+    down: `
+      DROP TABLE passkeys;
+      DROP TABLE ai_connections;
+      ALTER TABLE users DROP COLUMN team;
+      ALTER TABLE users DROP COLUMN sees;
+      ALTER TABLE users DROP COLUMN custom_role_id;
+      DROP TABLE roles;
+    `,
+  },
+  {
+    version: 66,
+    name: 'start_help',
+    up: `
+      -- Records SAM made up for "See SAM with sample data", so exactly these can be removed.
+      CREATE TABLE sample_records (
+        kind TEXT NOT NULL CHECK (kind IN (
+          'contact', 'company', 'deal', 'task', 'ticket', 'quote', 'invoice', 'product')),
+        record_id TEXT NOT NULL,
+        PRIMARY KEY (kind, record_id)
+      ) STRICT;
+      CREATE INDEX sample_records_id ON sample_records (record_id);
+
+      -- "What to do next" on Home: what each person dismissed (no date) or put off (until then).
+      CREATE TABLE set_aside_actions (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        action_key TEXT NOT NULL,
+        until TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, action_key)
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE set_aside_actions;
+      DROP TABLE sample_records;
+    `,
+  },
+  {
+    version: 67,
+    name: 'team_inbox',
+    up: `
+      -- About each connected mailbox. How to sign in to it is a secret (see secretBox.ts):
+      -- "main" is the first one ("mailbox_account"), the others are "mailbox_account:<id>".
+      CREATE TABLE mailboxes (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        -- Whose email it sends; empty for one of the business or a brand.
+        user_id TEXT UNIQUE REFERENCES users(id) ON DELETE SET NULL,
+        from_name TEXT,
+        is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+        -- Email with contacts from this moment on is saved; empty while saving is off.
+        save_from TEXT,
+        -- When saving was turned on: older email starts as read and done.
+        saving_since TEXT,
+        created_at TEXT NOT NULL,
+        CHECK ((save_from IS NULL) = (saving_since IS NULL))
+      ) STRICT;
+      CREATE UNIQUE INDEX mailboxes_default ON mailboxes(is_default) WHERE is_default = 1;
+
+      CREATE TABLE mail_conversations (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        -- Where it arrived, so answers leave from there. The mailbox may be gone.
+        mailbox_id TEXT,
+        subject TEXT NOT NULL,
+        assignee_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        status TEXT NOT NULL CHECK (status IN ('open', 'done')),
+        unread INTEGER NOT NULL DEFAULT 0 CHECK (unread >= 0),
+        ticket_id TEXT REFERENCES tickets(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        last_message_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX mail_conversations_contact ON mail_conversations(contact_id);
+      CREATE INDEX mail_conversations_ticket ON mail_conversations(ticket_id);
+      CREATE INDEX mail_conversations_list ON mail_conversations(status, last_message_at);
+
+      CREATE TABLE mail_messages (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES mail_conversations(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('in', 'out', 'note')),
+        -- The Message-ID header: the same email read twice is saved once.
+        message_id TEXT UNIQUE,
+        -- The emails it answers (In-Reply-To and References).
+        refs TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(refs)),
+        from_address TEXT NOT NULL,
+        to_addresses TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(to_addresses)),
+        cc TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(cc)),
+        body TEXT NOT NULL,
+        -- Names only: the files stay in the mailbox.
+        attachments TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(attachments)),
+        -- Who on the team wrote or logged it.
+        author TEXT,
+        problem TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX mail_messages_conversation ON mail_messages(conversation_id, created_at);
+
+      -- Emails someone sent in to be logged that a person has to look at first.
+      CREATE TABLE mail_held (
+        id TEXT PRIMARY KEY,
+        message_id TEXT UNIQUE,
+        reason TEXT NOT NULL CHECK (reason IN ('not_checked', 'no_contact')),
+        sender TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('in', 'out')),
+        contact_address TEXT,
+        subject TEXT NOT NULL,
+        body TEXT NOT NULL,
+        sent_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      -- A sequence started in a colleague's name, and who gets a copy of its emails.
+      ALTER TABLE enrollments ADD COLUMN send_as TEXT REFERENCES users(id) ON DELETE SET NULL;
+      ALTER TABLE enrollments ADD COLUMN cc TEXT CHECK (json_valid(cc));
+    `,
+    down: `
+      ALTER TABLE enrollments DROP COLUMN cc;
+      ALTER TABLE enrollments DROP COLUMN send_as;
+      DROP TABLE mail_held;
+      DROP TABLE mail_messages;
+      DROP TABLE mail_conversations;
+      DROP TABLE mailboxes;
+    `,
+  },
+  {
+    version: 68,
+    name: 'calls_notes',
+    up: `
+      -- What was said in a call, a meeting or on a visit, as text. The text is written down on
+      -- this computer, or typed in.
+      CREATE TABLE call_notes (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('call', 'meeting', 'visit')),
+        title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL,
+        transcript TEXT,
+        summary TEXT,
+        warning TEXT,
+        language TEXT,
+        happened_at TEXT NOT NULL,
+        event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
+        created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX call_notes_contact ON call_notes(contact_id);
+      CREATE INDEX call_notes_company ON call_notes(company_id);
+      CREATE INDEX call_notes_deal ON call_notes(deal_id);
+
+      -- The recording, until it is written down, or for as long as the person keeps it.
+      CREATE TABLE call_sounds (
+        note_id TEXT PRIMARY KEY REFERENCES call_notes(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        stored_as TEXT NOT NULL UNIQUE,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+        keep INTEGER NOT NULL CHECK (keep IN (0, 1))
+      ) STRICT;
+
+      -- Where a waiting change came from: the call, the email or the check, and the sentence.
+      CREATE TABLE ai_suggestions (
+        change_id TEXT PRIMARY KEY REFERENCES pending_changes(id) ON DELETE CASCADE,
+        origin TEXT NOT NULL CHECK (origin IN ('call', 'email', 'quality', 'progress')),
+        note_id TEXT REFERENCES call_notes(id) ON DELETE CASCADE,
+        event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        company_id TEXT REFERENCES companies(id) ON DELETE CASCADE,
+        deal_id TEXT REFERENCES deals(id) ON DELETE CASCADE,
+        field TEXT,
+        value TEXT,
+        sentence TEXT
+      ) STRICT;
+      CREATE INDEX ai_suggestions_note ON ai_suggestions(note_id);
+      CREATE INDEX ai_suggestions_contact ON ai_suggestions(contact_id);
+      CREATE INDEX ai_suggestions_company ON ai_suggestions(company_id);
+      CREATE INDEX ai_suggestions_deal ON ai_suggestions(deal_id);
+
+      -- When a deal is ready for a stage, in the owner's own words.
+      CREATE TABLE deal_progress_rules (
+        stage_id TEXT PRIMARY KEY REFERENCES pipeline_stages(id) ON DELETE CASCADE,
+        when_text TEXT NOT NULL CHECK (length(trim(when_text)) > 0),
+        automatic INTEGER NOT NULL DEFAULT 0 CHECK (automatic IN (0, 1)),
+        updated_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE deal_progress_rules;
+      DROP TABLE ai_suggestions;
+      DROP TABLE call_sounds;
+      DROP TABLE call_notes;
+    `,
+  },
+  {
+    version: 69,
+    name: 'signing_contracts',
+    up: `
+      -- Written contracts: standard clauses, templates, and one contract with its versions.
+      CREATE TABLE contract_clauses (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE contract_templates (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        sections TEXT NOT NULL CHECK (json_valid(sections)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE written_contracts (
+        id TEXT PRIMARY KEY,
+        number INTEGER NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('draft', 'sent', 'signed', 'declined')),
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL,
+        quote_id TEXT REFERENCES quotes(id) ON DELETE SET NULL,
+        -- The support contract it is the paper for; its renewal rule then covers this one too.
+        service_contract_id TEXT REFERENCES service_contracts(id) ON DELETE SET NULL,
+        version INTEGER NOT NULL CHECK (version >= 1),
+        sections TEXT NOT NULL CHECK (json_valid(sections)),
+        starts_on TEXT,
+        ends_on TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX idx_written_contracts_contact ON written_contracts (contact_id);
+      CREATE INDEX idx_written_contracts_company ON written_contracts (company_id);
+      CREATE INDEX idx_written_contracts_deal ON written_contracts (deal_id);
+      CREATE TRIGGER written_contracts_signed BEFORE UPDATE OF title, sections, version, status
+        ON written_contracts WHEN OLD.status = 'signed'
+        BEGIN SELECT RAISE(ABORT, 'a signed contract can not change'); END;
+      CREATE TABLE written_contract_versions (
+        id TEXT PRIMARY KEY,
+        written_contract_id TEXT NOT NULL REFERENCES written_contracts(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        sections TEXT NOT NULL CHECK (json_valid(sections)),
+        by_name TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (written_contract_id, version)
+      ) STRICT;
+
+      -- One document sent to one person to sign. The document never changes after it is made,
+      -- and nothing about it changes once it is signed.
+      CREATE TABLE signature_requests (
+        id TEXT PRIMARY KEY,
+        quote_id TEXT REFERENCES quotes(id) ON DELETE CASCADE,
+        written_contract_id TEXT REFERENCES written_contracts(id) ON DELETE CASCADE,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        label TEXT NOT NULL,
+        document BLOB NOT NULL,
+        document_name TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        token TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'signed', 'declined', 'cancelled')),
+        expires_at TEXT NOT NULL,
+        -- The one-time code to their email: asked for on the page, then made and sent here.
+        code_asked_at TEXT,
+        code_hash TEXT,
+        code_sent_at TEXT,
+        codes_sent INTEGER NOT NULL DEFAULT 0,
+        -- Which state of its page the relay has.
+        published TEXT,
+        by_name TEXT,
+        created_at TEXT NOT NULL,
+        finished_at TEXT,
+        evidence TEXT CHECK (evidence IS NULL OR json_valid(evidence)),
+        certificate BLOB,
+        seal TEXT,
+        copy_sent_at TEXT,
+        CHECK ((quote_id IS NULL) <> (written_contract_id IS NULL)),
+        CHECK ((status = 'signed') = (seal IS NOT NULL))
+      ) STRICT;
+      CREATE INDEX idx_signature_requests_quote ON signature_requests (quote_id);
+      CREATE INDEX idx_signature_requests_contract ON signature_requests (written_contract_id);
+      CREATE INDEX idx_signature_requests_contact ON signature_requests (contact_id);
+      CREATE TRIGGER signature_requests_document BEFORE UPDATE OF
+        document, document_name, sha256, label, email, created_at ON signature_requests
+        BEGIN SELECT RAISE(ABORT, 'a document sent for signature can not change'); END;
+      CREATE TRIGGER signature_requests_signed BEFORE UPDATE OF
+        status, finished_at, evidence, certificate, seal ON signature_requests
+        WHEN OLD.status = 'signed'
+        BEGIN SELECT RAISE(ABORT, 'a signed document can not change'); END;
+
+      CREATE TABLE commission_rules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        -- For one person, for everyone with a role, or (neither) for everyone.
+        user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+        role_id TEXT,
+        product_id TEXT REFERENCES products(id) ON DELETE CASCADE,
+        basis TEXT NOT NULL CHECK (basis IN ('won_deals', 'paid_invoices')),
+        rate_bp INTEGER CHECK (rate_bp BETWEEN 0 AND 10000),
+        fixed_cents INTEGER CHECK (fixed_cents >= 0),
+        -- Higher rates from an amount sold in a month: [{"fromCents":..,"rateBp":..}]
+        tiers TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tiers)),
+        starts_on TEXT NOT NULL,
+        ends_on TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK (user_id IS NULL OR role_id IS NULL),
+        CHECK ((rate_bp IS NULL) <> (fixed_cents IS NULL))
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE commission_rules;
+      DROP TABLE signature_requests;
+      DROP TABLE written_contract_versions;
+      DROP TABLE written_contracts;
+      DROP TABLE contract_templates;
+      DROP TABLE contract_clauses;
+    `,
+  },
+  {
+    version: 70,
+    name: 'portal_files',
+    up: `
+      -- What the pay link asks for, so an old link for another amount is never offered.
+      ALTER TABLE invoices ADD COLUMN payment_link_cents INTEGER;
+
+      -- Files the team shares with a customer in their portal. The token encrypts the copy
+      -- on the relay. Shared with one person: the file also has to be on them or their ticket.
+      CREATE TABLE portal_shares (
+        file_id TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        token TEXT NOT NULL UNIQUE,
+        shared_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX portal_shares_contact ON portal_shares(contact_id);
+
+      -- Files customers send from their portal: waiting on the relay, then saved or refused.
+      CREATE TABLE portal_uploads (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        ticket_id TEXT REFERENCES tickets(id) ON DELETE SET NULL,
+        relay_id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'ready', 'refused')),
+        file_id TEXT REFERENCES files(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX portal_uploads_contact ON portal_uploads(contact_id);
+      CREATE INDEX portal_uploads_status ON portal_uploads(status);
+
+      -- A deal's plan, shared with the buyer: in their portal, by a private link, or neither.
+      CREATE TABLE deal_plans (
+        deal_id TEXT PRIMARY KEY REFERENCES deals(id) ON DELETE CASCADE,
+        -- What the buyer sees it is called; the deal's own name stays inside SAM.
+        title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+        in_portal INTEGER NOT NULL DEFAULT 0 CHECK (in_portal IN (0, 1)),
+        token TEXT UNIQUE,
+        token_hash TEXT UNIQUE,
+        expires_at TEXT,
+        updated_at TEXT NOT NULL,
+        CHECK ((token IS NULL) = (token_hash IS NULL) AND (token IS NULL) = (expires_at IS NULL))
+      ) STRICT;
+      CREATE TABLE deal_plan_steps (
+        id TEXT PRIMARY KEY,
+        deal_id TEXT NOT NULL REFERENCES deals(id) ON DELETE CASCADE,
+        title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+        due_on TEXT,
+        who TEXT NOT NULL CHECK (who IN ('us', 'buyer')),
+        done_at TEXT,
+        done_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX deal_plan_steps_deal ON deal_plan_steps(deal_id);
+
+      -- The photo or PDF an expense was read from, with what an expense has no place for.
+      CREATE TABLE expense_receipts (
+        expense_id TEXT PRIMARY KEY REFERENCES expenses(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        stored_as TEXT NOT NULL UNIQUE,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+        sha256 TEXT NOT NULL,
+        shop TEXT,
+        tax_cents INTEGER CHECK (tax_cents >= 0),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX expense_receipts_sha ON expense_receipts(sha256);
+    `,
+    down: `
+      DROP TABLE expense_receipts;
+      DROP TABLE deal_plan_steps;
+      DROP TABLE deal_plans;
+      DROP TABLE portal_uploads;
+      DROP TABLE portal_shares;
+      ALTER TABLE invoices DROP COLUMN payment_link_cents;
+    `,
+  },
+  {
+    version: 71,
+    name: 'record_links',
+    up: `
+      -- What two people are to each other. from_label is what the first one is to the second
+      -- ("Parent"), to_label the other way round ("Child"); alike for spouse or friend.
+      CREATE TABLE contact_link_kinds (
+        id TEXT PRIMARY KEY,
+        from_label TEXT NOT NULL CHECK (from_label <> ''),
+        to_label TEXT NOT NULL CHECK (to_label <> ''),
+        position INTEGER NOT NULL,
+        built_in INTEGER NOT NULL DEFAULT 0 CHECK (built_in IN (0, 1))
+      ) STRICT;
+      INSERT INTO contact_link_kinds (id, from_label, to_label, position, built_in) VALUES
+        ('spouse', 'Spouse', 'Spouse', 1, 1),
+        ('partner', 'Partner', 'Partner', 2, 1),
+        ('parent', 'Parent', 'Child', 3, 1),
+        ('sibling', 'Brother or sister', 'Brother or sister', 4, 1),
+        ('referral', 'Referred by', 'Referred', 5, 1),
+        ('works_with', 'Works with', 'Works with', 6, 1);
+
+      CREATE TABLE contact_links (
+        id TEXT PRIMARY KEY,
+        kind_id TEXT NOT NULL REFERENCES contact_link_kinds(id),
+        from_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        to_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        CHECK (from_id <> to_id),
+        UNIQUE (from_id, to_id, kind_id)
+      ) STRICT;
+      CREATE INDEX contact_links_to ON contact_links(to_id);
+      CREATE INDEX contact_links_kind ON contact_links(kind_id);
+
+      -- Links between the business's own kinds of record, named from both sides.
+      CREATE TABLE custom_relations (
+        id TEXT PRIMARY KEY,
+        from_object_id TEXT NOT NULL REFERENCES custom_objects(id) ON DELETE CASCADE,
+        to_object_id TEXT NOT NULL REFERENCES custom_objects(id) ON DELETE CASCADE,
+        from_label TEXT NOT NULL CHECK (from_label <> ''),
+        to_label TEXT NOT NULL CHECK (to_label <> ''),
+        -- 0: a record links to one other at most; 1: to any number.
+        many INTEGER NOT NULL CHECK (many IN (0, 1)),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX custom_relations_from ON custom_relations(from_object_id);
+      CREATE INDEX custom_relations_to ON custom_relations(to_object_id);
+      CREATE TABLE custom_record_links (
+        relation_id TEXT NOT NULL REFERENCES custom_relations(id) ON DELETE CASCADE,
+        from_id TEXT NOT NULL REFERENCES custom_records(id) ON DELETE CASCADE,
+        to_id TEXT NOT NULL REFERENCES custom_records(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        CHECK (from_id <> to_id),
+        PRIMARY KEY (relation_id, from_id, to_id)
+      ) STRICT;
+      CREATE INDEX custom_record_links_from ON custom_record_links(from_id);
+      CREATE INDEX custom_record_links_to ON custom_record_links(to_id);
+
+      -- Where a person or company is on the map. looked_up is the address it was found by.
+      CREATE TABLE map_places (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT UNIQUE REFERENCES contacts(id) ON DELETE CASCADE,
+        company_id TEXT UNIQUE REFERENCES companies(id) ON DELETE CASCADE,
+        lat REAL NOT NULL CHECK (lat BETWEEN -90 AND 90),
+        lng REAL NOT NULL CHECK (lng BETWEEN -180 AND 180),
+        source TEXT NOT NULL CHECK (source IN ('typed', 'import', 'lookup')),
+        looked_up TEXT,
+        updated_at TEXT NOT NULL,
+        CHECK ((contact_id IS NULL) <> (company_id IS NULL))
+      ) STRICT;
+      -- Each address is asked once; no answer (null) is remembered too.
+      CREATE TABLE address_lookups (
+        address TEXT PRIMARY KEY,
+        lat REAL,
+        lng REAL,
+        asked_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE address_lookups;
+      DROP TABLE map_places;
+      DROP TABLE custom_record_links;
+      DROP TABLE custom_relations;
+      DROP TABLE contact_links;
+      DROP TABLE contact_link_kinds;
+    `,
+  },
+  {
+    version: 72,
+    name: 'email_marketing',
+    up: `
+      -- One set of folders for emails, forms and pages.
+      CREATE TABLE marketing_folders (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      ALTER TABLE email_templates ADD COLUMN folder_id TEXT REFERENCES marketing_folders(id) ON DELETE SET NULL;
+      ALTER TABLE forms ADD COLUMN folder_id TEXT REFERENCES marketing_folders(id) ON DELETE SET NULL;
+      ALTER TABLE landing_pages ADD COLUMN folder_id TEXT REFERENCES marketing_folders(id) ON DELETE SET NULL;
+      -- Pieces of an email written once and used in many.
+      CREATE TABLE email_saved_blocks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0),
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      -- The deal whose details an email used (the ticket has its own column already).
+      ALTER TABLE messages ADD COLUMN deal_id TEXT REFERENCES deals(id) ON DELETE SET NULL;
+    `,
+    down: `
+      ALTER TABLE messages DROP COLUMN deal_id;
+      DROP TABLE email_saved_blocks;
+      ALTER TABLE landing_pages DROP COLUMN folder_id;
+      ALTER TABLE forms DROP COLUMN folder_id;
+      ALTER TABLE email_templates DROP COLUMN folder_id;
+      DROP TABLE marketing_folders;
+    `,
+  },
+  {
+    version: 73,
+    name: 'texts_rewards_reports',
+    up: `
+      -- WhatsApp gets its own permission: agreeing to texts is not agreeing to WhatsApp.
+      ALTER TABLE subscriptions RENAME TO old_subscriptions;
+      CREATE TABLE subscriptions (
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        channel TEXT NOT NULL CHECK (channel IN ('email', 'sms', 'whatsapp')),
+        status TEXT NOT NULL CHECK (status IN ('subscribed', 'unsubscribed')),
+        basis TEXT NOT NULL CHECK (basis IN ('consent', 'legitimate_interest', 'contract', 'withdrawn')),
+        source TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (contact_id, channel)
+      ) STRICT;
+      INSERT INTO subscriptions SELECT * FROM old_subscriptions;
+      DROP TABLE old_subscriptions;
+      ALTER TABLE suppressions RENAME TO old_suppressions;
+      -- Kept by address (not contact) so it survives deleting or re-importing the contact.
+      CREATE TABLE suppressions (
+        channel TEXT NOT NULL CHECK (channel IN ('email', 'sms', 'whatsapp')),
+        address TEXT NOT NULL,
+        reason TEXT NOT NULL CHECK (reason IN ('unsubscribed', 'hard_bounce', 'complaint', 'manual')),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (channel, address)
+      ) STRICT;
+      INSERT INTO suppressions SELECT * FROM old_suppressions;
+      DROP TABLE old_suppressions;
+
+      -- How a text went, and what became of it (asked from the provider).
+      ALTER TABLE messages ADD COLUMN via TEXT CHECK (via IN ('sms', 'whatsapp'));
+      ALTER TABLE messages ADD COLUMN delivery TEXT CHECK (delivery IN ('delivered', 'undelivered'));
+      ALTER TABLE messages ADD COLUMN delivery_checked_at TEXT;
+
+      CREATE TABLE text_campaigns (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (name <> ''),
+        via TEXT NOT NULL CHECK (via IN ('sms', 'whatsapp')),
+        -- What is sent; for WhatsApp the words of the approved template.
+        body TEXT NOT NULL,
+        -- The WhatsApp template as it was when chosen, and what goes in its gaps.
+        template TEXT CHECK (json_valid(template)),
+        segment_id TEXT REFERENCES segments(id) ON DELETE SET NULL,
+        min_age INTEGER CHECK (min_age BETWEEN 13 AND 99),
+        -- It asks people whether they are that age, instead of only writing to who said so.
+        asks_age INTEGER NOT NULL DEFAULT 0 CHECK (asks_age IN (0, 1) AND (asks_age = 0 OR min_age IS NOT NULL)),
+        status TEXT NOT NULL CHECK (status IN ('draft', 'sending', 'paused', 'stopped', 'done')),
+        problem TEXT,
+        created_by TEXT,
+        started_by TEXT,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT
+      ) STRICT;
+      CREATE TABLE text_campaign_people (
+        campaign_id TEXT NOT NULL REFERENCES text_campaigns(id) ON DELETE CASCADE,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'sent', 'skipped', 'failed')),
+        reason TEXT,
+        done_at TEXT,
+        PRIMARY KEY (campaign_id, contact_id)
+      ) STRICT;
+      CREATE INDEX text_campaign_people_contact ON text_campaign_people(contact_id);
+      CREATE INDEX text_campaign_people_message ON text_campaign_people(message_id);
+
+      -- Texts are in the team inbox too: one conversation for each person and channel.
+      ALTER TABLE mail_conversations ADD COLUMN channel TEXT NOT NULL DEFAULT 'email'
+        CHECK (channel IN ('email', 'sms', 'whatsapp'));
+      -- Texts from numbers that belong to no contact, until someone says who it is.
+      CREATE TABLE text_held (
+        id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL UNIQUE,
+        phone TEXT NOT NULL,
+        via TEXT NOT NULL CHECK (via IN ('sms', 'whatsapp')),
+        body TEXT NOT NULL,
+        media TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(media)),
+        received_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE text_files (
+        id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL REFERENCES mail_messages(id) ON DELETE CASCADE,
+        -- Where the provider keeps a received picture, until it is collected.
+        media_url TEXT,
+        name TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0 CHECK (size_bytes >= 0),
+        stored_as TEXT UNIQUE,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'ready', 'refused')),
+        created_at TEXT NOT NULL,
+        CHECK ((status = 'ready') = (stored_as IS NOT NULL))
+      ) STRICT;
+      CREATE INDEX text_files_message ON text_files(message_id);
+
+      -- What someone said about their age, in their own words. birth_date only if the business
+      -- chose to keep it.
+      CREATE TABLE age_checks (
+        contact_id TEXT PRIMARY KEY REFERENCES contacts(id) ON DELETE CASCADE,
+        min_age INTEGER NOT NULL CHECK (min_age BETWEEN 13 AND 99),
+        status TEXT NOT NULL CHECK (status IN ('asked', 'confirmed', 'refused')),
+        asked_at TEXT,
+        answered_at TEXT,
+        words TEXT,
+        how TEXT CHECK (how IN ('text', 'team')),
+        recorded_by TEXT,
+        birth_date TEXT,
+        CHECK ((status = 'asked') = (answered_at IS NULL))
+      ) STRICT;
+
+      -- Who brings customers in, and what they get for it.
+      CREATE TABLE referral_partners (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT UNIQUE REFERENCES contacts(id) ON DELETE SET NULL,
+        code TEXT NOT NULL UNIQUE CHECK (code <> ''),
+        reward TEXT NOT NULL CHECK (reward IN ('percent', 'fixed')),
+        -- Percent in hundredths of a percent, or an amount in cents.
+        value INTEGER NOT NULL CHECK (value > 0 AND (reward = 'fixed' OR value <= 10000)),
+        every_sale INTEGER NOT NULL DEFAULT 0 CHECK (every_sale IN (0, 1)),
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        CHECK (reward = 'percent' OR every_sale = 0)
+      ) STRICT;
+      -- A person is brought in once, by one partner, on the terms of that day.
+      CREATE TABLE referrals (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT NOT NULL UNIQUE REFERENCES contacts(id) ON DELETE CASCADE,
+        partner_id TEXT NOT NULL REFERENCES referral_partners(id) ON DELETE CASCADE,
+        reward TEXT NOT NULL CHECK (reward IN ('percent', 'fixed')),
+        value INTEGER NOT NULL CHECK (value > 0),
+        every_sale INTEGER NOT NULL CHECK (every_sale IN (0, 1)),
+        source TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX referrals_partner ON referrals(partner_id);
+      -- Every change of what a partner is owed; the sum is the balance.
+      CREATE TABLE referral_rewards (
+        id TEXT PRIMARY KEY,
+        partner_id TEXT NOT NULL REFERENCES referral_partners(id) ON DELETE CASCADE,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('earned', 'taken_back', 'paid_out')),
+        amount_cents INTEGER NOT NULL CHECK (amount_cents <> 0),
+        -- What the customer had paid when it was earned.
+        base_cents INTEGER,
+        currency TEXT NOT NULL,
+        note TEXT,
+        recorded_by TEXT,
+        created_at TEXT NOT NULL,
+        CHECK ((kind = 'earned') = (amount_cents > 0))
+      ) STRICT;
+      CREATE INDEX referral_rewards_partner ON referral_rewards(partner_id);
+      CREATE INDEX referral_rewards_invoice ON referral_rewards(invoice_id);
+
+      -- Every change of someone's points; the sum is the balance.
+      CREATE TABLE loyalty_points (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('earned', 'taken_back', 'spent', 'returned', 'expired', 'adjusted')),
+        points INTEGER NOT NULL CHECK (points <> 0),
+        base_cents INTEGER,
+        -- The discount that points paid for.
+        credit_note_id TEXT REFERENCES credit_notes(id) ON DELETE SET NULL,
+        note TEXT,
+        recorded_by TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX loyalty_points_contact ON loyalty_points(contact_id, created_at);
+      CREATE INDEX loyalty_points_invoice ON loyalty_points(invoice_id);
+
+      -- Days on which a number was unusual, so nobody is told twice.
+      CREATE TABLE number_alerts (
+        metric TEXT NOT NULL,
+        day TEXT NOT NULL,
+        direction TEXT NOT NULL CHECK (direction IN ('up', 'down')),
+        value REAL NOT NULL,
+        usual REAL NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (metric, day)
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE number_alerts;
+      DROP TABLE loyalty_points;
+      DROP TABLE referral_rewards;
+      DROP TABLE referrals;
+      DROP TABLE referral_partners;
+      DROP TABLE age_checks;
+      DROP TABLE text_files;
+      DROP TABLE text_held;
+      DELETE FROM mail_conversations WHERE channel <> 'email';
+      ALTER TABLE mail_conversations DROP COLUMN channel;
+      DROP TABLE text_campaign_people;
+      DROP TABLE text_campaigns;
+      ALTER TABLE messages DROP COLUMN delivery_checked_at;
+      ALTER TABLE messages DROP COLUMN delivery;
+      ALTER TABLE messages DROP COLUMN via;
+      DELETE FROM subscriptions WHERE channel = 'whatsapp';
+      DELETE FROM suppressions WHERE channel = 'whatsapp';
+      ALTER TABLE subscriptions RENAME TO old_subscriptions;
+      CREATE TABLE subscriptions (
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        channel TEXT NOT NULL CHECK (channel IN ('email', 'sms')),
+        status TEXT NOT NULL CHECK (status IN ('subscribed', 'unsubscribed')),
+        basis TEXT NOT NULL CHECK (basis IN ('consent', 'legitimate_interest', 'contract', 'withdrawn')),
+        source TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (contact_id, channel)
+      ) STRICT;
+      INSERT INTO subscriptions SELECT * FROM old_subscriptions;
+      DROP TABLE old_subscriptions;
+      ALTER TABLE suppressions RENAME TO old_suppressions;
+      -- Kept by address (not contact) so it survives deleting or re-importing the contact.
+      CREATE TABLE suppressions (
+        channel TEXT NOT NULL CHECK (channel IN ('email', 'sms')),
+        address TEXT NOT NULL,
+        reason TEXT NOT NULL CHECK (reason IN ('unsubscribed', 'hard_bounce', 'complaint', 'manual')),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (channel, address)
+      ) STRICT;
+      INSERT INTO suppressions SELECT * FROM old_suppressions;
+      DROP TABLE old_suppressions;
+    `,
+  },
+  {
+    version: 74,
+    name: 'forms_payments',
+    up: `
+      -- Files people sent with a website form: held with an entry a person must look at, then
+      -- waiting on the relay, then saved or refused. "dropped": the relay still has to forget it.
+      CREATE TABLE form_files (
+        id TEXT PRIMARY KEY,
+        form_id TEXT NOT NULL,
+        field_key TEXT NOT NULL,
+        entry_key TEXT NOT NULL,
+        relay_id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+        status TEXT NOT NULL CHECK (status IN ('held', 'waiting', 'ready', 'refused', 'dropped')),
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        file_id TEXT REFERENCES files(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        CHECK ((contact_id IS NULL) = (status IN ('held', 'dropped')))
+      ) STRICT;
+      CREATE INDEX form_files_contact ON form_files(contact_id);
+      CREATE INDEX form_files_entry ON form_files(entry_key);
+
+      -- A customer's agreement that a repeat invoice is paid from their saved card. Stripe keeps
+      -- the card; here are only the words they agreed to, when, the most it may be, and Stripe's
+      -- ids. card_label is like "Visa ending 4242".
+      CREATE TABLE card_agreements (
+        id TEXT PRIMARY KEY,
+        recurring_id TEXT NOT NULL REFERENCES recurring_invoices(id) ON DELETE CASCADE,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK (status IN ('asked', 'active', 'stopped')),
+        consent TEXT NOT NULL CHECK (length(trim(consent)) > 0),
+        max_cents INTEGER NOT NULL CHECK (max_cents > 0),
+        currency TEXT NOT NULL,
+        customer_id TEXT NOT NULL,
+        session_id TEXT UNIQUE,
+        payment_method TEXT,
+        card_label TEXT,
+        asked_at TEXT NOT NULL,
+        agreed_at TEXT,
+        stopped_at TEXT,
+        stopped_by TEXT CHECK (stopped_by IN ('customer', 'team', 'new card', 'no answer', 'finished')),
+        CHECK (status <> 'active' OR (agreed_at IS NOT NULL AND payment_method IS NOT NULL)),
+        CHECK ((status = 'stopped') = (stopped_at IS NOT NULL AND stopped_by IS NOT NULL))
+      ) STRICT;
+      CREATE UNIQUE INDEX card_agreements_open ON card_agreements(recurring_id, status)
+        WHERE status <> 'stopped';
+      CREATE INDEX card_agreements_contact ON card_agreements(contact_id);
+      -- What was agreed never changes afterwards.
+      CREATE TRIGGER card_agreements_words BEFORE UPDATE OF consent, max_cents, currency
+        ON card_agreements BEGIN SELECT RAISE(ABORT, 'an agreement can not change'); END;
+      -- One try to charge an invoice. Saved before Stripe is asked, so it can never go out twice.
+      CREATE TABLE card_charges (
+        id TEXT PRIMARY KEY,
+        agreement_id TEXT NOT NULL REFERENCES card_agreements(id) ON DELETE CASCADE,
+        invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+        amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+        status TEXT NOT NULL CHECK (status IN ('sending', 'paid', 'failed')),
+        problem TEXT,
+        told_customer_at TEXT,
+        created_at TEXT NOT NULL,
+        finished_at TEXT
+      ) STRICT;
+      CREATE UNIQUE INDEX card_charges_once ON card_charges(invoice_id) WHERE status <> 'failed';
+      CREATE INDEX card_charges_agreement ON card_charges(agreement_id);
+      -- What a form, an event or a booking page asks people to pay online.
+      CREATE TABLE online_prices (
+        id TEXT PRIMARY KEY,
+        form_id TEXT UNIQUE REFERENCES forms(id) ON DELETE CASCADE,
+        page_id TEXT UNIQUE REFERENCES booking_pages(id) ON DELETE CASCADE,
+        gathering_id TEXT UNIQUE REFERENCES gatherings(id) ON DELETE CASCADE,
+        cents INTEGER NOT NULL CHECK (cents > 0),
+        currency TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK ((form_id IS NOT NULL) + (page_id IS NOT NULL) + (gathering_id IS NOT NULL) = 1)
+      ) STRICT;
+      -- Stripe's page for a price. price_id has no link: money on an old page still counts.
+      CREATE TABLE pay_links (
+        link_id TEXT PRIMARY KEY,
+        price_id TEXT NOT NULL,
+        url TEXT NOT NULL CHECK (url LIKE 'https://%'),
+        cents INTEGER NOT NULL CHECK (cents > 0),
+        currency TEXT NOT NULL,
+        checked_at TEXT,
+        retired_at TEXT,
+        closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1)),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE UNIQUE INDEX pay_links_open ON pay_links(price_id) WHERE retired_at IS NULL;
+      -- Who was asked to pay what. ref is in the address of the page they pay on.
+      CREATE TABLE online_payments (
+        id TEXT PRIMARY KEY,
+        ref TEXT NOT NULL UNIQUE,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        price_id TEXT,
+        form_id TEXT REFERENCES forms(id) ON DELETE SET NULL,
+        gathering_id TEXT REFERENCES gatherings(id) ON DELETE SET NULL,
+        booking_id TEXT REFERENCES bookings(id) ON DELETE SET NULL,
+        what TEXT NOT NULL,
+        cents INTEGER NOT NULL CHECK (cents > 0),
+        currency TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'paid', 'released', 'dropped')),
+        email_at TEXT,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        paid_at TEXT,
+        CHECK ((status = 'paid') = (paid_at IS NOT NULL))
+      ) STRICT;
+      CREATE INDEX online_payments_contact ON online_payments(contact_id);
+      CREATE INDEX online_payments_form ON online_payments(form_id);
+      CREATE INDEX online_payments_gathering ON online_payments(gathering_id);
+      CREATE INDEX online_payments_booking ON online_payments(booking_id);
+      CREATE INDEX online_payments_invoice ON online_payments(invoice_id);
+      -- Every payment Stripe told about, so none is counted twice. Says nothing about who paid.
+      CREATE TABLE pay_sessions (
+        session_id TEXT PRIMARY KEY,
+        ref TEXT,
+        cents INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        paid_at TEXT NOT NULL,
+        seen_at TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('new', 'done'))
+      ) STRICT;
+      -- Surveys with the business's own questions. last_question: numbers never used again.
+      CREATE TABLE own_surveys (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        intro TEXT,
+        thank_you TEXT NOT NULL,
+        questions TEXT NOT NULL CHECK (json_valid(questions)),
+        last_question INTEGER NOT NULL,
+        active INTEGER NOT NULL CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      -- contact_id is empty for the open link. source_ref: the personal link, or the relay's item.
+      CREATE TABLE own_survey_answers (
+        id TEXT PRIMARY KEY,
+        survey_id TEXT NOT NULL REFERENCES own_surveys(id) ON DELETE CASCADE,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        source_ref TEXT NOT NULL UNIQUE,
+        answers TEXT NOT NULL CHECK (json_valid(answers)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX own_survey_answers_survey ON own_survey_answers(survey_id, updated_at);
+      CREATE INDEX own_survey_answers_contact ON own_survey_answers(contact_id);
+      -- Looking through the business's own website: the newest reports.
+      CREATE TABLE site_checks (
+        id TEXT PRIMARY KEY,
+        address TEXT NOT NULL,
+        report TEXT NOT NULL CHECK (json_valid(report)),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      -- What customers might ask an AI service, and what it answered when someone here asked.
+      CREATE TABLE ai_search_questions (
+        id TEXT PRIMARY KEY,
+        question TEXT NOT NULL CHECK (length(trim(question)) > 0),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE ai_search_answers (
+        id TEXT PRIMARY KEY,
+        question_id TEXT NOT NULL REFERENCES ai_search_questions(id) ON DELETE CASCADE,
+        service TEXT NOT NULL CHECK (length(trim(service)) > 0),
+        asked_on TEXT NOT NULL,
+        named INTEGER NOT NULL CHECK (named IN (0, 1)),
+        linked INTEGER NOT NULL CHECK (linked IN (0, 1)),
+        others TEXT,
+        note TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX ai_search_answers_question ON ai_search_answers(question_id, asked_on);
+      -- Rooms and equipment that bookings need, and what each booking page takes of them.
+      CREATE TABLE booking_resources (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        quantity INTEGER NOT NULL CHECK (quantity >= 0),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE booking_page_resources (
+        page_id TEXT NOT NULL REFERENCES booking_pages(id) ON DELETE CASCADE,
+        resource_id TEXT NOT NULL REFERENCES booking_resources(id),
+        amount INTEGER NOT NULL CHECK (amount > 0),
+        per TEXT NOT NULL CHECK (per IN ('time', 'person')),
+        PRIMARY KEY (page_id, resource_id)
+      ) STRICT;
+      CREATE INDEX booking_page_resources_resource ON booking_page_resources(resource_id);
+      -- What an e-invoice says about a customer, kept for their next invoice.
+      CREATE TABLE e_invoice_buyers (
+        id TEXT PRIMARY KEY,
+        company_id TEXT REFERENCES companies(id) ON DELETE CASCADE,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        vat_id TEXT,
+        registration_id TEXT,
+        street TEXT NOT NULL,
+        city TEXT NOT NULL,
+        postcode TEXT NOT NULL,
+        country TEXT NOT NULL CHECK (length(country) = 2),
+        reference TEXT,
+        updated_at TEXT NOT NULL,
+        CHECK ((company_id IS NULL) <> (contact_id IS NULL))
+      ) STRICT;
+      CREATE INDEX e_invoice_buyers_company ON e_invoice_buyers(company_id);
+      CREATE INDEX e_invoice_buyers_contact ON e_invoice_buyers(contact_id);
+      -- Cards Stripe still has to forget, after a customer stopped or was erased.
+      CREATE TABLE cards_to_forget (payment_method TEXT PRIMARY KEY) STRICT;
+    `,
+    down: `
+      DROP TABLE cards_to_forget;
+      DROP TABLE e_invoice_buyers;
+      DROP TABLE booking_page_resources;
+      DROP TABLE booking_resources;
+      DROP TABLE ai_search_answers;
+      DROP TABLE ai_search_questions;
+      DROP TABLE site_checks;
+      DROP TABLE own_survey_answers;
+      DROP TABLE own_surveys;
+      DROP TABLE pay_sessions;
+      DROP TABLE online_payments;
+      DROP TABLE pay_links;
+      DROP TABLE online_prices;
+      DROP TABLE card_charges;
+      DROP TABLE card_agreements;
+      DROP TABLE form_files;
+    `,
+  },
+  {
+    version: 75,
+    name: 'support_field_work',
+    up: `
+      -- Kinds of ticket. fields: [{"field": "custom.room", "required": true}], the ticket
+      -- fields this kind asks for, in order.
+      CREATE TABLE ticket_types (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0),
+        fields TEXT NOT NULL CHECK (json_valid(fields)),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      ALTER TABLE tickets ADD COLUMN type_id TEXT REFERENCES ticket_types(id) ON DELETE SET NULL;
+      CREATE INDEX tickets_type ON tickets(type_id);
+      -- "When the room is a kitchen, add these steps": what makes a ticket's plan adapt.
+      CREATE TABLE ticket_plan_rules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(name)) > 0),
+        conditions TEXT NOT NULL CHECK (json_valid(conditions)),
+        steps TEXT NOT NULL CHECK (json_valid(steps)),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      -- The rules that fit a ticket now, so a step someone removed is not added again.
+      CREATE TABLE ticket_plan_on (
+        ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+        rule_id TEXT NOT NULL REFERENCES ticket_plan_rules(id) ON DELETE CASCADE,
+        PRIMARY KEY (ticket_id, rule_id)
+      ) STRICT;
+      CREATE INDEX ticket_plan_on_rule ON ticket_plan_on(rule_id);
+      ALTER TABLE ticket_steps ADD COLUMN rule_id TEXT
+        REFERENCES ticket_plan_rules(id) ON DELETE SET NULL;
+      -- What the AI thinks of the customer's last message: a hint for people, never a trigger.
+      CREATE TABLE ticket_hints (
+        ticket_id TEXT PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL,
+        mood TEXT NOT NULL CHECK (mood IN ('calm', 'worried', 'upset', 'angry')),
+        intent TEXT NOT NULL
+          CHECK (intent IN ('question', 'problem', 'complaint', 'cancel', 'buy', 'thanks', 'other')),
+        -- Someone said it was wrong.
+        dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1)),
+        made_at TEXT NOT NULL
+      ) STRICT;
+      -- A major problem: one main ticket with one lead, and a review once it is over.
+      CREATE TABLE major_problems (
+        id TEXT PRIMARY KEY,
+        ticket_id TEXT NOT NULL UNIQUE REFERENCES tickets(id) ON DELETE CASCADE,
+        lead_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        -- Where its public updates go, once there is one.
+        incident_id TEXT REFERENCES status_incidents(id) ON DELETE SET NULL,
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        cause TEXT,
+        went_well TEXT,
+        change_next TEXT,
+        reviewed_at TEXT,
+        reviewed_by TEXT
+      ) STRICT;
+      -- A question only the customer can answer. The answer is kept as a salted hash only.
+      CREATE TABLE caller_questions (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT NOT NULL UNIQUE REFERENCES contacts(id) ON DELETE CASCADE,
+        question TEXT NOT NULL CHECK (length(trim(question)) > 0),
+        answer_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      -- Each time someone checked who is calling. code_hash goes once the check is over.
+      CREATE TABLE caller_checks (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        ticket_id TEXT REFERENCES tickets(id) ON DELETE SET NULL,
+        user_name TEXT,
+        method TEXT NOT NULL CHECK (method IN ('email', 'text', 'question')),
+        code_hash TEXT,
+        tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'passed', 'failed')),
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        finished_at TEXT
+      ) STRICT;
+      CREATE INDEX caller_checks_contact ON caller_checks(contact_id, created_at);
+      -- Work at the customer's place: who goes, when, in what order, what was done.
+      CREATE TABLE field_jobs (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+        details TEXT,
+        address TEXT,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        ticket_id TEXT REFERENCES tickets(id) ON DELETE SET NULL,
+        -- The booking it was made from; each makes one visit.
+        booking_id TEXT UNIQUE REFERENCES bookings(id) ON DELETE SET NULL,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        day TEXT NOT NULL,
+        -- A time agreed with the customer, like 09:30, where the business is.
+        at_time TEXT,
+        minutes INTEGER NOT NULL CHECK (minutes > 0),
+        position INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL CHECK (status IN ('planned', 'done', 'cancelled')),
+        work_done TEXT,
+        signed_name TEXT,
+        -- Strokes "x,y x,y;..." on a sheet of 600 by 200, as in signature requests.
+        signed_drawing TEXT,
+        signed_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        done_at TEXT
+      ) STRICT;
+      CREATE INDEX field_jobs_day ON field_jobs(day, user_id);
+      CREATE INDEX field_jobs_contact ON field_jobs(contact_id);
+      CREATE INDEX field_jobs_company ON field_jobs(company_id);
+      CREATE INDEX field_jobs_ticket ON field_jobs(ticket_id);
+      -- Photos taken there. The file itself is on the visit's ticket or customer.
+      CREATE TABLE field_job_photos (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES field_jobs(id) ON DELETE CASCADE,
+        file_id TEXT NOT NULL UNIQUE REFERENCES files(id) ON DELETE CASCADE
+      ) STRICT;
+      CREATE INDEX field_job_photos_job ON field_job_photos(job_id);
+      -- The distance behind a mileage expense, with the rate as it was that day.
+      CREATE TABLE mileage_claims (
+        expense_id TEXT PRIMARY KEY REFERENCES expenses(id) ON DELETE CASCADE,
+        -- Tenths of a mile or kilometre, and thousandths of the currency for each one.
+        distance_tenths INTEGER NOT NULL CHECK (distance_tenths > 0),
+        unit TEXT NOT NULL CHECK (unit IN ('mile', 'km')),
+        rate_thousandths INTEGER NOT NULL CHECK (rate_thousandths > 0),
+        from_place TEXT NOT NULL,
+        to_place TEXT NOT NULL,
+        user_name TEXT
+      ) STRICT;
+      -- When work on a task starts, for its bar on a project's timeline.
+      ALTER TABLE tasks ADD COLUMN starts_on TEXT;
+    `,
+    down: `
+      ALTER TABLE tasks DROP COLUMN starts_on;
+      DROP TABLE mileage_claims;
+      DROP TABLE field_job_photos;
+      DROP TABLE field_jobs;
+      DROP TABLE caller_checks;
+      DROP TABLE caller_questions;
+      DROP TABLE major_problems;
+      DROP TABLE ticket_hints;
+      ALTER TABLE ticket_steps DROP COLUMN rule_id;
+      DROP TABLE ticket_plan_on;
+      DROP TABLE ticket_plan_rules;
+      DROP INDEX tickets_type;
+      ALTER TABLE tickets DROP COLUMN type_id;
+      DROP TABLE ticket_types;
+    `,
+  },
+  {
+    version: 76,
+    name: 'automation_stock',
+    up: `
+      -- Who made each version of an automation, and the version that runs while a newer one
+      -- waits for a colleague's look (null: the newest one runs).
+      ALTER TABLE workflow_versions ADD COLUMN made_by TEXT REFERENCES users(id) ON DELETE SET NULL;
+      ALTER TABLE workflows ADD COLUMN live_version INTEGER;
+      CREATE TABLE workflow_checks (
+        id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'approved', 'declined')),
+        note TEXT,
+        asked_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        asked_at TEXT NOT NULL,
+        decided_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        decided_at TEXT,
+        answer TEXT,
+        UNIQUE (workflow_id, version),
+        FOREIGN KEY (workflow_id, version) REFERENCES workflow_versions(workflow_id, version) ON DELETE CASCADE
+      ) STRICT;
+
+      -- The business's own PDF layouts, filled in by an automation.
+      CREATE TABLE pdf_layouts (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (length(trim(name)) > 0),
+        heading TEXT NOT NULL,
+        body TEXT NOT NULL,
+        footer TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      -- More accounts of one app. The secret of each is kept apart, with the other secrets.
+      CREATE TABLE app_accounts (
+        id TEXT PRIMARY KEY,
+        app TEXT NOT NULL,
+        name TEXT NOT NULL COLLATE NOCASE CHECK (length(trim(name)) > 0),
+        created_at TEXT NOT NULL,
+        UNIQUE (app, name)
+      ) STRICT;
+
+      -- Discord channels SAM reads, and which contact each person there is.
+      CREATE TABLE discord_channels (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        last_message_id TEXT,
+        checked_at TEXT,
+        problem TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE discord_people (
+        discord_id TEXT PRIMARY KEY,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX discord_people_contact ON discord_people(contact_id);
+
+      -- Connections that stay open while another app pushes messages.
+      CREATE TABLE live_links (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (length(trim(name)) > 0),
+        url TEXT NOT NULL,
+        email_field TEXT NOT NULL,
+        per_minute INTEGER NOT NULL CHECK (per_minute BETWEEN 1 AND 60),
+        active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1)),
+        used INTEGER NOT NULL DEFAULT 0,
+        nobody INTEGER NOT NULL DEFAULT 0,
+        dropped INTEGER NOT NULL DEFAULT 0,
+        connected_at TEXT,
+        last_message_at TEXT,
+        problem TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+
+      -- Where stock is. What was counted before is all in the first place.
+      CREATE TABLE stock_places (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (length(trim(name)) > 0),
+        archived_at TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO stock_places (id, name, created_at)
+        VALUES ('main', 'Main place', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+
+      DROP INDEX stock_movements_product;
+      DROP INDEX stock_movements_invoice;
+      ALTER TABLE stock_movements RENAME TO stock_movements_before;
+      CREATE TABLE stock_movements (
+        id TEXT PRIMARY KEY,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        place_id TEXT NOT NULL REFERENCES stock_places(id),
+        quantity INTEGER NOT NULL CHECK (quantity <> 0),
+        reason TEXT NOT NULL CHECK (reason IN ('received', 'sold', 'returned', 'damaged', 'used', 'counted', 'moved')),
+        note TEXT,
+        order_id TEXT REFERENCES purchase_orders(id) ON DELETE SET NULL,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        by_name TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO stock_movements (id, product_id, place_id, quantity, reason, note, order_id, invoice_id, by_name, created_at)
+        SELECT id, product_id, 'main', quantity, reason, note, order_id, invoice_id, by_name, created_at
+        FROM stock_movements_before;
+      DROP TABLE stock_movements_before;
+      CREATE INDEX stock_movements_product ON stock_movements(product_id, created_at);
+      CREATE INDEX stock_movements_invoice ON stock_movements(invoice_id);
+      CREATE INDEX stock_movements_place ON stock_movements(place_id, product_id);
+      -- Where an order's goods go, and where an invoice takes from; null is the main place.
+      ALTER TABLE purchase_orders ADD COLUMN place_id TEXT REFERENCES stock_places(id);
+      ALTER TABLE invoices ADD COLUMN stock_place_id TEXT REFERENCES stock_places(id);
+
+      ALTER TABLE products ADD COLUMN barcode TEXT;
+      CREATE UNIQUE INDEX products_barcode ON products(barcode);
+    `,
+    down: `
+      DROP INDEX products_barcode;
+      ALTER TABLE products DROP COLUMN barcode;
+      ALTER TABLE invoices DROP COLUMN stock_place_id;
+      ALTER TABLE purchase_orders DROP COLUMN place_id;
+
+      -- A move takes from one place what it adds to another, so totals stay the same without them.
+      DROP INDEX stock_movements_place;
+      DROP INDEX stock_movements_product;
+      DROP INDEX stock_movements_invoice;
+      ALTER TABLE stock_movements RENAME TO stock_movements_after;
+      CREATE TABLE stock_movements (
+        id TEXT PRIMARY KEY,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        quantity INTEGER NOT NULL CHECK (quantity <> 0),
+        reason TEXT NOT NULL CHECK (reason IN ('received', 'sold', 'returned', 'damaged', 'used', 'counted')),
+        note TEXT,
+        order_id TEXT REFERENCES purchase_orders(id) ON DELETE SET NULL,
+        by_name TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      ALTER TABLE stock_movements ADD COLUMN invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL;
+      INSERT INTO stock_movements (id, product_id, quantity, reason, note, order_id, by_name, created_at, invoice_id)
+        SELECT id, product_id, quantity, reason, note, order_id, by_name, created_at, invoice_id
+        FROM stock_movements_after WHERE reason <> 'moved';
+      DROP TABLE stock_movements_after;
+      CREATE INDEX stock_movements_product ON stock_movements(product_id, created_at);
+      CREATE INDEX stock_movements_invoice ON stock_movements(invoice_id);
+      DROP TABLE stock_places;
+
+      DROP TABLE live_links;
+      DROP TABLE discord_people;
+      DROP TABLE discord_channels;
+      DROP TABLE app_accounts;
+      DROP TABLE pdf_layouts;
+      DROP TABLE workflow_checks;
+      -- An automation whose newest version nobody checked goes on running the checked one.
+      UPDATE workflows SET current_version = live_version WHERE live_version IS NOT NULL;
+      ALTER TABLE workflows DROP COLUMN live_version;
+      ALTER TABLE workflow_versions DROP COLUMN made_by;
+    `,
+  },
+  {
+    version: 77,
+    name: 'shops_moving_in',
+    up: `
+      -- Online shops whose orders come in. The keys are kept apart, with the other secrets.
+      CREATE TABLE shops (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('shopify', 'woocommerce', 'etsy')),
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        address TEXT NOT NULL UNIQUE,
+        -- Everything changed in the shop before this moment is here; null until all of it came in.
+        synced_to TEXT,
+        checked_at TEXT,
+        problem TEXT,
+        -- The email about a basket left behind; null is off.
+        basket_template_id TEXT REFERENCES email_templates(id) ON DELETE SET NULL,
+        basket_hours INTEGER NOT NULL DEFAULT 4 CHECK (basket_hours BETWEEN 1 AND 72),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE shop_orders (
+        id TEXT PRIMARY KEY,
+        shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+        external_id TEXT NOT NULL,
+        number TEXT NOT NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        currency TEXT NOT NULL,
+        total_cents INTEGER NOT NULL CHECK (total_cents >= 0),
+        -- What the shop really got for it, and what went back out of that.
+        paid_cents INTEGER NOT NULL CHECK (paid_cents >= 0),
+        refunded_cents INTEGER NOT NULL CHECK (refunded_cents >= 0),
+        cancelled INTEGER NOT NULL CHECK (cancelled IN (0, 1)),
+        -- [{"name", "quantity"}]
+        items TEXT NOT NULL,
+        ordered_at TEXT NOT NULL,
+        -- When the money came; null while nothing was paid.
+        paid_at TEXT,
+        UNIQUE (shop_id, external_id)
+      ) STRICT;
+      CREATE INDEX shop_orders_contact ON shop_orders(contact_id, ordered_at);
+      CREATE INDEX shop_orders_paid ON shop_orders(paid_at);
+      CREATE TABLE shop_products (
+        shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+        external_id TEXT NOT NULL,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        -- 1 when it was added for the shop, so the shop's name and price are followed.
+        made_here INTEGER NOT NULL CHECK (made_here IN (0, 1)),
+        PRIMARY KEY (shop_id, external_id)
+      ) STRICT;
+      CREATE INDEX shop_products_product ON shop_products(product_id);
+      CREATE TABLE shop_baskets (
+        id TEXT PRIMARY KEY,
+        shop_id TEXT NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+        external_id TEXT NOT NULL,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        currency TEXT NOT NULL,
+        total_cents INTEGER NOT NULL CHECK (total_cents >= 0),
+        items TEXT NOT NULL,
+        url TEXT NOT NULL,
+        left_at TEXT NOT NULL,
+        bought INTEGER NOT NULL DEFAULT 0 CHECK (bought IN (0, 1)),
+        emailed_at TEXT,
+        UNIQUE (shop_id, external_id)
+      ) STRICT;
+      CREATE INDEX shop_baskets_contact ON shop_baskets(contact_id);
+
+      -- Moving in from another program: each time, and what it made or filled in.
+      CREATE TABLE moves (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL CHECK (source IN ('hubspot', 'mailchimp', 'salesforce')),
+        by_name TEXT,
+        report TEXT NOT NULL,
+        made_at TEXT NOT NULL,
+        undone_at TEXT
+      ) STRICT;
+      CREATE TABLE move_records (
+        move_id TEXT NOT NULL REFERENCES moves(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('contact', 'company', 'deal', 'note', 'task', 'pipeline')),
+        -- The id the other program gave it, so moving again finds it.
+        external_id TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        made INTEGER NOT NULL CHECK (made IN (0, 1)),
+        -- What was filled in on a record that was here already: {"field": value}.
+        filled TEXT,
+        -- The record's own last change when the move ended.
+        stamp TEXT,
+        PRIMARY KEY (move_id, kind, external_id)
+      ) STRICT;
+      CREATE INDEX move_records_external ON move_records(kind, external_id);
+      CREATE INDEX move_records_record ON move_records(record_id);
+
+      -- What each starter pack added, so adding it again adds nothing twice.
+      CREATE TABLE starter_pack_items (
+        pack TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('field', 'pipeline', 'template', 'automation')),
+        item TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        PRIMARY KEY (pack, kind, item)
+      ) STRICT;
+
+      -- The browser add-on's own keys. Each can only add people, for whoever made it.
+      CREATE TABLE addon_keys (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        key_hash TEXT NOT NULL UNIQUE,
+        -- The add-on that used it first; no other one can use it.
+        origin TEXT,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE addon_keys;
+      DROP TABLE starter_pack_items;
+      DROP TABLE move_records;
+      DROP TABLE moves;
+      DROP TABLE shop_baskets;
+      DROP TABLE shop_products;
+      DROP TABLE shop_orders;
+      DROP TABLE shops;
+    `,
+  },
+  {
+    version: 78,
+    name: 'ai_front_door',
+    up: `
+      -- What customers' AI assistants asked for. A person decides about everything except a
+      -- look-up, which the customer proves is theirs with a one-time code. The words (details,
+      -- email) go once it is decided; reference is the assistant's secret, kept until answered.
+      CREATE TABLE assistant_asks (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('booking', 'quote', 'support', 'lookup')),
+        -- What it calls itself; nothing proves it.
+        assistant TEXT NOT NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        email TEXT,
+        details TEXT,
+        reference TEXT,
+        check_id TEXT REFERENCES caller_checks(id) ON DELETE SET NULL,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'approved', 'declined', 'answered', 'expired')),
+        -- Not sent to the relay yet.
+        answer TEXT,
+        result_type TEXT CHECK (result_type IN ('booking', 'deal', 'ticket')),
+        result_id TEXT,
+        source_key TEXT NOT NULL UNIQUE,
+        received_at TEXT NOT NULL,
+        decided_at TEXT
+      ) STRICT;
+      CREATE INDEX assistant_asks_received ON assistant_asks(received_at);
+      CREATE INDEX assistant_asks_contact ON assistant_asks(contact_id);
+      -- How often each assistant did what, by day; nothing about whom it was for.
+      CREATE TABLE assistant_visits (
+        day TEXT NOT NULL,
+        assistant TEXT NOT NULL,
+        action TEXT NOT NULL,
+        visits INTEGER NOT NULL CHECK (visits > 0),
+        PRIMARY KEY (day, assistant, action)
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE assistant_visits;
+      DROP TABLE assistant_asks;
+    `,
+  },
+  {
+    version: 79,
+    name: 'ai_reach',
+    up: `
+      -- What was looked up on the web: the exact words that left, and the pages that were read.
+      CREATE TABLE web_lookups (
+        id TEXT PRIMARY KEY,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        way TEXT NOT NULL CHECK (way IN ('pages', 'wikipedia', 'brave')),
+        sent TEXT NOT NULL,
+        pages TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(pages)),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX web_lookups_at ON web_lookups(created_at);
+
+      -- Team members who may ask SAM from their phone or from Slack, each confirmed with a code.
+      CREATE TABLE reach_people (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        via TEXT NOT NULL CHECK (via IN ('text', 'slack')),
+        address TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (via, address),
+        UNIQUE (user_id, via)
+      ) STRICT;
+      CREATE TABLE reach_codes (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        via TEXT NOT NULL CHECK (via IN ('text', 'slack')),
+        address TEXT,
+        code_hash TEXT NOT NULL,
+        tries INTEGER NOT NULL DEFAULT 0,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, via)
+      ) STRICT;
+      -- What they asked. The words go once there is an answer: the AI's own log has them.
+      CREATE TABLE reach_messages (
+        id TEXT PRIMARY KEY,
+        external_id TEXT NOT NULL UNIQUE,
+        person_id TEXT NOT NULL REFERENCES reach_people(id) ON DELETE CASCADE,
+        channel TEXT NOT NULL,
+        body TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'answered', 'left', 'failed')),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX reach_messages_person ON reach_messages(person_id, created_at);
+    `,
+    down: `
+      DROP TABLE reach_messages;
+      DROP TABLE reach_codes;
+      DROP TABLE reach_people;
+      DROP TABLE web_lookups;
+    `,
+  },
+  {
+    version: 80,
+    name: 'other_computers',
+    up: `
+      -- The ways in from outside this computer. No row, or open = 0: closed. Settings is JSON
+      -- (the network card, the address, whether changes may be asked for).
+      CREATE TABLE outside_doors (
+        door TEXT PRIMARY KEY CHECK (door IN ('network', 'elsewhere', 'phones', 'ai')),
+        open INTEGER NOT NULL CHECK (open IN (0, 1)),
+        settings TEXT NOT NULL CHECK (json_valid(settings)),
+        changed_at TEXT NOT NULL
+      ) STRICT;
+      -- Sign-ins that came through one of the first two; they count nowhere else.
+      CREATE TABLE outside_sessions (
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+        door TEXT NOT NULL CHECK (door IN ('network', 'elsewhere')),
+        address TEXT NOT NULL,
+        browser TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL
+      ) STRICT;
+      -- A paired phone acts for one person. Its key is a sealed secret (phone:<id>), gone as
+      -- soon as the phone is cut off. last_number: messages count up, so none works twice.
+      CREATE TABLE phones (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        channel TEXT NOT NULL UNIQUE,
+        pin_hash TEXT,
+        wrong_pins INTEGER NOT NULL DEFAULT 0,
+        last_number INTEGER NOT NULL DEFAULT 0,
+        unlocked_until TEXT,
+        push TEXT CHECK (push IS NULL OR json_valid(push)),
+        push_details INTEGER NOT NULL DEFAULT 0 CHECK (push_details IN (0, 1)),
+        told_until TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT,
+        cut_off_at TEXT,
+        cut_off_why TEXT,
+        CHECK (cut_off_at IS NULL OR push IS NULL)
+      ) STRICT;
+      CREATE INDEX phones_user ON phones(user_id);
+      -- Online AI apps (Claude, ChatGPT) that somebody let in, with hashes of their keys only.
+      CREATE TABLE outside_ai_apps (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        client_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        may_ask_changes INTEGER NOT NULL CHECK (may_ask_changes IN (0, 1)),
+        access_hash TEXT NOT NULL UNIQUE,
+        access_until TEXT NOT NULL,
+        refresh_hash TEXT NOT NULL UNIQUE,
+        old_refresh_hash TEXT,
+        created_at TEXT NOT NULL,
+        ends_at TEXT NOT NULL,
+        last_used_at TEXT,
+        cut_off_at TEXT
+      ) STRICT;
+      CREATE INDEX outside_ai_apps_user ON outside_ai_apps(user_id);
+    `,
+    down: `
+      DROP TABLE outside_ai_apps;
+      DROP TABLE phones;
+      DROP TABLE outside_sessions;
+      DROP TABLE outside_doors;
+    `,
+  },
+  {
+    version: 81,
+    name: 'public_api_languages',
+    up: `
+      -- A key made before this only sends people and events ("events"); it gains nothing.
+      ALTER TABLE api_keys ADD COLUMN access TEXT NOT NULL DEFAULT 'events'
+        CHECK (access IN ('events', 'read', 'change'));
+      -- Whose role, limits and hidden fields the key has; null for keys that only send events.
+      ALTER TABLE api_keys ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE;
+      -- The parts of SAM it reaches, as a JSON list; null for all.
+      ALTER TABLE api_keys ADD COLUMN parts TEXT;
+      ALTER TABLE api_keys ADD COLUMN may_send INTEGER NOT NULL DEFAULT 0
+        CHECK (may_send IN (0, 1));
+
+      -- What a change through a key answered, so that asking again repeats the answer, not the change.
+      CREATE TABLE api_answers (
+        key_id TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+        repeat_key TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        -- Null while the first request is still running.
+        status INTEGER,
+        answer TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (key_id, repeat_key)
+      ) STRICT;
+      CREATE INDEX api_answers_created ON api_answers(created_at);
+
+      -- Where SAM's own log is sent, for a team that watches its programs in one place.
+      CREATE TABLE log_targets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        kind TEXT NOT NULL CHECK (kind IN ('otlp', 'webhook')),
+        url TEXT NOT NULL,
+        topics TEXT NOT NULL,
+        with_names INTEGER NOT NULL DEFAULT 0 CHECK (with_names IN (0, 1)),
+        audit_cursor TEXT NOT NULL,
+        event_cursor TEXT NOT NULL,
+        sent_count INTEGER NOT NULL DEFAULT 0,
+        failures_in_row INTEGER NOT NULL DEFAULT 0,
+        next_try_at TEXT,
+        last_sent_at TEXT,
+        last_error TEXT,
+        stopped_at TEXT,
+        stopped_reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      -- The language of someone's screens; null follows English.
+      ALTER TABLE users ADD COLUMN language TEXT;
+    `,
+    down: `
+      ALTER TABLE users DROP COLUMN language;
+      DROP TABLE log_targets;
+      DROP TABLE api_answers;
+      ALTER TABLE api_keys DROP COLUMN may_send;
+      ALTER TABLE api_keys DROP COLUMN parts;
+      ALTER TABLE api_keys DROP COLUMN user_id;
+      ALTER TABLE api_keys DROP COLUMN access;
+    `,
+  },
 ];

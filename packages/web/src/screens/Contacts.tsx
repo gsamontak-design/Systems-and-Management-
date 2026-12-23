@@ -25,9 +25,12 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { say } from '../language.js';
 import { ActionButton, SpecField, cleanValues, type FormValues } from '../kit.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
+import { EmailAddressesCard } from './EmailExtras.js';
 import { ContactEmails } from './Marketing.js';
+import { PreferenceLinkCard, SuggestedCard } from './EmailTools.js';
 import { PortalCard } from './Service.js';
 import {
   ConsentCard,
@@ -39,13 +42,23 @@ import {
 
 export { STAGES, stageText } from '../stages.js';
 import { STAGES, stageText } from '../stages.js';
-import { recordPatch, useNeededFields } from '../recordFields.js';
+import { customSpecs, recordPatch, useNeededFields, type CustomField } from '../recordFields.js';
 
 import { ContactPlaybook } from './Playbooks.js';
+import { AiBadge, BulkLabels, LabelChips, LabelFilter, RecordLabels } from '../care.js';
 import { DEAL_ROLES } from './Deals.js';
 import { ContractsCard } from './Contracts.js';
+import { WrittenContractsCard } from './WrittenContracts.js';
+import { StatementCard } from './MoneyExtras.js';
 import { HealthCard } from './Health.js';
 import { ProjectsCard } from './Projects.js';
+import { NearbyCard } from './CustomerMap.js';
+import { PeopleLinksCard } from './PeopleLinks.js';
+import { CallNotesCard } from './CallNotes.js';
+import { CallerCheckCard } from './CallerCheck.js';
+import { restoreLink } from './Restore.js';
+import { LoggedFields } from './Work.js';
+import { CustomerValueCard } from './WorkReports.js';
 import {
   FilesCard,
   HistoryCard,
@@ -55,6 +68,10 @@ import {
   TimelineCard,
   type SamEvent,
 } from './RecordCards.js';
+import { PointsCard } from './Rewards.js';
+import { ShopOrdersCard } from './Shops.js';
+import { AgeCard } from './Texts.js';
+import { OthersOn } from '../others.js';
 
 type Can = (op: string) => boolean;
 
@@ -62,6 +79,7 @@ export function Contacts({ can }: { can: Can }) {
   const [search, setSearch] = useState('');
   const [stage, setStage] = useState('');
   const [owner, setOwner] = useState('');
+  const [label, setLabel] = useState('');
   const [adding, setAdding] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const team = useTeam();
@@ -70,6 +88,7 @@ export function Contacts({ can }: { can: Can }) {
     ...(search.trim() === '' ? {} : { search: search.trim() }),
     ...(stage === '' ? {} : { lifecycleStage: stage }),
     ...(owner === '' ? {} : { ownerId: owner }),
+    ...(label === '' ? {} : { label }),
   });
   return (
     <>
@@ -101,6 +120,7 @@ export function Contacts({ can }: { can: Can }) {
           ))}
         </select>
         <OwnerFilter team={team} value={owner} onChange={setOwner} />
+        <LabelFilter type="contact" value={label} onChange={setLabel} version={list.data} />
         {can('createContact') ? (
           <button
             type="button"
@@ -126,7 +146,9 @@ export function Contacts({ can }: { can: Can }) {
       {picked.length > 0 && can('bulkContacts') ? (
         <BulkBar
           ids={picked}
+          canRestore={can('restoreRecords')}
           team={team}
+          reload={list.reload}
           done={() => {
             setPicked([]);
             list.reload();
@@ -181,7 +203,11 @@ export function Contacts({ can }: { can: Can }) {
                   </td>
                 ) : null}
                 <td>
-                  <a href={`#/contacts/${c.id}`}>{personName(c)}</a>
+                  <span className="row">
+                    <a href={`#/contacts/${c.id}`}>{personName(c)}</a>
+                    <AiBadge by={c.madeByAi} />
+                    <LabelChips labels={c.labels} />
+                  </span>
                 </td>
                 <td>{c.email ?? '—'}</td>
                 <td>
@@ -199,8 +225,21 @@ export function Contacts({ can }: { can: Can }) {
   );
 }
 
-/** Changes the picked contacts at once: owner, stage, an automation, or archive. */
-function BulkBar({ ids, team, done }: { ids: string[]; team: Team; done: () => void }) {
+/** Changes the picked contacts at once: owner, labels, stage, an automation, or archive. */
+function BulkBar({
+  ids,
+  canRestore,
+  team,
+  reload,
+  done,
+}: {
+  ids: string[];
+  canRestore: boolean;
+  team: Team;
+  /** After a change that leaves the same people picked. */
+  reload: () => void;
+  done: () => void;
+}) {
   const workflows = useLoad<{ id: string; name: string }[]>('workflows', { status: 'active' });
   const lists = useLoad<Segment[]>('segments');
   const [kind, setKind] = useState('owner');
@@ -313,7 +352,11 @@ function BulkBar({ ids, team, done }: { ids: string[]; team: Team; done: () => v
         >
           Apply
         </button>
+        {canRestore ? (
+          <a href={restoreLink('contact', ids)}>Bring them back to a past date</a>
+        ) : null}
       </div>
+      <BulkLabels type="contact" ids={ids} done={reload} />
       <ErrorNote error={error} />
       {result === null ? null : <p role="status">{result}</p>}
     </Card>
@@ -421,6 +464,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
   const lists = useLoad<{ id: string; name: string }[]>('contactLists', { contactId: id });
   const [summary, setSummary] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [filesAdded, setFilesAdded] = useState(0);
   const action = useAction();
   const team = useTeam();
   const reload = () => {
@@ -432,7 +476,9 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
   const { contact: c } = card.data;
   return (
     <>
+      <OthersOn kind="contact" id={id} writing={editing} />
       <Header title={personName(c)}>
+        <AiBadge by={c.madeByAi} full />
         <Badge>{stageText(c.lifecycleStage)}</Badge>
         <Badge tone="good">score {card.data.score.score}</Badge>
         {can('updateContact') ? (
@@ -487,6 +533,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
           </button>
         ) : null}
       </Header>
+      <RecordLabels type="contact" id={id} labels={c.labels} can={can} saved={reload} />
       <ErrorNote error={action.error} />
       {summary === null ? null : (
         <Card title="AI summary">
@@ -578,13 +625,15 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
                 <a href={`#/tickets/${t.id}`}>
                   #{t.number} {t.subject}
                 </a>{' '}
-                <Badge>{t.status}</Badge>
+                <Badge>{say(t.status)}</Badge>
               </li>
             ))}
             {card.data.invoices.map((i) => (
               <li key={i.id}>
                 Invoice INV-{i.number} {money(i.totalCents, i.currency)}{' '}
-                <Badge tone={i.overdue ? 'bad' : 'plain'}>{i.overdue ? 'overdue' : i.status}</Badge>
+                <Badge tone={i.overdue ? 'bad' : 'plain'}>
+                  {say(i.overdue ? 'overdue' : i.status)}
+                </Badge>
               </li>
             ))}
             {card.data.records.map((r) => (
@@ -602,19 +651,44 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
           ) : null}
         </Card>
       </div>
+      <PeopleLinksCard key={id} contactId={id} name={personName(c)} can={can} />
+      <NearbyCard key={`near ${id}`} type="contact" id={id} can={can} />
+      <CallerCheckCard key={`caller ${id}`} contactId={id} can={can} />
       <HealthCard type="contact" id={id} can={can} />
+      <CustomerValueCard type="contact" id={id} />
+      <ShopOrdersCard key={`shop ${id}`} contactId={id} />
+      <StatementCard of={{ contactId: id }} people={[c]} can={can} />
       <ContractsCard link={{ contactId: id }} can={can} />
+      <WrittenContractsCard key={`contracts ${id}`} link={{ contactId: id }} can={can} />
       <ProjectsCard link={{ contactId: id }} can={can} />
-      <FilesCard recordType="contact" recordId={id} can={can} />
-      <ConsentCard contactId={id} can={can} />
-      <ContactEmails contactId={id} can={can} />
+      <FilesCard key={filesAdded} recordType="contact" recordId={id} can={can} />
+      <EmailAddressesCard contactId={id} version={c.updatedAt} can={can} onChange={reload} />
+      <ConsentCard key={c.updatedAt} contactId={id} can={can} />
+      {c.email === null ? null : <PreferenceLinkCard key={`link ${id}`} contactId={id} can={can} />}
+      <AgeCard key={`age ${id}`} contactId={id} can={can} />
+      <PointsCard key={`points ${id}`} contactId={id} can={can} />
+      {can('suggestedProducts') ? <SuggestedCard contactId={id} /> : null}
+      <ContactEmails
+        contactId={id}
+        can={can}
+        onFile={() => {
+          setFilesAdded((n) => n + 1);
+        }}
+      />
       <ContactRuns contactId={id} can={can} />
       {can('logActivity') ? <LogActivity contactId={id} saved={reload} /> : null}
+      <CallNotesCard type="contact" id={id} can={can} changed={reload} />
       <ContactPlaybook contactId={id} can={can} saved={reload} />
       {can('portalLinks') ? <PortalCard contactId={id} can={can} /> : null}
       <TimelineCard items={timeline.data?.items ?? []} error={timeline.error} />
       {can('history') ? (
-        <HistoryCard recordType="contact" recordId={id} version={c.updatedAt} />
+        <HistoryCard
+          recordType="contact"
+          recordId={id}
+          version={c.updatedAt}
+          can={can}
+          undone={reload}
+        />
       ) : null}
       {can('eraseContact') ? <PrivacyCard contactId={id} /> : null}
     </>
@@ -695,6 +769,12 @@ function ContactRuns({ contactId, can }: { contactId: string; can: (op: string) 
     status: 'active',
   });
   const [workflowId, setWorkflowId] = useState('');
+  const senders = useLoad<{ id: string; name: string; address: string }[]>(
+    can('enroll') ? 'mailSenders' : null,
+  );
+  const [sendAs, setSendAs] = useState('');
+  const [cc, setCc] = useState('');
+  const sender = senders.data?.find((s) => s.id === sendAs);
   const action = useAction();
   const busy = new Set(
     (runs.data ?? []).filter((r) => r.status === 'active').map((r) => r.workflowId),
@@ -750,15 +830,62 @@ function ContactRuns({ contactId, can }: { contactId: string; can: (op: string) 
             disabled={workflowId === '' || action.busy}
             onClick={() => {
               void action
-                .run(() => call('enroll', { workflowId, contactId }))
-                .then(() => {
-                  setWorkflowId('');
+                .run(() => {
+                  const copies = cc.split(/[\s,;]+/).filter((x) => x !== '');
+                  return call('enroll', {
+                    workflowId,
+                    contactId,
+                    ...(sendAs === '' ? {} : { sendAs }),
+                    ...(copies.length === 0 ? {} : { cc: copies }),
+                  });
+                })
+                .then((ok) => {
+                  if (ok) {
+                    setWorkflowId('');
+                    setSendAs('');
+                    setCc('');
+                  }
                   runs.reload();
                 });
             }}
           >
             Start
           </button>
+        </div>
+      )}
+      {workflowId === '' ? null : (
+        <div className="form-grid">
+          {senders.data === null || senders.data.length === 0 ? null : (
+            <Field label="Its emails come from">
+              <select
+                value={sendAs}
+                onChange={(e) => {
+                  setSendAs(e.target.value);
+                }}
+              >
+                <option value="">The business, as usual</option>
+                {senders.data.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          <Field label="Copy each email to (optional)">
+            <input
+              value={cc}
+              onChange={(e) => {
+                setCc(e.target.value);
+              }}
+            />
+          </Field>
+          {sender === undefined ? null : (
+            <p className="muted small">
+              Signed by {sender.name} and sent from {sender.address}. Emails still go only to people
+              who agreed to get them.
+            </p>
+          )}
         </div>
       )}
       <ErrorNote error={action.error ?? runs.error} />
@@ -778,6 +905,9 @@ function LogActivity({ contactId, saved }: { contactId: string; saved: () => voi
   const [notes, setNotes] = useState('');
   const [minutes, setMinutes] = useState('');
   const [done, setDone] = useState<string | null>(null);
+  const fields = useLoad<CustomField[]>('customFields', { objectType: 'activity' });
+  const specs = customSpecs(fields.data ?? []);
+  const [own, setOwn] = useState<FormValues>({});
   const action = useAction();
   return (
     <Card title="Log a call or meeting">
@@ -794,14 +924,18 @@ function LogActivity({ contactId, saved }: { contactId: string; saved: () => voi
                   outcome,
                   ...(notes.trim() === '' ? {} : { notes: notes.trim() }),
                   ...(minutes === '' ? {} : { minutes: Number(minutes) }),
+                  ...(specs.length === 0
+                    ? {}
+                    : { custom: recordPatch(specs, cleanValues(specs, own)).custom }),
                 },
               }),
             )
             .then((ok) => {
               if (!ok) return;
-              setDone(`Logged the ${kind}.`);
+              setDone(kind === 'call' ? 'Logged the call.' : 'Logged the meeting.');
               setNotes('');
               setMinutes('');
+              setOwn({});
               saved();
             });
         }}
@@ -827,7 +961,7 @@ function LogActivity({ contactId, saved }: { contactId: string; saved: () => voi
         >
           {OUTCOMES[kind].map((o) => (
             <option key={o} value={o}>
-              {o}
+              {say(o)}
             </option>
           ))}
         </select>
@@ -849,6 +983,7 @@ function LogActivity({ contactId, saved }: { contactId: string; saved: () => voi
             setNotes(e.target.value);
           }}
         />
+        <LoggedFields fields={specs} values={own} onChange={setOwn} />
         <button type="submit" className="primary" disabled={action.busy}>
           Log it
         </button>

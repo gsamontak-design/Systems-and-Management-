@@ -2,6 +2,7 @@ import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { getRelayConnection, relayPublicBaseUrl } from '../relay/relay.js';
 import { listForms } from './forms.js';
+import { formState } from './heldEntries.js';
 
 /**
  * Website pop-ups: a form with pop-up settings can also appear over the business's own
@@ -23,7 +24,7 @@ export async function publishPopups(
   const conn = getRelayConnection(ctx);
   if (conn === null) throw new SamError('VALIDATION', 'The relay is not connected yet');
   const popups = listForms(ctx).flatMap((f) =>
-    f.popup === null
+    f.popup === null || formState(ctx, f).closed
       ? []
       : [
           {

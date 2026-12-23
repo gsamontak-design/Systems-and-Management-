@@ -2,8 +2,9 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { isSamError } from '@sam/core';
+import { fileKeyStore, isSamError, keychainStore } from '@sam/core';
 import { parseAppArgs, startApp } from './app.js';
+import { readFileVault } from './diskEncryption.js';
 
 try {
   const options = parseAppArgs(process.argv.slice(2), process.env, homedir(), process.platform);
@@ -20,12 +21,33 @@ try {
           ...(process.env.SAM_AI_DIR === undefined ? {} : { dir: process.env.SAM_AI_DIR }),
         }
       : undefined;
+  // Beside the engine: the program that writes down recordings, on macOS 26 and newer.
+  const speechHelper =
+    process.env.SAM_SPEECH ?? fileURLToPath(new URL('../SamSpeech', import.meta.url));
   // If another program already uses the port, take one of the next ten.
+  // The connector for Claude and Codex: beside this file in SAM.app, else where it is built.
+  const bundled = fileURLToPath(new URL('./mcp.mjs', import.meta.url));
+  const aiApp = {
+    node: process.execPath,
+    script: existsSync(bundled)
+      ? bundled
+      : fileURLToPath(new URL('../../mcp/dist/main.js', import.meta.url)),
+  };
+  // On a server without a keychain, the owner may keep the key in a file of its own.
+  const keyFile = process.env.SAM_KEY_FILE;
   const app = await startApp({
     ...options,
     webDir,
     portTries: 10,
+    aiApp,
+    relayFile: fileURLToPath(new URL('./sam-relay.js', import.meta.url)),
     ...(localAi === undefined ? {} : { localAi }),
+    ...(existsSync(speechHelper) ? { speechHelper } : {}),
+    ...(process.platform === 'darwin'
+      ? { keyStore: (id: string) => keychainStore(id), fileVault: readFileVault }
+      : keyFile === undefined
+        ? {}
+        : { keyStore: () => fileKeyStore(keyFile) }),
   });
   process.stdout.write(`SAM is open at ${app.url}\n`);
   const stop = () => {

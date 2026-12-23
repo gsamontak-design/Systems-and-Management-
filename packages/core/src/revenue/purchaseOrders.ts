@@ -5,6 +5,7 @@ import { notFound, parseInput } from '../crm/validation.js';
 import { currencyInput, defaultCurrency, moneyInput, toCents } from './money.js';
 import { getProduct } from './products.js';
 import { changeStock, getStock, insertMovement } from './stock.js';
+import { MAIN_PLACE, usablePlace } from './stockPlaces.js';
 import { getSupplier } from './suppliers.js';
 
 /**
@@ -38,6 +39,9 @@ export interface PurchaseOrder {
   currency: string;
   expectedOn: string | null;
   notes: string | null;
+  /** Where its goods go into stock. */
+  placeId: string;
+  placeName: string;
   totalCents: number;
   lines: PurchaseOrderLine[];
   orderedAt: string | null;
@@ -56,6 +60,8 @@ interface OrderRow {
   currency: string;
   expected_on: string | null;
   notes: string | null;
+  place_id: string | null;
+  place_name: string;
   ordered_at: string | null;
   received_at: string | null;
   cancelled_at: string | null;
@@ -72,8 +78,9 @@ interface LineRow {
   unit_cost_cents: number;
 }
 
-const SELECT = `SELECT o.*, s.name AS supplier_name FROM purchase_orders o
-  JOIN suppliers s ON s.id = o.supplier_id`;
+const SELECT = `SELECT o.*, s.name AS supplier_name, p.name AS place_name FROM purchase_orders o
+  JOIN suppliers s ON s.id = o.supplier_id
+  JOIN stock_places p ON p.id = coalesce(o.place_id, '${MAIN_PLACE}')`;
 
 function fromRow(ctx: Ctx, r: OrderRow): PurchaseOrder {
   const lines = (
@@ -97,6 +104,8 @@ function fromRow(ctx: Ctx, r: OrderRow): PurchaseOrder {
     currency: r.currency,
     expectedOn: r.expected_on,
     notes: r.notes,
+    placeId: r.place_id ?? MAIN_PLACE,
+    placeName: r.place_name,
     totalCents: lines.reduce((n, l) => n + l.quantity * l.unitCostCents, 0),
     lines,
     orderedAt: r.ordered_at,
@@ -122,6 +131,7 @@ const updateSchema = z
     currency: currencyInput,
     expectedOn: z.iso.date().nullable(),
     notes: z.string().trim().max(5000).nullable(),
+    placeId: z.string().min(1),
     lines: z.array(lineSchema).min(1).max(200),
   })
   .partial()
@@ -181,8 +191,8 @@ export function createPurchaseOrder(ctx: Ctx, input: PurchaseOrderInput): Purcha
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
-        `INSERT INTO purchase_orders (id, number, supplier_id, status, currency, expected_on, notes, created_at, updated_at)
-         VALUES (?, (SELECT coalesce(max(number), 0) + 1 FROM purchase_orders), ?, 'draft', ?, ?, ?, ?, ?)`,
+        `INSERT INTO purchase_orders (id, number, supplier_id, status, currency, expected_on, notes, place_id, created_at, updated_at)
+         VALUES (?, (SELECT coalesce(max(number), 0) + 1 FROM purchase_orders), ?, 'draft', ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -190,6 +200,7 @@ export function createPurchaseOrder(ctx: Ctx, input: PurchaseOrderInput): Purcha
         v.currency ?? defaultCurrency(ctx),
         v.expectedOn ?? null,
         v.notes ?? null,
+        usablePlace(ctx, v.placeId).id,
         at,
         at,
       );
@@ -218,7 +229,7 @@ export function updatePurchaseOrder(
   ctx.db.transaction(() => {
     ctx.db
       .prepare(
-        `UPDATE purchase_orders SET supplier_id = ?, currency = ?, expected_on = ?, notes = ?, updated_at = ?
+        `UPDATE purchase_orders SET supplier_id = ?, currency = ?, expected_on = ?, notes = ?, place_id = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -226,6 +237,7 @@ export function updatePurchaseOrder(
         v.currency ?? o.currency,
         v.expectedOn === undefined ? o.expectedOn : v.expectedOn,
         v.notes === undefined ? o.notes : v.notes,
+        usablePlace(ctx, v.placeId ?? o.placeId).id,
         timestamp(ctx),
         id,
       );
@@ -318,6 +330,7 @@ export function receivePurchaseOrder(ctx: Ctx, id: string, input: ReceiveInput):
             quantity: item.quantity,
             reason: 'received',
             orderId: o.id,
+            placeId: o.placeId,
           });
         });
       }

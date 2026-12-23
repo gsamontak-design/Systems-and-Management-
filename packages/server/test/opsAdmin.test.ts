@@ -88,6 +88,7 @@ describe('app API: admin area', () => {
     expect(await ok('inboundWebhooks')).toEqual({
       hooks: [expect.objectContaining({ id: hook.id })],
       relayAddress: null,
+      relayReplies: false,
     });
     saveRelayConnection(ctx, {
       url: 'https://relay.invalid',
@@ -96,6 +97,7 @@ describe('app API: admin area', () => {
     });
     expect(await ok('inboundWebhooks')).toMatchObject({
       relayAddress: 'https://relay.invalid/s/site_abcdefghijklmnop',
+      relayReplies: false,
     });
     const off = await ok<{ disabledAt: string | null }>('setInboundWebhookDisabled', {
       id: hook.id,

@@ -2,16 +2,22 @@ import { SamError } from '../errors.js';
 import { getCompany, isBranchOf, logCompanyChanges, type Company } from './companies.js';
 import {
   getContact,
+  insertOtherEmail,
+  mainEmailLabel,
   LIFECYCLE_STAGES,
   TRACKED_FIELDS,
   type Contact,
   type LifecycleStage,
 } from './contacts.js';
+import { retargetSuggestions } from '../calls/suggestions.js';
+import { moveLinks } from './contactLinks.js';
 import { timestamp, type Ctx } from './context.js';
 import { calculateFields } from './customFields.js';
 import { recordEvent, reassignCompanyEvents, reassignContactEvents } from '../events/events.js';
 import { mergeGuests } from '../marketing/gatherings.js';
+import { mergePartners } from '../revenue/rewards.js';
 import { logChanges, moveHistory } from './history.js';
+import { mergedLabels } from './labels.js';
 import { normalizeCompanyName, normalizeDomain } from './normalize.js';
 
 export type DuplicateReason = 'same_phone' | 'same_email_alias' | 'same_name_and_company';
@@ -103,10 +109,20 @@ export function findDuplicateContacts(ctx: Ctx): DuplicateGroup[] {
        WHERE archived_at IS NULL ORDER BY id`,
     )
     .all() as Row[];
+  const others = new Map<string, string[]>();
+  for (const o of ctx.db.prepare('SELECT contact_id, address FROM contact_emails').all() as {
+    contact_id: string;
+    address: string;
+  }[]) {
+    others.set(o.contact_id, [...(others.get(o.contact_id) ?? []), o.address]);
+  }
   const records = rows.map((r) => {
     const keys: [string, DuplicateReason][] = [];
     if (r.phone !== null) keys.push([`p:${phoneIdentity(r.phone)}`, 'same_phone']);
     if (r.email !== null) keys.push([`e:${emailIdentity(r.email)}`, 'same_email_alias']);
+    for (const other of others.get(r.id) ?? []) {
+      keys.push([`e:${emailIdentity(other)}`, 'same_email_alias']);
+    }
     if (r.first_name !== null && r.last_name !== null && r.company_id !== null) {
       const name = `${r.first_name} ${r.last_name}`.toLowerCase().replace(/\s+/g, ' ');
       keys.push([`n:${name}|${r.company_id}`, 'same_name_and_company']);
@@ -121,6 +137,8 @@ const rank = (s: LifecycleStage) => (s === 'other' ? -1 : LIFECYCLE_STAGES.index
 /** Tables whose rows simply point at a contact (no one-per-contact rule), moved on merge. */
 const CONTACT_LINKS = [
   'identities',
+  'discord_people',
+  'mail_conversations',
   'messages',
   'tasks',
   'notes',
@@ -136,8 +154,25 @@ const CONTACT_LINKS = [
   'assets',
   'projects',
   'service_contracts',
+  'written_contracts',
+  'signature_requests',
   'recurring_tickets',
   'sales_orders',
+  'portal_shares',
+  'call_notes',
+  'ai_suggestions',
+  'portal_uploads',
+  'form_files',
+  'card_agreements',
+  'online_payments',
+  'own_survey_answers',
+  'e_invoice_buyers',
+  'caller_checks',
+  'assistant_asks',
+  'field_jobs',
+  'loyalty_points',
+  'shop_orders',
+  'shop_baskets',
 ] as const;
 
 /**
@@ -161,10 +196,35 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
     ctx.db
       .prepare('UPDATE OR IGNORE segment_members SET contact_id = ? WHERE contact_id = ?')
       .run(p.id, d.id);
+    moveLinks(ctx, d.id, p.id);
+    // One of each per person: the primary keeps theirs.
+    for (const table of ['age_checks', 'text_campaign_people', 'referrals', 'referral_partners']) {
+      ctx.db
+        .prepare(`UPDATE OR IGNORE ${table} SET contact_id = ? WHERE contact_id = ?`)
+        .run(p.id, d.id);
+    }
+    mergePartners(ctx, d.id, p.id);
+    // Where the primary is on the map stays; without a place it takes the duplicate's.
+    ctx.db
+      .prepare('UPDATE OR IGNORE map_places SET contact_id = ? WHERE contact_id = ?')
+      .run(p.id, d.id);
+    retargetSuggestions(ctx, 'contact_id', d.id, p.id);
     // Everything else that belongs to the duplicate moves too, so deleting it loses nothing.
+    ctx.db.prepare('UPDATE move_records SET record_id = ? WHERE record_id = ?').run(p.id, d.id);
     for (const table of CONTACT_LINKS) {
       ctx.db.prepare(`UPDATE ${table} SET contact_id = ? WHERE contact_id = ?`).run(p.id, d.id);
     }
+    ctx.db
+      .prepare('UPDATE OR IGNORE caller_questions SET contact_id = ? WHERE contact_id = ?')
+      .run(p.id, d.id);
+    // Their addresses all stay. Marketing goes where the primary gets it now.
+    const duplicateLabel = mainEmailLabel(ctx, d.id);
+    ctx.db
+      .prepare(
+        `UPDATE contact_emails SET contact_id = ?, marketing = CASE WHEN ? THEN 0 ELSE marketing END
+         WHERE contact_id = ?`,
+      )
+      .run(p.id, p.email === null ? 0 : 1, d.id);
     mergeGuests(ctx, d.id, p.id);
     reassignContactEvents(ctx, d.id, p.id);
     moveHistory(ctx, 'contact', d.id, p.id);
@@ -179,7 +239,7 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
       .prepare(
         `UPDATE contacts SET email = ?, first_name = ?, last_name = ?, phone = ?, company_id = ?,
            lifecycle_stage = ?, source = ?, country = ?, region = ?, postcode = ?, custom = ?,
-           updated_at = ? WHERE id = ?`,
+           labels = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         p.email ?? d.email,
@@ -191,9 +251,17 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
         p.source ?? d.source,
         ...mergedPlace(p, d),
         JSON.stringify(calculateFields(ctx, 'contact', { ...d.custom, ...p.custom })),
+        mergedLabels(p.labels, d.labels),
         at,
         p.id,
       );
+    if (d.email !== null) {
+      if (p.email === null) {
+        ctx.db
+          .prepare('UPDATE contacts SET email_label = ? WHERE id = ?')
+          .run(duplicateLabel, p.id);
+      } else insertOtherEmail(ctx, p.id, d.email, duplicateLabel ?? 'other', at);
+    }
     logChanges(ctx, 'contact', p, getContact(ctx, p.id), TRACKED_FIELDS);
     recordEvent(ctx, {
       type: 'contact.merged',
@@ -279,11 +347,16 @@ const COMPANY_LINKS = [
   'assets',
   'time_entries',
   'hour_blocks',
+  'e_invoice_buyers',
   'projects',
   'service_contracts',
+  'written_contracts',
   'expenses',
   'recurring_tickets',
   'sales_orders',
+  'call_notes',
+  'ai_suggestions',
+  'field_jobs',
 ] as const;
 
 /**
@@ -305,10 +378,14 @@ export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string)
       throw new SamError('VALIDATION', `${p.name} is archived. Bring it back before merging.`);
     }
     const at = timestamp(ctx);
+    retargetSuggestions(ctx, 'company_id', d.id, p.id);
     for (const table of COMPANY_LINKS) {
       ctx.db.prepare(`UPDATE ${table} SET company_id = ? WHERE company_id = ?`).run(p.id, d.id);
     }
     ctx.db.prepare('UPDATE companies SET parent_id = ? WHERE parent_id = ?').run(p.id, d.id);
+    ctx.db
+      .prepare('UPDATE OR IGNORE map_places SET company_id = ? WHERE company_id = ?')
+      .run(p.id, d.id);
     reassignCompanyEvents(ctx, d.id, p.id);
     moveHistory(ctx, 'company', d.id, p.id);
     // The duplicate gives up its domain (domains are unique) so the primary can take it.
@@ -322,8 +399,8 @@ export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string)
     ctx.db
       .prepare(
         `UPDATE companies SET domain = ?, industry = ?, owner_id = ?, parent_id = ?, country = ?,
-           region = ?, postcode = ?, employees = ?, price_list_id = ?, custom = ?, updated_at = ?
-         WHERE id = ?`,
+           region = ?, postcode = ?, employees = ?, price_list_id = ?, custom = ?,
+           labels = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         p.domain ?? d.domain,
@@ -334,6 +411,7 @@ export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string)
         p.employees ?? d.employees,
         p.priceListId ?? d.priceListId,
         JSON.stringify(calculateFields(ctx, 'company', { ...d.custom, ...p.custom })),
+        mergedLabels(p.labels, d.labels),
         at,
         p.id,
       );

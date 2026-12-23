@@ -1,3 +1,5 @@
+import { NearbyCard } from './CustomerMap.js';
+import type { LinkKind } from './PeopleLinks.js';
 import { useRef, useState, type ReactNode } from 'react';
 import {
   call,
@@ -10,7 +12,7 @@ import {
   type Page,
   type PriceList,
 } from '../api.js';
-import { ActionButton, SpecForm, Tabs, opt, type FieldSpec } from '../kit.js';
+import { ActionButton, DATE_RANGES, SpecForm, Tabs, opt, type FieldSpec } from '../kit.js';
 import {
   Badge,
   Card,
@@ -33,15 +35,24 @@ import {
   type CustomField,
 } from '../recordFields.js';
 import { EntryRulesCard } from './EntryRules.js';
+import { PersonalDetailsCard } from './EmailTools.js';
+import { FieldEditor } from './FieldTools.js';
+import { DuplicateGroups } from './MergeMany.js';
 import { FilesCard, HistoryCard, OwnFields } from './RecordCards.js';
 import { ContractsCard } from './Contracts.js';
+import { StatementCard } from './MoneyExtras.js';
 import { EquipmentCard } from './Equipment.js';
 import { HealthCard } from './Health.js';
 import { ProjectsCard } from './Projects.js';
+import { CustomerValueCard } from './WorkReports.js';
 import { SimilarPeopleCard } from './MarketingExtras.js';
 import { ContactPicker } from './Marketing.js';
+import { CallNotesCard } from './CallNotes.js';
 import { STAGES, stageText } from '../stages.js';
 import { OwnerSelect, useTeam } from '../owners.js';
+import { AiBadge, BulkLabels, LabelChips, LabelFilter, RecordLabels } from '../care.js';
+import { saveRecord } from '../saveRecord.js';
+import { OthersOn } from '../others.js';
 
 type Can = (op: string) => boolean;
 
@@ -54,10 +65,16 @@ export function ContactTabs({ current, can }: { current: string; can: Can }) {
         { path: 'companies', label: 'Companies', show: can('companies') },
         { path: 'lists', label: 'Lists', show: can('segments') },
         { path: 'import', label: 'Import', show: can('importContacts') },
+        { path: 'move-in', label: 'Move in', show: can('moves') },
         { path: 'duplicates', label: 'Duplicates', show: can('duplicates') },
+        { path: 'quality', label: 'Data quality', show: can('dataQuality') },
+        { path: 'email-check', label: 'Email check', show: can('checkAddresses') },
         { path: 'fields', label: 'Fields', show: can('defineCustomField') },
+        { path: 'call-notes', label: 'Call notes', show: can('callNotes') },
         { path: 'scripts', label: 'Call scripts', show: can('playbooks') },
         { path: 'health', label: 'Customer health', show: can('customersHealth') },
+        { path: 'map', label: 'Map', show: can('customerMap') },
+        { path: 'restore', label: 'Bring back', show: can('restoreRecords') },
       ]}
     />
   );
@@ -79,6 +96,8 @@ interface Company {
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
+  labels?: string[];
+  madeByAi?: string | null;
   /** Live totals (the companies list and page include them). */
   totals?: CompanyTotals;
 }
@@ -104,8 +123,11 @@ interface TimelineEvent {
 export function Companies({ can }: { can: Can }) {
   const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
+  const [label, setLabel] = useState('');
+  const [picked, setPicked] = useState<string[]>([]);
   const list = useLoad<Page<Company>>('companies', {
     limit: 100,
+    ...(label === '' ? {} : { label }),
     ...(search.trim() === '' ? {} : { search: search.trim() }),
   });
   return (
@@ -123,6 +145,7 @@ export function Companies({ can }: { can: Can }) {
             setSearch(e.target.value);
           }}
         />
+        <LabelFilter type="company" value={label} onChange={setLabel} version={list.data} />
         {can('createCompany') ? (
           <button
             type="button"
@@ -151,14 +174,35 @@ export function Companies({ can }: { can: Can }) {
         </Card>
       ) : null}
       <ErrorNote error={list.error} />
+      {picked.length > 0 ? (
+        <Card title={`${String(picked.length)} picked`}>
+          <BulkLabels type="company" ids={picked} done={list.reload} />
+        </Card>
+      ) : null}
       {list.data === null ? (
         <Loading what="companies" />
       ) : list.data.items.length === 0 ? (
-        <Empty>No companies yet. SAM also adds them from work email addresses.</Empty>
+        <Empty>
+          {label === '' && search.trim() === ''
+            ? 'No companies yet. SAM also adds them from work email addresses.'
+            : 'No companies match.'}
+        </Empty>
       ) : (
         <table className="table">
           <thead>
             <tr>
+              {can('changeLabels') ? (
+                <th>
+                  <input
+                    type="checkbox"
+                    aria-label="Pick every company shown"
+                    checked={picked.length > 0 && picked.length === list.data.items.length}
+                    onChange={(e) => {
+                      setPicked(e.target.checked ? (list.data?.items ?? []).map((c) => c.id) : []);
+                    }}
+                  />
+                </th>
+              ) : null}
               <th>Name</th>
               <th>Domain</th>
               <th>Industry</th>
@@ -173,8 +217,26 @@ export function Companies({ can }: { can: Can }) {
           <tbody>
             {list.data.items.map((c) => (
               <tr key={c.id}>
+                {can('changeLabels') ? (
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`Pick ${c.name}`}
+                      checked={picked.includes(c.id)}
+                      onChange={(e) => {
+                        setPicked(
+                          e.target.checked ? [...picked, c.id] : picked.filter((x) => x !== c.id),
+                        );
+                      }}
+                    />
+                  </td>
+                ) : null}
                 <td>
-                  <a href={`#/companies/${c.id}`}>{c.name}</a>
+                  <span className="row">
+                    <a href={`#/companies/${c.id}`}>{c.name}</a>
+                    <AiBadge by={c.madeByAi} />
+                    <LabelChips labels={c.labels} />
+                  </span>
                 </td>
                 <td>{c.domain ?? '—'}</td>
                 <td>{c.industry ?? '—'}</td>
@@ -258,6 +320,7 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
   return (
     <>
       <Header title={c.name}>
+        <AiBadge by={c.madeByAi} full />
         <OwnerSelect
           team={team}
           value={c.ownerId}
@@ -286,7 +349,9 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
           />
         ) : null}
       </Header>
+      <OthersOn kind="company" id={id} writing={editing} />
       <ErrorNote error={owning.error} />
+      <RecordLabels type="company" id={id} labels={c.labels} can={can} saved={data.reload} />
       <p>
         <a href="#/companies">← All companies</a>
         {c.archivedAt === null ? null : <Badge tone="warn">Archived</Badge>}
@@ -300,7 +365,7 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
               setEditing(false);
             }}
             onSave={async (patch) => {
-              await call('updateCompany', { id, patch });
+              await saveRecord('updateCompany', id, patch, c);
               setEditing(false);
               data.reload();
             }}
@@ -375,12 +440,22 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
         )}
       </Card>
       <HealthCard type="company" id={id} can={can} />
+      <CustomerValueCard type="company" id={id} />
+      <StatementCard of={{ companyId: id }} people={contacts} can={can} />
       <ContractsCard link={{ companyId: id }} can={can} />
       <ProjectsCard link={{ companyId: id }} can={can} />
       <EquipmentCard companyId={id} can={can} />
+      <NearbyCard type="company" id={id} can={can} />
+      <CallNotesCard type="company" id={id} can={can} changed={data.reload} />
       <FilesCard recordType="company" recordId={id} can={can} />
       {can('history') ? (
-        <HistoryCard recordType="company" recordId={id} version={c.updatedAt} />
+        <HistoryCard
+          recordType="company"
+          recordId={id}
+          version={c.updatedAt}
+          can={can}
+          undone={data.reload}
+        />
       ) : null}
       <Card title="Timeline">
         {timeline.items.length === 0 ? (
@@ -471,7 +546,7 @@ export function isHandPicked(s: Segment): boolean {
   return (s.filter as { inList?: string }).inList === s.id;
 }
 
-type Kind = 'text' | 'enum' | 'number' | 'datetime' | 'boolean' | 'date';
+type Kind = 'text' | 'enum' | 'number' | 'datetime' | 'boolean' | 'date' | 'label' | 'link';
 
 const BUILT_IN_FIELDS: { field: string; label: string; kind: Kind; values?: string[] }[] = [
   { field: 'lifecycleStage', label: 'Stage', kind: 'enum', values: STAGES },
@@ -480,6 +555,7 @@ const BUILT_IN_FIELDS: { field: string; label: string; kind: Kind; values?: stri
   { field: 'lastName', label: 'Last name', kind: 'text' },
   { field: 'phone', label: 'Phone', kind: 'text' },
   { field: 'source', label: 'Source', kind: 'text' },
+  { field: 'labels', label: 'Label', kind: 'label' },
   { field: 'score', label: 'Lead score', kind: 'number' },
   { field: 'company.name', label: 'Company name', kind: 'text' },
   { field: 'company.industry', label: 'Company industry', kind: 'text' },
@@ -513,19 +589,45 @@ const OPS: Record<Kind, { op: string; label: string; noValue?: boolean }[]> = {
     { op: 'within_last_days', label: 'in the last (days)' },
     { op: 'before', label: 'before' },
     { op: 'after', label: 'after' },
+    { op: 'in_period', label: 'is in' },
   ],
   date: [
     { op: 'before', label: 'before' },
     { op: 'after', label: 'after' },
     { op: 'eq', label: 'is' },
+    { op: 'in_period', label: 'is in' },
   ],
   boolean: [{ op: 'eq', label: 'is' }],
+  label: [
+    { op: 'eq', label: 'is on them' },
+    { op: 'neq', label: 'is not on them' },
+    { op: 'is_empty', label: 'none at all', noValue: true },
+    { op: 'is_not_empty', label: 'any at all', noValue: true },
+  ],
+  link: [
+    { op: 'eq', label: 'include' },
+    { op: 'neq', label: 'do not include' },
+    { op: 'is_empty', label: 'nobody at all', noValue: true },
+    { op: 'is_not_empty', label: 'anybody at all', noValue: true },
+  ],
 };
+
+/** Kinds that can be compared with each other (as in core's filters); others take a value only. */
+const FAMILY: Partial<Record<Kind, string>> = {
+  text: 'text',
+  enum: 'text',
+  number: 'number',
+  datetime: 'date',
+  date: 'date',
+};
+const COMPARES = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'before', 'after'];
 
 interface Row {
   field: string;
   op: string;
   value: string;
+  /** Compare with this field of the same person, instead of a value. */
+  other?: string | undefined;
 }
 
 interface FieldInfo {
@@ -537,8 +639,15 @@ interface FieldInfo {
 
 function useFilterFields(): FieldInfo[] {
   const custom = useLoad<CustomField[]>('customFields', { objectType: 'contact' });
+  const kinds = useLoad<LinkKind[]>('linkKinds');
   return [
     ...BUILT_IN_FIELDS,
+    {
+      field: 'links',
+      label: 'Family and business links',
+      kind: 'link',
+      values: [...new Set((kinds.data ?? []).flatMap((k) => [k.fromLabel, k.toLabel]))],
+    },
     ...(custom.data ?? []).map((f): FieldInfo => ({
       field: `custom.${f.key}`,
       label: f.label,
@@ -554,10 +663,11 @@ function rowsToFilter(rows: Row[], fields: FieldInfo[], match: 'all' | 'any'): u
     const info = fields.find((f) => f.field === r.field);
     const op = OPS[info?.kind ?? 'text'].find((o) => o.op === r.op);
     if (op?.noValue === true) return { field: r.field, op: r.op };
+    if (r.other !== undefined) return { field: r.field, op: r.op, otherField: r.other };
     let value: unknown = r.value;
     if (info?.kind === 'number' || r.op === 'within_last_days') value = Number(r.value);
     if (info?.kind === 'boolean') value = r.value === 'true';
-    if (info?.kind === 'datetime' && r.op !== 'within_last_days') {
+    if (info?.kind === 'datetime' && ['before', 'after'].includes(r.op) && r.value !== '') {
       value = new Date(r.value).toISOString();
     }
     return { field: r.field, op: r.op, value };
@@ -567,7 +677,12 @@ function rowsToFilter(rows: Row[], fields: FieldInfo[], match: 'all' | 'any'): u
 
 function filterToRows(filter: unknown): { rows: Row[]; match: 'all' | 'any' } {
   const f = filter as { all?: unknown[]; any?: unknown[] };
-  const list = (f.all ?? f.any ?? [filter]) as { field?: string; op?: string; value?: unknown }[];
+  const list = (f.all ?? f.any ?? [filter]) as {
+    field?: string;
+    op?: string;
+    value?: unknown;
+    otherField?: string;
+  }[];
   return {
     match: f.any === undefined ? 'all' : 'any',
     rows: list
@@ -575,6 +690,7 @@ function filterToRows(filter: unknown): { rows: Row[]; match: 'all' | 'any' } {
       .map((c) => ({
         field: c.field ?? '',
         op: c.op ?? 'eq',
+        other: c.otherField,
         value:
           c.value === undefined
             ? ''
@@ -596,7 +712,7 @@ export function isSimpleFilter(filter: unknown): boolean {
       return (
         typeof x.field === 'string' &&
         typeof x.op === 'string' &&
-        Object.keys(x).every((k) => k === 'field' || k === 'op' || k === 'value') &&
+        Object.keys(x).every((k) => ['field', 'op', 'value', 'otherField'].includes(k)) &&
         (x.value === undefined || typeof x.value !== 'object')
       );
     })
@@ -645,6 +761,11 @@ export function FilterRules({
         const info = fields.find((f) => f.field === r.field) ?? BUILT_IN_FIELDS[0];
         const ops = OPS[info?.kind ?? 'text'];
         const op = ops.find((o) => o.op === r.op) ?? ops[0];
+        const family = FAMILY[info?.kind ?? 'text'];
+        const others =
+          family === undefined || !COMPARES.includes(op?.op ?? '')
+            ? []
+            : fields.filter((f) => f.field !== r.field && FAMILY[f.kind] === family);
         return (
           <div className="row filter-row" key={i}>
             <select
@@ -656,6 +777,7 @@ export function FilterRules({
                   field: e.target.value,
                   op: OPS[next?.kind ?? 'text'][0]?.op ?? 'eq',
                   value: next?.values?.[0] ?? '',
+                  other: undefined,
                 });
               }}
             >
@@ -669,7 +791,15 @@ export function FilterRules({
               aria-label={`Test ${String(i + 1)}`}
               value={op?.op}
               onChange={(e) => {
-                change(i, { op: e.target.value });
+                const next = e.target.value;
+                // A named period is not a date or a number of days, so neither carries over.
+                const value =
+                  next === 'in_period' ? 'this_month' : r.op === 'in_period' ? '' : r.value;
+                change(i, {
+                  op: next,
+                  value,
+                  other: COMPARES.includes(next) ? r.other : undefined,
+                });
               }}
             >
               {ops.map((o) => (
@@ -678,7 +808,37 @@ export function FilterRules({
                 </option>
               ))}
             </select>
-            {op?.noValue === true ? null : info?.values !== undefined ? (
+            {others.length === 0 ? null : (
+              <select
+                aria-label={`Compare ${String(i + 1)} with`}
+                value={r.other ?? ''}
+                onChange={(e) => {
+                  change(i, { other: e.target.value === '' ? undefined : e.target.value });
+                }}
+              >
+                <option value="">this:</option>
+                {others.map((f) => (
+                  <option key={f.field} value={f.field}>
+                    their “{f.label}”
+                  </option>
+                ))}
+              </select>
+            )}
+            {op?.noValue === true || r.other !== undefined ? null : op?.op === 'in_period' ? (
+              <select
+                aria-label={`Value ${String(i + 1)}`}
+                value={r.value}
+                onChange={(e) => {
+                  change(i, { value: e.target.value });
+                }}
+              >
+                {Object.entries(DATE_RANGES).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label.toLowerCase()}
+                  </option>
+                ))}
+              </select>
+            ) : info?.values !== undefined ? (
               <select
                 aria-label={`Value ${String(i + 1)}`}
                 value={r.value}
@@ -1051,6 +1211,13 @@ export function ListPage({ id, can }: { id: string; can: Can }) {
 type ImportKind = 'contacts' | 'companies' | 'deals';
 const SKIP = { value: 'ignore', label: "Don't import" };
 const OWNER = { value: 'owner', label: 'Owner (team member)' };
+const PLACE = [
+  { value: 'country', label: 'Country' },
+  { value: 'region', label: 'Region' },
+  { value: 'postcode', label: 'Postcode' },
+  { value: 'latitude', label: 'Latitude (for the map)' },
+  { value: 'longitude', label: 'Longitude (for the map)' },
+];
 const TARGETS: Record<ImportKind, { value: string; label: string }[]> = {
   contacts: [
     SKIP,
@@ -1062,6 +1229,7 @@ const TARGETS: Record<ImportKind, { value: string; label: string }[]> = {
     { value: 'source', label: 'Source' },
     { value: 'company', label: 'Company name' },
     { value: 'companyDomain', label: 'Company domain' },
+    ...PLACE,
   ],
   companies: [
     SKIP,
@@ -1069,6 +1237,7 @@ const TARGETS: Record<ImportKind, { value: string; label: string }[]> = {
     { value: 'domain', label: 'Website' },
     { value: 'industry', label: 'Industry' },
     { value: 'parent', label: 'Belongs to (company)' },
+    ...PLACE,
     OWNER,
   ],
   deals: [
@@ -1278,58 +1447,33 @@ export function Import({ can }: { can: Can }) {
 // ---------------------------------------------------------------- Duplicates
 
 export function Duplicates({ can }: { can: Can }) {
-  const groups =
-    useLoad<{ contactIds: string[]; reasons: string[]; contacts: Contact[] }[]>('duplicates');
+  const groups = useLoad<{ reasons: string[]; contacts: Contact[] }[]>('duplicates');
   return (
     <>
       <Header title="Duplicates" />
       <ContactTabs current="duplicates" can={can} />
       <p className="muted">
         People who look like the same person (same email, phone or name at the same company).
-        Merging keeps the first person and moves everything from the other onto them.
+        Merging moves everything from the others onto the one you keep.
       </p>
       <ErrorNote error={groups.error} />
       {groups.data === null ? (
         <Loading what="duplicates" />
-      ) : groups.data.length === 0 ? (
-        <Empty>No duplicates found.</Empty>
       ) : (
-        groups.data.map((g) => {
-          const [keep, ...others] = g.contacts;
-          if (keep === undefined) return null;
-          return (
-            <Card
-              key={g.contactIds.join()}
-              title={`${personName(keep)} (${g.reasons.join(', ').replaceAll('_', ' ')})`}
-            >
-              <ul className="plain">
-                {g.contacts.map((c, i) => (
-                  <li key={c.id}>
-                    <a href={`#/contacts/${c.id}`}>{personName(c)}</a>{' '}
-                    <span className="muted">
-                      {c.email ?? ''} {c.phone ?? ''} · added {day(c.createdAt)}
-                    </span>{' '}
-                    {i === 0 ? <Badge tone="good">Keep</Badge> : null}
-                  </li>
-                ))}
-              </ul>
-              {can('mergeContacts') ? (
-                <div className="row">
-                  <ActionButton
-                    primary
-                    label={`Merge into ${personName(keep)}`}
-                    run={async () => {
-                      for (const o of others) {
-                        await call('mergeContacts', { primaryId: keep.id, duplicateId: o.id });
-                      }
-                    }}
-                    done={groups.reload}
-                  />
-                </div>
-              ) : null}
-            </Card>
-          );
-        })
+        <DuplicateGroups
+          type="contact"
+          empty="No duplicates found."
+          canMerge={can('mergeContacts')}
+          reload={groups.reload}
+          groups={groups.data.map((g) => ({
+            why: g.reasons.join(', ').replaceAll('_', ' '),
+            records: g.contacts.map((c) => ({
+              id: c.id,
+              name: personName(c),
+              detail: `${[c.email, c.phone].filter((x) => x !== null).join(' ')} · added ${day(c.createdAt)}`,
+            })),
+          }))}
+        />
       )}
       {can('companyDuplicates') ? <CompanyDuplicates can={can} /> : null}
     </>
@@ -1341,62 +1485,34 @@ const COMPANY_MATCH: Record<string, string> = {
   same_name: 'same name',
 };
 
-/** Companies that look like the same business, merged into the first (oldest) one. */
+/** Companies that look like the same business, merged into the one that is kept. */
 function CompanyDuplicates({ can }: { can: Can }) {
-  const groups =
-    useLoad<{ companyIds: string[]; reasons: string[]; companies: Company[] }[]>(
-      'companyDuplicates',
-    );
+  const groups = useLoad<{ reasons: string[]; companies: Company[] }[]>('companyDuplicates');
   return (
     <>
       <h2>Companies that look the same</h2>
       <p className="muted">
-        Merging keeps the first company and moves its people, deals, tickets, tasks, notes and
-        history from the others onto it. The others are archived.
+        Merging moves people, deals, tickets, tasks, notes and history onto the company you keep.
+        The others are archived.
       </p>
       <ErrorNote error={groups.error} />
       {groups.data === null ? (
         <Loading what="company duplicates" />
-      ) : groups.data.length === 0 ? (
-        <Empty>No duplicate companies found.</Empty>
       ) : (
-        groups.data.map((g) => {
-          const [keep, ...others] = g.companies;
-          if (keep === undefined) return null;
-          return (
-            <Card
-              key={g.companyIds.join()}
-              title={`${keep.name} (${g.reasons.map((r) => COMPANY_MATCH[r] ?? r).join(', ')})`}
-            >
-              <ul className="plain">
-                {g.companies.map((c, i) => (
-                  <li key={c.id}>
-                    <a href={`#/companies/${c.id}`}>{c.name}</a>{' '}
-                    <span className="muted">
-                      {c.domain ?? ''} · added {day(c.createdAt)}
-                    </span>{' '}
-                    {i === 0 ? <Badge tone="good">Keep</Badge> : null}
-                  </li>
-                ))}
-              </ul>
-              {can('mergeCompanies') ? (
-                <div className="row">
-                  <ActionButton
-                    primary
-                    label={`Merge into ${keep.name}`}
-                    confirm={`Move everything onto ${keep.name} and archive the others?`}
-                    run={async () => {
-                      for (const o of others) {
-                        await call('mergeCompanies', { primaryId: keep.id, duplicateId: o.id });
-                      }
-                    }}
-                    done={groups.reload}
-                  />
-                </div>
-              ) : null}
-            </Card>
-          );
-        })
+        <DuplicateGroups
+          type="company"
+          empty="No duplicate companies found."
+          canMerge={can('mergeCompanies')}
+          reload={groups.reload}
+          groups={groups.data.map((g) => ({
+            why: g.reasons.map((r) => COMPANY_MATCH[r] ?? r).join(', '),
+            records: g.companies.map((c) => ({
+              id: c.id,
+              name: c.name,
+              detail: `${c.domain ?? ''} · added ${day(c.createdAt)}`,
+            })),
+          }))}
+        />
       )}
     </>
   );
@@ -1408,6 +1524,8 @@ export function Fields({ can }: { can: Can }) {
   const [objectType, setObjectType] = useState('contact');
   const fields = useLoad<CustomField[]>('customFields', { objectType });
   const [formula, setFormula] = useState('');
+  const [changing, setChanging] = useState<string | null>(null);
+  const field = fields.data?.find((f) => f.id === changing);
   return (
     <>
       <Header title="Fields">
@@ -1422,13 +1540,22 @@ export function Fields({ can }: { can: Can }) {
           <option value="contact">Contacts</option>
           <option value="company">Companies</option>
           <option value="deal">Deals</option>
+          <option value="task">Tasks</option>
+          <option value="activity">Calls and meetings</option>
+          <option value="ticket">Tickets</option>
+          <option value="quote">Quotes</option>
+          <option value="invoice">Invoices</option>
         </select>
       </Header>
       <ContactTabs current="fields" can={can} />
       <p className="muted">
-        Add your own fields, like "Favourite flower" or "Contract end". They show on each record, in
-        lists, imports, reports and automations.
+        {['contact', 'company', 'deal'].includes(objectType)
+          ? 'Add your own fields, like "Favourite flower" or "Contract end". They show on each record, in lists, imports, reports and automations.'
+          : 'Add your own fields, like "Room" or "Order reference". They show on each record, for your team only.'}
       </p>
+      {objectType === 'contact' && can('personalDetails') ? (
+        <PersonalDetailsCard can={can} onAdded={fields.reload} />
+      ) : null}
       <Card title="New field">
         <SpecForm
           key={objectType}
@@ -1511,6 +1638,7 @@ export function Fields({ can }: { can: Can }) {
               <th>Key</th>
               <th>Kind</th>
               <th>Choices</th>
+              {can('updateCustomField') ? <th>Change</th> : null}
             </tr>
           </thead>
           <tbody>
@@ -1522,12 +1650,35 @@ export function Fields({ can }: { can: Can }) {
                 <td className="muted">{f.key}</td>
                 <td>{f.formula === null ? f.type : `calculated: ${f.formula}`}</td>
                 <td>{f.options.join(', ') || '—'}</td>
+                {can('updateCustomField') ? (
+                  <td>
+                    <button
+                      type="button"
+                      aria-label={`Change or delete ${f.label}`}
+                      onClick={() => {
+                        setChanging(f.id);
+                      }}
+                    >
+                      Change or delete
+                    </button>
+                  </td>
+                ) : null}
               </tr>
             ))}
           </tbody>
         </table>
       )}
-      {objectType !== 'deal' && can('saveEntryRules') ? (
+      {field === undefined ? null : (
+        <FieldEditor
+          key={field.id}
+          field={field}
+          done={() => {
+            setChanging(null);
+            fields.reload();
+          }}
+        />
+      )}
+      {(objectType === 'contact' || objectType === 'company') && can('saveEntryRules') ? (
         <EntryRulesCard key={objectType} type={objectType === 'company' ? 'company' : 'contact'} />
       ) : null}
     </>
@@ -1554,6 +1705,14 @@ function FormulaBox({
         f.type === 'number' && f.formula === null && !(objectType === 'deal' && f.key === 'amount'),
     ),
   ];
+  const dates = fields.filter((f) => f.type === 'date');
+  const put = (text: string) => {
+    const from = box.current?.selectionStart ?? value.length;
+    const to = box.current?.selectionEnd ?? from;
+    onChange(`${value.slice(0, from)}${text}${value.slice(to)}`);
+    box.current?.focus();
+  };
+  const [first, second] = dates;
   return (
     <div className="wide">
       <Field label="Formula">
@@ -1575,19 +1734,45 @@ function FormulaBox({
             type="button"
             className="small"
             onClick={() => {
-              const from = box.current?.selectionStart ?? value.length;
-              const to = box.current?.selectionEnd ?? from;
-              onChange(`${value.slice(0, from)}{${f.key}}${value.slice(to)}`);
-              box.current?.focus();
+              put(`{${f.key}}`);
             }}
           >
             {f.label}
           </button>
         ))}
+        {first === undefined || second === undefined ? null : (
+          <>
+            <button
+              type="button"
+              className="small"
+              onClick={() => {
+                put(`days({${first.key}}, {${second.key}})`);
+              }}
+            >
+              Days between two dates
+            </button>
+            <button
+              type="button"
+              className="small"
+              onClick={() => {
+                put(`workdays({${first.key}}, {${second.key}})`);
+              }}
+            >
+              Working days between two dates
+            </button>
+          </>
+        )}
       </div>
+      {first === undefined || second === undefined ? null : (
+        <p className="muted small">
+          Counts from the first date to the second: swap them if they are the wrong way round.
+          Working days leave out Saturdays and Sundays. Your dates:{' '}
+          {dates.map((f) => `${f.label} is {${f.key}}`).join(', ')}.
+        </p>
+      )}
       <p className="muted small">
-        {usable.length === 0
-          ? 'Add a number field first: formulas are worked out from those.'
+        {usable.length === 0 && second === undefined
+          ? 'Add a number field, or two date fields, first: formulas are worked out from those.'
           : 'Use + - * / and ( ). It stays empty while a number it needs is missing.'}
       </p>
     </div>
@@ -1596,8 +1781,12 @@ function FormulaBox({
 
 // ---------------------------------------------------------------- On a contact's page
 
+const CHANNEL = { email: 'Email', sms: 'Texts', whatsapp: 'WhatsApp' } as const;
+const channelWord = (c: keyof typeof CHANNEL) =>
+  c === 'whatsapp' ? 'WhatsApp' : CHANNEL[c].toLowerCase();
+
 interface ConsentRow {
-  channel: 'email' | 'sms';
+  channel: keyof typeof CHANNEL;
   address: string | null;
   subscription: {
     status: 'subscribed' | 'unsubscribed';
@@ -1621,7 +1810,7 @@ export function ConsentCard({ contactId, can }: { contactId: string; can: Can })
         <tbody>
           {consent.data.map((r) => (
             <tr key={r.channel}>
-              <td>{r.channel === 'email' ? 'Email' : 'Texts'}</td>
+              <td>{CHANNEL[r.channel]}</td>
               <td>
                 {r.address === null ? (
                   <span className="muted">No {r.channel === 'email' ? 'email' : 'phone'}</span>
@@ -1655,7 +1844,7 @@ export function ConsentCard({ contactId, can }: { contactId: string; can: Can })
                       });
                     }}
                   >
-                    Unsubscribe {r.channel === 'email' ? 'email' : 'texts'}
+                    Unsubscribe {channelWord(r.channel)}
                   </button>
                 ) : r.suppressed === null ? (
                   <button
@@ -1670,7 +1859,7 @@ export function ConsentCard({ contactId, can }: { contactId: string; can: Can })
                       });
                     }}
                   >
-                    Mark {r.channel === 'email' ? 'email' : 'texts'} subscribed
+                    Mark {channelWord(r.channel)} subscribed
                   </button>
                 ) : can('unsuppress') ? (
                   <button
@@ -1758,7 +1947,7 @@ export function EditContact({
         onDone(false);
       }}
       onSubmit={async (values) => {
-        await call('updateContact', { id: contact.id, patch: recordPatch(specs, values) });
+        await saveRecord('updateContact', contact.id, recordPatch(specs, values), contact);
         onDone(true);
       }}
     >

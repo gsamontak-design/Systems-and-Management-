@@ -4,6 +4,7 @@ import { InMemoryTransport, type JSONRPCMessage } from '@modelcontextprotocol/se
 import { describe, expect, it } from 'vitest';
 import {
   actorFor,
+  createAiConnection,
   createCtx,
   createFirstOwner,
   createUser,
@@ -17,7 +18,9 @@ import {
   openWorkspace,
   openWorkspaceDatabase,
   seedEvalWorkspace,
+  setUserAccess,
   setUserDisabled,
+  stopAiConnection,
   type Ctx,
   type User,
 } from '@sam/core';
@@ -28,12 +31,13 @@ import { makeCtx, tempDir } from '../../core/test/helpers.js';
 const PW = 'correct horse battery';
 
 /** A tiny MCP client: sends JSON-RPC over an in-memory pipe and waits for each answer. */
-async function connect(ctx: Ctx, user: User, writes?: WriteMode) {
+async function connect(ctx: Ctx, user: User, writes?: WriteMode, check?: () => User) {
   const server = createSamMcpServer({
     ctx,
     user,
     clientName: 'Claude Desktop',
     ...(writes === undefined ? {} : { writes }),
+    ...(check === undefined ? {} : { check }),
   });
   const [client, serverSide] = InMemoryTransport.createLinkedPair();
   const waiting = new Map<number, (m: JSONRPCMessage) => void>();
@@ -195,36 +199,57 @@ describe('SAM as an MCP connector', () => {
   });
 });
 
+describe('someone who sees only their own records', () => {
+  it('gets no more through an AI app than on the screen', async () => {
+    const { ctx, staff } = setup();
+    const limited = setUserAccess(ctx, staff.id, { sees: 'own', team: null });
+    const mcp = await connect(ctx, limited);
+    const r = await mcp.call('get_contact', { contact: 'ann@lee.example' });
+    expect(r).toMatchObject({ isError: true });
+    expect((await mcp.call('find_contacts', {})).text).not.toContain('lee');
+    const note = await mcp.call('add_note', { contact: 'ann@lee.example', text: 'x' });
+    expect(note).toMatchObject({ isError: true });
+    expect(listPendingChanges(ctx).items).toHaveLength(0);
+    // What isn't about a hidden record still works, and waits for approval as always.
+    expect((await mcp.call('create_task', { title: 'Order ribbon' })).isError).toBe(false);
+  });
+});
+
 describe('the sam-mcp command', () => {
   it('reads its options', () => {
     const p = (argv: string[], env: NodeJS.ProcessEnv = {}) =>
       parseArgs(argv, env, '/Users/sam', 'darwin');
-    expect(p(['--user', 'sam@bloom.example'])).toEqual({
+    expect(p([], { SAM_KEY: ' samai_1 ' })).toEqual({
       workspace: '/Users/sam/Library/Application Support/SAM',
-      userEmail: 'sam@bloom.example',
+      key: 'samai_1',
       writes: 'approve',
       clientName: 'Claude or Codex',
     });
     expect(
-      p(['--workspace', '/w', '--writes', 'off', '--client', 'Codex'], { SAM_USER: 'k@b.example' }),
+      p(['--workspace', '/w', '--writes', 'off', '--client', 'Codex'], { SAM_KEY: 'k' }),
     ).toEqual({
       workspace: '/w',
-      userEmail: 'k@b.example',
+      key: 'k',
       writes: 'off',
       clientName: 'Codex',
     });
-    const fails = (argv: string[]) => {
+    const fails = (argv: string[], env: NodeJS.ProcessEnv = {}) => {
       try {
-        p(argv);
+        p(argv, env);
       } catch (e) {
-        return isSamError(e, 'VALIDATION') ? e.message : 'other';
+        return isSamError(e) ? e.message : 'other';
       }
       return 'none';
     };
-    expect(fails([])).toContain('Say which SAM user');
+    expect(fails([])).toContain('no key for SAM yet');
+    // A setup from before keys: says what changed and what to do.
+    for (const old of [fails(['--user', 'a@b.example']), fails([], { SAM_USER: 'a@b.example' })]) {
+      expect(old).toContain('An email address is no longer enough');
+      expect(old).toContain('press “Connect an AI app”');
+    }
     expect(fails(['--user'])).toContain('Unknown or empty option --user');
     expect(fails(['--bogus', 'x'])).toContain('Unknown or empty option --bogus');
-    expect(fails(['--user', 'a@b.example', '--writes', 'direct'])).toContain('approve or off');
+    expect(fails(['--writes', 'direct'], { SAM_KEY: 'k' })).toContain('approve or off');
   });
 
   it('runs over stdio for Claude Desktop and Codex, as an active SAM user only', async () => {
@@ -237,31 +262,38 @@ describe('the sam-mcp command', () => {
       { ...ctx, actor: actorFor(owner) },
       { email: 'off@bloom.example', name: 'Off', role: 'staff', password: PW },
     );
+    const { key, connection } = createAiConnection(
+      { ...ctx, actor: actorFor(owner) },
+      owner,
+      'Claude Desktop',
+    );
+    const { key: offKey } = createAiConnection({ ...ctx, actor: actorFor(off) }, off, 'Codex');
     setUserDisabled({ ...ctx, actor: actorFor(owner) }, off.id, true);
     db.close();
 
-    const opened = openForMcp({
-      workspace: root,
-      userEmail: 'SAM@bloom.example',
-      writes: 'approve',
-      clientName: 'x',
-    });
+    const open = (key: string) =>
+      openForMcp({ workspace: root, key, writes: 'approve', clientName: 'x' });
+    const opened = open(key);
     expect(opened.user.id).toBe(owner.id);
+    // Stopped while it runs: the next request already fails.
+    const mcp = await connect(opened.ctx, opened.user, undefined, opened.check);
+    expect((await mcp.call('find_contacts', {})).isError).toBe(false);
+    stopAiConnection({ ...opened.ctx, actor: actorFor(owner) }, owner, connection.id);
+    expect(await mcp.call('find_contacts', {})).toEqual({
+      text: expect.stringContaining('does not accept this key any more') as unknown,
+      isError: true,
+    });
+    const again = createAiConnection({ ...opened.ctx, actor: actorFor(owner) }, owner, 'Codex');
     opened.close();
-    for (const email of ['off@bloom.example', 'ghost@bloom.example']) {
-      expect(() =>
-        openForMcp({ workspace: root, userEmail: email, writes: 'approve', clientName: 'x' }),
-      ).toThrow('is not an active SAM user');
+    for (const bad of [key, offKey, 'samai_nonsense', 'sam@bloom.example']) {
+      expect(() => open(bad)).toThrow('does not accept this key any more');
     }
 
     const main = fileURLToPath(new URL('../dist/main.js', import.meta.url));
-    const child = spawn(
-      process.execPath,
-      [main, '--workspace', root, '--user', 'sam@bloom.example'],
-      {
-        stdio: ['pipe', 'pipe', 'pipe'],
-      },
-    );
+    const child = spawn(process.execPath, [main, '--workspace', root], {
+      env: { ...process.env, SAM_KEY: again.key },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
     let out = '';
     let err = '';
     child.stdout.on('data', (d: Buffer) => (out += d.toString()));
@@ -307,6 +339,6 @@ describe('the sam-mcp command', () => {
     bad.stderr.on('data', (d: Buffer) => (badErr += d.toString()));
     const code = await new Promise<number | null>((r) => bad.on('close', r));
     expect(code).toBe(1);
-    expect(badErr).toContain('ghost@bloom.example is not an active SAM user');
+    expect(badErr).toContain('An email address is no longer enough');
   }, 30_000);
 });

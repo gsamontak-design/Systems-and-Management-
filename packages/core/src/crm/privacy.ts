@@ -1,14 +1,24 @@
+import { aiRecordsAbout, eraseAiRecordsAbout } from '../ai/questionLog.js';
 import { SamError } from '../errors.js';
-import { suppressErased, suppressionReason } from '../channels/consent.js';
+import { marketingSuppression, suppressErased, suppressionReason } from '../channels/consent.js';
+import { eraseChatFiles, exportChatFiles } from '../channels/chatFiles.js';
+import { eraseTextFiles, exportTextFiles } from '../channels/textInbox.js';
 import type { Workspace } from '../config/workspace.js';
+import { dropFormFilesOf } from '../forms/formFiles.js';
+import { forgetCardsOf } from '../revenue/cardsToForget.js';
+import { assistantAsksOf, eraseAssistantAsks } from '../aidoor/requests.js';
+import { eraseHeldEntries, heldEntriesOf } from '../forms/heldEntries.js';
 import { forgetGuest } from '../marketing/gatherings.js';
 import { audit } from '../team/audit.js';
+import { eraseCallNotes, exportCallNotes } from '../calls/callNotes.js';
 import { getCompany } from './companies.js';
-import { getContact, type Contact } from './contacts.js';
+import { contactLinks } from './contactLinks.js';
+import { allEmails, getContact, type Contact } from './contacts.js';
 import { timestamp, type Ctx } from './context.js';
 import { eraseFiles, exportPersonFiles } from './files.js';
 import { eraseHistory } from './history.js';
 import { lookupRowsAbout } from '../workflows/lookupTables.js';
+import { agentNotesAbout, eraseFromAgents } from '../ai/agents.js';
 
 /**
  * Privacy requests for one person (GDPR / CCPA): a copy of everything SAM holds about them,
@@ -19,7 +29,27 @@ import { lookupRowsAbout } from '../workflows/lookupTables.js';
 type Row = Record<string, unknown>;
 
 /** What a row of a lookup table about this person holds. */
-const addresses = (c: Contact) => [c.email, c.phone].filter((x) => x !== null);
+const addresses = (ctx: Ctx, c: Contact) =>
+  [...allEmails(ctx, c), c.phone].filter((x) => x !== null);
+
+/** Their addresses and full name, to find them in what an AI agent wrote in its own words. */
+const namesOf = (ctx: Ctx, c: Contact) => [
+  ...addresses(ctx, c),
+  ...(c.firstName === null || c.lastName === null ? [] : [`${c.firstName} ${c.lastName}`]),
+];
+
+/**
+ * How the AI's own records may name this person: id, addresses and full name. For a copy of
+ * their data (`onlyTheirs`), not a name someone else has too.
+ */
+function namedAs(ctx: Ctx, c: Contact, onlyTheirs = false): string[] {
+  const known = [c.id, ...addresses(ctx, c)];
+  if (c.firstName === null || c.lastName === null) return known;
+  const others = ctx.db
+    .prepare('SELECT 1 FROM contacts WHERE id <> ? AND first_name = ? AND last_name = ? LIMIT 1')
+    .get(c.id, c.firstName, c.lastName);
+  return onlyTheirs && others !== undefined ? known : [...known, `${c.firstName} ${c.lastName}`];
+}
 
 function rows(ctx: Ctx, sql: string, ...params: unknown[]): Row[] {
   return ctx.db.prepare(sql).all(...params) as Row[];
@@ -40,12 +70,14 @@ export function exportContactData(
   const tickets = of('tickets');
   const quotes = of('quotes');
   const invoices = of('invoices');
+  const conversations = of('mail_conversations');
   const orders = of('sales_orders');
+  const emails = JSON.stringify(allEmails(ctx, contact));
   const chats = rows(
     ctx,
-    'SELECT * FROM chats WHERE contact_id = ? OR lower(visitor_email) = ?',
+    'SELECT * FROM chats WHERE contact_id = ? OR lower(visitor_email) IN (SELECT value FROM json_each(?))',
     id,
-    contact.email,
+    emails,
   );
   const children = (sql: string, parents: Row[]) => parents.flatMap((p) => rows(ctx, sql, p.id));
   const timeline = of('events').map((e): Row => ({
@@ -55,6 +87,7 @@ export function exportContactData(
   return {
     exportedAt: timestamp(ctx),
     contact,
+    otherEmails: of('contact_emails'),
     company: contact.companyId === null ? null : getCompany(ctx, contact.companyId),
     deals: of('deals'),
     dealRoles: of('deal_contacts'),
@@ -63,10 +96,56 @@ export function exportContactData(
     ticketMessages: children('SELECT * FROM ticket_messages WHERE ticket_id = ?', tickets),
     ticketSteps: children('SELECT * FROM ticket_steps WHERE ticket_id = ?', tickets),
     repeatTickets: of('recurring_tickets'),
-    messages: of('messages'),
-    chats,
+    // Who was copied in secret is not theirs to know.
+    messages: of('messages').map(({ bcc: _bcc, ...m }) => m),
+    // The secret only opens files in the visitor's own browser.
+    chats: chats.map(({ secret: _secret, ...c }) => c),
+    chatFiles: exportChatFiles(
+      ctx,
+      workspace,
+      chats.map((c) => String(c.id)),
+    ),
+    aiAnswers: children('SELECT * FROM ai_answers WHERE chat_id = ?', chats),
     chatMessages: children('SELECT * FROM chat_messages WHERE chat_id = ?', chats),
     notes: of('notes'),
+    callNotes: exportCallNotes(ctx, id),
+    suggestedChanges: of('ai_suggestions'),
+    emailConversations: conversations,
+    emails: children('SELECT * FROM mail_messages WHERE conversation_id = ?', conversations),
+    textPictures: exportTextFiles(ctx, workspace, id),
+    textsWaiting:
+      contact.phone === null
+        ? []
+        : rows(ctx, 'SELECT * FROM text_held WHERE phone = ?', contact.phone),
+    textCampaigns: rows(
+      ctx,
+      `SELECT c.name, p.status, p.reason, p.done_at FROM text_campaign_people p
+       JOIN text_campaigns c ON c.id = p.campaign_id WHERE p.contact_id = ? ORDER BY p.done_at`,
+      id,
+    ),
+    ageCheck: of('age_checks')[0] ?? null,
+    referralPartner: of('referral_partners')[0] ?? null,
+    referralRewards: rows(
+      ctx,
+      `SELECT r.kind, r.amount_cents, r.currency, r.note, r.created_at FROM referral_rewards r
+       JOIN referral_partners p ON p.id = r.partner_id WHERE p.contact_id = ? ORDER BY r.id`,
+      id,
+    ),
+    // That someone brought them in; who that was is not theirs to have.
+    referredBySomeone: rows(
+      ctx,
+      'SELECT source, created_at FROM referrals WHERE contact_id = ?',
+      id,
+    ),
+    loyaltyPoints: of('loyalty_points'),
+    shopOrders: of('shop_orders'),
+    shopBaskets: of('shop_baskets'),
+    discordNames: of('discord_people'),
+    emailsWaiting: rows(
+      ctx,
+      'SELECT * FROM mail_held WHERE lower(contact_address) IN (SELECT value FROM json_each(?))',
+      emails,
+    ),
     handPickedLists: rows(
       ctx,
       `SELECT s.name, m.added_at FROM segment_members m JOIN segments s ON s.id = m.segment_id
@@ -80,23 +159,38 @@ export function exportContactData(
       id,
     ),
     equipment: of('assets'),
+    visits: of('field_jobs'),
+    // Not the hashes of codes and answers: they only help someone guess.
+    callerChecks: of('caller_checks').map(({ code_hash: _hash, ...c }) => c),
+    securityQuestion: of('caller_questions').map(({ answer_hash: _hash, ...q }) => q)[0] ?? null,
     tasks: of('tasks'),
     projects: of('projects'),
     serviceContracts: of('service_contracts'),
+    writtenContracts: of('written_contracts'),
+    // Not the links' secrets: anyone with one could sign.
+    documentsToSign: rows(
+      ctx,
+      `SELECT id, label, email, sha256, status, created_at, finished_at, evidence, document
+       FROM signature_requests WHERE contact_id = ?`,
+      id,
+    ).map((r) => ({ ...r, document: (r.document as Buffer).toString('base64') })),
     consent: {
       subscriptions: of('subscriptions'),
       topicOptOuts: of('topic_optouts'),
       doNotSend: {
-        email: contact.email === null ? null : suppressionReason(ctx, 'email', contact.email),
+        email: marketingSuppression(ctx, contact),
         sms: contact.phone === null ? null : suppressionReason(ctx, 'sms', contact.phone),
+        whatsapp: contact.phone === null ? null : suppressionReason(ctx, 'whatsapp', contact.phone),
       },
     },
     formEntries: timeline.filter((e) => e.type === 'form.submitted'),
+    formEntriesWaiting: heldEntriesOf(ctx, allEmails(ctx, contact)),
+    askedByAiAssistants: assistantAsksOf(ctx, id, allEmails(ctx, contact)),
     bookings: rows(
       ctx,
-      'SELECT * FROM bookings WHERE contact_id = ? OR lower(email) = ?',
+      'SELECT * FROM bookings WHERE contact_id = ? OR lower(email) IN (SELECT value FROM json_each(?))',
       id,
-      contact.email,
+      emails,
     ),
     quotes,
     invoices,
@@ -105,12 +199,25 @@ export function exportContactData(
       ...children('SELECT * FROM line_items WHERE invoice_id = ?', invoices),
     ],
     payments: children('SELECT * FROM payments WHERE invoice_id = ?', invoices),
+    refunds: children(
+      `SELECT r.id, r.amount_cents, r.status, r.reason, r.created_at, r.finished_at FROM refunds r
+       JOIN payments p ON p.id = r.payment_id WHERE p.invoice_id = ?`,
+      invoices,
+    ),
+    lateFees: children('SELECT * FROM late_fees WHERE invoice_id = ?', invoices),
+    paymentStages: [
+      ...children('SELECT * FROM payment_stages WHERE quote_id = ?', quotes),
+      ...children('SELECT * FROM payment_stages WHERE order_id = ?', orders),
+    ],
     creditNotes: children('SELECT * FROM credit_notes WHERE invoice_id = ?', invoices),
     orders,
     orderLines: children('SELECT * FROM sales_order_lines WHERE order_id = ?', orders),
     repeatInvoices: of('recurring_invoices'),
     surveyAnswers: of('survey_responses'),
     customRecords: of('custom_records'),
+    // What others are to them; who those others are is not theirs to have beyond the name.
+    linkedPeople: contactLinks(ctx, id).map(({ label, name }) => ({ label, name })),
+    placeOnMap: of('map_places')[0] ?? null,
     automationRuns: of('enrollments'),
     score: of('contact_scores')[0] ?? null,
     websiteVisitorIds: of('identities'),
@@ -131,7 +238,23 @@ export function exportContactData(
       id,
       id,
     ),
-    tableRows: lookupRowsAbout(ctx, addresses(contact)),
+    // Nor those of the portal and the shared plans.
+    filesShared: of('portal_shares').map(({ token: _token, ...s }) => s),
+    filesSent: of('portal_uploads'),
+    filesSentWithForms: of('form_files'),
+    automaticCardPayments: of('card_agreements'),
+    onlinePayments: of('online_payments'),
+    ownSurveyAnswers: of('own_survey_answers'),
+    eInvoiceDetails: of('e_invoice_buyers'),
+    sharedPlans: rows(
+      ctx,
+      `SELECT s.* FROM deal_plan_steps s JOIN deals d ON d.id = s.deal_id
+       WHERE d.contact_id = ? ORDER BY s.deal_id, s.due_on, s.id`,
+      id,
+    ),
+    tableRows: lookupRowsAbout(ctx, addresses(ctx, contact)),
+    aiRecords: aiRecordsAbout(ctx, namedAs(ctx, contact, true)),
+    aiAgentNotes: agentNotesAbout(ctx, namesOf(ctx, contact)),
     timeline,
   };
 }
@@ -157,6 +280,8 @@ export function eraseContact(
   contactId: string,
   confirmation: string,
   workspace?: Workspace,
+  /** Why, for the activity log. */
+  why = 'at their request',
 ): { erased: true } {
   const contact = getContact(ctx, contactId);
   const expected = erasureConfirmation(contact);
@@ -167,9 +292,23 @@ export function eraseContact(
     );
   }
   const id = contactId;
+  const about = addresses(ctx, contact);
+  const inAgents = namesOf(ctx, contact);
+  const emailList = allEmails(ctx, contact);
+  const emails = JSON.stringify(emailList);
   const run = (sql: string, ...params: unknown[]) => ctx.db.prepare(sql).run(...params);
   const removeFileBytes = ctx.db.transaction(() => {
+    run('DELETE FROM move_records WHERE record_id = ?', id);
     const removeBytes = eraseFiles(ctx, workspace, id);
+    const chatIds = rows(
+      ctx,
+      'SELECT id FROM chats WHERE contact_id = ? OR lower(visitor_email) IN (SELECT value FROM json_each(?))',
+      id,
+      emails,
+    ).map((c) => String(c.id));
+    const removeChatBytes = eraseChatFiles(ctx, workspace, chatIds);
+    const removeSounds = eraseCallNotes(ctx, workspace, id);
+    const removePictures = eraseTextFiles(ctx, workspace, id);
     // Timeline events stay (so counts add up) but lose their details and the person.
     run(
       `UPDATE events SET properties = '{"erased":true}', contact_id = NULL,
@@ -179,7 +318,11 @@ export function eraseContact(
       id,
       id,
     );
-    run("UPDATE messages SET contact_id = NULL, to_address = 'erased' WHERE contact_id = ?", id);
+    run(
+      `UPDATE messages SET contact_id = NULL, to_address = 'erased', cc = NULL, bcc = NULL,
+         attachments = NULL WHERE contact_id = ?`,
+      id,
+    );
     run(
       'DELETE FROM ticket_messages WHERE ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)',
       id,
@@ -194,26 +337,94 @@ export function eraseContact(
       'UPDATE time_entries SET note = NULL WHERE ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)',
       id,
     );
-    run("UPDATE tickets SET subject = '(erased)', contact_id = NULL WHERE contact_id = ?", id);
-    run('DELETE FROM chats WHERE contact_id = ? OR lower(visitor_email) = ?', id, contact.email);
-    run('DELETE FROM bookings WHERE contact_id = ? OR lower(email) = ?', id, contact.email);
+    run(
+      'DELETE FROM ticket_hints WHERE ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)',
+      id,
+    );
+    run(
+      `UPDATE field_jobs SET title = '(erased)', details = NULL, address = NULL, work_done = NULL,
+         signed_name = NULL, signed_drawing = NULL
+       WHERE contact_id = ? OR ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)`,
+      id,
+      id,
+    );
+    run(
+      "UPDATE tickets SET subject = '(erased)', custom = '{}', contact_id = NULL WHERE contact_id = ?",
+      id,
+    );
+    run(
+      'DELETE FROM chats WHERE contact_id = ? OR lower(visitor_email) IN (SELECT value FROM json_each(?))',
+      id,
+      emails,
+    );
+    run(
+      'DELETE FROM bookings WHERE contact_id = ? OR lower(email) IN (SELECT value FROM json_each(?))',
+      id,
+      emails,
+    );
     run('UPDATE survey_responses SET contact_id = NULL, comment = NULL WHERE contact_id = ?', id);
+    run(
+      'UPDATE deal_plan_steps SET done_by = NULL WHERE deal_id IN (SELECT id FROM deals WHERE contact_id = ?)',
+      id,
+    );
+    run(
+      `UPDATE deal_plans SET in_portal = 0, token = NULL, token_hash = NULL, expires_at = NULL
+       WHERE deal_id IN (SELECT id FROM deals WHERE contact_id = ?)`,
+      id,
+    );
     run('UPDATE quotes SET decided_by = NULL WHERE contact_id = ?', id);
+    run(
+      `UPDATE refunds SET reason = NULL WHERE payment_id IN (SELECT p.id FROM payments p
+         JOIN invoices i ON i.id = p.invoice_id WHERE i.contact_id = ?)`,
+      id,
+    );
     forgetGuest(ctx, id);
-    if (contact.email !== null) suppressErased(ctx, 'email', contact.email);
-    if (contact.phone !== null) suppressErased(ctx, 'sms', contact.phone);
-    // Notes, tasks, consent, scores, automation runs and visitor ids go with the contact;
+    // Their own conversations go with the contact; here, copies of other people's emails.
+    run(
+      'DELETE FROM mail_held WHERE lower(contact_address) IN (SELECT value FROM json_each(?))',
+      emails,
+    );
+    for (const email of emailList) {
+      run(
+        `UPDATE mail_messages SET to_addresses = replace(to_addresses, @quoted, '"erased"'),
+           cc = replace(cc, @quoted, '"erased"') WHERE instr(to_addresses || cc, @quoted) > 0`,
+        { quoted: JSON.stringify(email) },
+      );
+    }
+    // What they signed, or were asked to sign, is about them in every line.
+    run('DELETE FROM written_contracts WHERE contact_id = ?', id);
+    eraseHeldEntries(ctx, allEmails(ctx, contact));
+    eraseAssistantAsks(ctx, id, allEmails(ctx, contact));
+    // Answers kept for a day in case an app asks twice; the repeat still changes nothing.
+    ctx.db.prepare('UPDATE api_answers SET answer = NULL').run();
+    dropFormFilesOf(ctx, contact.id);
+    forgetCardsOf(ctx, contact.id);
+    for (const email of emailList) suppressErased(ctx, 'email', email);
+    if (contact.phone !== null) {
+      suppressErased(ctx, 'sms', contact.phone);
+      suppressErased(ctx, 'whatsapp', contact.phone);
+      run('DELETE FROM text_held WHERE phone = ?', contact.phone);
+    }
+    // What was paid to a partner stays in the numbers; their code may have their name in it.
+    run(
+      "UPDATE referral_partners SET code = 'gone-' || lower(id), active = 0 WHERE contact_id = ?",
+      id,
+    );
+    // Links to other people, their place on the map,
+    // notes, tasks, consent, scores, automation runs and visitor ids go with the contact;
     // deals, quotes, invoices, custom records, equipment,
     // projects and service contracts stay, without the person. Links to their files went with
     // the files.
     run('DELETE FROM contacts WHERE id = ?', id);
     eraseHistory(ctx, 'contact', id);
-    for (const row of lookupRowsAbout(ctx, addresses(contact))) {
+    for (const row of lookupRowsAbout(ctx, about)) {
       run('DELETE FROM lookup_rows WHERE id = ?', row.id);
     }
+    eraseFromAgents(ctx, inAgents);
+    eraseAiRecordsAbout(ctx, namedAs(ctx, contact));
     // The activity log keeps who did what and when, but entries about the person lose their
     // details; changes the AI asked for about them lose theirs too (and no longer wait).
-    const needles = [id, contact.email, contact.phone].filter((n): n is string => n !== null);
+    const needles = [id, ...about];
     const names = (column: string) =>
       needles.map(() => `instr(lower(${column}), lower(?)) > 0`).join(' OR ');
     run(
@@ -237,9 +448,14 @@ export function eraseContact(
       action: 'contact.erased',
       objectType: 'contact',
       objectId: id,
-      summary: 'A contact was erased at their request. Their personal data was removed.',
+      summary: `A contact was erased ${why}. Their personal data was removed.`,
     });
-    return removeBytes;
+    return () => {
+      removeBytes();
+      removeChatBytes();
+      removeSounds();
+      removePictures();
+    };
   })();
   removeFileBytes();
   return { erased: true };

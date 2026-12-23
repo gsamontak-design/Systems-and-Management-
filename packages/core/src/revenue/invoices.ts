@@ -5,6 +5,7 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import type { EmailTransport, Message } from '../channels/email.js';
 import { recordEvent } from '../events/events.js';
+import { cardNote } from './cardNote.js';
 import {
   addDays,
   businessToday,
@@ -23,7 +24,10 @@ import {
   type LineItem,
 } from './lines.js';
 import { currencyInput, defaultCurrency, formatMoney, moneyInput, toCents } from './money.js';
+import { chosenLines } from './choices.js';
+import { returnSold, takeSold } from './invoiceStock.js';
 import { getQuote, quoteLabel } from './quotes.js';
+import { settleRewards } from './rewards.js';
 import { getCompany } from '../crm/companies.js';
 import { getDeal } from '../crm/deals.js';
 
@@ -192,7 +196,9 @@ export function insertInvoice(
   const now = timestamp(ctx);
   return ctx.db.transaction(() => {
     const next = (
-      ctx.db.prepare('SELECT max(number) AS n FROM invoices').get() as { n: number | null }
+      ctx.db.prepare('SELECT max(number) AS n FROM invoices WHERE number > 1000').get() as {
+        n: number | null;
+      }
     ).n;
     ctx.db
       .prepare(
@@ -249,6 +255,12 @@ export function invoiceFromQuote(
   options: { dueDays?: number; notes?: string | null } = {},
 ): Invoice {
   const q = getQuote(ctx, quoteId);
+  if (ctx.db.prepare('SELECT 1 FROM payment_stages WHERE quote_id = ?').get(q.id)) {
+    throw new SamError(
+      'CONFLICT',
+      `${quoteLabel(q)} is invoiced in stages; make the invoice from its stages`,
+    );
+  }
   const existing = ctx.db.prepare('SELECT id FROM invoices WHERE quote_id = ?').get(q.id) as
     { id: string } | undefined;
   if (existing !== undefined) return getInvoice(ctx, existing.id);
@@ -288,7 +300,7 @@ export function invoiceFromQuote(
     currency: q.currency,
     dueDays: o.dueDays ?? 14,
     notes: o.notes === undefined ? q.notes : o.notes,
-    lines: q.lines.map((l) => ({ ...l })),
+    lines: chosenLines(q.lines),
   });
 }
 
@@ -317,6 +329,32 @@ function keepOrderLines(ctx: Ctx, inv: Invoice, lines: Omit<LineItem, 'id'>[]): 
   }
 }
 
+/**
+ * A draft for a payment stage keeps its amounts, so the stages still add up to the whole. Its
+ * wording may change. Returns the lines to save, or null when the draft isn't for a stage.
+ */
+function stageLines(
+  ctx: Ctx,
+  inv: Invoice,
+  currency: string,
+  lines: Omit<LineItem, 'id'>[],
+): Omit<LineItem, 'id'>[] | null {
+  if (!ctx.db.prepare('SELECT 1 FROM payment_stages WHERE invoice_id = ?').get(inv.id)) return null;
+  const amounts = (all: Omit<LineItem, 'id'>[]) =>
+    all.map((l) => [l.quantity, l.unitPriceCents, l.discountBp, l.taxRateBp].join()).join(' ');
+  if (currency !== inv.currency || amounts(lines) !== amounts(inv.lines)) {
+    throw new SamError(
+      'CONFLICT',
+      'This draft is one stage of a payment plan, so its amounts stay as they are. To change them, delete the draft and change the stages.',
+    );
+  }
+  return inv.lines.map((l, i) => ({
+    ...l,
+    name: lines[i]?.name ?? l.name,
+    description: lines[i]?.description ?? null,
+  }));
+}
+
 /** Changes a draft invoice. Issued invoices can't change: void and make a new one. */
 export function updateInvoice(ctx: Ctx, id: string, patch: Partial<InvoiceInput>): Invoice {
   const v = parseInput(invoiceSchema.partial(), patch, 'invoice change');
@@ -337,10 +375,11 @@ export function updateInvoice(ctx: Ctx, id: string, patch: Partial<InvoiceInput>
   if (currency !== inv.currency && v.lines === undefined) {
     throw new SamError('VALIDATION', 'Give the lines again when changing the currency');
   }
-  const lines =
+  const asked =
     v.lines === undefined
       ? inv.lines
       : buildLines(ctx, v.lines, currency, { companyId, contactId });
+  const lines = stageLines(ctx, inv, currency, asked) ?? asked;
   if (v.lines !== undefined) keepOrderLines(ctx, inv, lines);
   const totals = totalsOf(lines);
   ctx.db.transaction(() => {
@@ -386,6 +425,7 @@ export function issueInvoice(ctx: Ctx, id: string): Invoice {
         "UPDATE invoices SET status = 'open', issue_date = ?, due_date = ?, updated_at = ? WHERE id = ?",
       )
       .run(today, addDays(today, inv.dueDays), timestamp(ctx), inv.id);
+    takeSold(ctx, inv.id, inv.currency);
     if (inv.contactId !== null) {
       recordEvent(ctx, {
         type: 'invoice.issued',
@@ -405,6 +445,16 @@ export const eventProps = (inv: Invoice) => ({
   currency: inv.currency,
 });
 
+/** For an invoice that the customer's saved card pays by itself: when, and how to stop it. */
+function cardParagraphs(ctx: Ctx, inv: Invoice): Paragraph[] | null {
+  const card = cardNote(ctx, inv);
+  if (card === null) return null;
+  return [
+    `You don’t have to do anything: we charge ${formatMoney(inv.balanceCents, inv.currency)} to your ${card.cardLabel} on ${formatDate(inv.dueDate ?? '')} or soon after.`,
+    { label: 'Stop automatic payments', url: card.stopUrl },
+  ];
+}
+
 /** Emails the invoice (issuing it first if it's a draft), with the pay link if there is one. */
 export async function sendInvoice(
   ctx: Ctx,
@@ -422,6 +472,7 @@ export async function sendInvoice(
   const contact = getContact(ctx, before.contactId);
   const inv = issueInvoice(ctx, id);
   const money = (c: number) => formatMoney(c, inv.currency);
+  const card = cardParagraphs(ctx, inv);
   const intro: Paragraph[] = [
     `Hi ${contact.firstName ?? 'there'},`,
     `Here is invoice ${invoiceLabel(inv)} from ${settings.businessName}, dated ${formatDate(inv.issueDate ?? '')}.`,
@@ -431,7 +482,8 @@ export async function sendInvoice(
     ...(inv.creditedCents > 0 ? [`Taken off by credit notes: ${money(inv.creditedCents)}`] : []),
     `Amount due: ${money(inv.balanceCents)} by ${formatDate(inv.dueDate ?? '')}.`,
     ...(inv.notes === null ? [] : [inv.notes]),
-    ...(inv.paymentLinkUrl === null ? [] : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }]),
+    ...(card ??
+      (inv.paymentLinkUrl === null ? [] : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }])),
   ];
   const message = await sendDocumentEmail(ctx, transport, {
     contactId: contact.id,
@@ -483,9 +535,10 @@ export async function sendPaymentReminder(
     ],
     table: linesForEmail(inv.lines, inv, inv.currency),
     outro: [
-      ...(inv.paymentLinkUrl === null
-        ? []
-        : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }]),
+      ...(cardParagraphs(ctx, inv) ??
+        (inv.paymentLinkUrl === null
+          ? []
+          : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }])),
       'If you have already paid, thank you, and please ignore this email.',
     ],
   });
@@ -547,6 +600,7 @@ export function recordPayment(ctx: Ctx, invoiceId: string, input: PaymentInput):
         `UPDATE invoices SET paid_cents = paid_cents + ?, status = ?, paid_at = ?, updated_at = ? WHERE id = ?`,
       )
       .run(cents, full ? 'paid' : 'open', full ? paidAt : null, timestamp(ctx), inv.id);
+    if (full) settleRewards(ctx, inv.id);
     if (inv.contactId !== null) {
       recordEvent(ctx, {
         type: 'payment.received',
@@ -607,9 +661,12 @@ export function voidInvoice(ctx: Ctx, id: string): Invoice {
   if (inv.status === 'draft')
     throw new SamError('CONFLICT', 'Delete a draft instead of voiding it');
   const now = timestamp(ctx);
-  ctx.db
-    .prepare("UPDATE invoices SET status = 'void', voided_at = ?, updated_at = ? WHERE id = ?")
-    .run(now, now, inv.id);
+  ctx.db.transaction(() => {
+    ctx.db
+      .prepare("UPDATE invoices SET status = 'void', voided_at = ?, updated_at = ? WHERE id = ?")
+      .run(now, now, inv.id);
+    returnSold(ctx, inv.id);
+  })();
   return getInvoice(ctx, inv.id);
 }
 
@@ -681,13 +738,25 @@ export function receivables(
 export function setPaymentLink(
   ctx: Ctx,
   id: string,
-  link: { id: string; url: string } | null,
+  /** `cents`: what it asks for, so a portal never offers a link for another amount. */
+  link: { id: string; url: string; cents?: number } | null,
 ): void {
   ctx.db
     .prepare(
-      'UPDATE invoices SET payment_link_id = ?, payment_link_url = ?, updated_at = ? WHERE id = ?',
+      'UPDATE invoices SET payment_link_id = ?, payment_link_url = ?, payment_link_cents = ?, updated_at = ? WHERE id = ?',
     )
-    .run(link?.id ?? null, link?.url ?? null, timestamp(ctx), id);
+    .run(link?.id ?? null, link?.url ?? null, link?.cents ?? null, timestamp(ctx), id);
+}
+
+/** The pay link to offer for an invoice: only one that asks for exactly what is owed now. */
+export function rightPaymentLink(ctx: Ctx, inv: Invoice): string | null {
+  const cents = ctx.db
+    .prepare('SELECT payment_link_cents FROM invoices WHERE id = ?')
+    .pluck()
+    .get(inv.id) as number | null;
+  return inv.status === 'open' && inv.balanceCents > 0 && cents === inv.balanceCents
+    ? inv.paymentLinkUrl
+    : null;
 }
 
 /** The Stripe payment link id behind an invoice's pay link, if any. */
@@ -696,3 +765,10 @@ export function paymentLinkId(ctx: Ctx, id: string): string | null {
     { payment_link_id: string | null } | undefined;
   return row?.payment_link_id ?? null;
 }
+
+/** What the public API's description is made from. */
+export const invoiceSchemas = {
+  create: invoiceSchema,
+  update: invoiceSchema.partial(),
+  payment: paymentSchema,
+};

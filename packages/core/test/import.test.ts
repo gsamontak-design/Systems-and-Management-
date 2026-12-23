@@ -205,12 +205,14 @@ describe('importContacts', () => {
     const lines = ['email,first name,company'];
     for (let i = 0; i < 10_000; i++)
       lines.push(`user${i}@corp${i % 50}.com,User ${i},Corp ${i % 50}`);
-    const start = performance.now();
+    // Time SAM itself works, not time spent waiting while other checks use the computer.
+    const start = process.cpuUsage();
     const report = importContacts(ctx, lines.join('\n'));
+    const { user, system } = process.cpuUsage(start);
     expect(report).toMatchObject({ created: 10_000, failed: 0, companiesCreated: 50 });
     // Shared GitHub runners are about 30% slower than a client's Mac; the 5 s bar is for real machines.
-    expect(performance.now() - start).toBeLessThan(process.env.CI === 'true' ? 10_000 : 5000);
-  }, 20_000);
+    expect((user + system) / 1000).toBeLessThan(process.env.CI === 'true' ? 10_000 : 5000);
+  }, 60_000);
 });
 
 describe('importCompanies', () => {

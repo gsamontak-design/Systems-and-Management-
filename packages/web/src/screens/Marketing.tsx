@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { call, day, money, personName, when, type Contact, type Page } from '../api.js';
+import { call, day, money, personName, typedTime, when, type Contact, type Page } from '../api.js';
 import { ActionButton, CopyBox, SpecForm, Tabs, opt, type FieldSpec } from '../kit.js';
+import { CampaignMeaning, PlanCampaign } from './CampaignPlan.js';
 import {
   ApprovalBar,
   FormPopupCard,
@@ -8,7 +9,39 @@ import {
   type FormPopup,
   type PageTest,
 } from './MarketingExtras.js';
+import { extraArgs, NO_EXTRAS, SendExtras, TemplateFilesCard, type Extras } from './EmailExtras.js';
+import {
+  ANSWER_NAMES,
+  BlockedSendersCard,
+  ChoicesInput,
+  FormFilesNote,
+  FormRulesFields,
+  FormStateLine,
+  HeldEntriesCard,
+  SaveAnswer,
+  type FormRules,
+  type FormState,
+} from './FormExtras.js';
 import { EmailDesigner, EmailView } from './EmailDesigner.js';
+import {
+  BestTime,
+  RobotNote,
+  SubjectLines,
+  SubjectTestNote,
+  TestPlan,
+  type RobotCounts,
+  type SubjectVerdict,
+} from './EmailMarketing.js';
+import {
+  AboutPicker,
+  EmailCheckCard,
+  InboxPreviewCard,
+  SavedBlocksCard,
+  UsedNote,
+  useFolders,
+  usesRecords,
+  type About,
+} from './EmailTools.js';
 import {
   Badge,
   Card,
@@ -21,6 +54,10 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { OnlinePayCard } from './OnlinePay.js';
+import { PageFromWords } from './PageFromWords.js';
+import { OwnSurveysCard } from './OwnSurveys.js';
+import { isRich, newRichBlock, RICH_NAMES, RichBlockEditor, type RichBlock } from './PageBlocks.js';
 
 type Can = (op: string) => boolean;
 
@@ -30,12 +67,18 @@ export function MarketingTabs({ current, can }: { current: string; can: Can }) {
       current={current}
       tabs={[
         { path: 'emails', label: 'Emails' },
+        { path: 'texts', label: 'Texts', show: can('textCampaigns') },
         { path: 'forms', label: 'Forms', show: can('forms') },
         { path: 'pages', label: 'Landing pages', show: can('landingPages') },
         { path: 'gatherings', label: 'Events', show: can('gatherings') },
         { path: 'surveys', label: 'Surveys', show: can('surveyResults') },
+        { path: 'reviews', label: 'Reviews', show: can('reviewRequests') },
+        { path: 'website', label: 'Website visits', show: can('websiteTracking') },
         { path: 'calendar', label: 'Calendar', show: can('marketingCalendar') },
         { path: 'campaigns', label: 'Campaigns', show: can('campaigns') },
+        { path: 'pictures', label: 'Pictures', show: can('pictureIdea') },
+        { path: 'found', label: 'Being found', show: can('siteChecks') },
+        { path: 'ai-visitors', label: 'AI visitors', show: can('assistantAsks') },
         { path: 'links', label: 'Tracking links', show: can('trackingLinks') },
       ]}
     />
@@ -121,6 +164,7 @@ export function Emails({ can }: { can: Can }) {
   const list = useLoad<Template[]>('templates');
   const fields = useTemplateFields();
   const [adding, setAdding] = useState(false);
+  const folders = useFolders('email', can);
   const [draft, setDraft] = useState('Hi {{firstName | there}},');
   return (
     <>
@@ -161,6 +205,7 @@ export function Emails({ can }: { can: Can }) {
         </Card>
       ) : null}
       <ErrorNote error={list.error} />
+      {folders.bar}
       {list.data === null ? (
         <Loading what="emails" />
       ) : list.data.length === 0 ? (
@@ -173,10 +218,11 @@ export function Emails({ can }: { can: Can }) {
               <th>Subject</th>
               <th>Kind</th>
               <th>Changed</th>
+              {folders.used ? <th>Folder</th> : null}
             </tr>
           </thead>
           <tbody>
-            {list.data.map((t) => (
+            {folders.shown(list.data).map((t) => (
               <tr key={t.id}>
                 <td>
                   <a href={`#/emails/${t.id}`}>{t.name}</a>
@@ -189,11 +235,13 @@ export function Emails({ can }: { can: Can }) {
                   )}
                 </td>
                 <td>{day(t.updatedAt)}</td>
+                {folders.used ? <td>{folders.cell(t.id, t.name)}</td> : null}
               </tr>
             ))}
           </tbody>
         </table>
       )}
+      <SavedBlocksCard can={can} />
       <EmailTopics can={can} />
     </>
   );
@@ -391,21 +439,31 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const [contactId, setContactId] = useState('');
+  const [extras, setExtras] = useState<Extras>(NO_EXTRAS);
   const [segmentId, setSegmentId] = useState('');
   const [sendAt, setSendAt] = useState('');
-  const [subjectB, setSubjectB] = useState('');
+  const [subjects, setSubjects] = useState<string[]>([]);
+  const [bestTime, setBestTime] = useState(false);
   const [testPercent, setTestPercent] = useState(20);
   const [pickAfterHours, setPickAfterHours] = useState(4);
   const [campaignId, setCampaignId] = useState('');
   const campaigns = useLoad<{ id: string; name: string }[]>(can('campaigns') ? 'campaigns' : null);
-  const [preview, setPreview] = useState<{ subject: string; text: string; to: string } | null>(
-    null,
-  );
+  const [about, setAbout] = useState<About>({});
+  const [preview, setPreview] = useState<{
+    subject: string;
+    text: string;
+    to: string;
+    deal: { name: string } | null;
+    ticket: { name: string } | null;
+    problem: string | null;
+  } | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const action = useAction();
   if (t.error !== null) return <ErrorNote error={t.error} />;
   if (t.data === null) return <Loading what="email" />;
   const tpl = t.data;
+  const tested = subjects.map((x) => x.trim()).filter((x) => x !== '');
+  const winner = tested.length > 0 && testPercent < 100;
   return (
     <>
       <Header title={tpl.name}>
@@ -481,15 +539,32 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
               setContactId(v);
               setPreview(null);
               setResult(null);
+              setAbout({});
+              // Files are the person's own, so they don't carry over to someone else.
+              setExtras({ ...extras, fileIds: [] });
             }}
           />
+          {contactId !== '' && can('sendEmail') ? (
+            <SendExtras contactId={contactId} value={extras} can={can} onChange={setExtras} />
+          ) : null}
+          {contactId !== '' && usesRecords(tpl) ? (
+            <AboutPicker
+              key={contactId}
+              contactId={contactId}
+              value={about}
+              onChange={(v) => {
+                setAbout(v);
+                setPreview(null);
+              }}
+            />
+          ) : null}
           <div className="row">
             <button
               type="button"
               disabled={contactId === '' || action.busy}
               onClick={() => {
                 void action.run(async () => {
-                  setPreview(await call('previewEmail', { templateId: id, contactId }));
+                  setPreview(await call('previewEmail', { templateId: id, contactId, ...about }));
                 });
               }}
             >
@@ -504,11 +579,14 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
                   void action.run(async () => {
                     const m = await call<{ status: string; statusReason: string | null }>(
                       'sendEmail',
-                      { templateId: id, contactId },
+                      { templateId: id, contactId, ...about, ...extraArgs(extras) },
                     );
+                    setExtras(NO_EXTRAS);
                     setResult(
                       m.status === 'sent'
-                        ? 'Sent.'
+                        ? m.statusReason === null
+                          ? 'Sent.'
+                          : `Sent. ${m.statusReason}`
                         : `Not sent: ${m.statusReason ?? m.status}`.replaceAll('_', ' '),
                     );
                   });
@@ -526,9 +604,19 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
                 <strong>Subject:</strong> {preview.subject}
               </p>
               <p className="pre">{preview.text}</p>
+              <UsedNote used={preview} />
             </div>
           )}
         </Card>
+        {can('emailCheck') ? (
+          <EmailCheckCard key={tpl.updatedAt} templateId={id} can={can} />
+        ) : null}
+        <TemplateFilesCard
+          templateId={id}
+          marketing={tpl.kind === 'marketing'}
+          can={can}
+          onChange={t.reload}
+        />
         <Card title="Send to a list">
           {lists.data === null || lists.data.length === 0 ? (
             <Empty>
@@ -579,17 +667,8 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
                   </select>
                 </Field>
               )}
-              <Field label="Test another subject line (optional)">
-                <input
-                  value={subjectB}
-                  maxLength={300}
-                  placeholder="e.g. {{firstName}}, your spring flowers are here"
-                  onChange={(e) => {
-                    setSubjectB(e.target.value);
-                  }}
-                />
-              </Field>
-              {subjectB.trim() === '' ? null : (
+              <SubjectLines value={subjects} onChange={setSubjects} />
+              {tested.length === 0 ? null : (
                 <div className="row">
                   <Field label="Test on % of the list">
                     <select
@@ -600,7 +679,7 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
                     >
                       {[10, 20, 30, 40, 50, 100].map((n) => (
                         <option key={n} value={n}>
-                          {n === 100 ? 'Everyone (half each)' : `${String(n)}%`}
+                          {n === 100 ? 'Everyone (an equal share each)' : `${String(n)}%`}
                         </option>
                       ))}
                     </select>
@@ -620,12 +699,30 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
                   )}
                 </div>
               )}
+              {tested.length === 0 || segmentId === '' ? null : (
+                <TestPlan
+                  lines={tested.length + 1}
+                  size={lists.data.find((l) => l.id === segmentId)?.size ?? 0}
+                  percent={testPercent}
+                  hours={pickAfterHours}
+                />
+              )}
+              {can('bestTimes') ? (
+                <BestTime
+                  segmentId={segmentId}
+                  value={bestTime}
+                  onChange={setBestTime}
+                  blocked={winner}
+                />
+              ) : null}
+              {can('checkAddresses') ? (
+                <p>
+                  <a href="#/email-check">Check the addresses first</a>
+                </p>
+              ) : null}
               <p className="muted">
                 SAM sends at your hourly limit and skips anyone who hasn't agreed to marketing or
                 has unsubscribed.
-                {subjectB.trim() === '' || testPercent === 100
-                  ? ''
-                  : ` Half of the test group gets each subject line; after ${String(pickAfterHours)} hours the one opened most goes to everyone else.`}
               </p>
               {can('sendCampaign') ? (
                 <button
@@ -633,12 +730,12 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
                   className="primary"
                   disabled={segmentId === '' || action.busy}
                   onClick={() => {
-                    const when = sendAt === '' ? null : new Date(sendAt);
+                    const at = sendAt === '' ? null : typedTime(sendAt);
                     if (
                       !window.confirm(
-                        when === null
+                        at === null
                           ? 'Send this email to everyone in the list?'
-                          : `Send this email to everyone in the list on ${when.toLocaleString()}?`,
+                          : `Send this email to everyone in the list on ${when(at)}?`,
                       )
                     )
                       return;
@@ -646,17 +743,18 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
                       const r = await call<{ enrolled: number; skipped: number }>('sendCampaign', {
                         templateId: id,
                         segmentId,
-                        ...(when === null ? {} : { sendAt: when.toISOString() }),
+                        ...(at === null ? {} : { sendAt: at }),
                         ...(campaignId === '' ? {} : { campaignId }),
-                        ...(subjectB.trim() === ''
+                        ...(tested.length === 0
                           ? {}
-                          : { subjectB: subjectB.trim(), testPercent, pickAfterHours }),
+                          : { subjects: tested, testPercent, pickAfterHours }),
+                        ...(bestTime && !winner ? { bestTime } : {}),
                       });
                       const who = `${String(r.enrolled)} ${r.enrolled === 1 ? 'person' : 'people'}${r.skipped > 0 ? ` (${String(r.skipped)} skipped)` : ''}`;
                       setResult(
-                        when === null
+                        at === null
                           ? `Sending to ${who}. Follow it under Automations.`
-                          : `Planned for ${when.toLocaleString()} to ${who}. Follow it under Automations.`,
+                          : `Planned for ${when(at)} to ${who}. Follow it under Automations.`,
                       );
                     });
                   }}
@@ -668,6 +766,9 @@ export function EmailPage({ id, can }: { id: string; can: Can }) {
           )}
         </Card>
       </div>
+      {preview !== null && can('inboxPreview') ? (
+        <InboxPreviewCard key={contactId} templateId={id} contactId={contactId} about={about} />
+      ) : null}
       {result === null ? null : <p role="status">{result}</p>}
       <ErrorNote error={action.error} />
       {/* Shown again after each send, so the new one is counted. */}
@@ -688,6 +789,8 @@ interface EmailResults {
   rates: Record<'opened' | 'clicked' | 'replied' | 'bounced' | 'unsubscribed', number>;
   links: { url: string; people: number }[];
   subjects: { subject: string; sent: number; opened: number; openRate: number }[];
+  subjectTest: SubjectVerdict | null;
+  robots: RobotCounts;
   recipients: {
     messageId: string;
     contactId: string | null;
@@ -803,6 +906,7 @@ function EmailResultsCard({ id }: { id: string }) {
           </div>
         ))}
       </div>
+      <RobotNote robots={res.robots} />
       {res.subjects.length === 0 ? null : (
         <table>
           <caption>Subject lines tested</caption>
@@ -826,6 +930,7 @@ function EmailResultsCard({ id }: { id: string }) {
           </tbody>
         </table>
       )}
+      <SubjectTestNote test={res.subjectTest} />
       {res.links.length === 0 ? null : (
         <table>
           <caption>Links clicked</caption>
@@ -890,11 +995,15 @@ interface FormField {
   required?: boolean;
   options?: string[];
   saveTo?: string;
+  /** Added to what the contact's field already says. */
+  addTo?: boolean;
+  /** Starts a new page of the form. */
+  newPage?: boolean;
   /** Asked only when an earlier question has this answer. */
   showIf?: { field: string; is: string };
 }
 
-interface Form {
+interface Form extends FormRules {
   id: string;
   name: string;
   fields: FormField[];
@@ -907,14 +1016,15 @@ interface Form {
   popup: FormPopup | null;
 }
 
-const FORM_TYPES = ['email', 'text', 'textarea', 'phone', 'number', 'date', 'select', 'checkbox'];
+const FORM_TYPES = Object.keys(ANSWER_NAMES);
+const hasChoices = (type: string) => type === 'select' || type === 'choices';
 const SAVE_TO: Record<string, string> = {
   email: 'email',
   phone: 'phone',
 };
 
 const answersOf = (f: FormField): string[] =>
-  f.type === 'checkbox' ? ['yes', 'no'] : f.type === 'select' ? (f.options ?? []) : [];
+  f.type === 'checkbox' ? ['yes', 'no'] : hasChoices(f.type) ? (f.options ?? []) : [];
 
 const keyOf = (label: string) =>
   label
@@ -983,6 +1093,12 @@ function FormEditor({
   const [confirmEmail, setConfirmEmail] = useState(initial?.doubleOptIn ?? false);
   const [submit, setSubmit] = useState(initial?.submitLabel ?? 'Send');
   const [thanks, setThanks] = useState(initial?.thankYou ?? 'Thank you! We will be in touch.');
+  const [rules, setRules] = useState<FormRules>({
+    closeAfter: initial?.closeAfter ?? null,
+    closeOn: initial?.closeOn ?? null,
+    closedMessage: initial?.closedMessage ?? null,
+    deal: initial?.deal ?? null,
+  });
   const { busy, error, run } = useAction();
   const change = (i: number, patch: Partial<FormField>) => {
     const was = fields[i]?.key;
@@ -1011,14 +1127,19 @@ function FormEditor({
               label: f.label,
               type: f.type,
               ...(f.required === true ? { required: true } : {}),
-              ...(f.type === 'select' ? { options: f.options ?? [] } : {}),
+              ...(hasChoices(f.type) ? { options: f.options ?? [] } : {}),
               ...(f.saveTo === undefined || f.saveTo === '' ? {} : { saveTo: f.saveTo }),
+              ...(f.addTo === true && f.saveTo?.startsWith('custom.') === true
+                ? { addTo: true }
+                : {}),
+              ...(f.newPage === true ? { newPage: true } : {}),
               ...(f.showIf === undefined ? {} : { showIf: f.showIf }),
             })),
             ...(consent.trim() === '' ? {} : { consentLabel: consent }),
             doubleOptIn: confirmEmail,
             submitLabel: submit,
             thankYou: thanks,
+            ...rules,
           }),
         );
       }}
@@ -1069,43 +1190,49 @@ function FormEditor({
                   ...(SAVE_TO[e.target.value] === undefined
                     ? {}
                     : { saveTo: SAVE_TO[e.target.value] }),
+                  ...(e.target.value === 'file' ? { saveTo: '', addTo: false } : {}),
                 });
               }}
             >
               {FORM_TYPES.map((t) => (
                 <option key={t} value={t}>
-                  {t}
+                  {ANSWER_NAMES[t]}
                 </option>
               ))}
             </select>
-            {f.type === 'select' ? (
-              <input
-                aria-label={`Choices ${String(i + 1)}`}
-                placeholder="Choice A, Choice B"
-                value={(f.options ?? []).join(', ')}
-                onChange={(e) => {
-                  change(i, {
-                    options: e.target.value
-                      .split(',')
-                      .map((o) => o.trim())
-                      .filter((o) => o !== ''),
-                  });
+            {hasChoices(f.type) ? (
+              <ChoicesInput
+                label={`Choices ${String(i + 1)}`}
+                options={f.options ?? []}
+                onChange={(options) => {
+                  change(i, { options });
                 }}
               />
             ) : null}
-            <select
-              aria-label={`Save answer ${String(i + 1)}`}
-              value={f.saveTo ?? ''}
-              onChange={(e) => {
-                change(i, { saveTo: e.target.value });
-              }}
-            >
-              <option value="">Keep with the answer only</option>
-              <option value="email">Save as email</option>
-              <option value="firstName">Save as first name</option>
-              <option value="lastName">Save as last name</option>
-              <option value="phone">Save as phone</option>
-            </select>
+            {f.type === 'file' ? (
+              <span className="muted">Saved with the person’s files</span>
+            ) : (
+              <SaveAnswer
+                label={`Save answer ${String(i + 1)}`}
+                type={f.type}
+                value={f.saveTo ?? ''}
+                onChange={(saveTo) => {
+                  change(i, { saveTo });
+                }}
+              />
+            )}
+            {f.saveTo?.startsWith('custom.') === true ? (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={f.addTo === true}
+                  onChange={(e) => {
+                    change(i, { addTo: e.target.checked });
+                  }}
+                />
+                Add to earlier answers
+              </label>
+            ) : null}
             <label className="check">
               <input
                 type="checkbox"
@@ -1116,6 +1243,18 @@ function FormEditor({
               />
               Required
             </label>
+            {i === 0 ? null : (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={f.newPage === true}
+                  onChange={(e) => {
+                    change(i, { newPage: e.target.checked });
+                  }}
+                />
+                Start a new page here
+              </label>
+            )}
             <AskWhen
               index={i}
               field={f}
@@ -1196,6 +1335,7 @@ function FormEditor({
           }}
         />
       </Field>
+      <FormRulesFields value={rules} onChange={setRules} />
       <ErrorNote error={error} />
       <div className="row">
         <button type="submit" className="primary" disabled={busy}>
@@ -1212,6 +1352,7 @@ function FormEditor({
 export function Forms({ can }: { can: Can }) {
   const list = useLoad<Form[]>('forms', { includeArchived: true });
   const [adding, setAdding] = useState(false);
+  const folders = useFolders('form', can);
   return (
     <>
       <Header title="Forms">
@@ -1228,6 +1369,7 @@ export function Forms({ can }: { can: Can }) {
         ) : null}
       </Header>
       <MarketingTabs current="forms" can={can} />
+      {can('heldEntries') ? <HeldEntriesCard can={can} /> : null}
       {adding ? (
         <Card title="New form">
           <FormEditor
@@ -1242,6 +1384,7 @@ export function Forms({ can }: { can: Can }) {
         </Card>
       ) : null}
       <ErrorNote error={list.error} />
+      {folders.bar}
       {list.data === null ? (
         <Loading what="forms" />
       ) : list.data.length === 0 ? (
@@ -1253,10 +1396,11 @@ export function Forms({ can }: { can: Can }) {
               <th>Form</th>
               <th>Questions</th>
               <th>Changed</th>
+              {folders.used ? <th>Folder</th> : null}
             </tr>
           </thead>
           <tbody>
-            {list.data.map((f) => (
+            {folders.shown(list.data).map((f) => (
               <tr key={f.id}>
                 <td>
                   <a href={`#/forms/${f.id}`}>{f.name}</a>{' '}
@@ -1264,11 +1408,17 @@ export function Forms({ can }: { can: Can }) {
                 </td>
                 <td>{f.fields.map((x) => x.label).join(', ')}</td>
                 <td>{day(f.updatedAt)}</td>
+                {folders.used ? <td>{folders.cell(f.id, f.name)}</td> : null}
               </tr>
             ))}
           </tbody>
         </table>
       )}
+      {can('blockedSenders') ? (
+        <div style={{ marginTop: 16 }}>
+          <BlockedSendersCard can={can} />
+        </div>
+      ) : null}
     </>
   );
 }
@@ -1276,14 +1426,16 @@ export function Forms({ can }: { can: Can }) {
 export function FormPage({ id, can }: { id: string; can: Can }) {
   const data = useLoad<{
     form: Form;
+    state: FormState;
     address: string | null;
     embed: string | null;
     popupCode: string | null;
+    takesFiles: boolean;
   }>('form', { id });
   const [editing, setEditing] = useState(false);
   if (data.error !== null) return <ErrorNote error={data.error} />;
   if (data.data === null) return <Loading what="form" />;
-  const { form, address, embed } = data.data;
+  const { form, state, address, embed } = data.data;
   return (
     <>
       <Header title={form.name}>
@@ -1308,6 +1460,7 @@ export function FormPage({ id, can }: { id: string; can: Can }) {
       <p>
         <a href="#/forms">← All forms</a>
       </p>
+      <FormStateLine state={state} />
       {editing ? (
         <Card title="Edit form">
           <FormEditor
@@ -1327,7 +1480,8 @@ export function FormPage({ id, can }: { id: string; can: Can }) {
           <ol>
             {form.fields.map((f) => (
               <li key={f.key}>
-                {f.label} <span className="muted">({f.type})</span>{' '}
+                {f.label} <span className="muted">({ANSWER_NAMES[f.type] ?? f.type})</span>{' '}
+                {f.newPage === true ? <Badge>new page</Badge> : null}{' '}
                 {f.required === true ? <Badge>required</Badge> : null}
                 {f.showIf === undefined ? null : (
                   <span className="muted">
@@ -1345,9 +1499,15 @@ export function FormPage({ id, can }: { id: string; can: Can }) {
               {form.doubleOptIn ? ' · people confirm by email first' : ''}
             </p>
           )}
+          {form.fields.some((f) => f.type === 'file') ? (
+            <FormFilesNote takesFiles={data.data.takesFiles} />
+          ) : null}
           <p className="muted">After sending: “{form.thankYou}”</p>
         </Card>
       )}
+      {can('onlinePay') && form.archivedAt === null ? (
+        <OnlinePayCard target={{ formId: form.id }} can={can} />
+      ) : null}
       <Card title="Put it on your website">
         {address === null || embed === null ? (
           <p>
@@ -1392,7 +1552,8 @@ type Block =
   | { type: 'list'; items: string[] }
   | { type: 'form'; formId: string }
   | { type: 'booking'; slug: string; label?: string }
-  | { type: 'divider' };
+  | { type: 'divider' }
+  | RichBlock;
 
 interface LandingPage {
   id: string;
@@ -1417,9 +1578,11 @@ const BLOCK_NAMES: Record<Block['type'], string> = {
   form: 'Form',
   booking: 'Booking button',
   divider: 'Line',
+  ...RICH_NAMES,
 };
 
 function newBlock(type: Block['type']): Block {
+  if (Object.hasOwn(RICH_NAMES, type)) return newRichBlock(type as RichBlock['type']);
   switch (type) {
     case 'heading':
       return { type, text: '' };
@@ -1452,6 +1615,7 @@ function BlockEditor({
   onChange: (b: Block) => void;
 }) {
   const n = String(index + 1);
+  if (isRich(block)) return <RichBlockEditor block={block} index={index} onChange={onChange} />;
   switch (block.type) {
     case 'heading':
     case 'text':
@@ -1729,6 +1893,8 @@ function PageEditor({
 export function LandingPages({ can }: { can: Can }) {
   const list = useLoad<LandingPage[]>('landingPages');
   const [adding, setAdding] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const folders = useFolders('page', can);
   return (
     <>
       <Header title="Landing pages">
@@ -1743,8 +1909,26 @@ export function LandingPages({ can }: { can: Can }) {
             New page
           </button>
         ) : null}
+        {can('pageFromWords') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setAsking(true);
+            }}
+          >
+            Write a page with AI
+          </button>
+        ) : null}
       </Header>
       <MarketingTabs current="pages" can={can} />
+      {asking ? (
+        <PageFromWords
+          onClose={() => {
+            setAsking(false);
+            list.reload();
+          }}
+        />
+      ) : null}
       {adding ? (
         <Card title="New page">
           <PageEditor
@@ -1759,6 +1943,7 @@ export function LandingPages({ can }: { can: Can }) {
         </Card>
       ) : null}
       <ErrorNote error={list.error} />
+      {folders.bar}
       {list.data === null ? (
         <Loading what="pages" />
       ) : list.data.length === 0 ? (
@@ -1771,10 +1956,11 @@ export function LandingPages({ can }: { can: Can }) {
               <th>State</th>
               <th>Visits</th>
               <th>Sign-ups</th>
+              {folders.used ? <th>Folder</th> : null}
             </tr>
           </thead>
           <tbody>
-            {list.data.map((p) => (
+            {folders.shown(list.data).map((p) => (
               <tr key={p.id}>
                 <td>
                   <a href={`#/pages/${p.id}`}>{p.title}</a> <span className="muted">/{p.slug}</span>
@@ -1789,6 +1975,7 @@ export function LandingPages({ can }: { can: Can }) {
                   {p.stats?.signUps ?? 0}{' '}
                   <span className="muted">({Math.round((p.stats?.conversion ?? 0) * 100)}%)</span>
                 </td>
+                {folders.used ? <td>{folders.cell(p.id, p.title)}</td> : null}
               </tr>
             ))}
           </tbody>
@@ -1996,6 +2183,7 @@ const roiText = (r: CampaignResults) =>
 export function Campaigns({ can }: { can: Can }) {
   const list = useLoad<(Campaign & { results: CampaignResults })[]>('campaigns');
   const [adding, setAdding] = useState(false);
+  const [planning, setPlanning] = useState(false);
   return (
     <>
       <Header title="Campaigns">
@@ -2010,12 +2198,29 @@ export function Campaigns({ can }: { can: Can }) {
             New campaign
           </button>
         ) : null}
+        {can('createPlannedCampaign') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setPlanning(true);
+            }}
+          >
+            Plan with AI
+          </button>
+        ) : null}
       </Header>
       <MarketingTabs current="campaigns" can={can} />
       <p className="muted">
         A campaign gathers the links, pages and emails of one push, so you can see who it reached,
         the deals it won and whether it paid for itself.
       </p>
+      {planning ? (
+        <PlanCampaign
+          onCancel={() => {
+            setPlanning(false);
+          }}
+        />
+      ) : null}
       {adding ? (
         <Card title="New campaign">
           <SpecForm
@@ -2165,6 +2370,7 @@ export function CampaignPage({ id, can }: { id: string; can: Can }) {
           Deals count when they are won after the campaign first reached the person.
         </p>
       </Card>
+      <CampaignMeaning id={id} />
       <div className="grid2">
         <Card title="Links">
           <p>
@@ -2394,6 +2600,7 @@ export function Surveys({ can }: { can: Can }) {
           </Card>
         </div>
       )}
+      {can('ownSurveys') ? <OwnSurveysCard can={can} /> : null}
       {can('sendSurvey') ? (
         <Card title="Ask someone now">
           <ContactPicker value={contactId} onChange={setContactId} />
@@ -2446,7 +2653,19 @@ export function Surveys({ can }: { can: Can }) {
 }
 
 /** On a contact's page: the emails sent to them, and sending one now. */
-export function ContactEmails({ contactId, can }: { contactId: string; can: Can }) {
+/** Codes like "hard_bounce" as words; sentences stay as they are. */
+const reasonText = (r: string) => (/^[a-z_]+$/.test(r) ? r.replaceAll('_', ' ') : r);
+
+export function ContactEmails({
+  contactId,
+  can,
+  onFile,
+}: {
+  contactId: string;
+  can: Can;
+  /** Called when a file was added to the person here. */
+  onFile: () => void;
+}) {
   const messages = useLoad<
     {
       id: string;
@@ -2454,11 +2673,26 @@ export function ContactEmails({ contactId, can }: { contactId: string; can: Can 
       subject: string | null;
       status: string;
       statusReason: string | null;
+      cc: string[];
+      bcc: string[];
+      attachments: string[];
+      dealId: string | null;
+      ticketId: string | null;
       createdAt: string;
     }[]
   >('messages', { contactId });
+  const [extras, setExtras] = useState<Extras>(NO_EXTRAS);
   const templates = useLoad<Template[]>('templates');
   const [templateId, setTemplateId] = useState('');
+  const [about, setAbout] = useState<About>({});
+  const used = messages.data?.some((m) => m.dealId !== null || m.ticketId !== null) === true;
+  const records = useLoad<Record<'deals' | 'tickets', { id: string; name: string }[]>>(
+    used ? 'emailRecords' : null,
+    { contactId },
+  );
+  const nameOf = (id: string | null) =>
+    [...(records.data?.deals ?? []), ...(records.data?.tickets ?? [])].find((x) => x.id === id)
+      ?.name;
   const [text, setText] = useState('');
   const [via, setVia] = useState<'sms' | 'whatsapp'>('sms');
   const [marketing, setMarketing] = useState(false);
@@ -2466,33 +2700,53 @@ export function ContactEmails({ contactId, can }: { contactId: string; can: Can 
   return (
     <Card title="Emails and texts">
       {can('sendEmail') && templates.data !== null && templates.data.length > 0 ? (
-        <div className="row">
-          <select
-            aria-label="Email to send"
-            value={templateId}
-            onChange={(e) => {
-              setTemplateId(e.target.value);
-            }}
-          >
-            <option value="">Choose an email…</option>
-            {templates.data.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            disabled={templateId === '' || action.busy}
-            onClick={() => {
-              void action
-                .run(() => call('sendEmail', { templateId, contactId }))
-                .then(messages.reload);
-            }}
-          >
-            Send email
-          </button>
-        </div>
+        <>
+          <div className="row">
+            <select
+              aria-label="Email to send"
+              value={templateId}
+              onChange={(e) => {
+                setTemplateId(e.target.value);
+              }}
+            >
+              <option value="">Choose an email…</option>
+              {templates.data.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={templateId === '' || action.busy}
+              onClick={() => {
+                void action
+                  .run(() =>
+                    call('sendEmail', { templateId, contactId, ...about, ...extraArgs(extras) }),
+                  )
+                  .then((ok) => {
+                    if (ok) {
+                      setExtras(NO_EXTRAS);
+                      setAbout({});
+                    }
+                    messages.reload();
+                  });
+              }}
+            >
+              Send email
+            </button>
+          </div>
+          {usesRecords(templates.data.find((t) => t.id === templateId)) ? (
+            <AboutPicker contactId={contactId} value={about} onChange={setAbout} />
+          ) : null}
+          <SendExtras
+            contactId={contactId}
+            value={extras}
+            can={can}
+            onChange={setExtras}
+            onFile={onFile}
+          />
+        </>
       ) : null}
       {can('sendText') ? (
         <form
@@ -2564,7 +2818,27 @@ export function ContactEmails({ contactId, can }: { contactId: string; can: Can 
                 {m.status}
               </Badge>{' '}
               {m.statusReason === null ? null : (
-                <span className="muted">{m.statusReason.replaceAll('_', ' ')}</span>
+                <span className="muted">{reasonText(m.statusReason)}</span>
+              )}
+              {[m.dealId, m.ticketId]
+                .map(nameOf)
+                .filter((n) => n !== undefined)
+                .map((n) => (
+                  <span key={n} className="muted">
+                    {' '}
+                    about {n}
+                  </span>
+                ))}
+              {m.cc.length + m.bcc.length + m.attachments.length === 0 ? null : (
+                <div className="muted small">
+                  {[
+                    m.cc.length === 0 ? null : `Copied to ${m.cc.join(', ')}`,
+                    m.bcc.length === 0 ? null : `Hidden copy to ${m.bcc.join(', ')}`,
+                    m.attachments.length === 0 ? null : `With ${m.attachments.join(', ')}`,
+                  ]
+                    .filter((x) => x !== null)
+                    .join(' · ')}
+                </div>
               )}
             </li>
           ))}

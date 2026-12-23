@@ -111,6 +111,7 @@ export function sharedValueUses(ctx: Ctx, name: string): string[] {
         liveDefinitions(ctx).map((w) => ({ name: w.name, text: w.definition })),
       ),
       ...uses('email', texts("SELECT name, subject || ' ' || body AS text FROM email_templates")),
+      ...uses('saved email block', texts('SELECT name, body AS text FROM email_saved_blocks')),
       ...uses('snippet', texts('SELECT shortcut AS name, body AS text FROM snippets')),
     ]),
   ];

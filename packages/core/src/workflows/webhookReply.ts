@@ -7,14 +7,14 @@ import type { ActionRegistry } from './actions.js';
 import { eventMatches } from './definition.js';
 import { runForEvent } from './engine.js';
 import { usedActions } from './forEach.js';
-import { listWorkflows } from './store.js';
+import { runningWorkflows } from './store.js';
 import { stepValues } from './values.js';
 
 /**
  * "Reply to a webhook": an automation started by an incoming webhook chooses what the caller
  * is sent back. The caller waits a few seconds at most; without a reply by then it gets
- * SAM's usual one. Only for webhooks posted straight to this computer: the website relay
- * answers its callers itself, before SAM has seen the post.
+ * SAM's usual one. For webhooks posted straight to this computer and, when the owner switched
+ * that on, those that come through the online relay (relay/hookReplies.ts).
  */
 const NAME = 'reply_to_webhook';
 export const WEBHOOK_REPLY_MS = 5000;
@@ -63,7 +63,7 @@ export function registerWebhookReply(registry: ActionRegistry): ActionRegistry {
     name: NAME,
     label: 'Reply to a webhook',
     description:
-      'Choose what the app that posted the webhook gets back: a status (200 unless you change it) and JSON such as {"ok": true, "id": "{{steps.<id>.ticketId}}"}, or plain text. It works when the app posts straight to this SAM and the reply is ready within 5 seconds; otherwise the app gets SAM\'s usual reply. Webhooks that arrive through the website relay always get the usual reply, because the relay answers before SAM sees them.',
+      'Choose what the app that posted the webhook gets back: a status (200 unless you change it) and JSON such as {"ok": true, "id": "{{steps.<id>.ticketId}}"}, or plain text. The reply has to be ready within 5 seconds; otherwise the app gets SAM\'s usual reply. For webhooks that arrive through the website relay, first switch it on under Settings, Webhooks; while this computer is off or asleep they get the usual reply.',
     params,
     run: (ac, p) => {
       const type = p.type ?? 'json';
@@ -91,6 +91,16 @@ export function registerWebhookReply(registry: ActionRegistry): ActionRegistry {
   });
 }
 
+/** Whether a running automation replies to webhooks (that become this type of event). */
+export function anyWebhookReply(ctx: Ctx, eventType?: string): boolean {
+  return runningWorkflows(ctx).some(
+    ({ definition: d }) =>
+      d.trigger.type === 'event' &&
+      (eventType === undefined || eventMatches(d.trigger.eventType, eventType)) &&
+      d.nodes.some((n) => n.type === 'action' && usedActions(n.action, n.params).includes(NAME)),
+  );
+}
+
 /**
  * The reply an automation gives to the webhook that became `event`, or null for the usual
  * one: no automation replies, it wasn't ready in time, or it stopped before replying. The
@@ -112,13 +122,7 @@ export async function webhookReply(
     .pluck()
     .get(event.id, NAME) as string | undefined;
   if (given !== undefined) return JSON.parse(given) as WebhookReply;
-  const replies = listWorkflows(ctx, 'active').some(
-    ({ definition: d }) =>
-      d.trigger.type === 'event' &&
-      eventMatches(d.trigger.eventType, event.type) &&
-      d.nodes.some((n) => n.type === 'action' && usedActions(n.action, n.params).includes(NAME)),
-  );
-  if (!replies) return null;
+  if (!anyWebhookReply(ctx, event.type)) return null;
   let timer: NodeJS.Timeout | undefined;
   try {
     return await new Promise<WebhookReply | null>((resolve) => {

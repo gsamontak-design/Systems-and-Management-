@@ -6,6 +6,7 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { given, notFound, parseInput } from '../crm/validation.js';
 import { addDays, businessToday } from '../revenue/documents.js';
 import { periodDate } from '../revenue/recurring.js';
+import { adaptTicketPlan, listPlanRules, MAX_STEPS } from './ticketPlans.js';
 import {
   createTicket,
   findTicketBySource,
@@ -61,7 +62,6 @@ const templateFromRow = (r: TemplateRow): TicketTemplate => ({
   updatedAt: r.updated_at,
 });
 
-const MAX_STEPS = 100;
 const stepText = z.string().trim().min(1).max(300);
 const templateSchema = z
   .object({
@@ -175,7 +175,11 @@ export function ticketFromTemplate(
       ...(t.assignee === null ? {} : { assignee: t.assignee }),
       ...input,
     });
-    for (const text of t.steps) addTicketStep(ctx, ticket.id, text);
+    // A plan rule may have added one of them already.
+    const there = new Set(ticketSteps(ctx, ticket.id).map((s) => s.text.toLowerCase()));
+    for (const text of t.steps) {
+      if (!there.has(text.toLowerCase())) addTicketStep(ctx, ticket.id, text);
+    }
     return ticket;
   })();
 }
@@ -189,6 +193,8 @@ export interface TicketStep {
   doneAt: string | null;
   /** The team member who ticked it. */
   doneBy: string | null;
+  /** The plan rule that added it (see ticketPlans.ts); null when a person or template did. */
+  because: string | null;
 }
 
 interface StepRow {
@@ -197,21 +203,24 @@ interface StepRow {
   text: string;
   done_at: string | null;
   done_by: string | null;
+  rule_id: string | null;
 }
 
-const stepFromRow = (r: StepRow): TicketStep => ({
+const stepFromRow = (ctx: Ctx, r: StepRow): TicketStep => ({
   id: r.id,
   ticketId: r.ticket_id,
   text: r.text,
   doneAt: r.done_at,
   doneBy: r.done_by,
+  because:
+    r.rule_id === null ? null : (listPlanRules(ctx).find((x) => x.id === r.rule_id)?.name ?? null),
 });
 
 function getTicketStep(ctx: Ctx, id: string): TicketStep {
   const row = ctx.db.prepare('SELECT * FROM ticket_steps WHERE id = ?').get(id) as
     StepRow | undefined;
   if (row === undefined) throw notFound('Step', id);
-  return stepFromRow(row);
+  return stepFromRow(ctx, row);
 }
 
 export function ticketSteps(ctx: Ctx, ticketId: string): TicketStep[] {
@@ -219,7 +228,7 @@ export function ticketSteps(ctx: Ctx, ticketId: string): TicketStep[] {
     ctx.db
       .prepare('SELECT * FROM ticket_steps WHERE ticket_id = ? ORDER BY position, id')
       .all(ticketId) as StepRow[]
-  ).map(stepFromRow);
+  ).map((r) => stepFromRow(ctx, r));
 }
 
 export function addTicketStep(ctx: Ctx, ticketId: string, text: string): TicketStep {
@@ -247,6 +256,7 @@ export function setTicketStepDone(ctx: Ctx, id: string, done: boolean, by: strin
   ctx.db
     .prepare('UPDATE ticket_steps SET done_at = ?, done_by = ? WHERE id = ?')
     .run(done ? timestamp(ctx) : null, done ? by : null, id);
+  adaptTicketPlan(ctx, step.ticketId);
   return getTicketStep(ctx, id);
 }
 

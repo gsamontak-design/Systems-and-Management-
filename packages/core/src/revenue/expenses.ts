@@ -26,6 +26,19 @@ export interface Expense {
   billable: boolean;
   invoiceId: string | null;
   invoiceNumber: number | null;
+  /** What came with the photo or PDF it was read from (see receipts.ts). */
+  receiptName: string | null;
+  shop: string | null;
+  taxCents: number | null;
+  /** The journey it pays for, when it is a mileage claim (see mileage.ts). */
+  mileage: {
+    distance: number;
+    unit: 'mile' | 'km';
+    rate: number;
+    from: string;
+    to: string;
+    by: string | null;
+  } | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -46,6 +59,15 @@ interface ExpenseRow {
   billable: number;
   live_invoice_id: string | null;
   invoice_number: number | null;
+  receipt_name: string | null;
+  shop: string | null;
+  tax_cents: number | null;
+  distance_tenths: number | null;
+  unit: 'mile' | 'km';
+  rate_thousandths: number;
+  from_place: string;
+  to_place: string;
+  claimed_by: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -66,15 +88,33 @@ const fromRow = (r: ExpenseRow): Expense => ({
   billable: r.billable === 1,
   invoiceId: r.live_invoice_id,
   invoiceNumber: r.invoice_number,
+  receiptName: r.receipt_name,
+  shop: r.shop,
+  taxCents: r.tax_cents,
+  mileage:
+    r.distance_tenths === null
+      ? null
+      : {
+          distance: r.distance_tenths / 10,
+          unit: r.unit,
+          rate: r.rate_thousandths / 1000,
+          from: r.from_place,
+          to: r.to_place,
+          by: r.claimed_by,
+        },
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
 
 const SELECT = `SELECT e.*, s.name AS supplier_name, p.name AS project_name, co.name AS company_name,
-    i.id AS live_invoice_id, i.number AS invoice_number
+    i.id AS live_invoice_id, i.number AS invoice_number,
+    r.name AS receipt_name, r.shop, r.tax_cents,
+    m.distance_tenths, m.unit, m.rate_thousandths, m.from_place, m.to_place, m.user_name AS claimed_by
   FROM expenses e LEFT JOIN suppliers s ON s.id = e.supplier_id
   LEFT JOIN projects p ON p.id = e.project_id LEFT JOIN companies co ON co.id = e.company_id
-  LEFT JOIN invoices i ON i.id = e.invoice_id AND i.status <> 'void'`;
+  LEFT JOIN invoices i ON i.id = e.invoice_id AND i.status <> 'void'
+  LEFT JOIN expense_receipts r ON r.expense_id = e.id
+  LEFT JOIN mileage_claims m ON m.expense_id = e.id`;
 
 const date = z.iso.date();
 const updateSchema = z
@@ -151,13 +191,17 @@ export function updateExpense(ctx: Ctx, id: string, patch: UpdateExpenseInput): 
   const e = notBilled(ctx, id);
   checkLinks(ctx, fields);
   const next = { ...e, ...given(fields) };
+  const cents = amount === undefined ? e.amountCents : toCents(amount);
+  if (e.mileage !== null && (cents !== e.amountCents || next.currency !== e.currency)) {
+    throw new SamError('CONFLICT', 'The amount comes from the distance. Correct the distance.');
+  }
   ctx.db
     .prepare(
       `UPDATE expenses SET amount_cents = ?, currency = ?, spent_on = ?, category = ?, supplier_id = ?,
          project_id = ?, company_id = ?, note = ?, billable = ?, updated_at = ? WHERE id = ?`,
     )
     .run(
-      amount === undefined ? e.amountCents : toCents(amount),
+      cents,
       next.currency,
       next.spentOn,
       next.category,
@@ -284,3 +328,6 @@ export function billExpenses(ctx: Ctx, ids: string[]): Invoice {
     return invoice;
   })();
 }
+
+/** What the public API's description is made from. */
+export const expenseSchemas = { create: createSchema, update: updateSchema, list: filterSchema };

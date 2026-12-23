@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { SamError } from '../errors.js';
 import type { Ctx } from './context.js';
+import { whoCovers } from '../team/away.js';
 import { parseInput } from './validation.js';
 
 /**
@@ -68,9 +69,17 @@ export function nextLeadOwner(ctx: Ctx): string | null {
   return turn.id;
 }
 
+/** Whether this is someone on the team whose login still works. */
+export function canSignIn(ctx: Ctx, id: string): boolean {
+  return (
+    ctx.db.prepare('SELECT 1 FROM users WHERE id = ? AND disabled_at IS NULL').get(id) !== undefined
+  );
+}
+
 /**
  * Whose turn it is among `userIds`, starting at place `start` and skipping anyone turned
- * off, with the place to start from next time; null when nobody is active.
+ * off, with the place to start from next time; null when nobody is active. Someone away is
+ * covered by their stand-in, or passed over when they have none (unless everyone is away).
  */
 export function nextInTurn(
   ctx: Ctx,
@@ -81,10 +90,13 @@ export function nextInTurn(
   for (let i = 0; i < n; i += 1) {
     const at = (start + i) % n;
     const id = userIds[at];
-    const active = ctx.db
-      .prepare('SELECT 1 FROM users WHERE id = ? AND disabled_at IS NULL')
-      .get(id);
-    if (id !== undefined && active !== undefined) return { id, next: (at + 1) % n };
+    const active = id === undefined || !canSignIn(ctx, id) ? null : whoCovers(ctx, id);
+    if (active !== null) return { id: active, next: (at + 1) % n };
+  }
+  for (let i = 0; i < n; i += 1) {
+    const at = (start + i) % n;
+    const id = userIds[at];
+    if (id !== undefined && canSignIn(ctx, id)) return { id, next: (at + 1) % n };
   }
   return null;
 }

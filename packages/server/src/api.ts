@@ -2,16 +2,19 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import {
   actorFor,
+  passkeyLogin,
+  startPasskeyLogin,
   activityCounts,
   addNote,
   logActivity,
   addObjectField,
   applyChanges,
-  askAssistant,
+  askLogged,
   warmAssistant,
   attributeRevenue,
   audit,
-  authenticateSession,
+  authenticateAt,
+  loginFromOutside,
   builtInActions,
   can,
   changePassword,
@@ -29,7 +32,6 @@ import {
   createUser,
   createWorkflow,
   decideApproval,
-  decideChange,
   defineObject,
   deleteDashboard,
   deleteReport,
@@ -79,6 +81,7 @@ import {
   listObjects,
   listPendingApprovals,
   listPendingChanges,
+  withSentences,
   listPipelines,
   listRecords,
   listReports,
@@ -99,6 +102,7 @@ import {
   twoStepStatus,
   logout,
   moveDeal,
+  zoneOf,
   getStage,
   nextBestActions,
   overview,
@@ -107,7 +111,11 @@ import {
   recipeToWorkflow,
   recomputeScores,
   answerTicket,
+  askForReport,
+  numberAlerts,
+  setNumberAlerts,
   reportFields,
+  reportValues,
   runDashboard,
   runReport,
   saveReport,
@@ -128,7 +136,13 @@ import {
   updateDeal,
   updateRecord,
   updateTicket,
+  unseenOnTicket,
+  majorProblemOf,
+  ticketHint,
   updateUser,
+  aiStopped,
+  reachSettings,
+  assertAiOn,
   updateWorkflow,
   listWorkflowVersions,
   restoreWorkflowVersion,
@@ -139,27 +153,82 @@ import {
   enrollSegment,
   nextScheduledRun,
   KNOWN_EVENTS,
+  MORE_EVENTS,
   SamError,
   WORKFLOW_STATUSES,
   type ActionRegistry,
   type AnswerDeps,
   type ChatModel,
+  type Dns,
   type Ctx,
+  type PdfReader,
+  type Listener,
+  type BarcodeReader,
+  type Readers,
+  type ScreenDoor,
   type Session,
   type User,
   type Workspace,
 } from '@sam/core';
 import type { Connections } from './connections.js';
-import { as, bool, checked, Download, num, obj, optStr, str, type Operation } from './opkit.js';
+import type { ReadFileVault } from './diskEncryption.js';
+import {
+  as,
+  bool,
+  checked,
+  Download,
+  modelOf,
+  num,
+  obj,
+  optStr,
+  str,
+  type Args,
+  type Operation,
+} from './opkit.js';
+import { mayUse, roleAllows, runFor } from './limited.js';
+import { careOps } from './ops/care.js';
+import { recordOps } from './ops/records.js';
 import { crmOps } from './ops/crm.js';
+import { aiDoorOps } from './ops/aiDoor.js';
+import { findableOps } from './ops/findable.js';
 import { marketingOps } from './ops/marketing.js';
+import { websiteOps } from './ops/website.js';
 import { adminOps } from './ops/admin.js';
 import { moneyOps } from './ops/money.js';
+import { moneyExtraOps } from './ops/moneyExtras.js';
+import { signingOps } from './ops/signing.js';
 import { salesOps } from './ops/sales.js';
 import { serviceOps } from './ops/service.js';
+import { checkSolving, supportOps } from './ops/support.js';
+import { answerOps } from './ops/answers.js';
 import { officeOps } from './ops/office.js';
+import { portalOps } from './ops/portal.js';
 import { automationDataOps } from './ops/automationData.js';
-import { HttpError, parseJsonObject, sendJson, sendRaw } from './http.js';
+import { emailOps } from './ops/email.js';
+import { emailMarketingOps } from './ops/emailMarketing.js';
+import { mailOps } from './ops/mail.js';
+import { callOps } from './ops/calls.js';
+import { workOps } from './ops/work.js';
+import { safetyOps } from './ops/safety.js';
+import { automationMoreOps } from './ops/automationMore.js';
+import { stockPlaceOps } from './ops/stockPlaces.js';
+import { agentOps } from './ops/agents.js';
+import { startOps } from './ops/start.js';
+import { aiChatOps } from './ops/aiChat.js';
+import { aiReachOps } from './ops/aiReach.js';
+import { textOps } from './ops/texts.js';
+import { logOps } from './ops/logs.js';
+import { rewardOps } from './ops/rewards.js';
+import { addonOps } from './ops/addon.js';
+import { connectableOps } from './ops/connectables.js';
+import { moveOps } from './ops/moves.js';
+import { packOps } from './ops/packs.js';
+import { shopOps } from './ops/shops.js';
+import { outsideOps } from './ops/outside.js';
+import type { Outside } from './outside.js';
+import { assertNotOverwriting } from './overwrite.js';
+import { NOT_IN_PRACTICE, type Practice } from './practice.js';
+import { HttpError, parseJsonObject, sendInPieces, sendJson, sendRaw } from './http.js';
 
 /**
  * The app's own API, used by SAM's screens. Each operation is a named, checked door into
@@ -180,17 +249,46 @@ export interface AppOptions {
   connections?: Connections;
   /** How Stripe is reached (tests swap it). */
   fetch?: typeof fetch;
+  /** How domain records are looked up (tests swap it). */
+  dns?: Dns;
   /** The open workspace folder, for backups (only in the running app). */
   workspace?: Workspace;
+  /** Asks the Mac whether FileVault is on (only in the running app). */
+  fileVault?: ReadFileVault;
+  /** How an AI app outside SAM starts SAM's connector (only in the running app). */
+  aiApp?: { node: string; script: string };
+  /** Makes, opens and throws away the practice copy (only in the running app). */
+  practice?: Practice;
+  /** Set in the practice copy: the real SAM, whose sign-ins count. */
+  practiceOf?: Ctx;
+  /** How the words in a PDF are read (tests swap it). */
+  readPdf?: PdfReader;
+  /** How PDFs, photos and scans are read for receipts (tests swap it). */
+  readers?: Readers;
+  /** How a barcode in a photo is read (tests swap it). */
+  readBarcode?: BarcodeReader;
+  /** The relay's program that goes with this SAM (only in the running app). */
+  relayFile?: string;
+  /** Where the screens' files are; the browser add-on's are among them (only in the running app). */
+  webDir?: string;
+  /** The ways in from outside this computer (only in the running app). */
+  outside?: Outside;
+  /** Writes down recordings on this Mac (left out: this copy of SAM can't). */
+  listener?: Listener;
 }
 
 const COOKIE = 'sam_session';
+const OUTSIDE_COOKIE = '__Host-sam_outside';
 
 const replySchema = z
   .object({
     body: z.string(),
     internal: z.boolean().optional(),
     status: z.enum(['open', 'pending', 'solved', 'closed']).optional(),
+    /** The last message on the screen of whoever answers (null: none), to notice a newer one. */
+    seen: z.string().nullable().optional(),
+    /** Send it although somebody else wrote meanwhile. */
+    anyway: z.boolean().optional(),
   })
   .strict();
 
@@ -202,6 +300,8 @@ const recordFilter = z
     dealId: id.optional(),
     search: z.string().max(200).optional(),
     where: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+    linkedTo: id.optional(),
+    relationId: id.optional(),
     includeArchived: z.boolean().optional(),
     limit: z.number().int().optional(),
     after: z.string().max(200).optional(),
@@ -249,12 +349,7 @@ function settingsSchema(params: z.ZodType): unknown {
   }
 }
 
-function model(options: AppOptions): ChatModel {
-  if (options.model === undefined || options.model === null) {
-    throw new SamError('CONFLICT', 'The local AI is not set up yet');
-  }
-  return options.model;
-}
+const model = modelOf;
 
 function connections(options: AppOptions): Connections {
   if (options.connections === undefined) {
@@ -263,17 +358,52 @@ function connections(options: AppOptions): Connections {
   return options.connections;
 }
 
-const OPERATIONS: Record<string, Operation> = {
+export const OPERATIONS: Record<string, Operation> = {
   ...crmOps,
+  ...careOps,
+  ...recordOps,
   ...marketingOps,
+  ...findableOps,
+  ...aiDoorOps,
+  ...textOps,
+  ...rewardOps,
+  ...shopOps,
+  ...moveOps,
+  ...packOps,
+  ...addonOps,
+  ...connectableOps,
+  ...websiteOps,
   ...serviceOps,
+  ...supportOps,
+  ...answerOps,
   ...officeOps,
+  ...portalOps,
   ...automationDataOps,
+  ...automationMoreOps,
+  ...emailOps,
+  ...emailMarketingOps,
+  ...mailOps,
+  ...callOps,
+  ...workOps,
   ...moneyOps,
+  ...moneyExtraOps,
+  ...stockPlaceOps,
+  ...signingOps,
   ...salesOps,
   ...adminOps,
+  ...safetyOps,
+  ...outsideOps,
+  ...aiChatOps,
+  ...aiReachOps,
+  ...agentOps,
+  ...startOps,
+  ...logOps,
   // ---- You and the business ----
-  me: { permission: 'read', reads: true, run: (_c, _a, { user }) => user },
+  me: {
+    permission: 'read',
+    reads: true,
+    run: (_c, _a, { user }) => user,
+  },
   overview: {
     permission: 'read',
     reads: true,
@@ -373,7 +503,11 @@ const OPERATIONS: Record<string, Operation> = {
       if (lost && reason === undefined && getDeal(c, id).stageId !== stageId) {
         throw new SamError('VALIDATION', 'Say why the deal was lost');
       }
-      return moveDeal(c, id, stageId, reason);
+      const competitor = optStr(a, 'competitor');
+      return c.db.transaction(() => {
+        if (competitor !== undefined) updateDeal(c, id, { competitor });
+        return moveDeal(c, id, stageId, reason);
+      })();
     },
   },
 
@@ -394,19 +528,33 @@ const OPERATIONS: Record<string, Operation> = {
         /** Whether a service contract covers this customer. */
         coverage: ticketCoverage(c, t),
         changes: listChangeRequests(c, { ticketId: t.id }),
+        /** Set while it is, or was, a major problem. */
+        major: majorProblemOf(c, t.id),
+        /** What the AI makes of the customer's last message. */
+        hint: ticketHint(c, t.id),
       };
     },
   },
   createTicket: { permission: 'write', run: (c, a) => createTicket(c, as(obj(a, 'ticket'))) },
   updateTicket: {
     permission: 'write',
-    run: (c, a) => updateTicket(c, str(a, 'id'), as(obj(a, 'patch'))),
+    run: (c, a, { user }) => {
+      checkSolving(c, str(a, 'id'), obj(a, 'patch').status, user);
+      return updateTicket(c, str(a, 'id'), as(obj(a, 'patch')));
+    },
   },
   replyToTicket: {
     permission: 'write',
     run: (c, a, { user, options }) => {
       const r = replySchema.safeParse(obj(a, 'reply'));
       if (!r.success) throw new SamError('VALIDATION', 'A reply needs a body');
+      checkSolving(c, str(a, 'id'), r.data.status, user);
+      if (r.data.seen !== undefined && r.data.internal !== true && r.data.anyway !== true) {
+        const newer = unseenOnTicket(c, str(a, 'id'), r.data.seen, user.name);
+        if (newer !== null) {
+          throw new SamError('CONFLICT', `${newer} Nothing was sent. Look first, or send anyway.`);
+        }
+      }
       return answerTicket(
         c,
         str(a, 'id'),
@@ -427,7 +575,25 @@ const OPERATIONS: Record<string, Operation> = {
     reads: true,
     run: (c, a) => runReport(c, as(obj(a, 'definition'))),
   },
-  reportFields: { permission: 'read', reads: true, run: () => reportFields() },
+  reportFields: { permission: 'read', reads: true, run: (c) => reportFields(c) },
+  reportValues: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => reportValues(c, str(a, 'object'), str(a, 'field')),
+  },
+  askForReport: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) => askForReport(c, modelOf(options), str(a, 'question')),
+  },
+  numberAlerts: { permission: 'read', reads: true, run: (c) => numberAlerts(c) },
+  setNumberAlerts: {
+    permission: 'configure',
+    run: (c, a) => {
+      setNumberAlerts(c, bool(a, 'on'));
+      return null;
+    },
+  },
   reports: { permission: 'read', reads: true, run: (c) => listReports(c) },
   saveReport: {
     permission: 'write',
@@ -621,10 +787,22 @@ const OPERATIONS: Record<string, Operation> = {
       return registry.needsFor(c, names);
     },
   },
-  events: { permission: 'read', reads: true, run: () => KNOWN_EVENTS },
+  events: { permission: 'read', reads: true, run: () => [...KNOWN_EVENTS, ...MORE_EVENTS] },
   enroll: {
     permission: 'write',
-    run: (c, a) => enrollContact(c, str(a, 'workflowId'), str(a, 'contactId')),
+    run: (c, a, { user }) => {
+      const sendAs = optStr(a, 'sendAs') ?? null;
+      if (sendAs !== null && sendAs !== user.id && !can(user, 'configure')) {
+        throw new SamError(
+          'FORBIDDEN',
+          'Only people who may change settings can send in someone else’s name',
+        );
+      }
+      return enrollContact(c, str(a, 'workflowId'), str(a, 'contactId'), {
+        sendAs,
+        ...(a.cc === undefined ? {} : { cc: as(a.cc) }),
+      });
+    },
   },
   runWorkflow: {
     permission: 'write',
@@ -673,11 +851,13 @@ const OPERATIONS: Record<string, Operation> = {
   ask: {
     permission: 'read',
     reads: true,
-    run: (c, a, { options, registry }) => {
+    run: (c, a, { options, registry, whole, progress, signal }) => {
       const v = checked(askInput, a, 'question');
-      return askAssistant(c, model(options), v.request, {
+      return askLogged(c, whole ?? c, model(options), v.request, {
         registry,
         ...(v.history === undefined ? {} : { history: v.history }),
+        ...(progress === undefined ? {} : { onProgress: progress }),
+        ...(signal === undefined ? {} : { signal }),
       });
     },
   },
@@ -686,7 +866,14 @@ const OPERATIONS: Record<string, Operation> = {
     reads: true,
     // Started when a chat opens; the answer does not wait for it, and problems show on asking.
     run: (c, _a, { options, registry }) => {
-      if (options.model === undefined || options.model === null) return { warming: false };
+      if (
+        options.model === undefined ||
+        options.model === null ||
+        aiStopped(c) !== null ||
+        reachSettings(c).light
+      ) {
+        return { warming: false };
+      }
       void warmAssistant(c, options.model, { registry }).catch(() => undefined);
       return { warming: true };
     },
@@ -695,8 +882,11 @@ const OPERATIONS: Record<string, Operation> = {
     permission: 'write',
     run: (c, a, { user, registry }) => {
       const changes = checked(changesInput, a.changes, 'changes');
-      if (changes.some((x) => x.tool === 'draft_workflow') && !can(user.role, 'automate')) {
-        throw new SamError('FORBIDDEN', `${user.name} (${user.role}) may not create automations`);
+      if (changes.some((x) => x.tool === 'draft_workflow') && !can(user, 'automate')) {
+        throw new SamError(
+          'FORBIDDEN',
+          `${user.name} (${user.roleName}) may not create automations`,
+        );
       }
       return applyChanges(c, changes, { registry });
     },
@@ -752,12 +942,10 @@ const OPERATIONS: Record<string, Operation> = {
   pendingChanges: {
     permission: 'read',
     reads: true,
-    run: (c, a) => listPendingChanges(c, as(checked(pendingFilter, a, 'filter'))),
-  },
-  decideChange: {
-    permission: 'write',
-    run: (c, a, { user, registry }) =>
-      decideChange(c, registry, str(a, 'id'), { approve: bool(a, 'approve'), by: user }),
+    run: (c, a) => {
+      const page = listPendingChanges(c, as(checked(pendingFilter, a, 'filter')));
+      return { ...page, items: withSentences(c, page.items) };
+    },
   },
 
   // ---- Team ----
@@ -819,13 +1007,24 @@ const OPERATIONS: Record<string, Operation> = {
   },
   saveMailbox: {
     permission: 'configure',
-    run: (c, a, { options }) => connections(options).saveMailbox(c, obj(a, 'mailbox')),
+    run: (c, a, { options }) =>
+      connections(options).saveMailbox(c, obj(a, 'mailbox'), optStr(a, 'id')),
+  },
+  addMailbox: {
+    permission: 'configure',
+    run: (c, a, { options }) =>
+      connections(options).addMailbox(c, obj(a, 'mailbox'), as(obj(a, 'about'))),
   },
   removeMailbox: {
     permission: 'configure',
-    run: (c, _a, { options }) => {
-      connections(options).removeMailbox(c);
+    run: (c, a, { options }) => {
+      connections(options).removeMailbox(c, optStr(a, 'id'));
     },
+  },
+  setNewMailContacts: {
+    permission: 'configure',
+    run: (c, a, { options }) =>
+      connections(options).setNewMailContacts(c, bool(a, 'on'), optStr(a, 'id')),
   },
   saveTexts: {
     permission: 'configure',
@@ -842,7 +1041,10 @@ const OPERATIONS: Record<string, Operation> = {
   },
   aiDownload: {
     permission: 'configure',
-    run: (_c, _a, { options }) => connections(options).aiDownload(),
+    run: (c, _a, { options }) => {
+      assertAiOn(c);
+      return connections(options).aiDownload();
+    },
   },
 
   activity: { permission: 'configure', reads: true, run: (c, a) => listAudit(c, as(a)) },
@@ -863,30 +1065,35 @@ const OPERATIONS: Record<string, Operation> = {
 /** The operations a role may use (the screens hide the rest). */
 export function operationsFor(user: User): string[] {
   return Object.entries(OPERATIONS)
-    .filter(([, op]) => can(user.role, op.permission))
+    .filter(([name, op]) => mayUse(user, name, op))
     .map(([name]) => name)
     .sort();
 }
 
-function cookieToken(req: IncomingMessage): string | undefined {
+function cookieToken(req: IncomingMessage, name = COOKIE): string | undefined {
   const header = req.headers.cookie ?? '';
   for (const part of header.split(';')) {
     const [k, ...v] = part.trim().split('=');
-    if (k === COOKIE) return v.join('=');
+    if (k === name) return v.join('=');
   }
   return undefined;
 }
 
-function sessionCookie(token: string, maxAgeSeconds: number): string {
-  return `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${String(maxAgeSeconds)}`;
+/** From another computer the cookie has a name of its own, and only travels encrypted. */
+function sessionCookie(token: string, maxAgeSeconds: number, outside = false): string {
+  return `${outside ? OUTSIDE_COOKIE : COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${String(maxAgeSeconds)}${outside ? '; Secure' : ''}`;
 }
 
 /** Refuses requests a web page on another site could have made. */
-function checkBrowserSafety(req: IncomingMessage): void {
+function checkBrowserSafety(req: IncomingMessage, outside: boolean): void {
   if (req.headers['x-sam-request'] !== '1') {
     throw new HttpError(403, 'Missing X-SAM-Request header');
   }
   const origin = req.headers.origin;
+  // Every browser says where such a request comes from; one that doesn't isn't let in from outside.
+  if (outside && origin !== `https://${req.headers.host ?? ''}`) {
+    throw new HttpError(403, 'Requests must come from SAM itself');
+  }
   if (origin !== undefined) {
     let host: string;
     try {
@@ -907,9 +1114,10 @@ const SETUP_OPS = new Set([
   'changePassword',
 ]);
 
-const SECRET_KEYS = /password|token|secret|key|confirmation/i;
+const SECRET_KEYS =
+  /pass(?:word|phrase)|token|secret|key|confirmation|^web(?:hook|App)Url$|^authorization$|^firstMessage$/i;
 
-function redact(value: unknown, depth = 0): unknown {
+export function redact(value: unknown, depth = 0): unknown {
   if (depth > 4 || value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.slice(0, 20).map((v) => redact(v, depth + 1));
   return Object.fromEntries(
@@ -919,10 +1127,90 @@ function redact(value: unknown, depth = 0): unknown {
         ? '[hidden]'
         : k === 'data' && typeof v === 'string'
           ? '[file contents]'
-          : redact(v, depth + 1),
+          : k === 'transcript' && typeof v === 'string'
+            ? '[what was said]'
+            : redact(v, depth + 1),
     ]),
   );
 }
+
+/** Throws unless this person may use this operation. */
+export function allowedOperation(
+  ctx: Ctx,
+  user: User,
+  name: string,
+  options: AppOptions,
+): Operation {
+  if (options.practiceOf !== undefined && NOT_IN_PRACTICE.has(name)) {
+    throw new SamError('CONFLICT', 'This is a practice copy. Do that in the real SAM.');
+  }
+  const op = Object.hasOwn(OPERATIONS, name) ? OPERATIONS[name] : undefined;
+  if (op === undefined) throw new HttpError(404, `No operation called ${name}`);
+  if (!roleAllows(user, name, op)) {
+    throw new SamError('FORBIDDEN', `${user.name} (${user.roleName}) is not allowed to do that`);
+  }
+  if (!SETUP_OPS.has(name) && twoStepSetupNeeded(options.practiceOf ?? ctx, user)) {
+    throw new SamError(
+      'FORBIDDEN',
+      'Your business asks everyone to use two-step sign-in. Set it up first, under Your sign-in.',
+    );
+  }
+  return op;
+}
+
+/** Runs an operation as `user`, with everything the screens' own way checks and writes down. */
+export async function performOperation(
+  ctx: Ctx,
+  user: User,
+  name: string,
+  args: Args,
+  options: AppOptions,
+  more: { origin?: string } = {},
+): Promise<unknown> {
+  const op = allowedOperation(ctx, user, name, options);
+  const registry = options.registry ?? builtInActions();
+  const acting: Ctx = { ...ctx, actor: actorFor(user) };
+  // `was` is only for the check of who changed what, not part of the change.
+  const { was: _, ...change } = args;
+  const result = await runFor(acting, user, name, op, change, registry, (c, a) => {
+    assertNotOverwriting(c, user, name, args);
+    return op.run(c, a, { user, options, registry, ...more, whole: acting });
+  });
+  if (op.reads !== true) {
+    audit(acting, {
+      action: `app.${name}`,
+      summary: `${user.name} used ${name}`,
+      details: { args: redact(change) },
+    });
+  }
+  return result;
+}
+
+/** How a request came in: by this computer itself, or through a door the owner opened. */
+export interface CameBy {
+  door: 'here' | ScreenDoor;
+  address: string;
+}
+
+/** Whether a request from outside carries a sign-in that works. */
+export function signedInAt(ctx: Ctx, req: IncomingMessage, door: CameBy['door']): boolean {
+  try {
+    authenticateAt(ctx, cookieToken(req, OUTSIDE_COOKIE), door);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What stays with SAM's own computer: opening ways in, making keys, and taking all the data out
+ * or putting other data in its place.
+ */
+const ONLY_HERE = new Set(
+  `setup openOutsideDoor connectAiApp createApiKey makeAddonKey startPasskey addPasskey startPasskeyLogin passkeyLogin
+   backupNow restoreBackup saveAwayBackup copyAwayNow bringBackCopy startPractice endPractice
+   connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText`.split(/\s+/),
+);
 
 /** Handles POST /api/<operation>. */
 export async function handleApi(
@@ -932,78 +1220,111 @@ export async function handleApi(
   name: string,
   body: Buffer,
   options: AppOptions,
+  from: CameBy = { door: 'here', address: '' },
 ): Promise<void> {
+  const { door } = from;
+  const outside = door !== 'here';
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     throw new HttpError(405, 'Use POST');
   }
-  checkBrowserSafety(req);
+  checkBrowserSafety(req, outside);
+  if (outside && ONLY_HERE.has(name)) {
+    throw new HttpError(403, 'For safety, that only works at SAM’s own computer.');
+  }
   const args = body.length === 0 ? {} : parseJsonObject(body);
   const registry = options.registry ?? builtInActions();
+  const home = options.practiceOf ?? ctx;
 
   // Signing in and first-time setup are the only calls without a session.
   if (name === 'setup') {
-    const owner = createFirstOwner(ctx, {
+    const owner = createFirstOwner(home, {
       email: str(args, 'email'),
       name: str(args, 'name'),
       password: str(args, 'password'),
     });
-    const s = login(ctx, owner.email, str(args, 'password'));
+    const s = login(home, owner.email, str(args, 'password'));
     res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
     sendJson(res, 200, { user: s.user });
     return;
   }
   if (name === 'needsSetup') {
-    sendJson(res, 200, { needsSetup: listUsersCount(ctx) === 0 });
+    sendJson(res, 200, { needsSetup: listUsersCount(home) === 0 });
     return;
   }
   if (name === 'login') {
     let s: Session;
     try {
-      s = login(ctx, str(args, 'email'), str(args, 'password'), optStr(args, 'code'));
+      const code = optStr(args, 'code');
+      s =
+        door === 'here'
+          ? login(home, str(args, 'email'), str(args, 'password'), code)
+          : loginFromOutside(
+              home,
+              { door, address: from.address, browser: req.headers['user-agent'] ?? '' },
+              {
+                email: str(args, 'email'),
+                password: str(args, 'password'),
+                ...(code === undefined ? {} : { code }),
+              },
+            );
     } catch (error) {
       // Right password, two-step sign-in on: the screen asks for the code next.
       if (!isSamError(error, 'UNAUTHORIZED') || error.details?.needsCode !== true) throw error;
       sendJson(res, 200, { needsCode: true });
       return;
     }
-    res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
+    res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400, outside));
     sendJson(res, 200, {
       user: s.user,
       operations: operationsFor(s.user),
-      twoStepSetupNeeded: twoStepSetupNeeded(ctx, s.user),
+      twoStepSetupNeeded: twoStepSetupNeeded(home, s.user),
     });
     return;
   }
-  const token = cookieToken(req);
+  const origin = `http${outside ? 's' : ''}://${req.headers.host ?? ''}`;
+  if (name === 'startPasskeyLogin') {
+    sendJson(res, 200, startPasskeyLogin(home));
+    return;
+  }
+  if (name === 'passkeyLogin') {
+    const s = passkeyLogin(home, args as never, origin);
+    res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
+    sendJson(res, 200, { user: s.user });
+    return;
+  }
+  const token = cookieToken(req, outside ? OUTSIDE_COOKIE : COOKIE);
   if (name === 'logout') {
-    if (token !== undefined) logout(ctx, token);
-    res.setHeader('Set-Cookie', sessionCookie('', 0));
+    if (token !== undefined) logout(home, token);
+    res.setHeader('Set-Cookie', sessionCookie('', 0, outside));
     sendJson(res, 200, { ok: true });
     return;
   }
 
-  const user = authenticateSession(ctx, token);
-  const op = Object.hasOwn(OPERATIONS, name) ? OPERATIONS[name] : undefined;
-  if (op === undefined) throw new HttpError(404, `No operation called ${name}`);
-  if (!can(user.role, op.permission)) {
-    throw new SamError('FORBIDDEN', `${user.name} (${user.role}) is not allowed to do that`);
-  }
-  if (!SETUP_OPS.has(name) && twoStepSetupNeeded(ctx, user)) {
-    throw new SamError(
-      'FORBIDDEN',
-      'Your business asks everyone to use two-step sign-in. Set it up first, under Your sign-in.',
-    );
-  }
+  const user = authenticateAt(home, token, door);
+  const op = allowedOperation(ctx, user, name, options);
   const acting: Ctx = { ...ctx, actor: actorFor(user) };
-  const result = await op.run(acting, args, { user, options, registry });
-  if (op.reads !== true) {
-    audit(acting, {
-      action: `app.${name}`,
-      summary: `${user.name} used ${name}`,
-      details: { args: redact(args) },
+  if (req.headers.accept === 'application/x-ndjson' && op.reads === true) {
+    const closed = new AbortController();
+    res.once('close', () => {
+      closed.abort();
     });
+    await sendInPieces(res, async (progress) =>
+      runFor(acting, user, name, op, args, registry, (c, a) =>
+        op.run(c, a, {
+          user,
+          options,
+          registry,
+          origin,
+          whole: acting,
+          progress,
+          signal: closed.signal,
+        }),
+      ),
+    );
+    return;
   }
+  const result = await performOperation(ctx, user, name, args, options, { origin });
   if (result instanceof Download) {
     sendRaw(
       res,
@@ -1022,8 +1343,13 @@ export async function handleApi(
       name === 'me'
         ? {
             user,
-            operations: operationsFor(user),
-            twoStepSetupNeeded: twoStepSetupNeeded(ctx, user),
+            zone: zoneOf(ctx, user.id),
+            operations: operationsFor(user).filter(
+              (op) =>
+                (options.practiceOf === undefined || !NOT_IN_PRACTICE.has(op)) &&
+                !(outside && ONLY_HERE.has(op)),
+            ),
+            twoStepSetupNeeded: twoStepSetupNeeded(home, user),
           }
         : (result ?? null),
   });

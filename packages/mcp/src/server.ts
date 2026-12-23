@@ -2,17 +2,23 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import {
   asData,
+  assertAiOn,
   builtInActions,
   can,
   checkToolArgs,
   getPendingChange,
+  hidePrivate,
+  isLimited,
   isSamError,
   SamError,
+  seenByNow,
+  assertSameChange,
   queueChange,
   toolbox,
   toolPermission,
   type ActionRegistry,
   type Ctx,
+  type Permission,
   type User,
 } from '@sam/core';
 
@@ -20,7 +26,7 @@ import {
  * SAM as an MCP server, so Claude (Desktop or Code) and Codex can use it as a connector.
  *
  * Safety, since an outside AI reads customer text that may contain tricks:
- *   - it acts as one SAM user and can do only what that user's role allows;
+ *   - its key belongs to one SAM user, is checked at every request, and can do only what that user's role allows;
  *   - everything it reads comes wrapped in <data> tags and is marked as untrusted;
  *   - it can never change anything by itself: a change it asks for waits in SAM until a
  *     person approves it (or writes are switched off completely);
@@ -32,6 +38,8 @@ export interface SamMcpOptions {
   ctx: Ctx;
   /** The SAM user the outside AI acts for. */
   user: User;
+  /** Finds that user again before each request; throws once the connection was stopped. */
+  check?: () => User;
   /** Changes: switched off, or queued for a person to approve in SAM. Default 'approve'. */
   writes?: WriteMode;
   /** Shown in SAM next to each requested change, e.g. "Claude Desktop". */
@@ -50,7 +58,7 @@ function text(value: string, isError = false): CallToolResult {
 
 /** Builds the MCP server. Connect it to a transport (stdio for Claude Desktop and Codex). */
 export function createSamMcpServer(options: SamMcpOptions): McpServer {
-  const { user } = options;
+  let { user } = options;
   const writes = options.writes ?? 'approve';
   const clientName = options.clientName ?? 'an outside AI';
   const registry = options.registry ?? builtInActions();
@@ -63,19 +71,28 @@ export function createSamMcpServer(options: SamMcpOptions): McpServer {
     { instructions: INSTRUCTIONS, capabilities: { tools: {} } },
   );
 
-  const guarded = (run: () => string): CallToolResult => {
+  const guarded = (permission: Permission, run: () => string): CallToolResult => {
     try {
-      return text(run());
+      user = options.check?.() ?? user;
+      if (!can(user, permission)) {
+        throw new SamError('FORBIDDEN', `${user.name} (${user.roleName}) may not do that in SAM`);
+      }
+      // The stop button in SAM's settings covers AI apps outside it too, reading included.
+      assertAiOn(ctx);
+      // Private numbers and fields never reach an AI outside SAM either.
+      return text(hidePrivate(ctx, run()));
     } catch (error) {
-      if (isSamError(error)) return text(error.message, true);
+      if (isSamError(error)) return text(hidePrivate(ctx, error.message), true);
       throw error;
     }
   };
 
   for (const tool of toolbox(registry).values()) {
     const permission = toolPermission(tool);
-    if (!can(user.role, permission)) continue;
+    if (!can(user, permission)) continue;
     if (tool.kind === 'write' && writes === 'off') continue;
+    // What SAM's own AI remembers comes only from people talking to it in SAM.
+    if (tool.name === 'remember') continue;
     const description =
       tool.kind === 'read'
         ? tool.description
@@ -93,9 +110,14 @@ export function createSamMcpServer(options: SamMcpOptions): McpServer {
         },
       },
       (args: unknown) =>
-        guarded(() => {
+        guarded(permission, () => {
           if (tool.kind === 'read') {
-            return asData(tool.run(ctx, checkToolArgs(tool, args)));
+            return seenByNow(ctx, user, (c) => asData(tool.run(c, checkToolArgs(tool, args))));
+          }
+          if (isLimited(user)) {
+            seenByNow(ctx, user, (c) => {
+              assertSameChange(ctx, c, registry, user, { tool: tool.name, args });
+            });
           }
           const change = queueChange(ctx, registry, {
             tool: tool.name,
@@ -108,7 +130,7 @@ export function createSamMcpServer(options: SamMcpOptions): McpServer {
     );
   }
 
-  if (writes !== 'off' && can(user.role, 'write')) {
+  if (writes !== 'off' && can(user, 'write')) {
     server.registerTool(
       'change_status',
       {
@@ -118,7 +140,7 @@ export function createSamMcpServer(options: SamMcpOptions): McpServer {
         annotations: { readOnlyHint: true, openWorldHint: false },
       },
       ({ id }: { id: string }) =>
-        guarded(() => {
+        guarded('write', () => {
           const c = getPendingChange(ctx, id);
           // Each person only sees the changes asked for in their own name.
           if (c.userId !== user.id) throw new SamError('NOT_FOUND', `Change ${id} was not found`);

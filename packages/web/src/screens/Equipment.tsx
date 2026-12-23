@@ -3,6 +3,7 @@ import { call, day, personName, type Asset, type Contact, type Page, type Ticket
 import { ActionButton, SpecForm, type FieldSpec } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, go, useAction, useLoad } from '../ui.js';
 import { SupportTabs } from './Service.js';
+import { saveRecord } from '../saveRecord.js';
 
 type Can = (op: string) => boolean;
 
@@ -194,6 +195,18 @@ export function EquipmentPage({ id, can }: { id: string; can: Can }) {
     <>
       <Header title={a.name}>
         <Badge tone={a.status === 'active' ? 'good' : 'plain'}>{STATUS[a.status]}</Badge>
+        {can('createTicket') ? (
+          <ActionButton
+            label="Open a ticket"
+            primary
+            run={async () => {
+              const t = await call<Ticket>('createTicket', {
+                ticket: { subject: `Problem with ${a.name}`, assetId: id, channel: 'manual' },
+              });
+              go(`/tickets/${t.id}`);
+            }}
+          />
+        ) : null}
         {can('updateAsset') ? (
           <button
             type="button"
@@ -245,7 +258,7 @@ export function EquipmentPage({ id, can }: { id: string; can: Can }) {
                 renewsOn: null,
                 notes: null,
               };
-              await call('updateAsset', { id, patch: { ...cleared, ...patch } });
+              await saveRecord('updateAsset', id, { ...cleared, ...patch }, a);
               setEditing(false);
               data.reload();
             }}

@@ -3,6 +3,7 @@ import { getContact } from '../crm/contacts.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { sendBlocker } from '../channels/consent.js';
 import { getMessage, type EmailTransport, type Message } from '../channels/email.js';
+import type { EmailFile } from '../channels/attachments.js';
 import { escapeHtml } from '../channels/templates.js';
 import { wallTime } from '../service/calendar.js';
 import { getSettings, type Settings } from '../settings/settings.js';
@@ -55,6 +56,8 @@ export async function sendDocumentEmail(
     intro: Paragraph[];
     table: { text: string; html: string };
     outro: Paragraph[];
+    /** Files that go with it, such as a statement. */
+    attachments?: EmailFile[];
   },
 ): Promise<Message> {
   const settings = needSettings(ctx);
@@ -91,6 +94,11 @@ export async function sendDocumentEmail(
        VALUES (?, 'email', ?, ?, ?, 'sending', ?)`,
     )
     .run(id, contact.id, contact.email ?? '', subject, timestamp(ctx));
+  if (input.attachments !== undefined) {
+    ctx.db
+      .prepare('UPDATE messages SET attachments = ? WHERE id = ?')
+      .run(JSON.stringify(input.attachments.map((a) => a.filename)), id);
+  }
   try {
     const { providerMessageId } = await transport.send({
       from: { name: oneLine(settings.fromName), address: settings.fromEmail },
@@ -101,6 +109,7 @@ export async function sendDocumentEmail(
       html,
       headers: { 'X-SAM-Message-Id': id },
       messageId: id,
+      ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
     });
     ctx.db
       .prepare(

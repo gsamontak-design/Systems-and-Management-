@@ -1,13 +1,14 @@
 import { z } from 'zod';
 import { SamError } from '../errors.js';
+import { TICKET_PRIORITIES, TICKET_STATUSES } from '../service/tickets.js';
 import { can, type User } from '../team/users.js';
 import { timestamp, type Ctx } from './context.js';
 import { DEAL_SORTS, dealFilterFields } from './deals.js';
 import { notFound, parseInput } from './validation.js';
 
 /**
- * Saved views of the Deals screen: a name for a pipeline, a set of filters and an order, kept
- * for the person who made it or shared with the team.
+ * Saved views of the Deals and Support screens: a name for a set of filters (and a pipeline and
+ * an order), kept for the person who made it or shared with the team.
  */
 const settingsSchema = z
   .object({
@@ -17,20 +18,34 @@ const settingsSchema = z
   })
   .strict();
 
-const viewSchema = z
+const ticketSettings = z
   .object({
-    screen: z.literal('deals'),
-    name: z.string().trim().min(1).max(60),
-    settings: settingsSchema,
-    shared: z.boolean().optional(),
+    /** Waiting on us (the default), everything, or one status. */
+    show: z.enum(['all', ...TICKET_STATUSES]).optional(),
+    priority: z.enum(TICKET_PRIORITIES).optional(),
+    /** "me" is whoever looks at the view. */
+    who: z.enum(['me', 'nobody']).optional(),
+    typeId: z.string().min(1).optional(),
+    tag: z.string().trim().min(1).max(50).optional(),
+    upset: z.literal(true).optional(),
   })
   .strict();
+
+const about = {
+  name: z.string().trim().min(1).max(60),
+  shared: z.boolean().optional(),
+};
+const viewSchema = z.discriminatedUnion('screen', [
+  z.object({ screen: z.literal('deals'), settings: settingsSchema, ...about }).strict(),
+  z.object({ screen: z.literal('tickets'), settings: ticketSettings, ...about }).strict(),
+]);
+export type ViewScreen = z.infer<typeof viewSchema>['screen'];
 export type SavedViewInput = z.input<typeof viewSchema>;
 
 export interface SavedView {
   id: string;
   name: string;
-  settings: z.output<typeof settingsSchema>;
+  settings: z.output<typeof settingsSchema> | z.output<typeof ticketSettings>;
   shared: boolean;
   /** Whether the person asking may delete it. */
   canDelete: boolean;
@@ -55,12 +70,12 @@ function fromRow(r: ViewRow, user: Viewer): SavedView {
     name: r.name,
     settings,
     shared: r.user_id === null,
-    canDelete: madeBy === user.id || (r.user_id === null && can(user.role, 'configure')),
+    canDelete: madeBy === user.id || (r.user_id === null && can(user, 'configure')),
   };
 }
 
 /** The views this person can open: their own and the team's, by name. */
-export function listSavedViews(ctx: Ctx, screen: 'deals', user: Viewer): SavedView[] {
+export function listSavedViews(ctx: Ctx, screen: ViewScreen, user: Viewer): SavedView[] {
   const rows = ctx.db
     .prepare(
       `SELECT * FROM saved_views WHERE screen = ? AND (user_id IS NULL OR user_id = ?)

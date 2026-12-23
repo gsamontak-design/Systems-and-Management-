@@ -1,6 +1,15 @@
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import type { spawn } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
@@ -225,6 +234,24 @@ describe("SAM's own AI engine", () => {
     await engine.chatModel.chat([{ role: 'user', content: 'hi' }]);
     expect(readFileSync(join(dir, 'engine.pid'), 'utf8')).toBe('4242');
     await engine.stop();
+  });
+
+  it('waits in the background while macOS asks about its drive, and says so when refused', async () => {
+    const { dir, engine } = engineSetup();
+    const model = join(dir, 'models', MODEL_FILES['granite4.2:3b']?.file ?? '');
+    // Opening a pipe nobody writes to waits, just like opening a file macOS asks about.
+    rmSync(model);
+    execFileSync('mkfifo', [model]);
+    const answer = engine.chatModel.chat([{ role: 'user', content: 'hi' }]);
+    await new Promise((r) => setTimeout(r, 30)); // everything else keeps running
+    expect(engine.status().running).toBe(false);
+    writeFileSync(model, 'x');
+    await answer;
+    await engine.stop();
+    chmodSync(model, 0);
+    await expect(engine.chatModel.chat([{ role: 'user', content: 'hi' }])).rejects.toThrow(
+      'Files & Folders',
+    );
   });
 
   it('says what went wrong when the engine cannot start', async () => {

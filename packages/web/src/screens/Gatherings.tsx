@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { call, when } from '../api.js';
+import { boxTime, call, when } from '../api.js';
 import { ActionButton, SpecForm, type FieldSpec } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, go, useLoad } from '../ui.js';
 import { ContactPicker, MarketingTabs } from './Marketing.js';
+import { OnlinePayCard } from './OnlinePay.js';
 
 type Can = (op: string) => boolean;
 type GuestStatus = 'invited' | 'coming' | 'waiting' | 'came' | 'missed';
@@ -41,13 +42,6 @@ const placesText = (g: Gathering) =>
     g.counts.waiting > 0 ? `, ${String(g.counts.waiting)} waiting` : ''
   }`;
 
-/** A saved time as the date-and-time box wants it: this computer's local time. */
-function localTime(iso: string | null): string {
-  if (iso === null) return '';
-  const d = new Date(iso);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-}
-
 function GatheringForm({
   initial,
   onSave,
@@ -83,8 +77,8 @@ function GatheringForm({
         : {
             initial: {
               name: initial.name,
-              startsAt: localTime(initial.startsAt),
-              endsAt: localTime(initial.endsAt),
+              startsAt: boxTime(initial.startsAt),
+              endsAt: boxTime(initial.endsAt),
               place: initial.place ?? '',
               onlineUrl: initial.onlineUrl ?? '',
               places: initial.places === null ? '' : String(initial.places),
@@ -255,6 +249,9 @@ export function GatheringPage({ id, can }: { id: string; can: Can }) {
           </>
         )}
       </Card>
+      {can('onlinePay') && g.cancelledAt === null ? (
+        <OnlinePayCard target={{ gatheringId: g.id }} can={can} />
+      ) : null}
       <Card title={`Guests: ${placesText(g)}`}>
         {can('signUpGuest') && g.cancelledAt === null ? (
           <div className="row">

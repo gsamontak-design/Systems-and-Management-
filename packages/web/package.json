@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "dev": "vite"
+    "dev": "vite",
+    "languages": "node --experimental-strip-types --no-warnings languages/missing.ts"
   },
   "dependencies": {
     "@xyflow/react": "13.0.2",

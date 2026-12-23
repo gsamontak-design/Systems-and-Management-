@@ -1,10 +1,13 @@
 import { SamError, isSamError } from '../errors.js';
+import { flagMissingDetails } from '../crm/arrivals.js';
 import { createContact, findContactByEmail, type Contact } from '../crm/contacts.js';
 import type { Ctx } from '../crm/context.js';
 import { normalizeEmail } from '../crm/normalize.js';
 import { unsubscribe } from '../channels/consent.js';
 import { recordEvent, type SamEvent } from '../events/events.js';
 import { findForm, submitForm } from '../forms/forms.js';
+import { linkVisitor } from '../marketing/websiteVisits.js';
+import { hitKey, recordRobot, robotReason } from './robots.js';
 import { verifyInboundWebhook } from '../security/inboundWebhooks.js';
 import { verifyTrackingToken, type TrackingPayload } from '../security/tracking.js';
 
@@ -33,12 +36,12 @@ export function contactForEmail(
     Object.entries(traits).filter(([, v]) => typeof v === 'string' && v.trim() !== ''),
   );
   // A new lead from outside goes to its territory's owner, or whoever's turn it is.
-  return ctx.db.transaction(() =>
-    createContact(ctx, { email, source, ...clean }, { arrival: true }),
-  )();
+  return ctx.db.transaction(() => {
+    const contact = createContact(ctx, { email, source, ...clean }, { arrival: true });
+    flagMissingDetails(ctx, contact.id);
+    return contact;
+  })();
 }
-
-const minute = (d: Date) => d.toISOString().slice(0, 16);
 
 /**
  * The first open or first click of a one-to-one email (one a person sent, not a campaign
@@ -70,10 +73,16 @@ function firstReaction(
 
 /**
  * Records an open, click or unsubscribe from a signed tracking code. Opens and clicks in
- * the same minute count once. Codes for contacts that were deleted are ignored.
+ * the same minute count once. Codes for contacts that were deleted are ignored. `agent` is
+ * what the program asking calls itself, to keep robots apart (see robots.ts).
  * Returns the checked payload, or null if the code is not genuine.
  */
-export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingPayload | null {
+export function recordTrackingHit(
+  ctx: Ctx,
+  token: string,
+  at?: Date,
+  agent?: string | null,
+): TrackingPayload | null {
   const payload = verifyTrackingToken(ctx, token);
   // Survey, booking, quote and confirm links have their own pages and never count as a hit.
   if (
@@ -81,20 +90,25 @@ export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingP
     payload.kind === 'survey' ||
     payload.kind === 'booking' ||
     payload.kind === 'quote' ||
-    payload.kind === 'confirm'
+    payload.kind === 'confirm' ||
+    payload.kind === 'card' ||
+    payload.kind === 'ask'
   ) {
     return null;
   }
   const when = at ?? ctx.now();
   try {
-    if (payload.kind === 'open') {
+    const robot = payload.kind === 'unsubscribe' ? null : robotReason(ctx, payload, when, agent);
+    if (payload.kind !== 'unsubscribe' && robot !== null) {
+      recordRobot(ctx, payload, when, robot);
+    } else if (payload.kind === 'open') {
       recordEvent(ctx, {
         type: 'email.opened',
         contactId: payload.contactId,
         source: 'tracking',
         occurredAt: when.toISOString(),
         properties: { messageId: payload.messageId },
-        idempotencyKey: `open:${payload.messageId}:${payload.contactId}:${minute(when)}`,
+        idempotencyKey: hitKey(payload, when),
       });
       firstReaction(ctx, payload, 'opened', when);
     } else if (payload.kind === 'click') {
@@ -104,7 +118,7 @@ export function recordTrackingHit(ctx: Ctx, token: string, at?: Date): TrackingP
         source: 'tracking',
         occurredAt: when.toISOString(),
         properties: { messageId: payload.messageId, url: payload.url },
-        idempotencyKey: `click:${payload.messageId}:${payload.contactId}:${payload.url}:${minute(when)}`,
+        idempotencyKey: hitKey(payload, when),
       });
       firstReaction(ctx, payload, 'clicked', when);
     } else {
@@ -191,13 +205,21 @@ const FIELD_ALIASES: Record<string, keyof ContactTraits | 'email'> = {
  */
 export function receiveFormSubmission(
   ctx: Ctx,
-  input: { formId: string; fields: Record<string, string>; at?: Date; key: string },
+  input: {
+    formId: string;
+    fields: Record<string, string>;
+    at?: Date;
+    key: string;
+    /** A person looked at the entry and wants it in, even if something is wrong with it. */
+    accept?: boolean;
+  },
 ): SamEvent {
   // A form built in SAM: checked against its fields, with consent and contact details.
   if (findForm(ctx, input.formId) !== null) {
     return submitForm(ctx, input.formId, input.fields, {
       key: input.key,
       ...(input.at === undefined ? {} : { at: input.at }),
+      ...(input.accept === true ? { accept: true } : {}),
     });
   }
   const traits: ContactTraits = {};
@@ -207,7 +229,8 @@ export function receiveFormSubmission(
     const alias = FIELD_ALIASES[name.toLowerCase().replace(/[\s-]/g, '_')];
     if (alias === 'email') email = normalizeEmail(value);
     else if (alias !== undefined) traits[alias] = value.trim();
-    else answers[name] = value;
+    // Not an answer: how long it took to fill in, and the visitor's website id.
+    else if (name !== '_took' && name !== '_visitor') answers[name] = value;
   }
   return ctx.db.transaction(() => {
     const source = `form:${input.formId}`;
@@ -220,6 +243,7 @@ export function receiveFormSubmission(
         if (!isSamError(error, 'VALIDATION')) throw error;
         contact = contactForEmail(ctx, email, {}, source);
       }
+      linkVisitor(ctx, input.fields._visitor, contact.id);
     }
     return recordEvent(ctx, {
       type: 'form.submitted',

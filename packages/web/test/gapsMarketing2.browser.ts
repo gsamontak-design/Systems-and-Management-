@@ -180,6 +180,7 @@ describe('marketing extras', () => {
     await dialog.getByLabel('What do you like?').selectOption('Bouquet');
     expect(await size.isVisible()).toBe(false);
     await dialog.getByLabel('Email *').fill('dee@mail.example');
+    await page.waitForTimeout(2000); // Quicker than a person can type is held as spam.
     await dialog.getByRole('button', { name: 'Send' }).click();
     await see('Thank you! We will be in touch.');
     // Escape closes it, and it stays away.
@@ -211,7 +212,8 @@ describe('marketing extras', () => {
       });
       await dialog.waitFor();
       await dialog.getByRole('button', { name: 'Close' }).click();
-      await dialog.waitFor({ state: 'hidden' });
+      // Gone altogether: only then has it noted not to come back, which the next round clears.
+      await page.locator('[data-sam-popup]').waitFor({ state: 'detached' });
     }
 
     await pullRelay(h.app.ctx);

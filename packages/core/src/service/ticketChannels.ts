@@ -1,8 +1,11 @@
 import { SamError } from '../errors.js';
 import { getContact } from '../crm/contacts.js';
 import { timestamp, type Ctx } from '../crm/context.js';
-import { chatMessages, getChat, replyToChat } from '../channels/chat.js';
+import { chatMessages, getChat } from '../channels/chat.js';
+import { replyAsTeam } from '../channels/chatAnswers.js';
 import type { EmailTransport } from '../channels/email.js';
+import { senderFor } from '../channels/mailboxes.js';
+import { signatureParts } from '../channels/signature.js';
 import { sendSms, type SmsTransport } from '../channels/sms.js';
 import { renderBody } from '../channels/templates.js';
 import { getSettings } from '../settings/settings.js';
@@ -77,7 +80,7 @@ export async function answerTicket(
   const message = replyToTicket(ctx, ticketId, input);
   if (input.internal === true) return { message, sentBy: null };
   if (ticket.channel === 'chat' && ticket.sourceRef?.startsWith('chat:') === true) {
-    const chat = replyToChat(ctx, ticket.sourceRef.slice('chat:'.length), message.body);
+    const chat = replyAsTeam(ctx, ticket.sourceRef.slice('chat:'.length), message.body);
     ctx.db
       .prepare('UPDATE ticket_messages SET external_id = ? WHERE id = ?')
       .run(`chat:${chat.id}`, message.id);
@@ -88,6 +91,13 @@ export async function answerTicket(
       contactId: ticket.contactId,
       text: message.body,
       kind: 'transactional',
+      // A ticket made from a WhatsApp conversation is answered on WhatsApp.
+      via:
+        ctx.db
+          .prepare("SELECT 1 FROM mail_conversations WHERE ticket_id = ? AND channel = 'whatsapp'")
+          .get(ticketId) === undefined
+          ? 'sms'
+          : 'whatsapp',
       idempotencyKey: `ticket:${message.id}`,
     });
     return { message, sentBy: 'sms' };
@@ -119,10 +129,17 @@ async function sendTicketEmail(
          AND external_id LIKE 'mail:%' ORDER BY created_at DESC, rowid DESC LIMIT 1`,
     )
     .get(ticketId) as { external_id: string } | undefined;
+  // A ticket made from an email is answered from the mailbox that email came to.
+  const mailboxId = ctx.db
+    .prepare('SELECT mailbox_id FROM mail_conversations WHERE ticket_id = ? LIMIT 1')
+    .pluck()
+    .get(ticketId) as string | null | undefined;
   const lastMail = last?.external_id.slice('mail:'.length);
   const id = message.id;
   const subject = oneLine(`Re: ${ticket.subject} [#${String(ticket.number)}]`);
   const body = renderBody(message.body);
+  const by = ctx.actor?.kind === 'user' ? ctx.actor.id : null;
+  const signature = signatureParts(ctx, by ?? undefined);
   const headers: Record<string, string> = { 'X-SAM-Message-Id': id };
   if (lastMail !== undefined) {
     headers['In-Reply-To'] = lastMail;
@@ -136,12 +153,11 @@ async function sendTicketEmail(
     .run(id, contact.id, contact.email, subject, ticket.id, timestamp(ctx));
   try {
     const { providerMessageId } = await transport.send({
-      from: { name: oneLine(settings.fromName), address: settings.fromEmail },
-      ...(settings.replyTo === undefined ? {} : { replyTo: settings.replyTo }),
+      ...senderFor(ctx, settings, { mailboxId }),
       to: contact.email,
       subject,
-      text: body.text,
-      html: `<!doctype html><html><body>\n${body.html}\n</body></html>`,
+      text: body.text + signature.text,
+      html: `<!doctype html><html><body>\n${body.html}${signature.html}\n</body></html>`,
       headers,
       messageId: id,
     });

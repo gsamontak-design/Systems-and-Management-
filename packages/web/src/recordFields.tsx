@@ -6,6 +6,7 @@ import { Field, useLoad } from './ui.js';
 
 /** The fields people made themselves, and the details records need: shared by record forms. */
 export interface CustomField {
+  id: string;
   key: string;
   label: string;
   type: 'text' | 'number' | 'boolean' | 'date' | 'select';

@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { call, money, type Kpi, type Page, type Task } from '../api.js';
+import { boxTime, call, money, type Kpi, type Page, type Task } from '../api.js';
 import { ChatPanel, suggestionsFor } from '../assistant.js';
 import { MarketingBento } from '../bento.js';
 import { MissingRates } from '../currency.js';
+import { HomeStart } from './Start.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, useLoad } from '../ui.js';
+import { locale, say } from '../language.js';
 
 export const PERIOD_LABELS: Record<string, string> = {
   today: 'Today',
@@ -56,7 +58,7 @@ function greeting(now: Date): string {
   return 'Good evening';
 }
 
-const LONG_DATE = new Intl.DateTimeFormat(undefined, {
+const LONG_DATE = new Intl.DateTimeFormat(locale(), {
   weekday: 'long',
   month: 'long',
   day: 'numeric',
@@ -70,7 +72,8 @@ export function Home({ can, name }: { can: (op: string) => boolean; name?: strin
   const owed = useLoad<{ currency: string; openCents: number; overdueCents: number }[]>(
     can('receivables') ? 'receivables' : null,
   );
-  const now = new Date();
+  // The clock where they are, so the greeting and the date are right.
+  const now = new Date(boxTime(new Date()));
   const first = name?.split(/\s+/)[0];
   const open = tasks.data?.items.length ?? 0;
   return (
@@ -94,6 +97,7 @@ export function Home({ can, name }: { can: (op: string) => boolean; name?: strin
           </p>
         </div>
       </section>
+      <HomeStart can={can} />
       <div className="home-grid">
         {can('ask') ? (
           <section className="card ai-card home-chat" aria-label="AI chat">
@@ -166,7 +170,7 @@ export function Home({ can, name }: { can: (op: string) => boolean; name?: strin
         <div className="kpis home-kpis">
           {overview.data.kpis.map((k) => (
             <div className="kpi" key={k.key}>
-              <span className="kpi-label">{k.label}</span>
+              <span className="kpi-label">{say(k.label)}</span>
               <strong className="kpi-value">{k.text}</strong>
               {k.change === null ? null : (
                 <span className={k.change >= 0 ? 'up' : 'down'}>

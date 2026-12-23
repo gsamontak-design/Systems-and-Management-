@@ -1,3 +1,4 @@
+import type { ContractPeriod } from './contracts.js';
 import type { Ctx } from '../crm/context.js';
 import { addDays, businessDate } from '../revenue/documents.js';
 import { periodDate } from '../revenue/recurring.js';
@@ -6,8 +7,6 @@ import { periodDate } from '../revenue/recurring.js';
  * How logged time and tickets are counted against service contracts. A person's own contract
  * is used before their company's. Used by time.ts (what is left to bill) and contracts.ts.
  */
-export const CONTRACT_PERIODS = ['month', 'quarter', 'year', 'whole'] as const;
-export type ContractPeriod = (typeof CONTRACT_PERIODS)[number];
 
 /** The columns that decide what a contract covers. */
 export interface ContractTerms {

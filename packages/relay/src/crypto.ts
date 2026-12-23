@@ -156,16 +156,19 @@ export async function openFile(
 }
 
 export const PORTAL_INFO = 'sam-portal-v1';
+/** Must match QUOTE_INFO in packages/core/src/revenue/quotePages.ts. */
+export const QUOTE_INFO = 'sam-quote-v1';
 
 /** Opens a customer portal page with the secret from its link; null if it doesn't fit. */
 export async function openPortal(
   token: string,
   box: { iv: string; ct: string },
+  info = PORTAL_INFO,
 ): Promise<string | null> {
   const iv = fromBase64Url(box.iv);
   const ct = fromBase64Url(box.ct);
   if (iv === null || ct === null || iv.length !== 12) return null;
-  const key = await tokenKey(token, PORTAL_INFO);
+  const key = await tokenKey(token, info);
   try {
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
     return new TextDecoder().decode(plain);

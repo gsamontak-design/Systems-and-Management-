@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { call, day } from '../api.js';
 import { ActionButton } from '../kit.js';
 import { Card, Empty, ErrorNote, Field, Loading, useAction, useLoad } from '../ui.js';
-import { TextFileInput } from './AutomationData.js';
+import { base64 } from './RecordCards.js';
 
 type Can = (op: string) => boolean;
 
@@ -33,8 +33,9 @@ export function KnowledgeFiles({ can }: { can: Can }) {
     <Card title="Files the AI can answer from">
       <p className="muted">
         Price lists, policies and notes. Ask SAM answers from all of them and names the file. Drafts
-        for customers only ever use files marked OK for customers. Text (.txt), Markdown (.md) and
-        CSV files up to 500 KB; save a PDF as text first, SAM can&apos;t read those yet.
+        for customers only ever use files marked OK for customers. PDF, Word (.docx) and Excel
+        (.xlsx) files up to 10 MB, and text, Markdown and CSV files up to 500 KB. SAM keeps the
+        words, not the pictures, so a scanned page can&apos;t be read.
       </p>
       {change ? (
         <>
@@ -48,14 +49,31 @@ export function KnowledgeFiles({ can }: { can: Can }) {
               <AudienceOptions />
             </select>
           </Field>
-          <TextFileInput
-            label="Add a file"
-            accept=".txt,.md,.markdown,.csv,text/plain,text/markdown,text/csv"
-            onText={async (data, name) => {
-              await call('addKnowledgeFile', { name, data, audience });
-              list.reload();
-            }}
-          />
+          <Field label="Add a file">
+            <input
+              type="file"
+              accept=".pdf,.docx,.xlsx,.txt,.md,.markdown,.csv"
+              disabled={action.busy}
+              onChange={(e) => {
+                const box = e.target;
+                const file = box.files?.[0];
+                if (file === undefined) return;
+                const { name } = file;
+                void action
+                  .run(async () =>
+                    /\.(pdf|docx|xlsx)$/i.test(name)
+                      ? call('addKnowledgeDocument', { name, data: await base64(file), audience })
+                      : call('addKnowledgeFile', { name, data: await file.text(), audience }),
+                  )
+                  .then(() => {
+                    // So the same file can be chosen again after a mistake is put right.
+                    box.value = '';
+                    list.reload();
+                  });
+              }}
+            />
+          </Field>
+          {action.busy ? <p className="muted">Reading…</p> : null}
         </>
       ) : null}
       <ErrorNote error={list.error ?? action.error} />

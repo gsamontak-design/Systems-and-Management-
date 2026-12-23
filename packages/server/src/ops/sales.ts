@@ -11,6 +11,10 @@ import {
   getOrder,
   invoiceOrder,
   invoicePdf,
+  eInvoice,
+  eInvoiceView,
+  saveEInvoiceBuyer,
+  saveEInvoiceSeller,
   listCreditNotes,
   listOrders,
   listPriceLists,
@@ -77,6 +81,23 @@ export const salesOps: Record<string, Operation> = {
   // ---- PDFs ----
   quotePdf: { permission: 'read', reads: true, run: pdf(quotePdf) },
   invoicePdf: { permission: 'read', reads: true, run: pdf(invoicePdf) },
+  eInvoiceView: { permission: 'read', reads: true, run: (c, a) => eInvoiceView(c, str(a, 'id')) },
+  eInvoice: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const file = eInvoice(c, str(a, 'id'), as(obj(a, 'ask')));
+      return new Download(file.name, Buffer.from(file.text, 'utf8'));
+    },
+  },
+  saveEInvoiceSeller: {
+    permission: 'write',
+    run: (c, a) => saveEInvoiceSeller(c, as(obj(a, 'details'))),
+  },
+  saveEInvoiceBuyer: {
+    permission: 'write',
+    run: (c, a) => saveEInvoiceBuyer(c, str(a, 'id'), as(obj(a, 'details'))),
+  },
   creditNotePdf: { permission: 'read', reads: true, run: pdf(creditNotePdf) },
 
   // ---- Sales orders ----

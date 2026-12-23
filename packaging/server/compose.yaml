@@ -1,0 +1,17 @@
+# SAM listens on 127.0.0.1 only, also in a container, so it shares the server's own network.
+# Nothing is reachable from outside until the owner opens it in SAM and Caddy is set up.
+services:
+  sam:
+    image: sam
+    build:
+      context: ../..
+      dockerfile: packaging/server/Containerfile
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    volumes: ['sam-data:/data']
+volumes:
+  sam-data:

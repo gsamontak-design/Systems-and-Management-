@@ -3,20 +3,32 @@ import type { AddressInfo } from 'node:net';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import {
+  aiStopped,
   createCtx,
   createLocalEngine,
   createOllamaModel,
   initWorkspace,
   openWorkspaceDatabase,
+  protectSecrets,
   recommendedModel,
   resolveWorkspaceRoot,
   SamError,
+  privately,
+  reachSettings,
+  stoppable,
+  withOtherEngine,
   type ActionRegistry,
   type ChatModel,
   type Ctx,
+  type KeyStore,
+  macListener,
 } from '@sam/core';
 import { createBackground, type Background, type ConnectionDeps } from './connections.js';
-import { createSamServer } from './server.js';
+import type { ReadFileVault } from './diskEncryption.js';
+import { createPractice, type Practice } from './practice.js';
+import type { AppOptions } from './api.js';
+import { createOutside, type NetworkCard } from './outside.js';
+import { createSamServer, samListener, type SamServerOptions } from './server.js';
 
 /**
  * `sam-app`: opens (or creates) the business's workspace and serves SAM's screens on this
@@ -67,6 +79,7 @@ export interface RunningApp {
   /** The open workspace (for tests and tools running in the same process). */
   ctx: Ctx;
   background: Background;
+  practice: Practice;
   /** Stops the server and the background work, and closes the database. */
   stop: () => Promise<void>;
 }
@@ -109,10 +122,25 @@ export async function startApp(
      * default the workspace's "ai" folder. Left out: the AI is reached through Ollama.
      */
     localAi?: { serverPath: string; dir?: string; memoryBytes?: number };
+    /** Where the key that encrypts the connections' secrets is kept. Left out: not encrypted. */
+    keyStore?: (workspaceId: string) => KeyStore;
+    /** Asks the Mac whether FileVault is on. */
+    fileVault?: ReadFileVault;
+    /** How an AI app outside SAM starts SAM's connector. */
+    aiApp?: { node: string; script: string };
+    /** The relay's program, for the owner to put online. */
+    relayFile?: string;
+    /** For tests: which networks there are, so nothing listens beyond this computer. */
+    outside?: { cards?: () => NetworkCard[]; port?: number; idleMs?: number; newsMs?: number };
+    /** The program in SAM.app that writes down recordings (packaging/mac/SamSpeech.swift). */
+    speechHelper?: string;
   },
 ): Promise<RunningApp> {
   const workspace = initWorkspace(options.workspace, { name: 'SAM' });
   const db = openWorkspaceDatabase(workspace, { restore: true });
+  if (options.keyStore !== undefined) {
+    protectSecrets(db, options.keyStore(workspace.manifest.id));
+  }
   const ctx = createCtx(db);
   const engine =
     options.model === null || options.localAi === undefined
@@ -121,6 +149,7 @@ export async function startApp(
           serverPath: options.localAi.serverPath,
           dir: options.localAi.dir ?? join(options.workspace, 'ai'),
           model: options.model,
+          idleMs: () => (reachSettings(ctx).light ? 2 : 15) * 60_000,
           ...(options.localAi.memoryBytes === undefined
             ? {}
             : { memoryBytes: options.localAi.memoryBytes }),
@@ -130,16 +159,33 @@ export async function startApp(
   // every 5 minutes if it stopped (it carries on where it left off).
   let retry: NodeJS.Timeout | null = null;
   if (engine !== null) {
-    engine.download();
-    retry = setInterval(() => {
-      engine.download();
-    }, 5 * 60_000);
+    const download = () => {
+      if (aiStopped(ctx) === null) engine.download();
+    };
+    download();
+    retry = setInterval(download, 5 * 60_000);
     retry.unref();
   }
-  const model =
+  const localModel =
     options.chatModel ??
     engine?.chatModel ??
     (options.model === null ? null : createOllamaModel({ model: options.model }));
+  // Whatever asks it, the AI answers nothing while all AI is switched off, and never sees
+  // private details.
+  const model =
+    localModel === null
+      ? null
+      : stoppable(
+          ctx,
+          privately(
+            ctx,
+            withOtherEngine(
+              ctx,
+              localModel,
+              options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch },
+            ),
+          ),
+        );
   const background = createBackground(ctx, {
     model: options.model,
     chatModel: model,
@@ -149,18 +195,51 @@ export async function startApp(
     workspace,
   });
   const registry = options.registry ?? background.registry;
-  const server = createSamServer({
+  const listener =
+    options.deps?.listener ??
+    (options.speechHelper === undefined ? undefined : macListener(options.speechHelper));
+  const practice = createPractice({
+    ctx,
+    workspace,
+    model: options.model,
+    chatModel: localModel === null ? null : stoppable(ctx, localModel),
+    ...(options.tickMs === undefined ? {} : { tickMs: options.tickMs }),
+    ...(options.onError === undefined ? {} : { onError: options.onError }),
+  });
+  const served: SamServerOptions & { app: AppOptions } = {
     ctx,
     app: {
+      practice,
       model,
       registry,
       channels: { email: background.email, sms: background.sms },
       connections: background.connections,
       workspace,
+      ...(options.webDir === undefined ? {} : { webDir: options.webDir }),
+      ...(options.fileVault === undefined ? {} : { fileVault: options.fileVault }),
+      ...(options.relayFile === undefined ? {} : { relayFile: options.relayFile }),
+      ...(options.aiApp === undefined ? {} : { aiApp: options.aiApp }),
       ...(options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch }),
+      ...(options.deps?.dns === undefined ? {} : { dns: options.deps.dns }),
+      ...(options.deps?.readers === undefined ? {} : { readers: options.deps.readers }),
+      ...(options.deps?.readBarcode === undefined ? {} : { readBarcode: options.deps.readBarcode }),
+      ...(listener === undefined ? {} : { listener }),
     },
     ...(options.webDir === undefined ? {} : { webDir: options.webDir }),
+  };
+  const report = (error: unknown) => {
+    options.onError?.(error);
+  };
+  const outside = createOutside({
+    ctx,
+    listener: samListener(served, true),
+    app: () => served.app,
+    onError: report,
+    ...(options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch }),
+    ...options.outside,
   });
+  served.app.outside = outside;
+  const server = createSamServer(served);
   const tries = options.portTries ?? 0;
   for (let i = 0; ; i += 1) {
     try {
@@ -181,16 +260,21 @@ export async function startApp(
       ...(options.firstRunMs === undefined ? {} : { firstRunMs: options.firstRunMs }),
     });
   }
+  // Opens only what the owner switched on; with everything off this does nothing.
+  void outside.sync().catch(report);
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${String(port)}`,
     server,
     ctx,
     background,
+    practice,
     stop: () =>
       new Promise<void>((resolve) => {
         if (retry !== null) clearInterval(retry);
         background.stop();
+        practice.close();
+        void outside.stop();
         server.closeAllConnections();
         server.close(() => {
           db.close();

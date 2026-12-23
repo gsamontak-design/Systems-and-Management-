@@ -12,7 +12,10 @@ import {
 import { ActionButton, SpecForm, type FieldSpec } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, go, useAction, useLoad } from '../ui.js';
 import { useCustomerFields } from './Equipment.js';
+import { DistanceForm, JourneyNote, MileageCard } from './Mileage.js';
 import { MoneyTabs } from './Money.js';
+import { ReceiptCard, ReceiptNote } from './Receipts.js';
+import { locale } from '../language.js';
 
 type Can = (op: string) => boolean;
 
@@ -37,7 +40,7 @@ function useFields(): FieldSpec[] {
 }
 
 const month = (key: string) =>
-  new Date(`${key}-01T12:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  new Date(`${key}-01T12:00:00`).toLocaleDateString(locale(), { month: 'long', year: 'numeric' });
 
 export function Expenses({ can }: { can: Can }) {
   const [from, setFrom] = useState('');
@@ -46,11 +49,11 @@ export function Expenses({ can }: { can: Can }) {
     ...(from === '' ? {} : { from }),
     ...(to === '' ? {} : { to }),
   });
-  const [editing, setEditing] = useState<Expense | 'new' | null>(null);
+  const [editing, setEditing] = useState<Expense | 'new' | 'receipt' | 'journey' | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const action = useAction();
   const fields = useFields();
-  const e = editing === 'new' ? null : editing;
+  const e = typeof editing === 'string' ? null : editing;
   const totals = list.data?.totals;
   return (
     <>
@@ -75,6 +78,26 @@ export function Expenses({ can }: { can: Can }) {
             }}
           />
         </label>
+        {can('saveReceipt') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing('receipt');
+            }}
+          >
+            Add from a receipt
+          </button>
+        ) : null}
+        {can('claimMileage') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing('journey');
+            }}
+          >
+            Claim a journey
+          </button>
+        ) : null}
         {can('createExpense') ? (
           <button
             type="button"
@@ -88,11 +111,52 @@ export function Expenses({ can }: { can: Can }) {
         ) : null}
       </Header>
       <MoneyTabs current="expenses" can={can} />
-      {editing === null ? null : (
+      {editing === 'receipt' ? (
+        <ReceiptCard
+          fields={fields}
+          cancel={() => {
+            setEditing(null);
+          }}
+          saved={() => {
+            setEditing(null);
+            list.reload();
+          }}
+        />
+      ) : null}
+      {editing === 'journey' ? (
+        <MileageCard
+          can={can}
+          cancel={() => {
+            setEditing(null);
+          }}
+          saved={() => {
+            setEditing(null);
+            list.reload();
+          }}
+        />
+      ) : null}
+      {editing === null || editing === 'receipt' || editing === 'journey' ? null : (
         <Card title={e === null ? 'Add an expense' : 'Edit expense'}>
+          {e?.mileage == null ? null : (
+            <DistanceForm
+              key={`distance ${e.id}`}
+              expense={e}
+              cancel={() => {
+                setEditing(null);
+              }}
+              saved={() => {
+                setEditing(null);
+                list.reload();
+              }}
+            />
+          )}
           <SpecForm
             key={e?.id ?? 'new'}
-            specs={fields}
+            specs={
+              e?.mileage == null
+                ? fields
+                : fields.filter((f) => f.key !== 'amount' && f.key !== 'currency')
+            }
             initial={
               e === null
                 ? {}
@@ -181,6 +245,8 @@ export function Expenses({ can }: { can: Can }) {
                   <div className="muted small">
                     {[x.supplierName, x.note].filter((s) => s !== null).join(' · ')}
                   </div>
+                  <JourneyNote expense={x} />
+                  <ReceiptNote expense={x} />
                 </td>
                 <td>
                   {x.projectId === null ? null : (
