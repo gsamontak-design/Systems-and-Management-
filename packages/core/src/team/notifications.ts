@@ -105,6 +105,10 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     } left for now`,
   'contract.ending': (who, p) =>
     `“${text(p.name, 'A contract')}” for ${text(p.for, who)} ends on ${text(p.endsOn, 'a day soon')}`,
+  'company.signal': (_who, p) =>
+    `${text(p.company, 'A company you watch')}: ${text(p.says, 'something changed')}`,
+  'company.watch_stopped': (_who, p) =>
+    `SAM stopped watching ${text(p.company, 'a company')}, because it did not work several times: ${text(p.reason, 'no answer')}`,
   'stock.low': (_who, p) =>
     `${text(p.name, 'A product')} is running low: ${
       typeof p.onHand === 'number' ? String(p.onHand) : 'few'

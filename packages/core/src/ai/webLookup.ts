@@ -201,7 +201,8 @@ async function readPage(address: string, deps: PublicFetchDeps): Promise<Read> {
   }
 }
 
-async function askService(url: URL, headers: Record<string, string>, deps: PublicFetchDeps) {
+/** Asks a fixed service for JSON. A refusal says its number in `details.status`. */
+export async function askService(url: URL, headers: Record<string, string>, deps: PublicFetchDeps) {
   let res: Response;
   try {
     res = await publicFetch(
@@ -227,6 +228,7 @@ async function askService(url: URL, headers: Record<string, string>, deps: Publi
         : res.status === 429
           ? `${url.hostname} says there were too many searches. Try again later.`
           : `${url.hostname} answered with a problem (${String(res.status)})`,
+      { details: { status: res.status } },
     );
   }
   return JSON.parse((await readBytes(res, MAX_PAGE_BYTES)).toString('utf8')) as unknown;

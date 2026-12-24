@@ -3386,6 +3386,22 @@ label.check.inline {
   margin-top: 12px;
 }
 
+/* A company that may become a customer: closed until you look at it. */
+.prospect {
+  border-top: 1px solid var(--line);
+  padding: 0.6rem 0;
+}
+.prospect > .row {
+  margin-top: 12px;
+}
+.web-check > button {
+  justify-self: start;
+}
+.prospect > summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
 /* Something to copy into another program. */
 pre.code {
   margin: 0;

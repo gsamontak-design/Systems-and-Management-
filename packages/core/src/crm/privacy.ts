@@ -439,6 +439,10 @@ export function eraseContact(
       'DELETE FROM mail_held WHERE lower(contact_address) IN (SELECT value FROM json_each(?))',
       emails,
     );
+    run(
+      'UPDATE company_prospects SET email = NULL WHERE lower(email) IN (SELECT value FROM json_each(?))',
+      emails,
+    );
     for (const email of emailList) {
       run(
         `UPDATE mail_messages SET to_addresses = replace(to_addresses, @quoted, '"erased"'),

@@ -83,6 +83,7 @@ export function oftenEnough(
 /** Details of what happened that SAM always records, for the list to choose from. */
 const DETAILS: Record<string, string[]> = {
   'page.viewed': ['url', 'title'],
+  'company.signal': ['kind', 'says', 'company'],
   'email.clicked': ['url', 'subject'],
   'email.opened': ['subject'],
   'email.replied': ['subject', 'text'],

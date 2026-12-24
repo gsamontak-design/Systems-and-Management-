@@ -73,6 +73,7 @@ import {
   Surveys,
   TrackingLinks,
 } from './screens/Marketing.js';
+import { NewBusiness } from './screens/NewBusiness.js';
 import { Reviews, WebsiteVisits } from './screens/Website.js';
 import { Playbooks } from './screens/Playbooks.js';
 import { Snippets } from './screens/Snippets.js';
@@ -218,6 +219,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'notifications', label: 'Notifications', needs: 'notifications' },
   { path: 'contacts', label: 'Contacts', needs: 'contacts' },
   { path: 'companies', label: 'Companies', needs: 'companies', hidden: true, group: 'contacts' },
+  {
+    path: 'new-business',
+    label: 'Find new business',
+    needs: 'findBusiness',
+    hidden: true,
+    group: 'contacts',
+  },
   { path: 'lists', label: 'Lists', needs: 'segments', hidden: true, group: 'contacts' },
   { path: 'import', label: 'Import', needs: 'importContacts', hidden: true, group: 'contacts' },
   { path: 'move-in', label: 'Move in', needs: 'moves', hidden: true, group: 'contacts' },
@@ -599,6 +607,9 @@ export function App() {
       break;
     case 'companies':
       page = id === undefined ? <Companies can={can} /> : <CompanyPage id={id} can={can} />;
+      break;
+    case 'new-business':
+      page = <NewBusiness can={can} />;
       break;
     case 'lists':
       page = id === undefined ? <Lists can={can} /> : <ListPage id={id} can={can} />;

@@ -1,4 +1,5 @@
 import { NearbyCard } from './CustomerMap.js';
+import { CompanyFactsCard, CompanyWatchCard, OnWebsiteCard } from './CompanyFacts.js';
 import type { LinkKind } from './PeopleLinks.js';
 import { useRef, useState, type ReactNode } from 'react';
 import {
@@ -64,6 +65,7 @@ export function ContactTabs({ current, can }: { current: string; can: Can }) {
       tabs={[
         { path: 'contacts', label: 'People' },
         { path: 'companies', label: 'Companies', show: can('companies') },
+        { path: 'new-business', label: 'Find new business', show: can('findBusiness') },
         { path: 'lists', label: 'Lists', show: can('segments') },
         { path: 'import', label: 'Import', show: can('importContacts') },
         { path: 'move-in', label: 'Move in', show: can('moves') },
@@ -118,6 +120,7 @@ interface TimelineEvent {
   type: string;
   occurredAt: string;
   summary?: string;
+  properties?: Record<string, unknown>;
 }
 
 // ---------------------------------------------------------------- Companies
@@ -441,6 +444,11 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
           </ul>
         )}
       </Card>
+      {can('companyFacts') ? (
+        <CompanyFactsCard id={id} can={can} version={c.updatedAt} changed={data.reload} />
+      ) : null}
+      {can('companyWatch') ? <CompanyWatchCard id={id} can={can} version={c.updatedAt} /> : null}
+      {can('companiesOnWebsite') ? <OnWebsiteCard companyId={id} /> : null}
       <HealthCard type="company" id={id} can={can} />
       <CustomerValueCard type="company" id={id} />
       <StatementCard of={{ companyId: id }} people={contacts} can={can} />
@@ -466,7 +474,8 @@ export function CompanyPage({ id, can }: { id: string; can: Can }) {
           <ul className="plain">
             {timeline.items.map((e) => (
               <li key={e.id}>
-                <span className="muted">{when(e.occurredAt)}</span> {e.summary ?? e.type}
+                <span className="muted">{when(e.occurredAt)}</span>{' '}
+                {typeof e.properties?.says === 'string' ? e.properties.says : (e.summary ?? e.type)}
               </li>
             ))}
           </ul>

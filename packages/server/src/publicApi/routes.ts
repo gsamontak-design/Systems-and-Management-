@@ -400,7 +400,9 @@ export const ONLY_A_PERSON = new Set(
    socialAccounts letSamPost leadForms updateLeadForm removeLeadForm approveReviewAnswer
    setKeepReviewEmails setConsentCoversAds exportAdList
    calendarConnection decideCalendarAsk cloudDrives cloudFilesForTeam
-   logTargets saveLogTarget deleteLogTarget testLogTarget restartLogTarget`.split(/\s+/),
+   logTargets saveLogTarget deleteLogTarget testLogTarget restartLogTarget sendFirstMessage`.split(
+    /\s+/,
+  ),
 );
 
 export const byKey = (name: string, op: Operation): boolean =>

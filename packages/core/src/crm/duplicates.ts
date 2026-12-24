@@ -389,6 +389,7 @@ const COMPANY_LINKS = [
   'call_notes',
   'ai_suggestions',
   'field_jobs',
+  'company_prospects',
 ] as const;
 
 /**
@@ -415,9 +416,11 @@ export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string)
       ctx.db.prepare(`UPDATE ${table} SET company_id = ? WHERE company_id = ?`).run(p.id, d.id);
     }
     ctx.db.prepare('UPDATE companies SET parent_id = ? WHERE parent_id = ?').run(p.id, d.id);
-    ctx.db
-      .prepare('UPDATE OR IGNORE map_places SET company_id = ? WHERE company_id = ?')
-      .run(p.id, d.id);
+    for (const table of ['map_places', 'company_facts', 'company_watches']) {
+      ctx.db
+        .prepare(`UPDATE OR IGNORE ${table} SET company_id = ? WHERE company_id = ?`)
+        .run(p.id, d.id);
+    }
     reassignCompanyEvents(ctx, d.id, p.id);
     moveHistory(ctx, 'company', d.id, p.id);
     // The duplicate gives up its domain (domains are unique) so the primary can take it.

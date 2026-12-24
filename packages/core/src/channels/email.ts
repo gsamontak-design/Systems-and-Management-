@@ -10,7 +10,13 @@ import { RetryLater } from '../workflows/actions.js';
 import { z } from 'zod';
 import { parseInput } from '../crm/validation.js';
 import { emailFiles, type EmailFile } from './attachments.js';
-import { sendBlocker, suppressionReason, type SendKind } from './consent.js';
+import {
+  getSubscription,
+  marketingSuppression,
+  sendBlocker,
+  suppressionReason,
+  type SendKind,
+} from './consent.js';
 import { getEmailPicture, pictureIds } from './emailPictures.js';
 import { emailContent, sampleContent, type EmailContent } from './emailContent.js';
 import type { RecordChoice } from './recordFields.js';
@@ -318,8 +324,19 @@ export function emailBlocker(
   ctx: Ctx,
   contactId: string,
   template: Pick<EmailTemplate, 'kind' | 'topic'>,
+  /**
+   * A first email to a company, sent by a person who was shown the law of its country
+   * (companies/find.ts): nobody was asked for a yes yet. A no still stops it.
+   */
+  firstByHand = false,
 ): string | null {
-  const blocker = sendBlocker(ctx, contactId, 'email', template.kind);
+  const blocker =
+    firstByHand && getSubscription(ctx, contactId, 'email') === null
+      ? (sendBlocker(ctx, contactId, 'email', 'transactional') ??
+        (marketingSuppression(ctx, getContact(ctx, contactId)) === null
+          ? null
+          : 'the address is on the do-not-send list'))
+      : sendBlocker(ctx, contactId, 'email', template.kind);
   if (blocker !== null || template.kind !== 'marketing') return blocker;
   return topicBlocker(ctx, contactId, template.topic) ?? weeklyLimitBlocker(ctx, contactId);
 }
@@ -414,6 +431,8 @@ export async function sendEmail(
     workspace?: Workspace | undefined;
     /** More text for this person alone, written like a template, put under the email's own. */
     addBelow?: string | undefined;
+    /** See emailBlocker. */
+    firstByHand?: boolean | undefined;
   },
 ): Promise<Message> {
   if (input.idempotencyKey !== undefined) {
@@ -440,7 +459,7 @@ export async function sendEmail(
   if (input.addBelow !== undefined && content.source !== '') {
     content.source += `\n\n${input.addBelow}`;
   }
-  const blocker = emailBlocker(ctx, contact.id, template) ?? content.problem;
+  const blocker = emailBlocker(ctx, contact.id, template, input.firstByHand) ?? content.problem;
   const insert = (status: Message['status'], reason: string | null, subject: string | null) => {
     ctx.db
       .prepare(

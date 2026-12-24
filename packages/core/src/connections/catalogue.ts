@@ -1,6 +1,7 @@
 import { listConnectedApps } from '../ai/connectedApps.js';
 import { otherEngineStatus } from '../ai/otherEngine.js';
 import { slackChatStatus } from '../ai/slackChat.js';
+import { hasHouseKey } from '../companies/registers.js';
 import { hasMailbox } from '../channels/mailboxes.js';
 import { getSmsAccount } from '../channels/smsAccount.js';
 import type { Ctx } from '../crm/context.js';
@@ -339,6 +340,15 @@ const LINES: readonly Line[] = [
     on: (ctx) =>
       listOutgoingWebhooks(ctx).some((h) => h.disabledAt === null) ||
       listInboundWebhooks(ctx).some((h) => h.disabledAt === null),
+  },
+  {
+    id: 'companies-house',
+    name: 'Companies House (UK)',
+    area: 'Your website and other programs',
+    text: 'Looks up and finds UK companies in the open register.',
+    needs: 'A free account with Companies House, and the key it gives you.',
+    path: 'new-business',
+    on: hasHouseKey,
   },
   {
     id: 'live-links',

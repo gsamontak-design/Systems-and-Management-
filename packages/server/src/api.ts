@@ -224,6 +224,7 @@ import { agentOps, mcpDeps } from './ops/agents.js';
 import { startOps } from './ops/start.js';
 import { aiChatOps } from './ops/aiChat.js';
 import { aiReachOps } from './ops/aiReach.js';
+import { companyOps } from './ops/companies.js';
 import { textOps } from './ops/texts.js';
 import { logOps } from './ops/logs.js';
 import { rewardOps } from './ops/rewards.js';
@@ -415,6 +416,7 @@ export const OPERATIONS: Record<string, Operation> = {
   ...outsideOps,
   ...aiChatOps,
   ...aiReachOps,
+  ...companyOps,
   ...agentOps,
   ...startOps,
   ...logOps,

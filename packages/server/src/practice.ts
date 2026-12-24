@@ -48,6 +48,7 @@ export const NOT_IN_PRACTICE = new Set(
    connectApp refreshConnectedApp saveCalendarFeeds aiDownload getSpeechLanguage
    backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy saveRetention
    startPractice endPractice setAddressLookup
+   saveHouseKey lookUpCompany searchBusinesses readProspect watchCompany
    webLookup saveWebSearchKey saveAiReach startReachPhone startReachSlack saveSlackChat saveOtherEngine
    createUser updateUser disableUser changePassword startTwoStep confirmTwoStep turnOffTwoStep
    resetTwoStep setTwoStepRequired startPasskey addPasskey removePasskey

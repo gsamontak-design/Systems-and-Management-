@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { call, when } from '../api.js';
 import { CopyBox, SpecForm } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Field, Header, Loading, useLoad } from '../ui.js';
+import { OnWebsiteCard } from './CompanyFacts.js';
 import { MarketingTabs } from './Marketing.js';
 import { ReviewAnswers } from './ReviewAnswers.js';
 
@@ -78,6 +79,7 @@ export function WebsiteVisits({ can }: { can: Can }) {
               Check again
             </button>
           </Card>
+          {can('companiesOnWebsite') ? <OnWebsiteCard /> : null}
           <Card title="Your visitors’ privacy">
             <ul>
               <li>Nothing is recorded until a visitor says yes.</li>

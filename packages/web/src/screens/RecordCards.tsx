@@ -198,7 +198,9 @@ export function TimelineCard({ items, error }: { items: SamEvent[]; error: strin
         {items.map((e) => (
           <li key={e.id}>
             <span className="muted small">{when(e.occurredAt)}</span>{' '}
-            {e.type.replaceAll('.', ' ').replaceAll('_', ' ')}
+            {e.type === 'company.signal' && typeof e.properties.says === 'string'
+              ? `Their company: ${e.properties.says}`
+              : e.type.replaceAll('.', ' ').replaceAll('_', ' ')}
             {e.type === 'call.logged' || e.type === 'meeting.logged' ? (
               <span className="muted">
                 {' '}

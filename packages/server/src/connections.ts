@@ -144,6 +144,8 @@ import {
   addressLookupOn,
   LOOKUP_EVERY_MS,
   lookUpNextPlace,
+  checkWatchedCompanies,
+  hasWatchDue,
   type ChatModel,
   type Dns,
   registerMakePdf,
@@ -441,6 +443,7 @@ const JOBS = {
   details: { label: 'New details and deals from emails', everyMs: 60_000 },
   agents: { label: 'AI agents with a schedule', everyMs: 60_000 },
   places: { label: 'Finding customers’ places from postcodes', everyMs: LOOKUP_EVERY_MS },
+  companies: { label: 'News about companies you watch', everyMs: 600_000 },
   answers: { label: 'AI answers, files and translations in website chat', everyMs: 15_000 },
   texts: { label: 'Texts to a list, and pictures people text you', everyMs: 15_000 },
   calls: { label: 'Calls through your Twilio number', everyMs: 2_000 },
@@ -643,6 +646,7 @@ export function createBackground(
     discord: () => readsDiscord(ctx),
     live: () => liveLinks.busy() || listLiveLinks(ctx).some((l) => l.active),
     places: () => addressLookupOn(ctx),
+    companies: () => hasWatchDue(ctx),
     details: () => true,
     agents: () => hasScheduledAgents(ctx),
     answers: () => getRelayConnection(ctx) !== null,
@@ -859,6 +863,8 @@ export function createBackground(
       await countPosts(ctx, social);
     },
     places: () => lookUpNextPlace(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+    companies: () =>
+      checkWatchedCompanies(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     details: async () => {
       keepDetailsCurrent(ctx, registry);
       if (chatModel !== null && spare())

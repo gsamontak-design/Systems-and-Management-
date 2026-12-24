@@ -41,7 +41,7 @@ const CHANGES = new Set(
    dismissAiSuggestion markAiAnswer takeOverChat giveChatToAi markTextAnswer takeOverText giveTextToAi book cancelBooking rescheduleBooking
    logTime updateTimeEntry deleteTimeEntry setAsideAction
    applyChanges decideChange
-   linkContacts unlinkContacts setPlace
+   linkContacts unlinkContacts setPlace lookUpCompany takeCompanyFacts watchCompany
    startCall hangUp leaveVoicemail saveCallResult saveCallChoice markCalledBack skipOnCallList saveMyPhone
    addCallNote updateCallNote deleteCallNote readCallNote deleteCallSound
    replyToMail replyToText replyToSocial setAdConsent recordAge removeAgeCheck adjustPoints spendPoints
@@ -107,7 +107,7 @@ export const SENDS = new Set(
    tellPayChange tellContractPause askForCard retryCardCharge sendPayRequest
    sendPaymentReminder sendStatement sendSurvey sendOwnSurvey sendPortalLink sharePortalFile setPlanSharing
    createPlanLink sendToSign replyToTicket replyToChat replyToMail replyToText replyToSocial letSamPost startTextCampaign
-   sendChatFile sendAiSuggestion
+   sendChatFile sendAiSuggestion sendFirstMessage
    startCall leaveVoicemail
    solveLinkedTickets updateMajorProblem sendCallerCode inviteGuests enroll enrollList
    runWorkflow decideHeldEntry decideAssistantAsk`.split(/\s+/),
