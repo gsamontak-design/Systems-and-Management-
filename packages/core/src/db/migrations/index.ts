@@ -5120,7 +5120,82 @@ export const migrations: readonly Migration[] = [
   {
     version: 88,
     name: 'ads_and_reports',
-    up: 'SELECT 1;',
-    down: 'SELECT 1;',
+    up: `
+      -- Ads a person plans in SAM and puts live themselves in the ad company's own screen. Its
+      -- name, tag, dates and cost are those of its marketing campaign.
+      CREATE TABLE ad_plans (
+        id TEXT PRIMARY KEY,
+        campaign_id TEXT NOT NULL UNIQUE REFERENCES campaigns(id) ON DELETE CASCADE,
+        service TEXT NOT NULL CHECK (service IN ('google', 'meta', 'microsoft', 'linkedin', 'chatgpt')),
+        goal TEXT NOT NULL CHECK (goal IN ('visits', 'leads', 'sales', 'known')),
+        page_url TEXT NOT NULL,
+        area TEXT NOT NULL DEFAULT '',
+        keywords TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(keywords)),
+        currency TEXT NOT NULL CHECK (length(currency) = 3),
+        daily_cents INTEGER NOT NULL CHECK (daily_cents > 0),
+        headlines TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(headlines)),
+        texts TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(texts)),
+        picture_id TEXT REFERENCES email_pictures(id) ON DELETE SET NULL,
+        -- Warn when this much is spent and nobody has got in touch.
+        warn_cents INTEGER CHECK (warn_cents > 0),
+        -- What the ad company's reports call this campaign, as a person matched it.
+        report_names TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(report_names)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+
+      -- What the ad companies' own reports say was spent.
+      CREATE TABLE ad_costs (
+        plan_id TEXT NOT NULL REFERENCES ad_plans(id) ON DELETE CASCADE,
+        from_on TEXT NOT NULL,
+        until_on TEXT NOT NULL,
+        currency TEXT NOT NULL CHECK (length(currency) = 3),
+        cost_cents INTEGER NOT NULL CHECK (cost_cents >= 0),
+        clicks INTEGER NOT NULL CHECK (clicks >= 0),
+        PRIMARY KEY (plan_id, from_on, until_on, currency),
+        CHECK (from_on <= until_on)
+      ) STRICT;
+
+      -- What a contract's price a month was, from when: reports on the past need the old price.
+      CREATE TABLE contract_prices (
+        contract_id TEXT NOT NULL REFERENCES service_contracts(id) ON DELETE CASCADE,
+        since TEXT NOT NULL,
+        cents INTEGER,
+        currency TEXT,
+        PRIMARY KEY (contract_id, since)
+      ) STRICT;
+      INSERT INTO contract_prices (contract_id, since, cents, currency)
+        SELECT id, created_at, monthly_cents, monthly_currency FROM service_contracts;
+      CREATE TRIGGER contract_prices_new AFTER INSERT ON service_contracts BEGIN
+        INSERT INTO contract_prices (contract_id, since, cents, currency)
+          VALUES (NEW.id, NEW.created_at, NEW.monthly_cents, NEW.monthly_currency);
+      END;
+      CREATE TRIGGER contract_prices_changed AFTER UPDATE OF monthly_cents, monthly_currency
+        ON service_contracts
+        WHEN OLD.monthly_cents IS NOT NEW.monthly_cents
+          OR OLD.monthly_currency IS NOT NEW.monthly_currency
+      BEGIN
+        INSERT INTO contract_prices (contract_id, since, cents, currency)
+          VALUES (NEW.id, NEW.updated_at, NEW.monthly_cents, NEW.monthly_currency)
+          ON CONFLICT (contract_id, since)
+            DO UPDATE SET cents = excluded.cents, currency = excluded.currency;
+      END;
+
+      -- What the last data export held, to tell what changed or is gone since.
+      CREATE TABLE export_seen (
+        kind TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        PRIMARY KEY (kind, record_id)
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE export_seen;
+      DROP TRIGGER contract_prices_changed;
+      DROP TRIGGER contract_prices_new;
+      DROP TABLE contract_prices;
+      DROP TABLE ad_costs;
+      DROP TABLE ad_plans;
+    `,
   },
 ];

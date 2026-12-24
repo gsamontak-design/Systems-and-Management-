@@ -124,6 +124,9 @@ import {
   clearOldAiQuestions,
   checkContracts,
   awayBackupStatus,
+  dataExportDue,
+  dataExportStatus,
+  exportDataNow,
   copyAwayIfDue,
   retentionIfDue,
   checkNumbers,
@@ -431,6 +434,7 @@ const JOBS = {
   digest: { label: 'Weekly summary and scheduled reports', everyMs: 300_000 },
   backup: { label: 'Daily backup', everyMs: 3_600_000 },
   safeCopy: { label: 'Copy to another place', everyMs: 3_600_000 },
+  dataFiles: { label: 'Data as files for other programs', everyMs: 300_000 },
   webhooks: { label: 'Outgoing webhooks', everyMs: 15_000 },
   logs: { label: 'Sending logs to your monitoring tool', everyMs: 60_000 },
   rates: { label: 'Exchange rates', everyMs: 600_000 },
@@ -636,6 +640,7 @@ export function createBackground(
     backup: () => options.workspace !== undefined,
     safeCopy: () =>
       options.workspace !== undefined && awayBackupStatus(ctx, options.workspace) !== null,
+    dataFiles: () => options.workspace !== undefined && dataExportStatus(ctx).settings !== null,
     webhooks: () => true,
     logs: () => hasLogTargets(ctx),
     rates: () => ratesAutoUpdate(ctx),
@@ -836,6 +841,11 @@ export function createBackground(
     safeCopy: () => {
       if (options.workspace !== undefined) copyAwayIfDue(ctx, options.workspace);
       return Promise.resolve();
+    },
+    dataFiles: async () => {
+      if (options.workspace !== undefined && dataExportDue(ctx)) {
+        await exportDataNow(ctx, options.workspace);
+      }
     },
     webhooks: () => runOutgoingWebhooks(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     logs: () => sendLogs(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),

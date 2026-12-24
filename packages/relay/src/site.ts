@@ -182,11 +182,14 @@ function landingPage(
   cookie: string | null,
   /** When the page was shown, signed (see shownAt). */
   shown: string,
+  /** Google's id of the click on an ad that led here, or an empty text. */
+  gclid: string,
 ): Response {
   const nonce = / data-sam-(if|any|step)[=>\s]/.test(p.html) ? randomToken(16) : null;
   const times = `<input type="hidden" name="_at" value="${shown}">`;
   const hidden = Object.entries(utm)
     .map(([k, v]) => `<input type="hidden" name="_utm_${k}" value="${escapeHtml(v)}">`)
+    .concat(gclid === '' ? [] : `<input type="hidden" name="_gclid" value="${gclid}">`)
     .join('');
   const accent = /^#[0-9a-fA-F]{6}$/.test(p.accent) ? p.accent : '#1d4ed8';
   const html =
@@ -1891,6 +1894,7 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         const v = params.get(`utm_${k}`)?.trim().slice(0, 100) ?? '';
         if (v !== '') utm[k] = v;
       }
+      const gclid = /^[\w-]{10,200}$/.exec(params.get('gclid') ?? '')?.[0] ?? '';
       const picked = p.test === undefined ? null : pickVersion(request, slug, p.test.id);
       // Counted like opens: if the inbox is nearly full, the page still shows.
       store.push(
@@ -1910,7 +1914,7 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         p.test !== undefined && picked?.version === 'b'
           ? { ...p, title: p.test.title, html: p.test.html }
           : p;
-      return landingPage(shown, utm, picked?.cookie ?? null, opened);
+      return landingPage(shown, utm, picked?.cookie ?? null, opened, gclid);
     },
   },
   {

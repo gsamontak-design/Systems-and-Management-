@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import { call } from '../api.js';
 import { Badge, useLoad } from '../ui.js';
+import { DesignImport } from './DesignImport.js';
 import { PictureMaker } from './PictureMaker.js';
 import { base64 } from './RecordCards.js';
 import {
@@ -642,6 +643,16 @@ export function EmailDesigner({
               </option>
             ))}
           </select>
+          {part ? null : (
+            <DesignImport
+              empty={writeEmail(blocks) === ''}
+              shrink={shrink}
+              use={(b) => {
+                setFocus(0);
+                update(startBlocks(b));
+              }}
+            />
+          )}
           <label className="check">
             <input
               type="checkbox"
@@ -1169,6 +1180,23 @@ export function EmailDesigner({
                             set(i, p);
                           }}
                         />
+                        {b.src.startsWith('sam:') && b.alt.trim() === '' ? (
+                          <p className="small muted">
+                            Say above what the picture shows, for people who cannot see it.
+                          </p>
+                        ) : null}
+                        <label className="row small">
+                          A click on it leads to
+                          <input
+                            aria-label={`Block ${n} click leads to`}
+                            inputMode="url"
+                            placeholder="https://… (can stay empty)"
+                            value={b.url ?? ''}
+                            onChange={(e) => {
+                              set(i, { url: e.target.value });
+                            }}
+                          />
+                        </label>
                       </div>
                     ) : b.type === 'spacer' ? (
                       <label className="row small">

@@ -109,6 +109,8 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `${text(p.company, 'A company you watch')}: ${text(p.says, 'something changed')}`,
   'company.watch_stopped': (_who, p) =>
     `SAM stopped watching ${text(p.company, 'a company')}, because it did not work several times: ${text(p.reason, 'no answer')}`,
+  'ads.warning': (_who, p) =>
+    `Ads “${text(p.name, 'a campaign')}”: ${text(p.says, 'look at what they cost')}`,
   'stock.low': (_who, p) =>
     `${text(p.name, 'A product')} is running low: ${
       typeof p.onHand === 'number' ? String(p.onHand) : 'few'

@@ -49,6 +49,7 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
         { path: 'contracts-to-sign', label: 'Contracts to sign', show: can('writtenContracts') },
         { path: 'sales-orders', label: 'Sales orders', show: can('salesOrders') },
         { path: 'repeat', label: 'Repeat invoices', show: can('recurringInvoices') },
+        { path: 'income', label: 'Income over time', show: can('incomeReport') },
         { path: 'products', label: 'Products', show: can('products') },
         { path: 'stock', label: 'Stock', show: can('stock') },
         { path: 'suppliers', label: 'Suppliers', show: can('suppliers') },

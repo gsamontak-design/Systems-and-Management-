@@ -398,7 +398,8 @@ export const ONLY_A_PERSON = new Set(
    voiceMessages saveCallChoice
    removeOtherEngine removeSlackChat awayBackup connectables shops ownApps
    socialAccounts letSamPost leadForms updateLeadForm removeLeadForm approveReviewAnswer
-   setKeepReviewEmails setConsentCoversAds exportAdList
+   setKeepReviewEmails setConsentCoversAds exportAdList exportAdCustomers
+   dataExport saveDataExport exportDataNow
    calendarConnection decideCalendarAsk cloudDrives cloudFilesForTeam
    logTargets saveLogTarget deleteLogTarget testLogTarget restartLogTarget sendFirstMessage`.split(
     /\s+/,

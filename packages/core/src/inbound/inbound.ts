@@ -233,8 +233,8 @@ export function receiveFormSubmission(
     const alias = FIELD_ALIASES[name.toLowerCase().replace(/[\s-]/g, '_')];
     if (alias === 'email') email = normalizeEmail(value);
     else if (alias !== undefined) traits[alias] = value.trim();
-    // Not an answer: how long it took to fill in, and the visitor's website id.
-    else if (name !== '_took' && name !== '_visitor') answers[name] = value;
+    // Not an answer: how long it took to fill in, the visitor's website id, and the ad's click.
+    else if (!['_took', '_visitor', '_gclid'].includes(name)) answers[name] = value;
   }
   return ctx.db.transaction(() => {
     const source = `form:${input.formId}`;

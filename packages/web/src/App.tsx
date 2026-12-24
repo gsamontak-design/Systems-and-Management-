@@ -123,6 +123,8 @@ import { Calls } from './screens/Calls.js';
 import { CallNotePage, CallNotes } from './screens/CallNotes.js';
 import { Approvals } from './screens/Approvals.js';
 import { AiVisitors } from './screens/AiVisitors.js';
+import { Ads } from './screens/Ads.js';
+import { IncomeReport } from './screens/IncomeReport.js';
 import { FindOnline } from './screens/FindOnline.js';
 import { GatheringPage, Gatherings } from './screens/Gatherings.js';
 import { OwnSurveyPage } from './screens/OwnSurveys.js';
@@ -293,6 +295,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'emails',
   },
   { path: 'posts', label: 'Calendar', needs: 'socialPostTools', hidden: true, group: 'emails' },
+  { path: 'ads', label: 'Ads', needs: 'adPlans', hidden: true, group: 'emails' },
   { path: 'found', label: 'Being found', needs: 'siteChecks', hidden: true, group: 'emails' },
   { path: 'pictures', label: 'Pictures', needs: 'pictureIdea', hidden: true, group: 'emails' },
   {
@@ -342,6 +345,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'changes', label: 'Changes', needs: 'changeRequests', hidden: true, group: 'tickets' },
   { path: 'status', label: 'Status page', needs: 'statusPage', hidden: true, group: 'tickets' },
   { path: 'money', label: 'Money', needs: 'invoices' },
+  {
+    path: 'income',
+    label: 'Income over time',
+    needs: 'incomeReport',
+    hidden: true,
+    group: 'money',
+  },
   { path: 'quotes', label: 'Quotes', needs: 'quotes', hidden: true, group: 'money' },
   {
     path: 'contracts-to-sign',
@@ -714,6 +724,12 @@ export function App() {
       break;
     case 'gatherings':
       page = id === undefined ? <Gatherings can={can} /> : <GatheringPage id={id} can={can} />;
+      break;
+    case 'ads':
+      page = <Ads can={can} />;
+      break;
+    case 'income':
+      page = <IncomeReport can={can} />;
       break;
     case 'found':
       page = <FindOnline can={can} />;

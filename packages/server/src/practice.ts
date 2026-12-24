@@ -47,6 +47,7 @@ export const NOT_IN_PRACTICE = new Set(
    saveLogTarget restartLogTarget testLogTarget
    connectApp refreshConnectedApp saveCalendarFeeds aiDownload getSpeechLanguage
    backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy saveRetention
+   saveDataExport exportDataNow
    startPractice endPractice setAddressLookup
    saveHouseKey lookUpCompany searchBusinesses readProspect watchCompany
    webLookup saveWebSearchKey saveAiReach startReachPhone startReachSlack saveSlackChat saveOtherEngine
@@ -96,6 +97,7 @@ function disconnect(ctx: Ctx, real: Ctx): void {
            'sms_account', 'phone_menu', 'stripe_account', 'relay_connection', 'relay_private_key',
            'relay_can', 'relay_own_address',
            'calendar_feeds', 'calendar_account', 'zoom_account', 'away_backup', 'away_backup_key', 'retention',
+           'data_export',
            'network_certificate', 'outside_ai_secret',
            'ai_reach', 'slack_chat_state')`,
       )

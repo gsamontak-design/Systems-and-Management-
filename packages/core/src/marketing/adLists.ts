@@ -140,16 +140,16 @@ const COLUMNS: Record<AdService, { email: string; phone?: string }> = {
   microsoft: { email: 'Email' },
 };
 
-const LEFT_OUT = {
+export const LEFT_OUT = {
   no: 'said no, or unsubscribed',
   noEmail: 'have no email address SAM may use',
   noMarketing: 'have not agreed to marketing email',
   noAds: 'have not agreed to advertising services',
 } as const;
-type LeftOut = keyof typeof LEFT_OUT;
+export type LeftOut = keyof typeof LEFT_OUT;
 
 /** Why someone may not be in the list, or null. A "no" is looked for first. */
-function adBlocker(ctx: Ctx, contact: Contact, covered: boolean): LeftOut | null {
+export function adBlocker(ctx: Ctx, contact: Contact, covered: boolean): LeftOut | null {
   const own = getAdConsent(ctx, contact.id);
   const sub = getSubscription(ctx, contact.id, 'email');
   if (own?.agreed === false || sub?.status === 'unsubscribed') return 'no';

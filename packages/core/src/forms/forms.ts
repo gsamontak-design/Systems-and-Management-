@@ -423,6 +423,7 @@ function origin(raw: Record<string, string>): {
   pageTest?: string;
   pageVersion?: string;
   utm?: Record<string, string>;
+  gclid?: string;
 } {
   const page = raw._page?.trim() ?? '';
   const utm: Record<string, string> = {};
@@ -431,10 +432,13 @@ function origin(raw: Record<string, string>): {
     if (v !== '') utm[k] = v;
   }
   const test = /^([0-9A-Z]{26}):([ab])$/.exec(raw._variant ?? '');
+  // Google's own id of a click on an ad, kept to tell Google later which clicks brought customers.
+  const gclid = raw._gclid?.trim() ?? '';
   return {
     ...(/^[a-z0-9-]{1,80}$/.test(page) ? { page } : {}),
     ...(test === null ? {} : { pageTest: test[1] ?? '', pageVersion: test[2] ?? '' }),
     ...(Object.keys(utm).length === 0 ? {} : { utm }),
+    ...(/^[\w-]{10,200}$/.test(gclid) ? { gclid } : {}),
   };
 }
 

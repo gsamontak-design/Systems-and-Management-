@@ -248,6 +248,11 @@ export function Contracts({ can }: { can: Can }) {
           </table>
         </div>
       )}
+      {can('incomeReport') ? (
+        <p>
+          <a href="#/income">See what they bring in over time, and who is behind each change</a>
+        </p>
+      ) : null}
       {can('contractIncome') ? <ContractIncome key={JSON.stringify(list.data)} /> : null}
     </>
   );

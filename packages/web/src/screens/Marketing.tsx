@@ -77,6 +77,7 @@ export function MarketingTabs({ current, can }: { current: string; can: Can }) {
         { path: 'website', label: 'Website visits', show: can('websiteTracking') },
         { path: 'calendar', label: 'Calendar', show: can('marketingCalendar') },
         { path: 'campaigns', label: 'Campaigns', show: can('campaigns') },
+        { path: 'ads', label: 'Ads', show: can('adPlans') },
         { path: 'social', label: 'Social and advertising', show: can('socialAccounts') },
         { path: 'pictures', label: 'Pictures', show: can('pictureIdea') },
         { path: 'found', label: 'Being found', show: can('siteChecks') },

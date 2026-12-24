@@ -9,7 +9,7 @@ export type EmailBlock = (
   | { type: 'text'; text: string }
   | { type: 'list'; items: string }
   | { type: 'button'; label: string; url: string }
-  | { type: 'image'; src: string; alt: string }
+  | { type: 'image'; src: string; alt: string; url?: string }
   | { type: 'divider' }
   | { type: 'spacer'; size: number }
   | { type: 'social'; links: { label: string; url: string }[] }
@@ -66,6 +66,8 @@ const GOES_TO = new RegExp(`^${TARGET}$`);
 const SAVED = /^:: saved ([A-Za-z0-9_-]{1,64})$/;
 const SUGGESTED = /^:: suggested ([1-6])(?: \[([^\]]+)\]\((https?:\/\/[^\s)]+)\))?$/;
 const IMAGE = /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+|sam:[A-Za-z0-9_-]{6,64})\)$/;
+const LINKED_IMAGE =
+  /^\[(!\[[^\]]*\]\((?:https?:\/\/[^\s)]+|sam:[A-Za-z0-9_-]{6,64})\))\]\((https?:\/\/[^\s)]+)\)$/;
 const STYLE = /^% (?:(?:align=(?:left|center|right)|(?:color|bg)=#[0-9a-fA-F]{6}) ?)+$/;
 const WHEN = /^%\? (on|not)=([A-Za-z0-9_-]{1,64})$/;
 const DESIGN =
@@ -191,9 +193,16 @@ export function parseEmail(body: string): EmailBlock[] {
       if (lines.length === 1 && button !== null) {
         return { type: 'button', label: button[1] ?? '', url: button[2] ?? '', ...look };
       }
-      const image = IMAGE.exec(b);
+      const [, inside, url] = LINKED_IMAGE.exec(b) ?? [];
+      const image = IMAGE.exec(inside ?? b);
       if (lines.length === 1 && image !== null) {
-        return { type: 'image', alt: image[1] ?? '', src: image[2] ?? '', ...look };
+        return {
+          type: 'image',
+          alt: image[1] ?? '',
+          src: image[2] ?? '',
+          ...(url === undefined ? {} : { url }),
+          ...look,
+        };
       }
       const heading = /^#{2,3} (.+)$/.exec(b);
       if (lines.length === 1 && heading !== null)
@@ -222,8 +231,13 @@ function blockText(b: EmailBlock): string {
       return b.label.trim() === '' || b.url.trim() === ''
         ? ''
         : `>> [${b.label.trim()}](${b.url.trim()})`;
-    case 'image':
-      return PIC.test(b.src.trim()) ? `![${flat(b.alt)}](${b.src.trim()})` : '';
+    case 'image': {
+      const picture = PIC.test(b.src.trim()) ? `![${flat(b.alt)}](${b.src.trim()})` : '';
+      const url = b.url?.trim() ?? '';
+      return picture !== '' && /^https?:\/\/[^\s)]+\.[^\s)]+$/.test(url)
+        ? `[${picture}](${url})`
+        : picture;
+    }
     case 'divider':
       return '---';
     case 'spacer':

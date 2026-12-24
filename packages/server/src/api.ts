@@ -224,6 +224,7 @@ import { agentOps, mcpDeps } from './ops/agents.js';
 import { startOps } from './ops/start.js';
 import { aiChatOps } from './ops/aiChat.js';
 import { aiReachOps } from './ops/aiReach.js';
+import { adOps } from './ops/ads.js';
 import { companyOps } from './ops/companies.js';
 import { textOps } from './ops/texts.js';
 import { logOps } from './ops/logs.js';
@@ -417,6 +418,7 @@ export const OPERATIONS: Record<string, Operation> = {
   ...aiChatOps,
   ...aiReachOps,
   ...companyOps,
+  ...adOps,
   ...agentOps,
   ...startOps,
   ...logOps,
@@ -1241,7 +1243,7 @@ export function signedInAt(ctx: Ctx, req: IncomingMessage, door: CameBy['door'])
 const ONLY_HERE = new Set(
   `setup openOutsideDoor connectAiApp createApiKey makeAddonKey startPasskey addPasskey startPasskeyLogin passkeyLogin
    backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy startPractice endPractice
-   connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText
+   saveDataExport exportDataNow connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText
    saveOwnApp removeOwnApp startOwnAccount ownAccountProgress disconnectOwnAccount
    startOwnLogin finishOwnLogin`.split(/\s+/),
 );

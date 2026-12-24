@@ -19,6 +19,20 @@ const SCRIPT = String.raw`(function () {
   function read() { try { return localStorage.getItem(KEY); } catch (e) { return null; } }
   function write(v) { try { localStorage.setItem(KEY, v); } catch (e) {} }
   function visitor() { var v = read(); return v && v !== 'no' ? v : null; }
+  // Which ad or link brought them, for the form they may send on a later page: kept only until
+  // the browser tab closes, and only with the same yes as a visit.
+  function fromAd() {
+    var out = {}, q = new URLSearchParams(location.search);
+    ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid'].forEach(function (k) {
+      var v = q.get(k);
+      if (v) out['_' + k] = v.slice(0, 200);
+    });
+    try {
+      if (Object.keys(out).length > 0) sessionStorage.setItem(KEY + ':ad', JSON.stringify(out));
+      else out = JSON.parse(sessionStorage.getItem(KEY + ':ad') || '{}');
+    } catch (e) {}
+    return out;
+  }
   function send(path, gone) {
     var v = visitor();
     if (!v || refused()) return;
@@ -34,6 +48,7 @@ const SCRIPT = String.raw`(function () {
   var timer = null;
   function visit() {
     if (!visitor() || refused()) return;
+    fromAd();
     send('/visit');
     here();
     if (!timer) timer = setInterval(here, 60000);
@@ -54,11 +69,16 @@ const SCRIPT = String.raw`(function () {
   document.addEventListener('submit', function (ev) {
     var f = ev.target, v = visitor();
     if (!v || !f || !f.action || String(f.action).indexOf(base + '/f/') !== 0 || f.querySelector('[name="_visitor"]')) return;
-    var i = document.createElement('input');
-    i.type = 'hidden';
-    i.name = '_visitor';
-    i.value = v;
-    f.appendChild(i);
+    var more = fromAd();
+    more._visitor = v;
+    Object.keys(more).forEach(function (k) {
+      if (f.querySelector('[name="' + k + '"]')) return;
+      var i = document.createElement('input');
+      i.type = 'hidden';
+      i.name = k;
+      i.value = more[k];
+      f.appendChild(i);
+    });
   }, true);
   if (read() !== null) { visit(); return; }
   if (own) return;

@@ -693,6 +693,9 @@ function bodyLimit(operation: string): number {
     'addBankFile',
     'markAccountingSent',
     'moveIn',
+    'readAdReport',
+    'saveAdReport',
+    'importDesign',
   ].includes(operation)
     ? 14 * 1024 * 1024 + 4096
     : 1024 * 1024;

@@ -115,6 +115,8 @@ function special(me: string, hidden: readonly string[]): Record<string, string> 
     // Numbers of the whole business.
     number_alerts: '0',
     webhook_deliveries: '0',
+    // Which records the last export to files held.
+    export_seen: '0',
     // Postcodes of people they may not see.
     address_lookups: '0',
   };
