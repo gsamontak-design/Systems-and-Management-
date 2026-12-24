@@ -237,6 +237,8 @@ import { shopOps } from './ops/shops.js';
 import { socialOps } from './ops/social.js';
 import { ownAccountOps } from './ops/ownAccounts.js';
 import { outsideOps } from './ops/outside.js';
+import { updateOps } from './ops/updates.js';
+import type { Updates } from './updates.js';
 import type { Outside } from './outside.js';
 import { assertNotOverwriting } from './overwrite.js';
 import { NOT_IN_PRACTICE, type Practice } from './practice.js';
@@ -265,6 +267,8 @@ export interface AppOptions {
   dns?: Dns;
   /** The open workspace folder, for backups (only in the running app). */
   workspace?: Workspace;
+  /** New versions of SAM (only in the running app). */
+  updates?: Updates;
   /** Asks the Mac whether FileVault is on (only in the running app). */
   fileVault?: ReadFileVault;
   /** The key that locks the data file, when it is locked. */
@@ -377,6 +381,7 @@ function connections(options: AppOptions): Connections {
 
 export const OPERATIONS: Record<string, Operation> = {
   ...crmOps,
+  ...updateOps,
   ...careOps,
   ...recordOps,
   ...marketingOps,
@@ -1245,7 +1250,8 @@ const ONLY_HERE = new Set(
    backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy startPractice endPractice
    saveDataExport exportDataNow connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText
    saveOwnApp removeOwnApp startOwnAccount ownAccountProgress disconnectOwnAccount
-   startOwnLogin finishOwnLogin`.split(/\s+/),
+   startOwnLogin finishOwnLogin updates lookForUpdate downloadUpdate setAutoUpdate updateLater
+   startUpdateFile addUpdatePart installUpdate`.split(/\s+/),
 );
 
 /** Handles POST /api/<operation>. */
@@ -1285,7 +1291,12 @@ export async function handleApi(
     return;
   }
   if (name === 'needsSetup') {
-    sendJson(res, 200, { needsSetup: listUsersCount(home) === 0 });
+    // Opened from the disk image, or by macOS from a hidden folder: said before anything else.
+    const place = outside ? undefined : await options.updates?.place();
+    sendJson(res, 200, {
+      needsSetup: listUsersCount(home) === 0,
+      ...(place === 'image' || place === 'moved' ? { place } : {}),
+    });
     return;
   }
   if (name === 'login') {

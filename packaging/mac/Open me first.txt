@@ -1,0 +1,25 @@
+OPENING SAM FOR THE FIRST TIME
+
+1. Drag SAM to the Applications folder in this window.
+   Do not open SAM from this window: it cannot be updated from here.
+
+2. Open the Applications folder and double-click SAM.
+
+3. If your Mac says that it could not check SAM, or that SAM is from an unidentified developer:
+   a. Close that message. Do not choose "Move to Bin" or "Move to Trash".
+   b. Open the Apple menu, then System Settings.
+   c. Click Privacy & Security and scroll down to Security.
+   d. Next to the line about SAM, click Open Anyway.
+   e. Click Open Anyway or Open when your Mac asks again. It may ask for your Mac password.
+
+   You do this once. After that, SAM opens with a double-click.
+   No such line about SAM? Double-click SAM again first, then look there again.
+
+4. Close this window and eject the SAM disk in Finder. You do not need it any more.
+
+WHY YOUR MAC ASKS
+Apple checks apps from makers who pay for its developer programme. If your Mac shows this message,
+this copy of SAM has not been checked by Apple. Only go on if you got SAM from someone you trust.
+
+WHERE YOUR DATA IS
+On this Mac only, outside the app. Putting a newer SAM in Applications does not touch it.

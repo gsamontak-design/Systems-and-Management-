@@ -508,4 +508,5 @@ export * from './marketing/adReports.js';
 export * from './marketing/adCustomers.js';
 export * from './insights/incomeReport.js';
 export * from './config/dataExport.js';
+export * from './config/updateFiles.js';
 export * from './channels/importDesign.js';

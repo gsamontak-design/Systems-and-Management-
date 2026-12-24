@@ -695,6 +695,7 @@ function bodyLimit(operation: string): number {
     'readAdReport',
     'saveAdReport',
     'importDesign',
+    'addUpdatePart',
   ].includes(operation)
     ? 14 * 1024 * 1024 + 4096
     : 1024 * 1024;

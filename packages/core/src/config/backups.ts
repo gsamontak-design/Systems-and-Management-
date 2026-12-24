@@ -179,6 +179,24 @@ export function checkCopy(file: string): void {
   }
 }
 
+/** The newest backup this SAM can read, for when the data itself is from a newer one. */
+export function newestReadableBackup(workspace: Workspace): Backup | null {
+  return (
+    listBackups(workspace).find((b) => {
+      let db: Db | null = null;
+      try {
+        db = openDatabase(dir(workspace, b.name), { readonly: true });
+        const v = db.prepare('SELECT max(version) FROM schema_migrations').pluck().get();
+        return Number(v ?? 0) <= migrations.length;
+      } catch {
+        return false;
+      } finally {
+        db?.close();
+      }
+    }) ?? null
+  );
+}
+
 /** The backup that will be put back when SAM next starts, if one was chosen. */
 export function pendingRestore(workspace: Workspace): string | null {
   const marker = dir(workspace, RESTORE_MARKER);

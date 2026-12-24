@@ -127,6 +127,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         log(text)
         output += text
         if output.count > 20_000 { output = String(output.suffix(10_000)) }
+        // An update is ready: SAM closes, and a helper puts the new app in place (server/src/updates.ts).
+        if output.contains("SAM is closing to update\n") {
+            NSApp.terminate(nil)
+            return
+        }
         guard appURL == nil else { return }
         for line in output.components(separatedBy: "\n") {
             if let range = line.range(of: "SAM is open at ") {

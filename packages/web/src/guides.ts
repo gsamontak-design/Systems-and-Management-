@@ -396,6 +396,11 @@ export const GUIDES: Guide[] = [
         title: 'Copies and old data',
         text: 'A second, checked copy of everything in another place, rules for deleting old data, and a practice copy to try things in.',
       },
+      {
+        path: 'updates',
+        title: 'Updates',
+        text: 'Which SAM you have, what is new in it, and installing a newer one. SAM makes a backup first and asks before it installs.',
+      },
       { path: 'pipelines', title: 'Pipelines', text: 'The stages a sale goes through.' },
       { path: 'scoring', title: 'Lead scoring', text: 'What makes someone a hot lead.' },
       { path: 'ai', title: 'AI control', text: 'What the AI may do, and one button to stop it.' },

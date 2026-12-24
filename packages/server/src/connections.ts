@@ -179,6 +179,7 @@ import {
 import { createHookReplies } from './hookReplies.js';
 import { pushPortal } from './portalPush.js';
 import { readersOf } from './readers.js';
+import type { Updates } from './updates.js';
 
 /**
  * The business's own accounts (mailbox, Twilio, Stripe), the local AI's setup, and the work
@@ -453,6 +454,7 @@ const JOBS = {
   calls: { label: 'Calls through your Twilio number', everyMs: 2_000 },
   voicemails: { label: 'Writing down calls and voicemails', everyMs: 30_000 },
   moods: { label: 'The AI’s guess at how customers feel in tickets', everyMs: 30_000 },
+  updates: { label: 'Looking for a new version of SAM', everyMs: 3_600_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -486,6 +488,8 @@ export function createBackground(
     deps?: ConnectionDeps;
     /** The workspace folder; the daily backup runs only when it is given. */
     workspace?: Workspace;
+    /** New versions of SAM. */
+    updates?: Updates;
   },
 ): Background {
   const deps = options.deps ?? {};
@@ -659,6 +663,7 @@ export function createBackground(
     calls: () => getSmsAccount(ctx) !== null && phoneSettings(ctx).twilio !== null,
     voicemails: () => true,
     moods: () => chatModel !== null && ticketMoodOn(ctx) && aiStopped(ctx) === null && spare(),
+    updates: () => options.updates?.looks === true,
     reach: () => reachSettings(ctx).slack || slackChat.busy() || reachWaiting(ctx),
   };
 
@@ -906,6 +911,7 @@ export function createBackground(
     moods: async () => {
       if (chatModel !== null) await readNextTicketMood(ctx, chatModel);
     },
+    updates: () => options.updates?.daily() ?? Promise.resolve(),
   };
 
   const report =

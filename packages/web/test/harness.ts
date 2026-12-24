@@ -7,6 +7,12 @@ import type { ConnectionDeps } from '../../server/src/connections.js';
 import { startApp, type RunningApp } from '../../server/src/app.js';
 import { tempDir } from '../../core/test/helpers.js';
 
+interface InputFile {
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+}
+
 /** Just the parts of Playwright this test uses (it is installed outside the repo). */
 export interface Locator {
   click: (o?: { force?: boolean }) => Promise<void>;
@@ -33,7 +39,7 @@ export interface Locator {
   press: (key: string) => Promise<void>;
   selectText: () => Promise<void>;
   dragTo: (target: Locator, o?: { targetPosition?: { x: number; y: number } }) => Promise<void>;
-  setInputFiles: (files: { name: string; mimeType: string; buffer: Buffer }) => Promise<void>;
+  setInputFiles: (files: InputFile | InputFile[]) => Promise<void>;
   boundingBox: () => Promise<{ x: number; y: number; width: number; height: number } | null>;
 }
 export interface Page extends Locator {
@@ -100,6 +106,7 @@ export async function startHarness(
     fileVault?: () => Promise<string>;
     keyStore?: Parameters<typeof startApp>[0]['keyStore'];
     outside?: Parameters<typeof startApp>[0]['outside'];
+    updates?: Parameters<typeof startApp>[0]['updates'];
   } = {},
 ): Promise<Harness> {
   const vite = join(
@@ -123,6 +130,7 @@ export async function startHarness(
     ...(options.fileVault === undefined ? {} : { fileVault: options.fileVault }),
     ...(options.keyStore === undefined ? {} : { keyStore: options.keyStore }),
     ...(options.aiApp === undefined ? {} : { aiApp: options.aiApp }),
+    ...(options.updates === undefined ? {} : { updates: options.updates }),
     // Never on a real network, whatever this computer is connected to.
     outside: options.outside ?? { cards: () => [], idleMs: 20 },
     webDir: outDir,

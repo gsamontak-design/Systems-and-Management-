@@ -8,6 +8,7 @@ export default tseslint.config(
       '**/dist/**',
       'dist-app/**',
       'dist-mac/**',
+      'dist-mac-intel/**',
       '**/coverage/**',
       '.test-data/**',
       '**/*.config.*',

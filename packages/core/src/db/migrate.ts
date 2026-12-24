@@ -80,7 +80,8 @@ function verifyHistory(db: Db, migrations: readonly Migration[]): number {
     if (known === undefined) {
       throw new SamError(
         'MIGRATION_INVALID',
-        `Database is at version ${row.version}, newer than this app supports (${migrations.length})`,
+        'This data was last used by a newer SAM, so this older one leaves it alone. Your data is safe. Install the newer SAM again to open it.',
+        { details: { newerData: true } },
       );
     }
     if (known.name !== row.name || checksum(known) !== row.checksum) {
