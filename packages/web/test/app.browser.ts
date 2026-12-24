@@ -180,10 +180,17 @@ describe('SAM in a real browser', () => {
     await page.getByRole('button', { name: 'Create account' }).click();
     await see('Hottest leads');
     await shot('home');
-    // The AI's Möbius strip flares when poked.
-    const strip = page.locator('.ai-hello .ai-mark');
-    await strip.click();
-    expect(await strip.getAttribute('class')).toContain('ai-mark-happy');
+    // The AI's axolotl cheers when poked.
+    const axolotl = page.locator('.ai-hello .ai-mark');
+    await axolotl.click();
+    expect(await axolotl.getAttribute('data-pose')).toBe('cheer');
+    // Its picture really loads from SAM's own server.
+    const width = await page.evaluate(async () => {
+      const img = document.querySelector<HTMLImageElement>('.ai-hello .ai-mark img');
+      await img?.decode();
+      return img?.naturalWidth ?? 0;
+    });
+    expect(width).toBeGreaterThan(0);
 
     // Settings first, so emails and money have a business behind them.
     await nav('Settings');

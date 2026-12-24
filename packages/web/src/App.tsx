@@ -27,7 +27,7 @@ import { HelperBubble } from './assistant.js';
 import { JumpTo } from './jump.js';
 import { ShowIn } from './currency.js';
 import { Logo } from './logo.js';
-import { Mobius } from './mobius.js';
+import { Axolotl } from './axolotl.js';
 import { ApiError, call, setZone, type User } from './api.js';
 import { ErrorNote, Field, useAction, useLoad } from './ui.js';
 import { Home } from './screens/Home.js';
@@ -1072,7 +1072,7 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           });
         }}
       >
-        <Mobius size={84} />
+        <Axolotl size={168} />
         <div className="brand big">
           <Logo size={40} /> SAM
         </div>

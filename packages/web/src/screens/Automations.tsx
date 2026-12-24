@@ -98,7 +98,7 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
-import { cheer } from '../mobius.js';
+import { cheer } from '../axolotl.js';
 import { ActionButton } from '../kit.js';
 import { CodeEditor, SettingsForm } from './SettingsForm.js';
 import { FilterRules, isSimpleFilter } from './ContactTools.js';
