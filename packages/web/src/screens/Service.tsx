@@ -31,6 +31,7 @@ import { BookingResourcesCard } from './BookingResources.js';
 import { LeadCard } from './FrontDesk.js';
 import { OnlinePayCard } from './OnlinePay.js';
 import { useWithdrawnBookings } from './Withdrawals.js';
+import { say } from '../language.js';
 
 type Can = (op: string) => boolean;
 
@@ -259,7 +260,7 @@ export function ChatPage({ id, can }: { id: string; can: Can }) {
   return (
     <>
       <Header title={visitor(chat)}>
-        <Badge tone={chat.status === 'open' ? 'good' : 'plain'}>{chat.status}</Badge>
+        <Badge tone={chat.status === 'open' ? 'good' : 'plain'}>{say(chat.status)}</Badge>
         {can('ticketFromChat') ? (
           <ActionButton
             label="Make a ticket"
@@ -483,7 +484,7 @@ export function HelpCentre({ can }: { can: Can }) {
                 </td>
                 <td>{a.category ?? '—'}</td>
                 <td>
-                  <Badge tone={a.status === 'published' ? 'good' : 'plain'}>{a.status}</Badge>
+                  <Badge tone={a.status === 'published' ? 'good' : 'plain'}>{say(a.status)}</Badge>
                 </td>
                 <td>{a.views}</td>
                 <td>
@@ -509,7 +510,7 @@ export function ArticlePage({ id, can }: { id: string; can: Can }) {
   return (
     <>
       <Header title={a.title}>
-        <Badge tone={a.status === 'published' ? 'good' : 'plain'}>{a.status}</Badge>
+        <Badge tone={a.status === 'published' ? 'good' : 'plain'}>{say(a.status)}</Badge>
         {can('updateArticle') ? (
           <button
             type="button"
@@ -1103,7 +1104,7 @@ export function Targets({ can }: { can: Can }) {
                 <a href={`#/tickets/${t.id}`}>
                   #{t.number} {t.subject}
                 </a>{' '}
-                <Badge tone="bad">{t.priority}</Badge>
+                <Badge tone="bad">{say(t.priority)}</Badge>
               </li>
             ))}
           </ul>
@@ -1430,7 +1431,9 @@ function TicketRules() {
           >
             <option value="">Any priority</option>
             {['urgent', 'high', 'normal', 'low'].map((p) => (
-              <option key={p}>{p}</option>
+              <option key={p} value={p}>
+                {say(p)}
+              </option>
             ))}
           </select>
           {team.members.map((m) => (

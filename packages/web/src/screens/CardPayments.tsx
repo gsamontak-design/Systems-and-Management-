@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { call, day, money, when } from '../api.js';
 import { ActionButton } from '../kit.js';
 import { Badge, Card, ErrorNote, Field, Loading, useAction, useLoad } from '../ui.js';
+import { say } from '../language.js';
 
 interface Agreement {
   id: string;
@@ -166,7 +167,7 @@ export function CardPayments({
                     <td>{money(c.amountCents, repeat.currency)}</td>
                     <td>{when(c.createdAt)}</td>
                     <td>
-                      <Badge tone={CHARGE[c.status][1]}>{CHARGE[c.status][0]}</Badge>
+                      <Badge tone={CHARGE[c.status][1]}>{say(CHARGE[c.status][0])}</Badge>
                       {c.problem === null ? null : <span className="muted"> {c.problem}</span>}
                     </td>
                     <td>
@@ -194,7 +195,7 @@ export function CardPayments({
                 {over.map((a) => (
                   <li key={a.id}>
                     {a.cardLabel ?? 'No card saved'}, asked {day(a.askedAt)}, ended{' '}
-                    {day(a.stoppedAt)}: {STOPPED[a.stoppedBy ?? ''] ?? 'ended'}
+                    {day(a.stoppedAt)}: {say(STOPPED[a.stoppedBy ?? ''] ?? 'ended')}
                   </li>
                 ))}
               </ul>

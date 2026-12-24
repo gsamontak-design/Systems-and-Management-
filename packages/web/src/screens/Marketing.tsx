@@ -59,6 +59,7 @@ import { PageFromWords } from './PageFromWords.js';
 import { OwnSurveysCard } from './OwnSurveys.js';
 import { CampaignSocialCard, type CampaignPosts } from './SocialPost.js';
 import { isRich, newRichBlock, RICH_NAMES, RichBlockEditor, type RichBlock } from './PageBlocks.js';
+import { say } from '../language.js';
 
 type Can = (op: string) => boolean;
 
@@ -372,7 +373,7 @@ function EmailHealthCard() {
   return (
     <Card
       title="Email health, last 30 days"
-      actions={<Badge tone={verdict.tone}>{verdict.label}</Badge>}
+      actions={<Badge tone={verdict.tone}>{say(verdict.label)}</Badge>}
     >
       <div className="kpis" aria-label="Email health">
         {numbers.map((n) => (
@@ -903,7 +904,7 @@ function EmailResultsCard({ id }: { id: string }) {
         </div>
         {OUTCOMES.map((o) => (
           <div className="kpi" key={o}>
-            <span className="kpi-label">{o.charAt(0).toUpperCase() + o.slice(1)}</span>
+            <span className="kpi-label">{say(o.charAt(0).toUpperCase() + o.slice(1))}</span>
             <strong className="kpi-value">{res[o]}</strong>
             <span className="muted">{res.rates[o]}%</span>
           </div>
@@ -2397,7 +2398,7 @@ export function CampaignPage({ id, can }: { id: string; can: Can }) {
               {workflows.map((w) => (
                 <li key={w.id} className="row">
                   <a href={`#/automations/${w.id}`}>{w.name}</a>{' '}
-                  <Badge tone={w.status === 'active' ? 'good' : 'plain'}>{w.status}</Badge>
+                  <Badge tone={w.status === 'active' ? 'good' : 'plain'}>{say(w.status)}</Badge>
                   {can('setCampaignWorkflow') ? (
                     <ActionButton
                       label={`Take out: ${w.name}`}

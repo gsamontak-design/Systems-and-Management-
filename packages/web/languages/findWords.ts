@@ -77,7 +77,7 @@ function isSentence(n: ts.Expression): boolean {
     : ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)
       ? n.text
       : '';
-  if (!/^\p{Lu} ?\p{Ll}/u.test(first)) return false;
+  if (!/^(\p{Lu} ?\p{Ll}|AI \p{Ll})/u.test(first)) return false;
   const { parent } = n;
   if (ts.isPropertyAssignment(parent) && parent.name === n) return false;
   if (ts.isComputedPropertyName(parent) || ts.isElementAccessExpression(parent)) return false;

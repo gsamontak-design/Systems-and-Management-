@@ -17,6 +17,7 @@ import { InvoicePlace } from './StockPlaces.js';
 import { ContactPicker } from './Marketing.js';
 import { MoneyTabs } from './Money.js';
 import { PERIOD_LABELS } from './Home.js';
+import { say, t, tn } from '../language.js';
 
 type Can = (op: string) => boolean;
 
@@ -246,7 +247,7 @@ export function StagesCard({
                         {s.invoice !== null ? (
                           <>
                             <a href={`#/money/${s.invoice.id}`}>INV-{s.invoice.number}</a>{' '}
-                            <Badge>{s.invoice.status}</Badge>
+                            <Badge>{say(s.invoice.status)}</Badge>
                           </>
                         ) : ready && can('invoiceStage') ? (
                           <ActionButton
@@ -933,7 +934,7 @@ export function LateFeesCard({ invoiceId, currency }: { invoiceId: string; curre
             ) : (
               <>
                 on <a href={`#/money/${f.charge.id}`}>INV-{f.charge.number}</a>{' '}
-                <Badge>{f.charge.status}</Badge>
+                <Badge>{say(f.charge.status)}</Badge>
               </>
             )}
           </li>
@@ -1106,7 +1107,7 @@ export function RefundsCard({
               {ownMoney(r.amountCents, invoice.currency)} on {day(r.createdAt)}
               {r.byName === null ? '' : ` by ${r.byName}`}{' '}
               <Badge tone={r.status === 'done' ? 'good' : r.status === 'failed' ? 'bad' : 'warn'}>
-                {REFUND_WORDS[r.status]}
+                {say(REFUND_WORDS[r.status])}
               </Badge>{' '}
               {r.reason === null ? '' : `“${r.reason}” `}
               {r.problem === null ? null : <span className="muted">{r.problem}</span>}
@@ -1267,11 +1268,21 @@ interface Renewal {
 const rule = (r: Renewal) =>
   r.daysBefore !== null
     ? r.daysBefore === 0
-      ? 'on the day the contract ends'
-      : `${String(r.daysBefore)} days before the contract ends`
+      ? say('on the day the contract ends')
+      : tn(
+          r.daysBefore,
+          '{0} day before the contract ends',
+          '{0} days before the contract ends',
+          r.daysBefore,
+        )
     : r.onDate !== null
-      ? `once, on ${day(r.onDate)}`
-      : `${String(r.months)} ${r.months === 1 ? 'month' : 'months'} after it is won, every time`;
+      ? t('once, on {0}', day(r.onDate))
+      : tn(
+          r.months ?? 1,
+          '{0} month after it is won, every time',
+          '{0} months after it is won, every time',
+          r.months,
+        );
 
 const STATUS_WORDS = {
   waiting: 'waiting',
@@ -1462,7 +1473,7 @@ export function Renewals({ can }: { can: Can }) {
                 <td>{day(r.makeOn)}</td>
                 <td>
                   <Badge tone={r.status === 'made' ? 'good' : 'plain'}>
-                    {STATUS_WORDS[r.status]}
+                    {say(STATUS_WORDS[r.status])}
                   </Badge>
                 </td>
                 <td>

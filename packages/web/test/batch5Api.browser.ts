@@ -165,7 +165,7 @@ describe('another language', () => {
     await h.go('deals', 'Geschäfte');
     await page.getByText('Contacts', { exact: true }).first().waitFor();
     await h.shot('language-deals');
-    await h.go('products', 'Produkte');
+    await h.go('reports', 'Berichte');
     await see('Diese Seite ist noch auf Englisch.');
     await h.go('home', 'Start');
     await h.shot('language-home');

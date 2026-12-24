@@ -1,6 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { createContact, findContactByEmail, type Listener } from '@sam/core';
+import {
+  createContact,
+  createInvoice,
+  createTicket,
+  findContactByEmail,
+  type Listener,
+} from '@sam/core';
 import { fakeListener, fakeModel, VISIT } from '../../core/test/batch3Calls.fakes.js';
 import { startHarness, type Harness } from './harness.js';
 
@@ -126,4 +132,47 @@ it('listens to a video on a contact, stops when asked, and proposes a task', asy
   await button('Delete the text').click();
   await button('Start listening').waitFor();
   expect(h.errors).toEqual([]);
+});
+
+it('shows money, support, bookings and emails in German and Hindi', async () => {
+  const { page } = h;
+  const ctx = h.app.ctx;
+  const { id: contactId } = createContact(ctx, { firstName: 'Ingrid', lastName: 'Berg' });
+  createTicket(ctx, { subject: 'Die Tür klemmt', contactId, priority: 'high' });
+  createInvoice(ctx, {
+    contactId,
+    lines: [{ name: 'Rosen', quantity: 1, unitPrice: 1234.56 }],
+  });
+  const speak = async (code: string, settings: string) => {
+    await h.go('settings', /./);
+    await page.locator('.card').filter({ hasText: 'বাংলা' }).locator('select').selectOption(code);
+    await page.getByRole('heading', { name: settings, exact: true }).waitFor();
+  };
+  const screens = {
+    de: [
+      ['money', 'Geld', 'Entwurf', 'rechnungen'],
+      ['tickets', 'Support', 'hoch', 'tickets'],
+      ['bookings', 'Buchungen', 'KI-Antworten', 'buchungen'],
+      ['emails', 'Marketing', 'Neue E-Mail', 'emails'],
+    ],
+    hi: [['money', 'पैसा', 'नया चालान', 'hindi']],
+  } as const;
+  const settings = { de: 'Einstellungen', hi: 'सेटिंग' };
+  for (const code of ['de', 'hi'] as const) {
+    const list = screens[code];
+    await speak(code, settings[code]);
+    for (const [path, title, word, shot] of list) {
+      await h.go(path, title);
+      await page.getByText(word).first().waitFor();
+      expect(await page.getByText(/noch auf Englisch|अभी अंग्रेज़ी/).count()).toBe(0);
+      if (path === 'money')
+        expect(await page.getByText(/1[.,]234[.,]56/).count()).toBeGreaterThan(0);
+      await h.shot(`language-${shot}`);
+    }
+  }
+  await speak('de', settings.de);
+  await h.go('money', 'Geld');
+  await phone('language-phone');
+  await speak('en', 'Settings');
+  await h.go('money', 'Money');
 });
