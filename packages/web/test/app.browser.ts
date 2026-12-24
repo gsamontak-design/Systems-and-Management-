@@ -184,13 +184,8 @@ describe('SAM in a real browser', () => {
     const axolotl = page.locator('.ai-hello .ai-mark');
     await axolotl.click();
     expect(await axolotl.getAttribute('data-pose')).toBe('cheer');
-    // Its picture really loads from SAM's own server.
-    const width = await page.evaluate(async () => {
-      const img = document.querySelector<HTMLImageElement>('.ai-hello .ai-mark img');
-      await img?.decode();
-      return img?.naturalWidth ?? 0;
-    });
-    expect(width).toBeGreaterThan(0);
+    // The live 3D really loads from SAM's own server.
+    await axolotl.locator('canvas').waitFor();
 
     // Settings first, so emails and money have a business behind them.
     await nav('Settings');

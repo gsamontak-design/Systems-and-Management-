@@ -211,7 +211,7 @@ export function ChatPanel({
   return (
     <div className={`ai-chat${compact ? ' compact' : ''}${chat.busy ? ' thinking' : ''}`}>
       <div className="ai-hello">
-        <Axolotl mood={mood} size={compact ? 104 : 148} />
+        <Axolotl mood={mood} size={132} />
         <div>
           <strong>{greeting ?? 'Hi, I’m Systems and Management AI'}</strong>
           <p className="muted small">

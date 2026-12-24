@@ -82,7 +82,8 @@ describe('phones and other computers', () => {
     expect(await wide(phone)).toBeLessThanOrEqual(390);
     await phone.getByRole('button', { name: 'Contacts' }).click();
     await phone.getByRole('link', { name: 'Zoe Hart' }).click();
-    await phone.getByText('zoe@x.example').first().waitFor();
+    // The list shows the address too, so wait for the contact's own page.
+    await phone.getByRole('heading', { name: 'Zoe Hart' }).waitFor();
     expect(await phone.getByText('null').count()).toBe(0);
     await h.shotOf(phone, 'phone-contact');
     await phone.getByRole('button', { name: 'Approvals' }).click();
