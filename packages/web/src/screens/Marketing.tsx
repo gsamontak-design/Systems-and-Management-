@@ -57,6 +57,7 @@ import {
 import { OnlinePayCard } from './OnlinePay.js';
 import { PageFromWords } from './PageFromWords.js';
 import { OwnSurveysCard } from './OwnSurveys.js';
+import { CampaignSocialCard, type CampaignPosts } from './SocialPost.js';
 import { isRich, newRichBlock, RICH_NAMES, RichBlockEditor, type RichBlock } from './PageBlocks.js';
 
 type Can = (op: string) => boolean;
@@ -76,6 +77,7 @@ export function MarketingTabs({ current, can }: { current: string; can: Can }) {
         { path: 'website', label: 'Website visits', show: can('websiteTracking') },
         { path: 'calendar', label: 'Calendar', show: can('marketingCalendar') },
         { path: 'campaigns', label: 'Campaigns', show: can('campaigns') },
+        { path: 'social', label: 'Social and advertising', show: can('socialAccounts') },
         { path: 'pictures', label: 'Pictures', show: can('pictureIdea') },
         { path: 'found', label: 'Being found', show: can('siteChecks') },
         { path: 'ai-visitors', label: 'AI visitors', show: can('assistantAsks') },
@@ -2286,6 +2288,7 @@ export function CampaignPage({ id, can }: { id: string; can: Can }) {
     campaign: Campaign;
     workflows: { id: string; name: string; status: string }[];
     results: CampaignResults;
+    social: CampaignPosts;
   }>('campaign', { id });
   const flows = useLoad<{ id: string; name: string }[]>(
     can('setCampaignWorkflow') ? 'workflows' : null,
@@ -2371,6 +2374,7 @@ export function CampaignPage({ id, can }: { id: string; can: Can }) {
         </p>
       </Card>
       <CampaignMeaning id={id} />
+      <CampaignSocialCard social={data.data.social} />
       <div className="grid2">
         <Card title="Links">
           <p>

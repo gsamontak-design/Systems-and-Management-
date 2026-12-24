@@ -434,7 +434,10 @@ export const serviceOps: Record<string, Operation> = {
         c,
         str(a, 'id'),
         { body: str(a, 'body'), author: user.name },
-        options.channels ?? {},
+        {
+          ...options.channels,
+          social: options.fetch === undefined ? {} : { fetch: options.fetch },
+        },
       ),
   },
 

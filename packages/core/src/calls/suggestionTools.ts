@@ -13,6 +13,7 @@ import { isSamError, SamError } from '../errors.js';
 import { recordEvent } from '../events/events.js';
 import { formatDate } from '../revenue/documents.js';
 import { formatMoney } from '../revenue/money.js';
+import { bookSlot, formatBookingTime, getBookingPage } from '../service/booking.js';
 import { zonedTime } from '../service/calendar.js';
 import { getSettings } from '../settings/settings.js';
 import { getCallNote, updateCallNote } from './callNotes.js';
@@ -349,6 +350,25 @@ const TOOLS: AiTool[] = [
             ...(due === null ? {} : { dueAt: due, remindAt: due }),
             ...(createdBy === null ? {} : { ownerId: createdBy }),
           }).id,
+      };
+    },
+  ),
+  define(
+    'call_booking',
+    z.object({ note: words(100), page: words(100), start: z.iso.datetime() }).strict(),
+    (ctx, p) => {
+      const note = getCallNote(ctx, p.note);
+      const contact = note.contactId === null ? null : getContact(ctx, note.contactId);
+      const { title, id: page } = getBookingPage(ctx, p.page);
+      const email = contact?.email ?? null;
+      if (contact === null || email === null) {
+        throw new SamError('CONFLICT', 'A booking needs a contact with an email address');
+      }
+      const when = formatBookingTime(p.start, getSettings(ctx)?.timezone ?? 'UTC');
+      return {
+        summary: `Book ${title} for ${nameOf(contact)}, ${when}`,
+        apply: (x) =>
+          bookSlot(x, { page, start: p.start, name: nameOf(contact), email, note: note.title }).id,
       };
     },
   ),

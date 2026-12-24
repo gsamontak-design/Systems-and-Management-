@@ -47,7 +47,11 @@ interface FileRow {
   created_at: string;
 }
 
-const COLUMN: Record<FileRecord, 'contact_id' | 'company_id' | 'deal_id' | 'ticket_id'> = {
+/** Which column of a table with files or links names the record. */
+export const RECORD_COLUMN: Record<
+  FileRecord,
+  'contact_id' | 'company_id' | 'deal_id' | 'ticket_id'
+> = {
   contact: 'contact_id',
   company: 'company_id',
   deal: 'deal_id',
@@ -76,13 +80,13 @@ const attachSchema = z
 export type AttachFileInput = z.input<typeof attachSchema>;
 
 function fromRow(r: FileRow): RecordFile {
-  const recordType = FILE_RECORDS.find((k) => r[COLUMN[k]] !== null) ?? 'contact';
+  const recordType = FILE_RECORDS.find((k) => r[RECORD_COLUMN[k]] !== null) ?? 'contact';
   return {
     id: r.id,
     name: r.name,
     sizeBytes: r.size_bytes,
     recordType,
-    recordId: r[COLUMN[recordType]] ?? '',
+    recordId: r[RECORD_COLUMN[recordType]] ?? '',
     uploadedBy: r.uploaded_by,
     uploadedByName: r.uploaded_by_name,
     createdAt: r.created_at,
@@ -146,7 +150,7 @@ export function removeStoredFile(workspace: Workspace, row: { stored_as: string 
   rmSync(stored(workspace, row), { force: true });
 }
 
-function checkRecord(ctx: Ctx, type: FileRecord, id: string): void {
+export function checkRecord(ctx: Ctx, type: FileRecord, id: string): void {
   if (type === 'contact') getContact(ctx, id);
   else if (type === 'company') getCompany(ctx, id);
   else if (type === 'deal') getDeal(ctx, id);
@@ -200,7 +204,7 @@ export function attachFile(ctx: Ctx, workspace: Workspace, input: AttachFileInpu
     company_id: null,
     deal_id: null,
     ticket_id: null,
-    [COLUMN[v.recordType]]: v.recordId,
+    [RECORD_COLUMN[v.recordType]]: v.recordId,
     uploaded_by: ctx.actor?.kind === 'user' ? ctx.actor.id : null,
     created_at: timestamp(ctx),
   };
@@ -239,7 +243,7 @@ export function listFiles(ctx: Ctx, recordType: FileRecord, recordId: string): R
   checkRecord(ctx, type, recordId);
   return (
     ctx.db
-      .prepare(`${SELECT} WHERE f.${COLUMN[type]} = ? ORDER BY f.created_at DESC, f.id DESC`)
+      .prepare(`${SELECT} WHERE f.${RECORD_COLUMN[type]} = ? ORDER BY f.created_at DESC, f.id DESC`)
       .all(recordId) as FileRow[]
   ).map(fromRow);
 }

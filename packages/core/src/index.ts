@@ -142,6 +142,7 @@ export * from './workflows/lookupTables.js';
 export * from './workflows/sharedValues.js';
 export * from './workflows/feedItems.js';
 export * from './ai/fixAutomation.js';
+export * from './ai/reviewAutomation.js';
 export * from './workflows/appAccounts.js';
 export * from './workflows/checks.js';
 export * from './workflows/discordInbox.js';
@@ -154,6 +155,28 @@ export * from './team/notifications.js';
 export * from './team/mentions.js';
 export * from './marketing/calendar.js';
 export * from './marketing/contentApprovals.js';
+export {
+  connectSocial,
+  disconnectSocial,
+  NETWORK_NAMES,
+  socialAccounts,
+  type SocialAccount,
+  type SocialNetwork,
+} from './marketing/socialNetworks.js';
+export * from './marketing/socialPublish.js';
+export * from './marketing/adLists.js';
+export * from './service/reviewAnswers.js';
+export {
+  addGoogleLeadForm,
+  addMetaLeadForm,
+  checkMetaLeads,
+  listLeadForms,
+  metaLeadForms,
+  readsMetaLeads,
+  removeLeadForm,
+  updateLeadForm,
+  type LeadForm,
+} from './marketing/leadForms.js';
 export * from './marketing/gatherings.js';
 export * from './marketing/campaigns.js';
 export * from './marketing/links.js';
@@ -167,6 +190,9 @@ export * from './channels/chatBot.js';
 export * from './channels/chatMarks.js';
 export * from './channels/chatFiles.js';
 export * from './channels/chatAnswers.js';
+export * from './channels/chatQuestions.js';
+export * from './channels/textAnswers.js';
+export * from './ai/answerTexts.js';
 export * from './ai/answerChats.js';
 export * from './util/languages.js';
 export * from './util/shellQuote.js';
@@ -188,6 +214,16 @@ export * from './channels/mailboxes.js';
 export * from './channels/teamInbox.js';
 export * from './channels/textCampaigns.js';
 export * from './channels/textInbox.js';
+export {
+  checkSocialInbox,
+  INBOX_NETWORKS,
+  readsSocialInbox,
+  replyToSocial,
+  setSocialInbox,
+  socialAnswering,
+  type InboxNetwork,
+  type SocialAnswering,
+} from './channels/socialInbox.js';
 export { fileKind } from './util/fileKind.js';
 export * from './channels/mailLog.js';
 export * from './service/hours.js';
@@ -234,6 +270,17 @@ export * from './revenue/priceLists.js';
 export * from './revenue/creditNotes.js';
 export * from './revenue/orders.js';
 export * from './revenue/documentPdf.js';
+export * from './revenue/documentCodes.js';
+export * from './revenue/documentPages.js';
+export * from './revenue/payDetails.js';
+export * from './revenue/payChange.js';
+export type { BankLayout, LeftOut } from './revenue/bankFile.js';
+export * from './revenue/bankMatch.js';
+export * from './revenue/accounting.js';
+export * from './service/contractPauses.js';
+export * from './service/withdrawButton.js';
+export * from './service/withdrawPage.js';
+export * from './service/withdrawals.js';
 export * from './revenue/stripe.js';
 export * from './revenue/recurring.js';
 export * from './revenue/choices.js';
@@ -261,6 +308,7 @@ export * from './forms/heldEntries.js';
 export * from './relay/ownAddress.js';
 export * from './relay/hookReplies.js';
 export * from './aidoor/door.js';
+export * from './aidoor/reading.js';
 export * from './aidoor/requests.js';
 export * from './forms/collectFormFiles.js';
 export { noteRelayCan, relayCan } from './relay/relayCan.js';
@@ -363,6 +411,15 @@ export * from './team/away.js';
 export * from './team/twoStep.js';
 export * from './ai/pending.js';
 export * from './ai/toolRules.js';
+export * from './ai/aiSpeed.js';
+export {
+  addAgentTable,
+  agentTables,
+  MOST_AGENT_ROWS,
+  setAgentTableLimit,
+  type AgentTable,
+} from './ai/agentTables.js';
+export { quickAnswer, type QuickAnswer } from './ai/quickAnswers.js';
 export * from './ai/skills.js';
 export * from './ai/mcpClient.js';
 export * from './ai/connectedApps.js';
@@ -412,9 +469,29 @@ export * from './ai/otherEngine.js';
 export * from './ai/thisComputer.js';
 export * from './ai/pictureIdea.js';
 export * from './calls/spokenWords.js';
+export * from './calls/phoneNumbers.js';
+export * from './calls/phoneSettings.js';
+export * from './calls/phoneLine.js';
+export * from './calls/callChoices.js';
+export * from './calls/missedCalls.js';
+export * from './calls/callResult.js';
+export * from './calls/callLists.js';
+export * from './calls/phoneCalls.js';
+export * from './calls/voiceMessages.js';
+export * from './calls/callNumbers.js';
+export * from './calls/phoneMenu.js';
 export * from './channels/teamTexts.js';
 export * from './moves/move.js';
 export * from './start/packs.js';
 export * from './security/addonKeys.js';
 export { writeZip } from './util/zip.js';
 export * from './connections/catalogue.js';
+export * from './connections/ownAccounts.js';
+export * from './connections/calendarSync.js';
+export * from './connections/cloudFiles.js';
+export * from './connections/groupMembers.js';
+export * from './connections/ownLogin.js';
+export { videoChoices, type VideoChoices } from './connections/videoLinks.js';
+export { removeZoom, saveZoom, takeZoomAttendance, zoomStatus } from './connections/zoom.js';
+export type { Person, Provider } from './connections/idToken.js';
+export type { OutsideDeps } from './connections/outsideCall.js';

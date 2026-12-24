@@ -72,6 +72,11 @@ export const GUIDES: Guide[] = [
         text: 'Finds the same person twice and joins the two, keeping both histories.',
       },
       {
+        path: 'calls',
+        title: 'Calls',
+        text: 'Call people with your own iPhone for free, see who still waits for a call back, and go through a list one by one. A Twilio number can add recording and a phone menu.',
+      },
+      {
         path: 'call-notes',
         title: 'Call notes',
         text: 'Record or type what was said in a call, a meeting or on a visit. This computer writes it down and suggests a summary, tasks and changes for you to approve.',

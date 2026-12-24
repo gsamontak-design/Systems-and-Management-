@@ -231,11 +231,37 @@ function* repeats(
   }
 }
 
+/** A time in a calendar, with the event it belongs to. */
+export interface CalendarBlock extends BusyBlock {
+  uid: string;
+  /** Marked as free ("transparent") in the calendar. */
+  free: boolean;
+}
+
 /**
  * The busy times in an .ics calendar between `from` and `to`. Free ("transparent") and
- * cancelled events don't count; repeats, exceptions and moved repeats do.
+ * cancelled events don't count; repeats, exceptions and moved repeats do. Nor do the events in
+ * `own`, which SAM wrote there itself.
  */
-export function busyTimes(ics: string, from: Date, to: Date, businessZone = 'UTC'): BusyBlock[] {
+export function busyTimes(
+  ics: string,
+  from: Date,
+  to: Date,
+  businessZone = 'UTC',
+  own: ReadonlySet<string> = new Set(),
+): BusyBlock[] {
+  return calendarBlocks(ics, from, to, businessZone)
+    .filter((b) => !b.free && !own.has(b.uid))
+    .map(({ start, end }) => ({ start, end }));
+}
+
+/** Every time in an .ics calendar between `from` and `to`, except cancelled ones. */
+export function calendarBlocks(
+  ics: string,
+  from: Date,
+  to: Date,
+  businessZone = 'UTC',
+): CalendarBlock[] {
   const props = properties(ics);
   const events: Prop[][] = [];
   let current: Prop[] | null = null;
@@ -254,10 +280,10 @@ export function busyTimes(ics: string, from: Date, to: Date, businessZone = 'UTC
     if (rid !== null)
       moved.add(`${get(e, 'UID')?.value ?? ''}|${String(toDate(rid, businessZone).getTime())}`);
   }
-  const blocks: BusyBlock[] = [];
+  const blocks: CalendarBlock[] = [];
   for (const e of events) {
     if (get(e, 'STATUS')?.value.toUpperCase() === 'CANCELLED') continue;
-    if (get(e, 'TRANSP')?.value.toUpperCase() === 'TRANSPARENT') continue;
+    const free = get(e, 'TRANSP')?.value.toUpperCase() === 'TRANSPARENT';
     const start = parseStamp(get(e, 'DTSTART'), businessZone);
     if (start === null) continue;
     const zone = start.zone === 'date' ? businessZone : start.zone;
@@ -293,7 +319,7 @@ export function busyTimes(ics: string, from: Date, to: Date, businessZone = 'UTC
       if (excluded.has(s.getTime())) continue;
       if (!isOverride && rule !== undefined && moved.has(`${uid}|${String(s.getTime())}`)) continue;
       const finish = new Date(s.getTime() + lengthMs);
-      if (finish > from && s < to) blocks.push({ start: s, end: finish });
+      if (finish > from && s < to) blocks.push({ start: s, end: finish, uid, free });
     }
   }
   return blocks.sort((a, b) => a.start.getTime() - b.start.getTime());
@@ -326,6 +352,34 @@ function fold(line: string): string {
   }
   out.push(rest);
   return out.join('\r\n');
+}
+
+/** One plain event to put in the business's own calendar: nobody is invited by it. */
+export function calendarEvent(input: {
+  uid: string;
+  start: Date;
+  end: Date;
+  summary: string;
+  description?: string;
+  location?: string;
+  stamp: Date;
+}): string {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//SAM//Bookings//EN',
+    'BEGIN:VEVENT',
+    `UID:${input.uid}`,
+    `DTSTAMP:${icsDate(input.stamp)}`,
+    `DTSTART:${icsDate(input.start)}`,
+    `DTEND:${icsDate(input.end)}`,
+    `SUMMARY:${icsText(input.summary)}`,
+    ...(input.description === undefined ? [] : [`DESCRIPTION:${icsText(input.description)}`]),
+    ...(input.location === undefined ? [] : [`LOCATION:${icsText(input.location)}`]),
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ];
+  return `${lines.map(fold).join('\r\n')}\r\n`;
 }
 
 /** A calendar invitation (or cancellation) that mail and calendar apps understand. */

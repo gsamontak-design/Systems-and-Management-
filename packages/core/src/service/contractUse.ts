@@ -1,6 +1,7 @@
 import type { ContractPeriod } from './contracts.js';
 import type { Ctx } from '../crm/context.js';
 import { addDays, businessDate } from '../revenue/documents.js';
+import { PAUSES, pausedOn } from './contractPaused.js';
 import { periodDate } from '../revenue/recurring.js';
 
 /**
@@ -19,6 +20,8 @@ export interface ContractTerms {
   unit: 'hours' | 'tickets';
   included: number;
   period: ContractPeriod;
+  /** The pauses as JSON: [["2026-07-01","2026-07-31"], ...], see PAUSES. */
+  pauses?: string;
 }
 
 /** First and last day of a period; `end` is null when it never ends. */
@@ -30,12 +33,12 @@ export interface Span {
 const MONTHS = { month: 1, quarter: 3, year: 12 };
 const within = (s: Span, date: string) => date >= s.start && (s.end === null || date <= s.end);
 
-/** The contract's period that holds `date`, or null when the contract isn't running then. */
+/** The contract's period that holds `date`, or null when it isn't running or is paused then. */
 export function contractPeriod(
-  c: Pick<ContractTerms, 'starts_on' | 'ends_on' | 'period'>,
+  c: Pick<ContractTerms, 'starts_on' | 'ends_on' | 'period' | 'pauses'>,
   date: string,
 ): Span | null {
-  if (!within({ start: c.starts_on, end: c.ends_on }, date)) return null;
+  if (!within({ start: c.starts_on, end: c.ends_on }, date) || pausedOn(c, date)) return null;
   if (c.period === 'whole') return { start: c.starts_on, end: c.ends_on };
   const months = MONTHS[c.period];
   let k = 0;
@@ -55,7 +58,7 @@ export function contractsFor(
 ): ContractTerms[] {
   return ctx.db
     .prepare(
-      `SELECT * FROM service_contracts
+      `SELECT s.*, ${PAUSES} FROM service_contracts s
        WHERE (covers = 'person' AND contact_id = ?) OR (covers = 'company' AND company_id = ?)
        ORDER BY covers = 'company', unit = 'hours', starts_on, id`,
     )

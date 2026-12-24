@@ -29,6 +29,8 @@ import {
   type Quote,
   contactForEmail,
   escapeHtml,
+  finishOwnFlow,
+  OWN_SIGN_IN_PATH,
   getContact,
   getSettings,
   identify,
@@ -687,6 +689,8 @@ function bodyLimit(operation: string): number {
     'sendChatFile',
     'addKnowledgeDocument',
     'addEtsyFile',
+    'addBankFile',
+    'markAccountingSent',
     'moveIn',
   ].includes(operation)
     ? 14 * 1024 * 1024 + 4096
@@ -767,6 +771,23 @@ export function samListener(options: SamServerOptions, overNetwork = false): Req
           if (!here) throw new HttpError(403, 'Open SAM at http://127.0.0.1');
           const body = await readBody(req, 16 * 1024);
           await savePersonFromAddon(options.ctx, req, res, body, options.app ?? {});
+          return;
+        }
+        // Back from Google's or Microsoft's own page, in the browser on this computer.
+        if (path === OWN_SIGN_IN_PATH && req.method === 'GET' && !overNetwork && !practising) {
+          if (!here) throw new HttpError(403, 'Open SAM at http://127.0.0.1');
+          const q = new URL(req.url ?? '/', 'http://localhost').searchParams;
+          const done = await finishOwnFlow(
+            options.ctx,
+            { state: q.get('state'), code: q.get('code'), error: q.get('error') },
+            options.app?.fetch === undefined ? {} : { fetch: options.app.fetch },
+          );
+          sendPage(
+            res,
+            done.ok ? 200 : 400,
+            'SAM',
+            `<h1>${done.ok ? 'Done' : 'That did not work'}</h1><p>${escapeHtml(done.message)}</p><p>You can close this page and go back to SAM.</p>`,
+          );
           return;
         }
         // The public API: for programs on this computer that hold a key (see publicApi/).

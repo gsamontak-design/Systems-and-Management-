@@ -33,7 +33,9 @@ import { SignatureCard } from './Signing.js';
 import { RecordFieldsCard } from './Work.js';
 import { WrittenContractsCard } from './WrittenContracts.js';
 import { saveRecord } from '../saveRecord.js';
+import { InvoiceWays } from './WaysToPay.js';
 import { OthersOn } from '../others.js';
+import { WithdrawnNote } from './Withdrawals.js';
 
 type Can = (op: string) => boolean;
 
@@ -55,6 +57,10 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
         { path: 'commission', label: 'Commission', show: can('commission') },
         { path: 'rewards', label: 'Rewards', show: can('loyalty') },
         { path: 'shops', label: 'Online shops', show: can('shops') },
+        { path: 'bank-payments', label: 'Bank payments', show: can('bankFiles') },
+        { path: 'accounting', label: 'Accounting files', show: can('accounting') },
+        { path: 'withdrawals', label: 'Withdrawals', show: can('withdrawals') },
+        { path: 'ways-to-pay', label: 'Ways to pay', show: can('payDetails') },
         { path: 'money-reports', label: 'Tax and profit', show: can('taxReport') },
       ]}
     />
@@ -883,6 +889,10 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
           </strong>
         </div>
       </div>
+      <WithdrawnNote of={{ invoiceId: id }} can={can} />
+      {inv.status === 'open' && can('invoicePayWays') ? (
+        <InvoiceWays key={inv.balanceCents} id={id} can={can} />
+      ) : null}
       {inv.paymentLinkUrl === null ? null : (
         <CopyBox label="Card payment link" value={inv.paymentLinkUrl} />
       )}

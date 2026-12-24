@@ -1117,6 +1117,8 @@ const POST_LIMITS: Record<(typeof SOCIAL_CHANNELS)[number], number> = {
   x: 280,
   tiktok: 2000,
   google: 1500,
+  bluesky: 300,
+  mastodon: 500,
 };
 
 /** A template name not yet taken: "Draft: Spring sale", then "Draft: Spring sale (2)". */
@@ -1149,6 +1151,28 @@ export function checkToolArgs(tool: AiTool, args: unknown): unknown {
   return parseInput(tool.params, cleaned, `${tool.name} request`);
 }
 
+/** Limits SAM checks itself (`checkToolArgs`): the AI would only read them, every time. */
+const CHECKED_HERE = new Set([
+  '$schema',
+  'additionalProperties',
+  'minLength',
+  'maxLength',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+]);
+
+/** A schema without those limits; the names of a tool's own fields are never touched. */
+function withoutLimits(value: unknown, names = false): unknown {
+  if (Array.isArray(value)) return value.map((v) => withoutLimits(v));
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([k, v]) => names || !CHECKED_HERE.has(k) || typeof v === 'object')
+      .map(([k, v]) => [k, withoutLimits(v, !names && k === 'properties')]),
+  );
+}
+
 /** The tools in the format AI models read (JSON Schema). */
 export function toolSpecs(tools: AiTool[]) {
   return tools.map((t) => {
@@ -1173,7 +1197,7 @@ export function toolSpecs(tools: AiTool[]) {
         t.kind === 'write'
           ? `${t.description}${optional} (needs the user's OK)`
           : `${t.description}${optional}`,
-      parameters,
+      parameters: withoutLimits(parameters) as Record<string, unknown>,
     };
   });
 }

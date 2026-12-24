@@ -156,6 +156,24 @@ function hoursOf(ctx: Ctx, s: Settings): string[] {
   ];
 }
 
+/** The open booking pages and where customers find them, once the relay is connected. */
+export function bookingAddresses(ctx: Ctx): { title: string; minutes: number; address: string }[] {
+  const conn = getRelayConnection(ctx);
+  if (conn === null) return [];
+  return (
+    ctx.db
+      .prepare(
+        `SELECT title, slug, duration_minutes AS minutes FROM booking_pages
+         WHERE active = 1 ORDER BY title LIMIT 50`,
+      )
+      .all() as { title: string; slug: string; minutes: number }[]
+  ).map(({ title, slug, minutes }) => ({
+    title: oneLine(title),
+    minutes,
+    address: `${relayPublicBaseUrl(conn)}/book/${slug}`,
+  }));
+}
+
 /** Exactly what the owner picked, and nothing else. */
 export function aiFacts(ctx: Ctx, door: AiDoor = getAiDoor(ctx)): AiFacts {
   const s = needSettings(ctx);
@@ -171,8 +189,13 @@ export function aiFacts(ctx: Ctx, door: AiDoor = getAiDoor(ctx)): AiFacts {
   const price = (p: (typeof products)[number]) =>
     `${formatMoney(p.unitPriceCents, p.currency)}${p.taxRateBp > 0 ? ` plus ${String(p.taxRateBp / 100)}% tax` : ''}`;
   const about = (p: (typeof products)[number]) => oneLine(p.description ?? '').slice(0, 300);
+  const bookable = door.booking ? bookingAddresses(ctx) : [];
   const sections: FactSection[] = [
     { title: 'Opening hours', lines: hours },
+    {
+      title: 'Book a time',
+      lines: bookable.map((b) => `${b.title}, ${String(b.minutes)} minutes: ${b.address}`),
+    },
     {
       title: 'Products and services',
       lines: products.map(
@@ -218,16 +241,32 @@ export function aiFacts(ctx: Ctx, door: AiDoor = getAiDoor(ctx)): AiFacts {
             closes: s.businessHours.end === '24:00' ? '23:59' : s.businessHours.end,
           },
         }),
-    ...(products.length === 0
+    ...(products.length + bookable.length === 0
       ? {}
       : {
-          makesOffer: products.map((p) => ({
-            '@type': 'Offer',
-            name: oneLine(p.name),
-            ...(about(p) === '' ? {} : { description: about(p) }),
-            ...(door.prices
-              ? { price: (p.unitPriceCents / 100).toFixed(2), priceCurrency: p.currency }
-              : {}),
+          makesOffer: [
+            ...products.map((p) => ({
+              '@type': 'Offer',
+              name: oneLine(p.name),
+              ...(about(p) === '' ? {} : { description: about(p) }),
+              ...(door.prices
+                ? { price: (p.unitPriceCents / 100).toFixed(2), priceCurrency: p.currency }
+                : {}),
+            })),
+            ...bookable.map((b) => ({
+              '@type': 'Offer',
+              url: b.address,
+              itemOffered: { '@type': 'Service', name: b.title },
+            })),
+          ],
+        }),
+    ...(bookable.length === 0
+      ? {}
+      : {
+          potentialAction: bookable.map((b) => ({
+            '@type': 'ReserveAction',
+            target: { '@type': 'EntryPoint', urlTemplate: b.address },
+            result: { '@type': 'Reservation', name: b.title },
           })),
         }),
   };

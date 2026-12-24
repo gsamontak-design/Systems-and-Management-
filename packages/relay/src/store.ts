@@ -44,6 +44,7 @@ export const ITEM_KINDS = [
   'portal',
   'confirm',
   'document',
+  'withdraw',
   'visit',
   'sign',
   'card',
@@ -142,6 +143,9 @@ export const VISITOR_LIMITS = {
   file: 20,
   live: 600,
   sign: 30,
+  // Typing over the code of a document. A code has 100 random bits, so this is only politeness.
+  check: 60,
+  withdraw: 20,
   // Assistants of many people can share one address, so reading is generous.
   ai: 600,
   ai_ask: 30,
@@ -225,7 +229,8 @@ type FileTable = keyof typeof FILE_PARTS;
 export const LIVE_MS = 150_000;
 const MAX_LIVE = 500;
 
-type Choice = 'chat_ai' | 'help_language' | 'outside_phone' | 'outside_ai' | 'push_key';
+type Choice =
+  'chat_ai' | 'help_language' | 'outside_phone' | 'outside_ai' | 'push_key' | 'withdraw';
 
 export class SiteStore {
   /** What belongs to AI assistants. */
@@ -254,6 +259,10 @@ export class SiteStore {
     // Quotes whose customer picks what to include, encrypted the same way.
     sql.exec(
       `CREATE TABLE IF NOT EXISTS quotes (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, iv TEXT NOT NULL, ct TEXT NOT NULL)`,
+    );
+    // Pages to check a document and to pay an invoice, encrypted the same way.
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, iv TEXT NOT NULL, ct TEXT NOT NULL)`,
     );
     // Documents to sign, encrypted the same way.
     sql.exec(
@@ -490,7 +499,7 @@ export class SiteStore {
   /** Replaces every customer portal page (or quote page) with what the app published. */
   replacePortal(
     entries: PortalEntry[],
-    table: 'portal' | 'quotes' = 'portal',
+    table: 'portal' | 'quotes' | 'checks' = 'portal',
     /** More pages next to the ones there, when they didn't fit in one go. */
     add = false,
   ): void {
@@ -506,7 +515,7 @@ export class SiteStore {
     }
   }
 
-  portalEntry(id: string, table: 'portal' | 'quotes' = 'portal'): PortalEntry | null {
+  portalEntry(id: string, table: 'portal' | 'quotes' | 'checks' = 'portal'): PortalEntry | null {
     const r = this.sql
       .exec(`SELECT id, expires_at, iv, ct FROM ${table} WHERE id = ?`, id)
       .toArray()[0];

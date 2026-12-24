@@ -7,6 +7,8 @@ import { getSettings } from '../settings/settings.js';
 import { builtInActions, type ActionRegistry } from '../workflows/actions.js';
 import { createWorkflow } from '../workflows/store.js';
 import { assertAiOn } from './aiSwitch.js';
+import { chatAppTools, planAppCall, useApp, type AppTool } from './connectedApps.js';
+import type { McpDeps } from './mcpClient.js';
 import type { AiMessage, ChatModel } from './model.js';
 import {
   actionGuide,
@@ -16,8 +18,9 @@ import {
   recipeSchema,
   recipeToWorkflow,
 } from './recipes.js';
+import { quickAnswer } from './quickAnswers.js';
 import { skillsFor, skillText } from './skills.js';
-import { assertToolOn, toolsOn } from './toolRules.js';
+import { assertToolOn, readAppKey, toolRule, toolsOn } from './toolRules.js';
 import { aiTools, checkToolArgs, toolSpecs, type AiTool, type PreparedWrite } from './tools.js';
 import { templateFields } from '../channels/templates.js';
 import {
@@ -74,9 +77,13 @@ export interface AssistantOptions {
   history?: { role: 'user' | 'assistant'; content: string }[];
   /** The workflow actions this workspace has (for automations). */
   registry?: ActionRegistry;
+  /** False makes the AI answer even what the records answer by themselves (to measure it). */
+  quick?: boolean;
   /** Most tool rounds per request. Default 6. */
   maxSteps?: number;
   signal?: AbortSignal;
+  /** How to reach connected apps; left out, the AI can't use them. */
+  apps?: McpDeps;
   /** Called while the answer is being made. Text that fails the checks is never passed on. */
   onProgress?: (p: AskProgress) => void;
 }
@@ -181,16 +188,22 @@ export function toolbox(registry: ActionRegistry): Map<string, AiTool> {
 export async function warmAssistant(
   ctx: Ctx,
   model: ChatModel,
-  options: { registry?: ActionRegistry } = {},
+  options: { registry?: ActionRegistry; apps?: boolean } = {},
 ): Promise<void> {
   assertAiOn(ctx);
   const registry = options.registry ?? builtInActions();
+  const own = toolbox(registry);
+  const apps = options.apps === true ? [...chatAppTools(ctx, '', own.keys()).values()] : [];
   await model.chat(
     [
       { role: 'system', content: systemPrompt(ctx, registry) },
       { role: 'user', content: 'Hello' },
     ],
-    { tools: toolSpecs([...toolsOn(ctx, toolbox(registry)).values()]), maxTokens: 1, keep: true },
+    {
+      tools: [...toolSpecs([...toolsOn(ctx, own).values()]), ...apps.map((a) => a.spec)],
+      maxTokens: 1,
+      keep: true,
+    },
   );
 }
 
@@ -221,10 +234,13 @@ export async function askAssistant(
   if (text.length > 4000)
     throw new SamError('VALIDATION', 'That is too long; keep it under 4000 characters');
   const registry = options.registry ?? builtInActions();
-  const tools = toolsOn(ctx, toolbox(registry));
+  const own = toolbox(registry);
+  const tools = toolsOn(ctx, own);
+  const apps =
+    options.apps === undefined ? new Map<never, never>() : chatAppTools(ctx, text, own.keys());
   // The owner's way of doing this kind of job, where one fits.
   const how = skillText(skillsFor(ctx, text));
-  const specs = toolSpecs([...tools.values()]);
+  const specs = [...toolSpecs([...tools.values()]), ...[...apps.values()].map((a) => a.spec)];
   const messages: AiMessage[] = [
     { role: 'system', content: systemPrompt(ctx, registry) },
     { role: 'system', content: todayPrompt(ctx, how) },
@@ -238,6 +254,10 @@ export async function askAssistant(
   const seen = new Set<string>();
   /** Everything read from records in this request, to catch changes copied from it. */
   const dataSeen: string[] = [];
+  /** What went to other apps while answering, in plain words. */
+  const sent: string[] = [];
+  /** Whether a call only prepared something for the person to say yes to. */
+  const onlyPrepared = new Set<AssistantStep>();
   const maxSteps = options.maxSteps ?? 6;
   const started = performance.now();
   const work: WorkStep[] = [];
@@ -265,10 +285,56 @@ export async function askAssistant(
         ...changes.map((c) => c.summary),
       ],
     }).filter((p) => MISLEADING.includes(p.kind));
+  // What the records answer by themselves needs no thinking, unless the owner wrote down a way
+  // of doing this kind of job.
+  const quick = how === '' && options.quick !== false ? quickAnswer(ctx, text) : null;
+  if (quick !== null) {
+    steps.push({ tool: quick.tool, args: quick.args, ok: true, result: quick.result });
+    did({
+      what: 'Read it straight from your records, without the AI',
+      note: null,
+      ok: true,
+      ms: performance.now() - started,
+    });
+    return finish(quick.reply);
+  }
   let shown = '';
   const show = (text: string) => {
     if (text !== shown) onProgress?.({ kind: 'text', text });
     shown = text;
+  };
+  /**
+   * Uses a connected app, by the owner's rule for that tool. Once anything was read from the
+   * records (now, or in an earlier answer) what is sent could hold it, or do what a customer's
+   * message told it to: then the person sees it first, whatever the rule says.
+   */
+  const askApp = async (app: AppTool, given: unknown): Promise<string> => {
+    const step = (ok: boolean, result: unknown) => {
+      const s = { tool: `${app.app}: ${app.name}`, args: given, ok, result };
+      steps.push(s);
+      return s;
+    };
+    try {
+      const { args, summary } = planAppCall(ctx, app.key, given);
+      const clean =
+        dataSeen.length === 0 && !(options.history ?? []).some((m) => m.role === 'assistant');
+      if (toolRule(ctx, app.key) !== 'allow' || !clean) {
+        if (!changes.some((c) => c.summary === summary)) {
+          changes.push({ id: `c${String(changes.length + 1)}`, tool: app.key, args, summary });
+        }
+        onlyPrepared.add(step(true, summary));
+        return `Prepared, waiting for the user's OK: ${summary}. The user sees the answer after pressing the button; you do not get it.`;
+      }
+      const result = await useApp(ctx, options.apps ?? {}, app.key, args);
+      sent.push(summary);
+      step(true, result);
+      dataSeen.push(result.toLowerCase());
+      return asData(result);
+    } catch (error) {
+      if (!isSamError(error)) throw error;
+      step(false, error.message);
+      return `Error: ${error.message}`;
+    }
   };
   for (let round = 0; round < maxSteps; round++) {
     const asked = performance.now();
@@ -307,7 +373,7 @@ export async function askAssistant(
       }
       const problems = madeUp(reply.content);
       return finish(
-        namingFiles(reply.content || fallbackReply(changes), steps),
+        namingSent(namingFiles(reply.content || fallbackReply(changes), steps), sent),
         problems.length === 0
           ? undefined
           : `Check this before you use it: the answer has ${describeProblems(problems)}, which SAM could not find in your records.`,
@@ -319,7 +385,10 @@ export async function askAssistant(
       const tool = tools.get(call.name);
       const began = performance.now();
       let answer: string;
-      if (tool === undefined) {
+      const other = apps.get(call.name);
+      if (other !== undefined) {
+        answer = await askApp(other.app, call.arguments);
+      } else if (tool === undefined) {
         answer = `Error: there is no tool called ${call.name}`;
         steps.push({ tool: call.name, args: call.arguments, ok: false, result: answer });
       } else {
@@ -398,12 +467,22 @@ export async function askAssistant(
         }
       }
       const last = steps.at(-1);
-      if (last !== undefined) did(describeWork(last, tool?.kind, performance.now() - began));
+      if (last !== undefined)
+        did(
+          describeWork(
+            last,
+            onlyPrepared.has(last) ? 'write' : tool?.kind,
+            performance.now() - began,
+          ),
+        );
       messages.push({ role: 'tool', content: answer, toolCallId: call.id, toolName: call.name });
     }
     // One plain request, now prepared: asking the AI to say so would only take its time.
     const now = steps.slice(-reply.toolCalls.length);
-    if (asksOneThing(text) && now.every((s) => s.ok && tools.get(s.tool)?.kind === 'write')) {
+    if (
+      asksOneThing(text) &&
+      now.every((s) => s.ok && (tools.get(s.tool)?.kind === 'write' || onlyPrepared.has(s)))
+    ) {
       return finish(fallbackReply(changes));
     }
   }
@@ -432,6 +511,10 @@ function namingFiles(reply: string, steps: readonly AssistantStep[]): string {
     ? reply
     : `${reply}\n\n(Files read: ${[...files].join(', ')})`;
 }
+
+/** Says what went to other apps, so it is never sent unseen. */
+const namingSent = (reply: string, sent: readonly string[]): string =>
+  sent.length === 0 ? reply : `${reply}\n\n(Sent outside SAM: ${sent.join('; ')})`;
 
 /** The written fields of the tools where the AI writes marketing text itself. */
 const WRITTEN: Record<string, string[]> = {
@@ -563,4 +646,44 @@ export function applyChanges(
       return { summary: prepared.summary, id };
     }),
   )();
+}
+
+/** A change the person agreed to, and what came of it. */
+export interface MadeChange {
+  summary: string;
+  id: unknown;
+  /** What the other app answered: text from outside. */
+  answer?: string;
+  /** Why the other app did not do it. */
+  problem?: string;
+}
+
+/**
+ * Makes everything the person agreed to: SAM's own changes together, then what goes to other
+ * apps, one by one. What reached another app can't be taken back, so one that fails is
+ * reported and the rest go on.
+ */
+export async function applyAgreed(
+  ctx: Ctx,
+  changes: Pick<PlannedChange, 'tool' | 'args'>[],
+  deps: McpDeps,
+  options: { registry?: ActionRegistry } = {},
+): Promise<MadeChange[]> {
+  const isApp = (c: { tool: string }) => readAppKey(c.tool) !== null;
+  // Checked before anything is made: an app that is gone stops all of it.
+  const calls = changes.filter(isApp).map((c) => ({
+    key: c.tool,
+    ...planAppCall(ctx, c.tool, c.args),
+  }));
+  const own = changes.filter((c) => !isApp(c));
+  const made: MadeChange[] = own.length === 0 ? [] : applyChanges(ctx, own, options);
+  for (const { key, args, summary } of calls) {
+    try {
+      made.push({ summary, id: null, answer: await useApp(ctx, deps, key, args) });
+    } catch (error) {
+      if (!isSamError(error)) throw error;
+      made.push({ summary, id: null, problem: error.message });
+    }
+  }
+  return made;
 }

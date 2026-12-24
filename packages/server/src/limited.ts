@@ -38,12 +38,13 @@ const CHANGES = new Set(
    sendEmail sendText createQuote updateQuote sendQuote createInvoice updateInvoice
    issueInvoice sendInvoice sendPaymentReminder recordPayment
    replyToChat markChatRead setChatStatus ticketFromChat sendChatFile sendAiSuggestion
-   dismissAiSuggestion markAiAnswer takeOverChat giveChatToAi book cancelBooking rescheduleBooking
+   dismissAiSuggestion markAiAnswer takeOverChat giveChatToAi markTextAnswer takeOverText giveTextToAi book cancelBooking rescheduleBooking
    logTime updateTimeEntry deleteTimeEntry setAsideAction
    applyChanges decideChange
    linkContacts unlinkContacts setPlace
+   startCall hangUp leaveVoicemail saveCallResult saveCallChoice markCalledBack skipOnCallList saveMyPhone
    addCallNote updateCallNote deleteCallNote readCallNote deleteCallSound
-   replyToMail replyToText recordAge removeAgeCheck adjustPoints spendPoints
+   replyToMail replyToText replyToSocial setAdConsent recordAge removeAgeCheck adjustPoints spendPoints
    addMailNote setMailOwner setMailStatus markMail ticketFromMail
    changePassword startTwoStep confirmTwoStep turnOffTwoStep seenNotifications setAway
    setTimeZone setLanguage saveSignature startPasskey addPasskey removePasskey connectAiApp
@@ -103,10 +104,11 @@ const about = (name: string) => ({
 /** What reaches customers. SAM's own Staff role sends as it always has. */
 export const SENDS = new Set(
   `sendEmail sendText sendCampaign sendAgain sendTestEmail sendQuote sendInvoice
-   askForCard retryCardCharge sendPayRequest
+   tellPayChange tellContractPause askForCard retryCardCharge sendPayRequest
    sendPaymentReminder sendStatement sendSurvey sendOwnSurvey sendPortalLink sharePortalFile setPlanSharing
-   createPlanLink sendToSign replyToTicket replyToChat replyToMail replyToText startTextCampaign
+   createPlanLink sendToSign replyToTicket replyToChat replyToMail replyToText replyToSocial letSamPost startTextCampaign
    sendChatFile sendAiSuggestion
+   startCall leaveVoicemail
    solveLinkedTickets updateMajorProblem sendCallerCode inviteGuests enroll enrollList
    runWorkflow decideHeldEntry decideAssistantAsk`.split(/\s+/),
 );

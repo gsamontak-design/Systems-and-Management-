@@ -1,3 +1,4 @@
+import { CalendarAsksCard, CalendarCard, useVideoChoices, ZoomCard } from './CalendarSync.js';
 import { useState } from 'react';
 import { call, day, when } from '../api.js';
 import { ActionButton, CopyBox, SpecForm, Tabs, type FieldSpec } from '../kit.js';
@@ -27,7 +28,9 @@ import {
   useChatExtras,
 } from './Answers.js';
 import { BookingResourcesCard } from './BookingResources.js';
+import { LeadCard } from './FrontDesk.js';
 import { OnlinePayCard } from './OnlinePay.js';
+import { useWithdrawnBookings } from './Withdrawals.js';
 
 type Can = (op: string) => boolean;
 
@@ -359,6 +362,7 @@ export function ChatPage({ id, can }: { id: string; can: Can }) {
         can={can}
         onChange={reload}
       />
+      <LeadCard lead={more.extras?.lead ?? null} />
     </>
   );
 }
@@ -597,6 +601,7 @@ interface BookingPage {
   daysAhead: number;
   availability: { days: number[]; start: string; end: string } | null;
   location: string | null;
+  video: 'calendar' | 'zoom' | null;
   active: boolean;
   hostIds: string[];
   dailyLimit: number | null;
@@ -637,6 +642,7 @@ function BookingPageForm({
   const [end, setEnd] = useState(initial?.availability?.end ?? '17:00');
   const [hosts, setHosts] = useState<string[]>(initial?.hostIds ?? []);
   const team = useTeam();
+  const video = useVideoChoices(initial?.video ?? null);
   return (
     <SpecForm
       specs={[
@@ -679,6 +685,16 @@ function BookingPageForm({
           ],
         },
         { key: 'location', label: 'Where (address or video link)' },
+        ...(video.length === 0
+          ? []
+          : [
+              {
+                key: 'video',
+                label: 'New video link for each booking',
+                type: 'select' as const,
+                options: video,
+              },
+            ]),
         { key: 'description', label: 'Description', type: 'textarea' },
       ]}
       initial={{
@@ -692,6 +708,7 @@ function BookingPageForm({
         remindMinutes: String(initial === undefined ? 1440 : (initial.remindMinutes ?? '')),
         remindBy: initial?.remindBy ?? 'email',
         location: initial?.location ?? '',
+        video: initial?.video ?? '',
         description: initial?.description ?? '',
       }}
       submit="Save booking page"
@@ -700,6 +717,7 @@ function BookingPageForm({
         onSave({
           ...v,
           location: v.location ?? null,
+          video: v.video ?? null,
           description: v.description ?? null,
           dailyLimit: v.dailyLimit ?? null,
           remindMinutes: v.remindMinutes === undefined ? null : Number(v.remindMinutes),
@@ -771,6 +789,7 @@ function BookingPageForm({
 export function Bookings({ can }: { can: Can }) {
   const pages = useLoad<BookingPage[]>('bookingPages');
   const bookings = useLoad<Booking[]>('bookings', { status: 'confirmed' });
+  const withdrawn = useWithdrawnBookings(can);
   const feeds = useLoad<string[]>(can('calendarFeeds') ? 'calendarFeeds' : null);
   const [adding, setAdding] = useState(false);
   const team = useTeam();
@@ -806,6 +825,7 @@ export function Bookings({ can }: { can: Can }) {
         </Card>
       ) : null}
       <ErrorNote error={pages.error ?? bookings.error} />
+      <CalendarAsksCard can={can} settled={bookings.reload} />
       <Card title="Coming up">
         {bookings.data === null ? (
           <Loading what="bookings" />
@@ -827,6 +847,7 @@ export function Bookings({ can }: { can: Can }) {
                     {b.hostId === null ? null : (
                       <span className="muted"> · {ownerName(team, b.hostId)}</span>
                     )}
+                    {withdrawn.has(b.id) ? <Badge tone="warn">customer withdrew</Badge> : null}
                     {b.clash ? <Badge tone="bad">clashes with your calendar</Badge> : null}
                     {b.remindError === null ? null : (
                       <Badge tone="warn">reminder not sent: {b.remindError}</Badge>
@@ -918,6 +939,8 @@ export function Bookings({ can }: { can: Can }) {
           <ErrorNote error={action.error} />
         </Card>
       )}
+      {can('saveCalendar') ? <CalendarCard /> : null}
+      {can('saveZoom') ? <ZoomCard /> : null}
     </>
   );
 }

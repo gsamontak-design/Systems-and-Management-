@@ -27,6 +27,11 @@ export function SettingsTabs({ current, can }: { current: string; can: Can }) {
       tabs={[
         { path: 'settings', label: say('Business and connections') },
         { path: 'connect', label: say('All connections'), show: can('connectables') },
+        {
+          path: 'google-microsoft',
+          label: say('Google and Microsoft'),
+          show: can('ownApps'),
+        },
         { path: 'packs', label: say('Starter packs'), show: can('starterPacks') },
         { path: 'browser-add-on', label: say('Browser add-on'), show: can('addonKeys') },
         { path: 'copies', label: say('Copies and old data'), show: can('awayBackup') },

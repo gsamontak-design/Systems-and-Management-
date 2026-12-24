@@ -24,6 +24,7 @@ import { receiveFromVisitor } from '../channels/chatAnswers.js';
 import { recordSurveyAnswer } from '../service/surveys.js';
 import { recordArticleFeedback } from '../service/knowledge.js';
 import { receiveRelayBooking } from '../service/booking.js';
+import { receiveWithdrawal } from '../service/withdrawals.js';
 import { answerQuote, recordQuoteOpened } from '../revenue/quotes.js';
 import { receiveOwnSurvey } from '../service/ownSurveys.js';
 import { stopCardByToken } from '../revenue/cardAgreements.js';
@@ -193,6 +194,7 @@ export interface RelayItem {
     | 'card'
     | 'ask'
     | 'topics'
+    | 'withdraw'
     | 'ai';
   data: string;
   /** What the program that opened or clicked calls itself; sent for robots only. */
@@ -291,6 +293,9 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
       receiveRelayBooking(ctx, data, key);
       return;
     }
+    case 'withdraw':
+      receiveWithdrawal(ctx, parseJson(openSealed(ctx, parseJson(item.data))), at);
+      return;
     case 'quote': {
       const answer = parseJson(openSealed(ctx, parseJson(item.data))) as {
         token?: unknown;

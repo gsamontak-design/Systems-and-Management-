@@ -159,6 +159,10 @@ export const PORTAL_INFO = 'sam-portal-v1';
 /** Must match QUOTE_INFO in packages/core/src/revenue/quotePages.ts. */
 export const QUOTE_INFO = 'sam-quote-v1';
 
+/** Must match packages/core/src/revenue/documentPages.ts. */
+export const CHECK_INFO = 'sam-check-v1';
+export const PAY_INFO = 'sam-pay-v1';
+
 /** Opens a customer portal page with the secret from its link; null if it doesn't fit. */
 export async function openPortal(
   token: string,

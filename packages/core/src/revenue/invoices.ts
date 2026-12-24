@@ -23,6 +23,8 @@ import {
   totalsOf,
   type LineItem,
 } from './lines.js';
+import { checkParagraphs, giveCode, payPageUrl } from './documentCodes.js';
+import { payWays, wayInWords } from './payDetails.js';
 import { currencyInput, defaultCurrency, formatMoney, moneyInput, toCents } from './money.js';
 import { chosenLines } from './choices.js';
 import { returnSold, takeSold } from './invoiceStock.js';
@@ -426,6 +428,7 @@ export function issueInvoice(ctx: Ctx, id: string): Invoice {
       )
       .run(today, addDays(today, inv.dueDays), timestamp(ctx), inv.id);
     takeSold(ctx, inv.id, inv.currency);
+    giveCode(ctx, 'invoice', inv.id);
     if (inv.contactId !== null) {
       recordEvent(ctx, {
         type: 'invoice.issued',
@@ -452,6 +455,20 @@ function cardParagraphs(ctx: Ctx, inv: Invoice): Paragraph[] | null {
   return [
     `You don’t have to do anything: we charge ${formatMoney(inv.balanceCents, inv.currency)} to your ${card.cardLabel} on ${formatDate(inv.dueDate ?? '')} or soon after.`,
     { label: 'Stop automatic payments', url: card.stopUrl },
+  ];
+}
+
+/** The ways to pay without a card, for an email. The code to scan is on the page it links to. */
+export function payParagraphs(ctx: Ctx, inv: Invoice): Paragraph[] {
+  const ways = payWays(ctx, inv);
+  const page = ways.length === 0 ? null : payPageUrl(ctx, inv.id);
+  return [
+    ...ways.flatMap((w): Paragraph[] =>
+      w.url === null
+        ? [wayInWords(w)]
+        : [wayInWords(w), { label: `Pay with ${w.title}`, url: w.url }],
+    ),
+    ...(page === null ? [] : [{ label: 'See the ways to pay, with a code to scan', url: page }]),
   ];
 }
 
@@ -482,8 +499,13 @@ export async function sendInvoice(
     ...(inv.creditedCents > 0 ? [`Taken off by credit notes: ${money(inv.creditedCents)}`] : []),
     `Amount due: ${money(inv.balanceCents)} by ${formatDate(inv.dueDate ?? '')}.`,
     ...(inv.notes === null ? [] : [inv.notes]),
-    ...(card ??
-      (inv.paymentLinkUrl === null ? [] : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }])),
+    ...(card ?? [
+      ...payParagraphs(ctx, inv),
+      ...(inv.paymentLinkUrl === null
+        ? []
+        : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }]),
+    ]),
+    ...checkParagraphs(ctx, 'invoice', inv.id),
   ];
   const message = await sendDocumentEmail(ctx, transport, {
     contactId: contact.id,
@@ -535,10 +557,13 @@ export async function sendPaymentReminder(
     ],
     table: linesForEmail(inv.lines, inv, inv.currency),
     outro: [
-      ...(cardParagraphs(ctx, inv) ??
-        (inv.paymentLinkUrl === null
+      ...(cardParagraphs(ctx, inv) ?? [
+        ...payParagraphs(ctx, inv),
+        ...(inv.paymentLinkUrl === null
           ? []
-          : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }])),
+          : [{ label: 'Pay now by card', url: inv.paymentLinkUrl }]),
+      ]),
+      ...checkParagraphs(ctx, 'invoice', inv.id),
       'If you have already paid, thank you, and please ignore this email.',
     ],
   });

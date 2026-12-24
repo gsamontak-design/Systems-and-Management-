@@ -3,6 +3,8 @@ import {
   aiSearchView,
   checkSite,
   listSiteChecks,
+  prepareAiSearchQuestions,
+  readPastedAnswer,
   recordAiSearchAnswer,
   removeAiSearchAnswer,
   removeAiSearchQuestion,
@@ -25,6 +27,15 @@ export const findableOps: Record<string, Operation> = {
   addAiSearchQuestion: {
     permission: 'write',
     run: (c, a) => addAiSearchQuestion(c, str(a, 'question')),
+  },
+  prepareAiSearchQuestions: {
+    permission: 'write',
+    run: (c, a) => prepareAiSearchQuestions(c, { trade: str(a, 'trade'), town: str(a, 'town') }),
+  },
+  readPastedAnswer: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => readPastedAnswer(c, str(a, 'text')),
   },
   removeAiSearchQuestion: {
     permission: 'write',

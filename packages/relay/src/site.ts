@@ -11,6 +11,8 @@ import {
   hmacSha256Hex,
   openFile,
   openPortal,
+  CHECK_INFO,
+  PAY_INFO,
   QUOTE_INFO,
   randomToken,
   safeEqual,
@@ -37,6 +39,17 @@ import { downloadHeaders, fileKind, fileName, MAX_CHAT_FILE_BYTES, toBase64 } fr
 import { ownName, pickLanguage, putRight } from './helpWords.js';
 import { FORM_LOGIC } from './formLogic.js';
 import { choicesHtml, pickedCents, pickedIds, type QuotePage } from './quoteChoices.js';
+import { checkHtml, payHtml, type CheckPage, type InvoicePayPage } from './documentPages.js';
+import {
+  isWithdrawInfo,
+  readWithdrawal,
+  WITHDRAW_TITLE,
+  withdrawConfirm,
+  withdrawForm,
+  withdrawReceipt,
+  withdrawTrouble,
+  type WithdrawInfo,
+} from './withdrawPage.js';
 import { escapeHtml } from './html.js';
 import { robotAgent } from './robots.js';
 import {
@@ -286,6 +299,47 @@ async function openPortalFor(
   }
 }
 
+const CHECK_TITLE = 'Check an invoice or quote';
+
+/** What a document's code or an invoice's pay link opens. */
+async function sealedPage<T>(
+  store: SiteStore,
+  secret: string,
+  info: string,
+  now: Date,
+): Promise<T | null> {
+  const entry = store.portalEntry(await sha256Hex(secret), 'checks');
+  if (entry === null || entry.expiresAt <= now.toISOString()) return null;
+  const plain = await openPortal(secret, entry, info);
+  return plain === null ? null : (JSON.parse(plain) as T);
+}
+
+const WITHDRAW_OFF =
+  '<h1>This page is not in use</h1><p>Please write to the business you bought from.</p>';
+/** The page to withdraw on; null while the owner has not switched it on. */
+function withdrawInfo(store: SiteStore): WithdrawInfo | null {
+  const saved = store.choice('withdraw') ?? '';
+  return saved === '' ? null : (JSON.parse(saved) as WithdrawInfo);
+}
+
+async function checkPage(req: SiteRequest, typed: string, action: string): Promise<Response> {
+  if (!(await allowed(req, 'check'))) {
+    return portalPage(
+      429,
+      CHECK_TITLE,
+      '<h1>Too many tries</h1><p>Please try again in an hour.</p>',
+    );
+  }
+  // The printed code has no I, L or O, so those are slips for 1 and 0.
+  const code = typed
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .replace(/[IL]/g, '1')
+    .replace(/O/g, '0');
+  const found = await sealedPage<CheckPage>(req.store, code, CHECK_INFO, req.now());
+  return portalPage(found === null ? 404 : 200, CHECK_TITLE, checkHtml(action, found, true));
+}
+
 const DOCUMENT_ID = /^[0-9a-f]{64}$/;
 /** Must match MAX_LIVE_FILE_LINKS in packages/core/src/crm/fileLinks.ts. */
 const MAX_DOCUMENTS = 50;
@@ -505,6 +559,44 @@ const payButton = (pay: PayPage, ref: string) =>
   `<p><a href="${escapeHtml(payUrl(pay, ref))}" style="display:inline-block;padding:.6em 1.2em;background:#222;color:#fff;border-radius:6px;text-decoration:none">Pay ${escapeHtml(pay.label)} by card</a></p>` +
   '<p style="color:#666;font-size:15px">You pay on a page of Stripe, the payment company.</p>';
 
+/**
+ * What the booking page says, as schema.org data for search engines and AI assistants: who, what,
+ * and where to book. Only what the page shows, and the business's facts where its owner shares
+ * those. Data, not a script: browsers never run it.
+ */
+function bookingData(
+  p: BookingPageData,
+  business: string,
+  address: string,
+  facts: Record<string, unknown> | null,
+): string {
+  const data = {
+    '@context': 'https://schema.org',
+    '@type': 'LocalBusiness',
+    name: business,
+    ...facts,
+    makesOffer: {
+      '@type': 'Offer',
+      url: address,
+      itemOffered: {
+        '@type': 'Service',
+        name: p.title,
+        ...(p.description === null ? {} : { description: p.description }),
+      },
+    },
+    ...(p.slots.length === 0
+      ? { potentialAction: undefined }
+      : {
+          potentialAction: {
+            '@type': 'ReserveAction',
+            target: { '@type': 'EntryPoint', urlTemplate: address },
+            result: { '@type': 'Reservation', name: p.title },
+          },
+        }),
+  };
+  return `<script type="application/ld+json">${JSON.stringify(data).replaceAll('<', '\\u003c')}</script>`;
+}
+
 /** The booking page: free times grouped by day, then name, email and a note. */
 function bookingPage(
   status: number,
@@ -516,6 +608,8 @@ function bookingPage(
   notice = '',
   /** What the visitor already typed, so asking again costs them nothing. */
   typed: Record<string, string> = {},
+  /** For programs that read the page (see bookingData). */
+  data = '',
 ): Response {
   const was = (key: string) => escapeHtml(typed[key] ?? '');
   const times =
@@ -531,7 +625,8 @@ function bookingPage(
   return page(
     status,
     p.title,
-    TIMES_STYLE +
+    data +
+      TIMES_STYLE +
       `input[type=text],input[type=email],textarea{font:inherit;width:100%;padding:.4em;border:1px solid #bbb;border-radius:6px;box-sizing:border-box}</style>` +
       `<p style="color:#666">${escapeHtml(business)}</p><h1>${escapeHtml(p.title)}</h1>` +
       (p.description === null ? '' : `<p>${escapeHtml(p.description)}</p>`) +
@@ -735,7 +830,7 @@ const TOO_MANY = 'That was a lot in a short time. Please try again in an hour.';
 /** Cloudflare sets this header itself, so a visitor can't choose it. */
 const allowed = (
   { request, store, now }: SiteRequest,
-  what: 'form' | 'chat' | 'booking' | 'visit' | 'file' | 'live',
+  what: 'form' | 'chat' | 'booking' | 'visit' | 'file' | 'live' | 'check' | 'withdraw',
 ) => store.allowVisitor(request.headers.get('cf-connecting-ip'), what, now());
 
 /** The time a page was shown, signed, to tell how long filling it in took. */
@@ -1358,12 +1453,17 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
   {
     method: 'GET',
     pattern: /^\/book\/([a-z0-9-]{1,60})$/,
-    run: async ({ store, now }, config, slug) => {
+    run: async ({ request, store, now }, config, slug) => {
       const shown = await shownAt(config, now());
       const found = store.bookingPage(slug);
-      return found === null
-        ? page(404, 'Not found', '<h1>This booking page isn’t here</h1>')
-        : bookingPage(200, found.page, found.timeZone, config.businessName, shown);
+      if (found === null) {
+        return page(404, 'Not found', '<h1>This booking page isn’t here</h1>');
+      }
+      const { origin, pathname } = new URL(request.headers.get('x-sam-relay-url') ?? request.url);
+      const door = store.ai.open();
+      const facts = door?.can.facts === true ? (door.facts?.jsonLd ?? null) : null;
+      const data = bookingData(found.page, config.businessName, origin + pathname, facts);
+      return bookingPage(200, found.page, found.timeZone, config.businessName, shown, '', {}, data);
     },
   },
   {
@@ -1828,6 +1928,76 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
     },
   },
   {
+    method: 'GET',
+    pattern: /^\/check()$/,
+    run: () => Promise.resolve(portalPage(200, CHECK_TITLE, checkHtml('check', null, false))),
+  },
+  {
+    method: 'GET',
+    pattern: /^\/check\/([A-Za-z0-9-]{1,40})$/,
+    run: (req, _config, code) => checkPage(req, code, '../check'),
+  },
+  {
+    method: 'POST',
+    pattern: /^\/check()$/,
+    run: async (req) => {
+      const raw = await readLimited(req.request, 2000);
+      const type = req.request.headers.get('content-type') ?? '';
+      const fields = raw === null ? null : parseFormFields(type, raw);
+      return checkPage(req, fields?.code ?? '', 'check');
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/withdraw()$/,
+    run: ({ request, store }) => {
+      const info = withdrawInfo(store);
+      const reference = new URL(request.url).searchParams.get('ref')?.slice(0, 300) ?? '';
+      return Promise.resolve(
+        info === null
+          ? portalPage(404, WITHDRAW_TITLE, WITHDRAW_OFF)
+          : portalPage(200, WITHDRAW_TITLE, withdrawForm(info, { reference }, null)),
+      );
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/withdraw()$/,
+    run: async (req, config) => {
+      const info = withdrawInfo(req.store);
+      if (info === null) return portalPage(404, WITHDRAW_TITLE, WITHDRAW_OFF);
+      const raw = await readLimited(req.request, 8000);
+      const type = req.request.headers.get('content-type') ?? '';
+      const fields = (raw === null ? null : parseFormFields(type, raw)) ?? {};
+      const w = readWithdrawal(fields);
+      if ('problem' in w) {
+        return portalPage(400, WITHDRAW_TITLE, withdrawForm(info, fields, w.problem));
+      }
+      if (fields.step !== 'confirm') {
+        return portalPage(200, WITHDRAW_TITLE, withdrawConfirm(info, w));
+      }
+      const at = req.now().toISOString();
+      const sealed = await seal(config.publicKey, JSON.stringify(w));
+      if (
+        !(await allowed(req, 'withdraw')) ||
+        !req.store.push('withdraw', JSON.stringify(sealed), at)
+      ) {
+        return portalPage(503, WITHDRAW_TITLE, withdrawTrouble(info));
+      }
+      return portalPage(200, WITHDRAW_TITLE, withdrawReceipt(info, w, minute(at)));
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/pay\/([A-Za-z0-9_-]{43})$/,
+    run: async ({ store, now }, _config, token) => {
+      const page = await sealedPage<InvoicePayPage>(store, token, PAY_INFO, now());
+      return page === null
+        ? portalPage(404, 'Link expired', PORTAL_GONE)
+        : portalPage(200, `Invoice ${page.label}`, payHtml(page));
+    },
+  },
+  {
     // A quote or invoice, or a file: only ever one that stands in this link's own page.
     method: 'GET',
     pattern: /^\/portal\/([A-Za-z0-9_-]{43}\/(?:doc|file)\/[A-Za-z0-9_-]{1,64})$/,
@@ -2257,7 +2427,10 @@ async function ownerRoute(
     store.replaceHelp(title.trim(), articles as HelpArticle[]);
     return json(200, { ok: true, articles: articles.length });
   }
-  if (request.method === 'PUT' && (path === '/portal' || path === '/quotes')) {
+  if (
+    request.method === 'PUT' &&
+    (path === '/portal' || path === '/quotes' || path === '/checks')
+  ) {
     const raw = await readLimited(request, MAX_HELP_BYTES);
     if (raw === null) return fail(413, 'The portal is too big (3 MB at most)');
     const body = (() => {
@@ -2294,12 +2467,18 @@ async function ownerRoute(
         iv: e.iv,
         ct: e.ct,
       })),
-      path === '/quotes' ? 'quotes' : 'portal',
+      path === '/quotes' ? 'quotes' : path === '/checks' ? 'checks' : 'portal',
       body?.add === true,
     );
     store.forgetOldUploads(now());
     // "adds" tells the app that this relay takes more pages with add: true, and shows plans.
     return json(200, { ok: true, entries: entries.length, adds: true });
+  }
+  if (request.method === 'PUT' && path === '/withdraw') {
+    const body = (await request.json().catch(() => null)) as { page?: unknown } | null;
+    if (body?.page !== null && !isWithdrawInfo(body?.page)) return fail(400, 'Not a page');
+    store.setChoice('withdraw', body.page === null ? '' : JSON.stringify(body.page));
+    return json(200, { ok: true });
   }
   if (request.method === 'PUT' && path === '/signing') {
     const body = (await request.json().catch(() => null)) as { keep?: unknown } | null;
@@ -2506,7 +2685,7 @@ async function ownerRoute(
     return json(200, {
       ok: true,
       forms: forms.length,
-      can: ['files', 'pays', 'cards', 'surveys', 'topics'],
+      can: ['files', 'pays', 'cards', 'surveys', 'topics', 'checks', 'withdraw'],
     });
   }
   if (request.method === 'PUT' && path === '/booking') {

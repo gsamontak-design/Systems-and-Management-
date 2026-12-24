@@ -27,7 +27,7 @@ type Can = (op: string) => boolean;
 
 // ---------------------------------------------------------------- Dates
 
-type Period = Record<string, string>;
+export type Period = Record<string, string>;
 
 const two = (n: number) => String(n).padStart(2, '0');
 
@@ -43,7 +43,7 @@ function lastQuarter(now = new Date()): Period {
 }
 
 /** Named periods, the last quarter, or two dates of your own. */
-function RangePicker({ start, onChange }: { start: string; onChange: (p: Period) => void }) {
+export function RangePicker({ start, onChange }: { start: string; onChange: (p: Period) => void }) {
   const [name, setName] = useState(start);
   const [own, setOwn] = useState(lastQuarter);
   const pick = (dates: Period) => {

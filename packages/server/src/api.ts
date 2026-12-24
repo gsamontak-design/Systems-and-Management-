@@ -4,11 +4,14 @@ import {
   actorFor,
   passkeyLogin,
   startPasskeyLogin,
+  finishOwnLogin,
+  ownLoginWays,
+  startOwnLogin,
   activityCounts,
   addNote,
   logActivity,
   addObjectField,
-  applyChanges,
+  applyAgreed,
   askLogged,
   warmAssistant,
   attributeRevenue,
@@ -74,6 +77,8 @@ import {
   stopEnrollment,
   getEnrollment,
   enrollmentSteps,
+  isLimited,
+  readAppKey,
   retryEnrollment,
   runWorkflowNow,
   listInvoices,
@@ -195,24 +200,27 @@ import { marketingOps } from './ops/marketing.js';
 import { websiteOps } from './ops/website.js';
 import { adminOps } from './ops/admin.js';
 import { moneyOps } from './ops/money.js';
+import { gettingPaidOps } from './ops/gettingPaid.js';
 import { moneyExtraOps } from './ops/moneyExtras.js';
 import { signingOps } from './ops/signing.js';
 import { salesOps } from './ops/sales.js';
 import { serviceOps } from './ops/service.js';
 import { checkSolving, supportOps } from './ops/support.js';
 import { answerOps } from './ops/answers.js';
+import { frontDeskOps } from './ops/frontDesk.js';
 import { officeOps } from './ops/office.js';
 import { portalOps } from './ops/portal.js';
 import { automationDataOps } from './ops/automationData.js';
 import { emailOps } from './ops/email.js';
 import { emailMarketingOps } from './ops/emailMarketing.js';
 import { mailOps } from './ops/mail.js';
+import { phoneOps } from './ops/phone.js';
 import { callOps } from './ops/calls.js';
 import { workOps } from './ops/work.js';
 import { safetyOps } from './ops/safety.js';
 import { automationMoreOps } from './ops/automationMore.js';
 import { stockPlaceOps } from './ops/stockPlaces.js';
-import { agentOps } from './ops/agents.js';
+import { agentOps, mcpDeps } from './ops/agents.js';
 import { startOps } from './ops/start.js';
 import { aiChatOps } from './ops/aiChat.js';
 import { aiReachOps } from './ops/aiReach.js';
@@ -224,6 +232,8 @@ import { connectableOps } from './ops/connectables.js';
 import { moveOps } from './ops/moves.js';
 import { packOps } from './ops/packs.js';
 import { shopOps } from './ops/shops.js';
+import { socialOps } from './ops/social.js';
+import { ownAccountOps } from './ops/ownAccounts.js';
 import { outsideOps } from './ops/outside.js';
 import type { Outside } from './outside.js';
 import { assertNotOverwriting } from './overwrite.js';
@@ -353,6 +363,9 @@ function settingsSchema(params: z.ZodType): unknown {
 
 const model = modelOf;
 
+/** Who may use connected apps from the chat: as for approving an agent's request to one. */
+const mayUseApps = (user: User) => can(user, 'send') && !isLimited(user);
+
 function connections(options: AppOptions): Connections {
   if (options.connections === undefined) {
     throw new SamError('CONFLICT', 'Connections can only be set up in the SAM app');
@@ -370,6 +383,8 @@ export const OPERATIONS: Record<string, Operation> = {
   ...textOps,
   ...rewardOps,
   ...shopOps,
+  ...socialOps,
+  ...ownAccountOps,
   ...moveOps,
   ...packOps,
   ...addonOps,
@@ -378,6 +393,7 @@ export const OPERATIONS: Record<string, Operation> = {
   ...serviceOps,
   ...supportOps,
   ...answerOps,
+  ...frontDeskOps,
   ...officeOps,
   ...portalOps,
   ...automationDataOps,
@@ -386,8 +402,10 @@ export const OPERATIONS: Record<string, Operation> = {
   ...emailMarketingOps,
   ...mailOps,
   ...callOps,
+  ...phoneOps,
   ...workOps,
   ...moneyOps,
+  ...gettingPaidOps,
   ...moneyExtraOps,
   ...stockPlaceOps,
   ...signingOps,
@@ -566,7 +584,10 @@ export const OPERATIONS: Record<string, Operation> = {
           ...(r.data.internal === undefined ? {} : { internal: r.data.internal }),
           ...(r.data.status === undefined ? {} : { status: r.data.status }),
         },
-        options.channels ?? {},
+        {
+          ...options.channels,
+          social: options.fetch === undefined ? {} : { fetch: options.fetch },
+        },
       );
     },
   },
@@ -853,10 +874,12 @@ export const OPERATIONS: Record<string, Operation> = {
   ask: {
     permission: 'read',
     reads: true,
-    run: (c, a, { options, registry, whole, progress, signal }) => {
+    run: (c, a, { user, options, registry, origin, whole, progress, signal }) => {
       const v = checked(askInput, a, 'question');
       return askLogged(c, whole ?? c, model(options), v.request, {
         registry,
+        // Only on SAM's own screens, for people who may send things out and see every record.
+        ...(origin !== undefined && mayUseApps(user) ? { apps: mcpDeps(options) } : {}),
         ...(v.history === undefined ? {} : { history: v.history }),
         ...(progress === undefined ? {} : { onProgress: progress }),
         ...(signal === undefined ? {} : { signal }),
@@ -867,7 +890,7 @@ export const OPERATIONS: Record<string, Operation> = {
     permission: 'read',
     reads: true,
     // Started when a chat opens; the answer does not wait for it, and problems show on asking.
-    run: (c, _a, { options, registry }) => {
+    run: (c, _a, { user, options, registry }) => {
       if (
         options.model === undefined ||
         options.model === null ||
@@ -876,13 +899,15 @@ export const OPERATIONS: Record<string, Operation> = {
       ) {
         return { warming: false };
       }
-      void warmAssistant(c, options.model, { registry }).catch(() => undefined);
+      void warmAssistant(c, options.model, { registry, apps: mayUseApps(user) }).catch(
+        () => undefined,
+      );
       return { warming: true };
     },
   },
   applyChanges: {
     permission: 'write',
-    run: (c, a, { user, registry }) => {
+    run: (c, a, { user, options, registry }) => {
       const changes = checked(changesInput, a.changes, 'changes');
       if (changes.some((x) => x.tool === 'draft_workflow') && !can(user, 'automate')) {
         throw new SamError(
@@ -890,7 +915,10 @@ export const OPERATIONS: Record<string, Operation> = {
           `${user.name} (${user.roleName}) may not create automations`,
         );
       }
-      return applyChanges(c, changes, { registry });
+      if (changes.some((x) => readAppKey(x.tool) !== null) && !mayUseApps(user)) {
+        throw new SamError('FORBIDDEN', `${user.name} may not send things to other apps`);
+      }
+      return applyAgreed(c, changes, mcpDeps(options), { registry });
     },
   },
   draftTicketReply: {
@@ -1211,7 +1239,9 @@ export function signedInAt(ctx: Ctx, req: IncomingMessage, door: CameBy['door'])
 const ONLY_HERE = new Set(
   `setup openOutsideDoor connectAiApp createApiKey makeAddonKey startPasskey addPasskey startPasskeyLogin passkeyLogin
    backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy startPractice endPractice
-   connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText`.split(/\s+/),
+   connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText
+   saveOwnApp removeOwnApp startOwnAccount ownAccountProgress disconnectOwnAccount
+   startOwnLogin finishOwnLogin`.split(/\s+/),
 );
 
 /** Handles POST /api/<operation>. */
@@ -1293,6 +1323,24 @@ export async function handleApi(
     const s = passkeyLogin(home, args as never, origin);
     res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
     sendJson(res, 200, { user: s.user });
+    return;
+  }
+  if (name === 'ownLoginWays') {
+    sendJson(res, 200, outside ? [] : ownLoginWays(home));
+    return;
+  }
+  if (name === 'startOwnLogin') {
+    sendJson(res, 200, startOwnLogin(home, args.provider, origin));
+    return;
+  }
+  if (name === 'finishOwnLogin') {
+    const s = finishOwnLogin(home, str(args, 'ticket'), optStr(args, 'code'));
+    if (s !== null && 'token' in s) {
+      res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
+    }
+    sendJson(res, 200, {
+      state: s === null ? 'waiting' : 'token' in s ? 'in' : 'code',
+    });
     return;
   }
   const token = cookieToken(req, outside ? OUTSIDE_COOKIE : COOKIE);

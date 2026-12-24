@@ -17,6 +17,7 @@ import { isNeverSaved } from './neverSaved.js';
 import { mailId, replyText } from './replies.js';
 import { signatureParts } from './signature.js';
 import { renderBody } from './templates.js';
+import { giveTextToAi } from './textAnswers.js';
 
 /**
  * The team inbox: email with contacts, sent and received by the connected mailboxes, kept as
@@ -336,13 +337,15 @@ export function insertMessage(
     );
 }
 
+const INBOX_CHANNELS = ['email', 'sms', 'whatsapp', 'facebook', 'instagram', 'telegram'] as const;
+
 export interface MailConversation {
   id: string;
   /** Null when the contact is hidden from whoever is looking. */
   contactId: string | null;
   contactName: string;
-  /** Emails, texts or WhatsApp messages. */
-  channel: 'email' | 'sms' | 'whatsapp';
+  /** Emails, texts, or messages on WhatsApp and the social networks (see socialInbox.ts). */
+  channel: (typeof INBOX_CHANNELS)[number];
   mailboxId: string | null;
   mailboxName: string | null;
   subject: string;
@@ -428,7 +431,7 @@ const listSchema = z
     /** Someone's id, or "none" for the ones nobody looks after yet. */
     assignee: z.string().min(1).optional(),
     contactId: z.string().min(1).optional(),
-    channel: z.enum(['email', 'sms', 'whatsapp']).optional(),
+    channel: z.enum(INBOX_CHANNELS).optional(),
     search: z.string().trim().max(200).optional(),
     limit: z.number().int().min(1).max(1000).optional(),
   })
@@ -512,7 +515,9 @@ export function getMail(
       ? answerAddress(ctx, conversation.contactId, mails)
       : conversation.contactId === null
         ? null
-        : getContact(ctx, conversation.contactId).phone;
+        : conversation.channel === 'sms' || conversation.channel === 'whatsapp'
+          ? getContact(ctx, conversation.contactId).phone
+          : conversation.contactName;
   const last = mails.at(-1);
   const own = ownAddresses(ctx);
   const others =
@@ -577,7 +582,12 @@ export async function replyToMail(
 ): Promise<MailConversation> {
   const v = parseInput(replySchema, input, 'answer');
   const c = conversationRow(ctx, id);
-  if (c.channel !== 'email') throw new SamError('CONFLICT', 'They wrote by text. Answer by text.');
+  if (c.channel === 'sms' || c.channel === 'whatsapp') {
+    throw new SamError('CONFLICT', 'They wrote by text. Answer by text.');
+  }
+  if (c.channel !== 'email') {
+    throw new SamError('CONFLICT', 'They wrote on a social network. Answer there.');
+  }
   if (c.ticket_id !== null) {
     throw new SamError('CONFLICT', 'This is a ticket now. Answer it there.');
   }
@@ -740,6 +750,7 @@ export function setMailStatus(ctx: Ctx, id: string, status: 'open' | 'done'): Ma
       "UPDATE mail_conversations SET status = @status, unread = CASE @status WHEN 'done' THEN 0 ELSE unread END WHERE id = @id",
     )
     .run({ status: parseInput(z.enum(['open', 'done']), status, 'state'), id });
+  if (status === 'done') giveTextToAi(ctx, id);
   return mailFromRow(conversationRow(ctx, id));
 }
 
@@ -756,7 +767,12 @@ export function ticketFromMail(ctx: Ctx, id: string, input: { assignee?: string 
   return ctx.db.transaction(() => {
     const ticket = createTicket(ctx, {
       subject: c.subject,
-      channel: c.channel === 'email' ? 'email' : 'sms',
+      channel:
+        c.channel === 'email'
+          ? 'email'
+          : c.channel === 'sms' || c.channel === 'whatsapp'
+            ? 'sms'
+            : 'chat',
       sourceRef: `conversation:${id}`,
       ...(c.contact_id === null ? {} : { contactId: c.contact_id }),
       ...(input.assignee === undefined ? {} : { assignee: input.assignee }),

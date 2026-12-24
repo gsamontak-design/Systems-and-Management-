@@ -384,7 +384,9 @@ export const ROUTES: Route[] = [
 export const ONLY_A_PERSON = new Set(
   `applyChanges decideChange decideApproval decideWorkflowCheck decideQuoteApproval
    decideContentApproval decideChangeRequest decideHeldEntry saveApprovalRule setMarketingApproval
+   saveChatQuestions saveTextAnswers
    setAutomationChecks setAiToolRule setAiStopped setAiLogDays setAiPrivateFields
+   savePayDetails tellPayChange setDocumentPages saveWithdrawSettings
    refundPayment finishRefund revokeApiKey apiKeys
    connections apps appAccounts inboundWebhooks setInboundWebhookDisabled outgoingWebhooks
    setOutgoingWebhookDisabled deleteOutgoingWebhook webhookDeliveries liveLinks discordInbox
@@ -392,7 +394,12 @@ export const ONLY_A_PERSON = new Set(
    addonKeys setBasketEmail aiReach confirmReachPhone removeReachPerson speakToText webLookups
    me twoStepStatus seenNotifications setAway setTimeZone saveSignature setLanguage
    decideAssistantAsk assistantAsks aiDoor closeAiDoor phonePairing outsideMine outsideAiRequest
-   removeOtherEngine removeSlackChat awayBackup connectables shops
+   phone savePhone saveMyPhone callInfo phoneMenu savePhoneMenu saveMissedSender removeMissedSender
+   voiceMessages saveCallChoice
+   removeOtherEngine removeSlackChat awayBackup connectables shops ownApps
+   socialAccounts letSamPost leadForms updateLeadForm removeLeadForm approveReviewAnswer
+   setKeepReviewEmails setConsentCoversAds exportAdList
+   calendarConnection decideCalendarAsk cloudDrives cloudFilesForTeam
    logTargets saveLogTarget deleteLogTarget testLogTarget restartLogTarget`.split(/\s+/),
 );
 

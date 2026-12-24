@@ -309,7 +309,7 @@ export async function runEvals(
     const started = Date.now();
     let result: EvalResult;
     try {
-      const answer = await askAssistant(ctx, model, c.request);
+      const answer = await askAssistant(ctx, model, c.request, { quick: false });
       const problems = judge(c, answer);
       result = {
         id: c.id,

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createPhoneWork } from './phoneWork.js';
 import {
   checkMailbox as realCheckMailbox,
   createSmtpTransport,
@@ -23,6 +24,14 @@ import {
   hasShops,
   sendBasketEmails,
   syncShops,
+  checkMetaLeads,
+  checkSocialInbox,
+  countPosts,
+  hasPostsToCount,
+  hasPostsToSend,
+  publishDuePosts,
+  readsMetaLeads,
+  readsSocialInbox,
   createLiveLinks,
   listLiveLinks,
   type openLiveSocket,
@@ -35,6 +44,8 @@ import {
   keepDetailsCurrent,
   progressFromEmails,
   makeRenewalDeals,
+  publishDocumentPages,
+  publishWithdrawPage,
   publishQuotePages,
   publishSignatures,
   getCalendarFeeds,
@@ -46,16 +57,21 @@ import {
   publishStatusPage,
   publishFileLinks,
   sendBookingEmails,
+  sendWithdrawalReceipts,
   sendBookingReminders,
   sendReviewRequests,
   publishFormStates,
   sendOptInEmails,
   sendSignatureMail,
   syncBusyTimes,
+  syncOutside,
   getRelayConnection,
   getSmsAccount,
   forgetMailbox,
+  getOwnAccount,
+  hasOutsidePlace,
   getSettings,
+  ownAccessToken,
   listMailboxes,
   logAddress,
   MAIN_MAILBOX,
@@ -71,6 +87,7 @@ import {
   pullRelay,
   takeTextsIn,
   sendDueTexts,
+  phoneSettings,
   campaignTemplates,
   checkTextDeliveries,
   collectTextFiles,
@@ -84,6 +101,7 @@ import {
   reachWaiting,
   answerAiVisitors,
   answerChats,
+  answerTexts,
   publishAiDoor,
   tidyAiVisitors,
   collectChatFiles,
@@ -195,7 +213,18 @@ const mailboxInput = z
   );
 export type MailboxInput = z.input<typeof mailboxInput>;
 
+/** A mailbox that signs in with Google or Microsoft, through a connected account. */
+const accountMailbox = z
+  .object({
+    accountId: z.string().min(1),
+    readReplies: z.boolean().optional(),
+    newMailTickets: z.boolean().optional(),
+  })
+  .strict();
+
 interface StoredMailbox {
+  /** The connected account whose key is used, fetched fresh each time (see withKey). */
+  ownAccount?: string;
   smtp: SmtpConfig;
   imap: ImapConfig | null;
   newMailTickets: boolean;
@@ -225,6 +254,25 @@ export function mailboxFromInput(input: MailboxInput): StoredMailbox {
         }
       : null;
   return { smtp, imap, newMailTickets: m.newMailTickets === true };
+}
+
+function mailboxFromAccount(ctx: Ctx, input: unknown): StoredMailbox {
+  const m = parseInput(accountMailbox, input, 'mailbox');
+  const account = getOwnAccount(ctx, m.accountId);
+  const preset =
+    account.provider === 'google' ? 'gmail' : account.personal ? 'outlook' : 'microsoft365';
+  const how = {
+    preset,
+    user: account.email,
+    auth: { type: 'oauth2', accessToken: 'fetched when needed' },
+  } as const;
+  const reads = m.readReplies !== false || m.newMailTickets === true;
+  return {
+    ownAccount: account.id,
+    smtp: how,
+    imap: reads ? how : null,
+    newMailTickets: m.newMailTickets === true,
+  };
 }
 
 function readMailbox(ctx: Ctx, id = MAIN_MAILBOX): StoredMailbox | null {
@@ -386,6 +434,7 @@ const JOBS = {
   rates: { label: 'Exchange rates', everyMs: 600_000 },
   feeds: { label: 'Feeds that start automations', everyMs: 60_000 },
   shops: { label: 'Online shops', everyMs: 600_000 },
+  social: { label: 'Social posts, messages and advertisement forms', everyMs: 60_000 },
   discord: { label: 'Discord messages that start automations', everyMs: 60_000 },
   live: { label: 'Live links', everyMs: 5_000 },
   reach: { label: 'Questions from your team by text and in Slack', everyMs: 5_000 },
@@ -394,6 +443,8 @@ const JOBS = {
   places: { label: 'Finding customers’ places from postcodes', everyMs: LOOKUP_EVERY_MS },
   answers: { label: 'AI answers, files and translations in website chat', everyMs: 15_000 },
   texts: { label: 'Texts to a list, and pictures people text you', everyMs: 15_000 },
+  calls: { label: 'Calls through your Twilio number', everyMs: 2_000 },
+  voicemails: { label: 'Writing down calls and voicemails', everyMs: 30_000 },
   moods: { label: 'The AI’s guess at how customers feel in tickets', everyMs: 30_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
@@ -442,6 +493,18 @@ export function createBackground(
       }));
   const fetchImpl = deps.fetch ?? fetch;
 
+  /** The mailbox with a key that works now; one with a password stays as it is. */
+  const withKey = async (c: Ctx, box: StoredMailbox): Promise<StoredMailbox> => {
+    if (box.ownAccount === undefined) return box;
+    const accessToken = await ownAccessToken(c, box.ownAccount, 'mail', { fetch: fetchImpl });
+    const auth = { type: 'oauth2' as const, accessToken };
+    return {
+      ...box,
+      smtp: { ...box.smtp, auth },
+      imap: box.imap === null ? null : { ...box.imap, auth },
+    };
+  };
+
   const smtp = new Map<string, { key: string; transport: SmtpTransport }>();
   const hangUp = (id: string) => {
     smtp.get(id)?.transport.close();
@@ -454,11 +517,12 @@ export function createBackground(
         throw new Error('Connect your mailbox in Settings > Connections to send email.');
       }
       const { id } = box.about;
-      const key = JSON.stringify(box.account.smtp);
+      const account = await withKey(ctx, box.account);
+      const key = JSON.stringify(account.smtp);
       let open = smtp.get(id);
       if (open?.key !== key) {
         hangUp(id);
-        open = { key, transport: makeSmtp(box.account.smtp) };
+        open = { key, transport: makeSmtp(account.smtp) };
         smtp.set(id, open);
       }
       return open.transport.send(fromBox(box.about, outgoing));
@@ -559,7 +623,10 @@ export function createBackground(
     invoices: () => true,
     scores: () => true,
     bookings: () =>
-      sendingBox(ctx) !== null || getCalendarFeeds(ctx).length > 0 || getSmsAccount(ctx) !== null,
+      sendingBox(ctx) !== null ||
+      getCalendarFeeds(ctx).length > 0 ||
+      getSmsAccount(ctx) !== null ||
+      hasOutsidePlace(ctx),
     service: () => true,
     publish: () => getRelayConnection(ctx) !== null,
     digest: () => sendingBox(ctx) !== null,
@@ -571,6 +638,8 @@ export function createBackground(
     rates: () => ratesAutoUpdate(ctx),
     feeds: () => hasFeeds(ctx),
     shops: () => hasShops(ctx),
+    social: () =>
+      hasPostsToSend(ctx) || hasPostsToCount(ctx) || readsSocialInbox(ctx) || readsMetaLeads(ctx),
     discord: () => readsDiscord(ctx),
     live: () => liveLinks.busy() || listLiveLinks(ctx).some((l) => l.active),
     places: () => addressLookupOn(ctx),
@@ -578,6 +647,8 @@ export function createBackground(
     agents: () => hasScheduledAgents(ctx),
     answers: () => getRelayConnection(ctx) !== null,
     texts: () => getSmsAccount(ctx) !== null,
+    calls: () => getSmsAccount(ctx) !== null && phoneSettings(ctx).twilio !== null,
+    voicemails: () => true,
     moods: () => chatModel !== null && ticketMoodOn(ctx) && aiStopped(ctx) === null && spare(),
     reach: () => reachSettings(ctx).slack || slackChat.busy() || reachWaiting(ctx),
   };
@@ -594,21 +665,32 @@ export function createBackground(
   /** What went wrong with each mailbox last time. */
   const mailProblems = new Map<string, string | null>();
 
+  const phoneWork = createPhoneWork(ctx, {
+    fetch: deps.fetch,
+    listener: deps.listener,
+    workspace: options.workspace,
+    model: () => (spare() ? chatModel : null),
+    registry,
+    sms,
+  });
   const work: Record<JobName, () => Promise<unknown>> = {
     automations: () => tick(ctx, registry),
     mailbox: async () => {
       const wrong: string[] = [];
       const boxes = listMailboxes(ctx);
       for (const box of boxes) {
-        const account = readMailbox(ctx, box.id);
-        if (account?.imap == null) continue;
+        const saved = readMailbox(ctx, box.id);
+        if (saved?.imap == null) continue;
         try {
+          const account = await withKey(ctx, saved);
+          if (account.imap === null) continue;
           const result = await check(ctx, account.imap, {
             newMailTickets: account.newMailTickets,
             ...(account.newMailContacts === undefined
               ? {}
               : { newMailContacts: account.newMailContacts }),
             ...(boxes.length === 1 ? {} : { mailboxId: box.id }),
+            ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
             ...(box.saveFrom === null || box.savingSince === null
               ? {}
               : {
@@ -671,13 +753,22 @@ export function createBackground(
     },
     bookings: async () => {
       if (getCalendarFeeds(ctx).length > 0) await syncBusyTimes(ctx, deps.fetch);
+      // A calendar that does not answer never holds up the emails; its problem is told after.
+      const away: unknown = !hasOutsidePlace(ctx)
+        ? null
+        : await syncOutside(ctx, { fetch: fetchImpl }).then(
+            () => null,
+            (error: unknown) => error,
+          );
       const mail = sendingBox(ctx) === null ? null : email;
+      if (mail !== null) await sendWithdrawalReceipts(ctx, mail);
       if (mail !== null) await sendBookingEmails(ctx, mail);
       await sendBookingReminders(ctx, {
         email: mail,
         sms: getSmsAccount(ctx) === null ? null : sms,
       });
       if (mail !== null) await sendReviewRequests(ctx, mail);
+      if (away !== null) throw away as Error;
     },
     service: () => {
       openRecurringTickets(ctx);
@@ -706,6 +797,8 @@ export function createBackground(
         await publishFileLinks(ctx, options.workspace, fetchImpl);
       }
       await publishQuotePages(ctx, fetchImpl);
+      await publishDocumentPages(ctx, fetchImpl);
+      await publishWithdrawPage(ctx, fetchImpl);
       await publishSignatures(ctx, fetchImpl);
       // Last: an older relay refuses files and plans, which must not hold up the rest.
       await portal();
@@ -756,6 +849,15 @@ export function createBackground(
       if (sendingBox(ctx) !== null) await sendBasketEmails(ctx, email, fresh);
       if (problems.length > 0) throw new Error(problems.join('; '));
     },
+    social: async () => {
+      // What goes wrong is told where people look for it: with the post, account or form.
+      const social = deps.fetch === undefined ? {} : { fetch: deps.fetch };
+      const { workspace } = options;
+      await publishDuePosts(ctx, { ...social, ...(workspace === undefined ? {} : { workspace }) });
+      await checkSocialInbox(ctx, social);
+      await checkMetaLeads(ctx, social);
+      await countPosts(ctx, social);
+    },
     places: () => lookUpNextPlace(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     details: async () => {
       keepDetailsCurrent(ctx, registry);
@@ -780,7 +882,11 @@ export function createBackground(
       await sendDueTexts(ctx, sms);
       await checkTextDeliveries(ctx, sms);
       if (options.workspace !== undefined) await collectTextFiles(ctx, options.workspace, sms);
+      // Last: the AI takes its time, and texts to a list should not wait for it.
+      await answerTexts(ctx, chatModel, sms);
     },
+    calls: phoneWork.calls,
+    voicemails: phoneWork.voicemails,
     moods: async () => {
       if (chatModel !== null) await readNextTicketMood(ctx, chatModel);
     },
@@ -858,7 +964,10 @@ export function createBackground(
   }
 
   async function signIn(c: Ctx, input: unknown, id = MAIN_MAILBOX): Promise<{ email: string }> {
-    const mailbox = mailboxFromInput(input as MailboxInput);
+    const mailbox =
+      typeof input === 'object' && input !== null && 'accountId' in input
+        ? mailboxFromAccount(c, input)
+        : mailboxFromInput(input as MailboxInput);
     const { user } = mailbox.smtp;
     if (id !== MAIN_MAILBOX) {
       // It sends from its own address, so the sign-in has to be one.
@@ -873,7 +982,7 @@ export function createBackground(
       }
     }
     // Sign in first, so a wrong password is caught now and not at the first send.
-    const transport = makeSmtp(mailbox.smtp);
+    const transport = makeSmtp((await withKey(c, mailbox)).smtp);
     try {
       await transport.verify();
     } catch (error) {

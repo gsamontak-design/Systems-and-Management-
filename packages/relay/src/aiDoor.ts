@@ -37,11 +37,15 @@ const notHere = () => fail(404, 'Not found');
 
 /* ------------------------------------------------------------------ the facts page */
 
+/** Web addresses in a line that is already safe HTML, as links to follow. */
+const withLinks = (html: string) =>
+  html.replace(/https:\/\/[^\s<>"']+/g, (url) => `<a href="${url}">${url}</a>`);
+
 function factsHtml(f: AiFactsData): string {
   const sections = f.sections
     .map(
       (s) =>
-        `<h2>${escapeHtml(s.title)}</h2><ul>${s.lines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}</ul>`,
+        `<h2>${escapeHtml(s.title)}</h2><ul>${s.lines.map((l) => `<li>${withLinks(escapeHtml(l))}</li>`).join('')}</ul>`,
     )
     .join('');
   // Data, not a script: browsers never run it. "<" is written so it can't end the block early.

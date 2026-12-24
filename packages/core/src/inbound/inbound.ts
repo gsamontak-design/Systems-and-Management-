@@ -6,6 +6,7 @@ import { normalizeEmail } from '../crm/normalize.js';
 import { unsubscribe } from '../channels/consent.js';
 import { recordEvent, type SamEvent } from '../events/events.js';
 import { findForm, submitForm } from '../forms/forms.js';
+import { findLeadForm, receiveGoogleLead } from '../marketing/leadForms.js';
 import { linkVisitor } from '../marketing/websiteVisits.js';
 import { hitKey, recordRobot, robotReason } from './robots.js';
 import { verifyInboundWebhook } from '../security/inboundWebhooks.js';
@@ -153,6 +154,9 @@ export function receiveWebhook(
     fallbackKey?: string | undefined;
   },
 ): SamEvent {
+  // Google's lead forms sign nothing: they carry their key inside (see leadForms.ts).
+  const leadForm = findLeadForm(ctx, input.hookId);
+  if (leadForm !== null) return receiveGoogleLead(ctx, leadForm, input.body, input.at);
   const hook = verifyInboundWebhook(ctx, input.hookId, input.body, input.signature);
   let payload: unknown;
   try {

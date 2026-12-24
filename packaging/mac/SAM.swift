@@ -186,7 +186,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
         if isSam(url) {
             decisionHandler(.allow)
-        } else if url.scheme == "http" || url.scheme == "https" || url.scheme == "mailto" {
+        } else if ["http", "https", "mailto", "tel"].contains(url.scheme) {
+            // tel: goes to the app for calls on this Mac, which asks before it calls.
             NSWorkspace.shared.open(url)
             decisionHandler(.cancel)
         } else {

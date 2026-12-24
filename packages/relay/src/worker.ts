@@ -12,7 +12,7 @@ import { SiteStore, type SqlLike } from './store.js';
  * what arrived and keeps it on the client's own computer; the relay then forgets it.
  *
  *   /s/<site>/...                     public (see site.ts)
- *   /v1/sites/<site>/inbox|ack|config|ai|chat|help|booking|pages|popups|surveys|forms|portal|quotes|status  the client's app, with its pull key
+ *   /v1/sites/<site>/inbox|ack|config|ai|chat|help|booking|pages|popups|surveys|forms|portal|quotes|checks|withdraw|status  the client's app, with its pull key
  *   /v1/sites/<site>/documents[/<id>]  the same, for files shared by private link
  *   /v1/sites/<site>/signing[/<id>]    the same, for documents to sign
  *   /v1/sites/<site>/portal/files[/<id>], /portal/uploads/<id>  files in the customer portal
@@ -59,6 +59,7 @@ async function forward(env: Env, siteId: string, scope: Scope, path: string, req
       '/forms',
       '/portal',
       '/quotes',
+      '/checks',
       '/status',
       '/ai',
       '/outside/answer',
@@ -89,7 +90,7 @@ async function forward(env: Env, siteId: string, scope: Scope, path: string, req
 const SITE = '([A-Za-z0-9_-]{16,64})';
 const PUBLIC = new RegExp(`^/s/${SITE}(/.*)$`);
 const OWNER = new RegExp(
-  `^/v1/sites/${SITE}(/(?:inbox|ack|config|live|ai|chat(?:/files/[A-Za-z0-9_-]{1,64})?|help|booking|pages|popups|surveys|forms|portal(?:/files(?:/[0-9a-f]{64})?|/uploads/[A-Za-z0-9_-]{1,64})?|quotes|status|hooks/(?:next|answer)|outside(?:/(?:next|answer|push))?|(?:documents|signing)(?:/[0-9a-f]{64})?))$`,
+  `^/v1/sites/${SITE}(/(?:inbox|ack|config|live|ai|chat(?:/files/[A-Za-z0-9_-]{1,64})?|help|booking|pages|popups|surveys|forms|portal(?:/files(?:/[0-9a-f]{64})?|/uploads/[A-Za-z0-9_-]{1,64})?|quotes|checks|withdraw|status|hooks/(?:next|answer)|outside(?:/(?:next|answer|push))?|(?:documents|signing)(?:/[0-9a-f]{64})?))$`,
 );
 
 const WELL_KNOWN = new RegExp(

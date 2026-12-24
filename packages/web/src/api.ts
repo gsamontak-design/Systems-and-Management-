@@ -738,7 +738,9 @@ export interface ServiceContract {
   productId: string | null;
   productName: string | null;
   notes: string | null;
-  status: 'upcoming' | 'running' | 'ended';
+  monthlyCents: number | null;
+  monthlyCurrency: string | null;
+  status: 'upcoming' | 'running' | 'paused' | 'ended';
   current: { start: string; end: string | null; used: number; left: number } | null;
   nearlyUsed: boolean;
   endingSoon: boolean;

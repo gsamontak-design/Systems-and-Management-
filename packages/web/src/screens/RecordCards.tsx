@@ -1,9 +1,11 @@
+import { CloudFiles } from './CloudFiles.js';
 import { restoreLink } from './Restore.js';
 import { useState } from 'react';
 import { ago, call, day, downloadFrom, when, type RecordChange, type Task } from '../api.js';
 import { show } from '../kit.js';
 import { Card, Empty, ErrorNote, useAction, useLoad } from '../ui.js';
 import { AiBadge } from '../care.js';
+import { callCost, talkTime } from './CallCard.js';
 import { useTeam } from '../owners.js';
 import { UndoOne } from './AiControl.js';
 import { FileLinks } from './FileLinks.js';
@@ -202,6 +204,13 @@ export function TimelineCard({ items, error }: { items: SamEvent[]; error: strin
                 {' '}
                 · {typeof e.properties.outcome === 'string' ? e.properties.outcome : ''}
                 {typeof e.properties.by === 'string' ? ` by ${e.properties.by}` : ''}
+                {typeof e.properties.seconds === 'number'
+                  ? `, ${talkTime(e.properties.seconds)}`
+                  : ''}
+                {typeof e.properties.costMicros === 'number' &&
+                typeof e.properties.currency === 'string'
+                  ? `, ${callCost(e.properties.costMicros, e.properties.currency)}`
+                  : ''}
                 {typeof e.properties.notes === 'string' ? `: ${e.properties.notes}` : ''}
               </span>
             ) : null}
@@ -337,6 +346,7 @@ export function FilesCard({
           />
         </label>
       ) : null}
+      <CloudFiles recordType={recordType} recordId={recordId} can={can} copied={files.reload} />
       <ErrorNote error={action.error ?? files.error} />
       {files.data?.length === 0 ? <Empty>No files yet.</Empty> : null}
       {online?.live === false ? (

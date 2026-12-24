@@ -11,6 +11,7 @@ import { requirePermission, type User } from '../team/users.js';
 import { approvalReason, getApprovalRule } from './approvals.js';
 import { applyPicks, checkChoices, hasChoices, worstTotals } from './choices.js';
 import { signTrackingToken, verifyTrackingToken } from '../security/tracking.js';
+import { checkParagraphs, giveCode } from './documentCodes.js';
 import { getSettings } from '../settings/settings.js';
 import {
   addDays,
@@ -427,6 +428,7 @@ export async function sendQuote(
   const settings = needSettings(ctx);
   const q = sendableQuote(ctx, id);
   const contact = getContact(ctx, q.contactId);
+  giveCode(ctx, 'quote', q.id);
   const link = signUrl ?? quoteLink(ctx, q);
   const intro: Paragraph[] = [
     `Hi ${contact.firstName ?? 'there'},`,
@@ -448,6 +450,7 @@ export async function sendQuote(
                 : 'Accept or decline the quote',
           url: link,
         },
+    ...checkParagraphs(ctx, 'quote', q.id),
   ];
   const message = await sendDocumentEmail(ctx, transport, {
     contactId: contact.id,

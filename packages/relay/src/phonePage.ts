@@ -12,6 +12,8 @@ const SCRIPT = String.raw`(function () {
   var status = document.getElementById('status');
   var DB = 'sam-phone:' + location.pathname;
   var saved = null, tab = 'today';
+  // The person being called with this phone, and whether another app may open over this page.
+  var calling = null, sending = false;
 
   // ---- Kept on this phone: its key, its number and nothing about customers ----
   function idb(mode, work) {
@@ -120,7 +122,7 @@ const SCRIPT = String.raw`(function () {
     for (var i = 2; i < arguments.length; i++) if (arguments[i] !== null) el.append(arguments[i]);
     return el;
   }
-  function show() { main.replaceChildren.apply(main, arguments); }
+  function show() { main.replaceChildren.apply(main, Array.prototype.filter.call(arguments, Boolean)); }
   function say(text) { status.textContent = text; }
   async function attempt(work) {
     say('One moment…');
@@ -180,7 +182,7 @@ const SCRIPT = String.raw`(function () {
       form(async function () {
         var r = await ask('unlock', { pin: pin.input.value });
         pin.input.value = '';
-        if (r.ok) return go(tab);
+        if (r.ok) return calling ? result(calling) : go(tab);
         if (r.left === 0) throw new Problem('That was the fifth wrong PIN. Connect this phone again from your computer.', true);
         throw new Problem('Wrong PIN. ' + r.left + (r.left === 1 ? ' try' : ' tries') + ' left.');
       }, pin.row, h('button', { className: 'main' }, 'Unlock')));
@@ -192,7 +194,15 @@ const SCRIPT = String.raw`(function () {
       var end = new Date(); end.setHours(23, 59, 59, 999);
       var tasks = (await ask('tasks', { status: 'open', dueBefore: end.toISOString(), limit: 50 })).items;
       var news = (await ask('notifications')).items.slice(0, 10);
-      return [h('h1', {}, 'Today'), h('h2', {}, 'To do'),
+      var missed = await ask('missedCalls').catch(function (e) { if (!e.message) throw e; return null; });
+      return [h('h1', {}, 'Today'),
+        missed && missed.waiting.length ? h('h2', {}, 'Calls to return') : null,
+        missed && missed.waiting.length ? list(missed.waiting.slice(0, 20).map(function (m) {
+          var who = m.contactId && { id: m.contactId, name: m.name || m.number };
+          return h('li', {}, h('strong', {}, m.name || m.number || 'Number not shown'), h('small', {}, 'Called ' + when(m.lastAt)), who && m.number ? callLink(who, m.number) : null);
+        })) : null,
+        missed ? button('Add a recording', async function () { recording(null); }) : null,
+        h('h2', {}, 'To do'),
         tasks.length === 0 ? none('Nothing is due today.') : h.apply(null, ['ul', {}].concat(tasks.map(function (t) {
           var li = h('li', {}, h('strong', {}, t.title), h('small', {}, t.dueAt ? 'Due ' + when(t.dueAt) : ''),
             button('Done', async function () { await ask('setTaskDone', { id: t.id, done: true }); li.remove(); }));
@@ -255,11 +265,63 @@ const SCRIPT = String.raw`(function () {
         }))];
     },
   };
+  function list(items, empty) { return items.length ? h.apply(null, ['ul', {}].concat(items)) : none(empty); }
+  // SAM can't hear or see a call made with this phone, so it asks afterwards.
+  function callLink(who, number) {
+    return h('a', { href: 'tel:' + number.replace(/[^+0-9]/g, ''), onclick: function () { calling = who; } }, 'Call ' + number);
+  }
+  function result(who) {
+    var how = h('select', { id: 'outcome', required: true });
+    [['', 'Choose one'], ['connected', 'Reached them'], ['no answer', 'No answer'], ['left voicemail', 'Left a message'], ['busy', 'Busy'], ['wrong number', 'Wrong number']].forEach(function (o) { how.append(h('option', { value: o[0] }, o[1])); });
+    var note = h('textarea', { id: 'said', rows: 4, maxLength: 5000 });
+    var next = field('Next task, if there is one', { id: 'next', maxLength: 200, placeholder: 'Send the quote' }), day = field('Due on', { id: 'due', type: 'date' });
+    nav.hidden = false;
+    show(h('h1', {}, 'How did the call go?'), h('p', {}, who.name), none('SAM can’t see calls made with this phone, so it does not know how long it took or how it went.'),
+      form(async function () {
+        var r = { contactId: who.id, outcome: how.value };
+        if (note.value.trim()) r.note = note.value.trim();
+        if (next.input.value.trim()) {
+          r.task = { title: next.input.value.trim() };
+          if (day.input.value) r.task.dueAt = new Date(day.input.value + 'T09:00').toISOString();
+        }
+        await ask('saveCallResult', { result: r });
+        calling = null;
+        await contact(who.id);
+        say('Saved.');
+      }, h('label', {}, 'What happened', how), h('label', {}, 'Note', note), next.row, day.row,
+      h('div', { className: 'row' }, h('button', { className: 'main' }, 'Save'), button('I did not call', async function () { calling = null; await contact(who.id); }))));
+    scrollTo(0, 0);
+  }
+  var PIECE = 65536, MOST = 30 * 1024 * 1024;
+  function recording(who) {
+    sending = true;
+    var file = h('input', { type: 'file', id: 'sound', accept: 'audio/*,.m4a,.mp3,.wav', required: true });
+    var title = field('What was it about?', { id: 'about', maxLength: 200, required: true, placeholder: 'Meeting about the garden' });
+    show(button('Back', function () { return who ? contact(who.id) : go(tab); }), h('h1', {}, 'Add a recording'),
+      who ? h('p', {}, 'With ' + who.name) : null,
+      h('p', {}, 'Record the meeting with your phone’s own recorder. On an iPhone that is Voice Memos: open the recording, choose Share, then Save to Files, and pick it here. Tell everyone in the room before you record.'),
+      form(async function () {
+        var f = file.files[0];
+        if (f.size > MOST) throw new Problem('The recording is larger than 30 MB. Add it at your computer.');
+        for (var at = 0; at < f.size; at += PIECE) {
+          say('Sending: ' + Math.floor(at * 100 / f.size) + '%. Keep this page open.');
+          await ask('soundPart', { at: at, data: b64(await f.slice(at, at + PIECE).arrayBuffer()) });
+        }
+        await ask('soundDone', { size: f.size, name: f.name, title: title.input.value.trim(), contactId: who ? who.id : null });
+        show(h('h1', {}, 'The recording is at your computer'), h('p', {}, 'SAM writes it down there. You find it under Call notes.'), button('Done', function () { return who ? contact(who.id) : go(tab); }, 'main'));
+        say('');
+      }, h('label', {}, 'Recording (up to 30 MB)', file), title.row, h('button', { className: 'main' }, 'Send to SAM')));
+    scrollTo(0, 0);
+  }
   async function contact(id) {
-    var d = await ask('contact', { id: id }), c = d.contact;
+    sending = false;
+    var d = await ask('contact', { id: id }), c = d.contact, who = { id: id, name: nameOf(c) };
+    // An older SAM at the computer does not know these yet.
+    var i = await ask('callInfo', { contactId: id }).catch(function (e) { if (!e.message) throw e; return null; });
     show(button('Back', function () { return go(tab); }), h('h1', {}, nameOf(c)),
       d.company ? h('p', {}, d.company.name) : null,
-      c.phone ? h('p', {}, h('a', { href: 'tel:' + c.phone.replace(/[^+0-9]/g, '') }, c.phone)) : null,
+      c.phone && i && i.blocked ? h('p', {}, i.blocked + '.') : c.phone ? h('p', {}, callLink(who, i && i.dial ? i.dial : c.phone)) : null,
+      i ? h('div', { className: 'row' }, button('Save how a call went', async function () { result(who); }), button('Add a recording', async function () { recording(who); })) : null,
       c.email ? h('p', {}, h('a', { href: 'mailto:' + encodeURIComponent(c.email) }, c.email)) : null,
       h('h2', {}, 'Notes'),
       d.notes && d.notes.length ? h.apply(null, ['ul', {}].concat(d.notes.slice(0, 10).map(function (n) { return h('li', { className: 'pre' }, n.body, h('small', {}, when(n.createdAt))); }))) : none('No notes.'));
@@ -276,7 +338,7 @@ const SCRIPT = String.raw`(function () {
     say('Notifications are on.');
   }
   async function go(name) {
-    tab = name;
+    tab = name; sending = false;
     var parts = await tabs[name]();
     nav.hidden = false;
     nav.querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-current', b.dataset.tab === name ? 'page' : 'false'); });
@@ -292,7 +354,9 @@ const SCRIPT = String.raw`(function () {
   nav.addEventListener('click', function (e) { if (e.target.dataset.tab) attempt(function () { return go(e.target.dataset.tab); }); });
   document.addEventListener('visibilitychange', function () {
     // Nothing about customers stays on screen for whoever picks the phone up next.
+    if (sending) return;
     if (document.hidden) { if (!nav.hidden) show(); }
+    else if (saved && !nav.hidden && calling) attempt(async function () { if ((await ask('hello')).unlocked) result(calling); else showUnlock(); });
     else if (saved && !nav.hidden) attempt(function () { return go(tab); });
   });
   idb('readonly', function (s) { return s.get('me'); }).then(function (v) {
@@ -322,7 +386,7 @@ const STYLE = `:root{color-scheme:light dark;--line:#d5d5d8;--main:#1d4ed8;--mut
 main{max-width:34rem;margin:0 auto;padding:12px 16px;overflow-wrap:anywhere}h1{font-size:1.6rem;margin:.4em 0}h2{font-size:1.05rem;margin:1.4em 0 .3em}
 #status{max-width:34rem;margin:0 auto;padding:8px 16px;min-height:2.4em}
 ul{list-style:none;margin:0;padding:0}li{border-bottom:1px solid var(--line);padding:12px 0}small{display:block;color:var(--muted)}.muted{color:var(--muted)}.pre{white-space:pre-wrap}
-label{display:block;margin:12px 0}input:not([type=checkbox]){display:block;width:100%;font:inherit;padding:12px;margin-top:4px;border:1px solid var(--line);border-radius:10px}
+label{display:block;margin:12px 0}input:not([type=checkbox]),select,textarea{background:Canvas;color:inherit;display:block;width:100%;font:inherit;padding:12px;margin-top:4px;border:1px solid var(--line);border-radius:10px}
 .check{display:flex;gap:10px;align-items:center}.check input{width:22px;height:22px}
 button{font:inherit;min-height:44px;padding:8px 16px;border-radius:10px;border:1px solid var(--line);background:none;color:inherit}button.main{background:var(--main);border-color:var(--main);color:Canvas}button:disabled{opacity:.5}
 a{color:var(--main);display:inline-block;padding:4px 0}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid var(--line);white-space:pre-wrap}

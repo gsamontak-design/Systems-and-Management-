@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { call, downloadFrom, when } from '../api.js';
 import { Card, Empty, ErrorNote, Field, go, Header, Loading, useAction, useLoad } from '../ui.js';
+import { TalkNumbers } from './CallCard.js';
 import { ContactTabs } from './ContactTools.js';
 import { Recorder, type Recording } from './Recorder.js';
 import { base64, size } from './RecordCards.js';
@@ -506,6 +507,9 @@ export function CallNotePage({ id, can }: { id: string; can: Can }) {
           <SuggestionList items={suggestions} can={can} changed={reload} />
         </Card>
       )}
+      {n.transcript !== null && can('callNumbers') ? (
+        <TalkNumbers key={n.transcript} noteId={id} />
+      ) : null}
       <Card title="What was said">
         {n.transcript === null && text === null ? (
           <Empty>Not written down yet.</Empty>

@@ -8,7 +8,7 @@ type Can = (op: string) => boolean;
 // ---------------------------------------------------------------- Approve before publishing
 
 interface ContentApproval {
-  kind: 'email' | 'page';
+  kind: 'email' | 'page' | 'post';
   id: string;
   name: string;
   status: 'pending' | 'approved' | 'rejected' | null;
@@ -25,7 +25,7 @@ export function ApprovalBar({
   updatedAt,
   can,
 }: {
-  kind: 'email' | 'page';
+  kind: 'email' | 'page' | 'post';
   id: string;
   /** The version on screen: a yes only counts for what the admin has seen. */
   updatedAt: string;
@@ -38,7 +38,12 @@ export function ApprovalBar({
   const [note, setNote] = useState('');
   if (a.data?.on !== true) return <ErrorNote error={a.error} />;
   const { status, requestedByName, decidedByName } = a.data;
-  const what = kind === 'email' ? 'email is sent' : 'page (or a change to it) goes live';
+  const what =
+    kind === 'email'
+      ? 'email is sent'
+      : kind === 'page'
+        ? 'page (or a change to it) goes live'
+        : 'post is put up by SAM';
   const decide = (decision: string) =>
     call('decideContentApproval', { kind, id, decision, note, updatedAt });
   return (
@@ -97,7 +102,7 @@ export function MarketingApprovalCard({ can }: { can: Can }) {
   if (data.data === null) return <ErrorNote error={data.error} />;
   const { on, items } = data.data;
   return (
-    <Card title="Emails and landing pages">
+    <Card title="Emails, landing pages and social posts">
       <label className="check">
         <input
           type="checkbox"
@@ -108,18 +113,20 @@ export function MarketingApprovalCard({ can }: { can: Can }) {
             void run(() => call('setMarketingApproval', { on: next })).then(data.reload);
           }}
         />
-        Marketing emails and landing pages need an admin's yes before they go out
+        Marketing emails, landing pages and posts SAM puts up need an admin's yes first
       </label>
       <ErrorNote error={error} />
       {!on ? null : items.length === 0 ? (
-        <Empty>No email or page is waiting.</Empty>
+        <Empty>Nothing is waiting.</Empty>
       ) : (
         <ul className="list">
           {items.map((i) => (
             <li key={`${i.kind}:${i.id}`}>
-              <a href={`#/${i.kind === 'email' ? 'emails' : 'pages'}/${i.id}`}>{i.name}</a>{' '}
+              <a href={`#/${{ email: 'emails', page: 'pages', post: 'posts' }[i.kind]}/${i.id}`}>
+                {i.name}
+              </a>{' '}
               <span className="muted small">
-                {i.kind === 'email' ? 'email' : 'landing page'} · asked by{' '}
+                {{ email: 'email', page: 'landing page', post: 'social post' }[i.kind]} · asked by{' '}
                 {i.requestedByName ?? 'someone'} · {when(i.requestedAt)}
               </span>
             </li>

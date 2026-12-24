@@ -287,11 +287,16 @@ function cleanCells(table: LookupTable, input: unknown): Record<string, string> 
   ) as Record<string, string>;
 }
 
-function insertRow(ctx: Ctx, table: LookupTable, values: Record<string, string>): LookupRow {
-  if (table.rows >= MAX_TABLE_ROWS) {
+function insertRow(
+  ctx: Ctx,
+  table: LookupTable,
+  values: Record<string, string>,
+  most = MAX_TABLE_ROWS,
+): LookupRow {
+  if (table.rows >= most) {
     throw new SamError(
       'CONFLICT',
-      `“${table.name}” is full: a table holds at most ${String(MAX_TABLE_ROWS)} rows`,
+      `“${table.name}” is full: ${most < MAX_TABLE_ROWS ? 'it may hold' : 'a table holds'} at most ${String(most)} rows`,
     );
   }
   if (Object.keys(values).length === 0) throw new SamError('VALIDATION', 'The row is empty');
@@ -462,6 +467,25 @@ function stepTable(ctx: Ctx, p: Parameters<typeof tableProblem>[1]): LookupTable
   return getLookupTable(ctx, p.table);
 }
 
+/**
+ * Finds the row whose `column` is `value` and changes its other cells, or adds it when there is
+ * none, up to `most` rows.
+ */
+export function upsertLookupRow(
+  ctx: Ctx,
+  table: LookupTable,
+  p: { column: string; value: string; set: Record<string, string> },
+  most?: number,
+): { added: boolean } {
+  stepTable(ctx, { ...p, table: table.id });
+  const row = matchRow(ctx, table, p.column, p.value);
+  // Whichever row it is, a retry finds it again by its value, so nothing is added twice.
+  const cells = cleanCells(table, { [p.column]: p.value, ...row?.values, ...p.set });
+  if (row === null) insertRow(ctx, table, cells, most);
+  else writeRow(ctx, row.id, cells);
+  return { added: row === null };
+}
+
 export function registerLookupSteps(registry: ActionRegistry): ActionRegistry {
   return registry
     .register({
@@ -497,12 +521,8 @@ export function registerLookupSteps(registry: ActionRegistry): ActionRegistry {
           throw new SamError('VALIDATION', 'The value to find the row by is empty');
         }
         const set = fillDeep(p.set ?? {}, values) as Record<string, string>;
-        const row = matchRow(ac.ctx, table, p.column, key);
-        // Whichever row it is, a retry finds it again by its value, so nothing is added twice.
-        const cells = cleanCells(table, { [p.column]: key, ...row?.values, ...set });
-        if (row === null) insertRow(ac.ctx, table, cells);
-        else writeRow(ac.ctx, row.id, cells);
-        return { added: row === null ? 'yes' : 'no' };
+        const { added } = upsertLookupRow(ac.ctx, table, { column: p.column, value: key, set });
+        return { added: added ? 'yes' : 'no' };
       },
     });
 }

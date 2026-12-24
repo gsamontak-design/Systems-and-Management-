@@ -45,6 +45,10 @@ import {
 } from './screens/ContactTools.js';
 import { AddressCheckPage } from './screens/EmailExtras.js';
 import { DealPage, Deals } from './screens/Deals.js';
+import { Accounting } from './screens/Accounting.js';
+import { BankFiles } from './screens/BankFiles.js';
+import { Withdrawals } from './screens/Withdrawals.js';
+import { WaysToPay } from './screens/WaysToPay.js';
 import { MoneyReports, Renewals } from './screens/MoneyExtras.js';
 import {
   ArticlePage,
@@ -84,6 +88,8 @@ import { Shops } from './screens/Shops.js';
 import { AllConnections } from './screens/AllConnections.js';
 import { BrowserAddon } from './screens/BrowserAddon.js';
 import { MoveIn } from './screens/MoveIn.js';
+import { OwnAccounts } from './screens/OwnAccounts.js';
+import { OwnSignInButtons } from './screens/OwnSignIn.js';
 import { StarterPacks } from './screens/StarterPacks.js';
 import { PurchaseOrderPage, PurchaseOrders, Stock, Suppliers } from './screens/Stock.js';
 import { ProjectPage, Projects } from './screens/Projects.js';
@@ -112,6 +118,7 @@ import { AiReach } from './screens/AiReach.js';
 import { PicturesPage } from './screens/Pictures.js';
 import { AiControl, AiStoppedNote } from './screens/AiControl.js';
 import { DataQuality } from './screens/DataQuality.js';
+import { Calls } from './screens/Calls.js';
 import { CallNotePage, CallNotes } from './screens/CallNotes.js';
 import { Approvals } from './screens/Approvals.js';
 import { AiVisitors } from './screens/AiVisitors.js';
@@ -136,6 +143,8 @@ import { rememberLanguage, savedLanguage } from './language.js';
 import { StillEnglish } from './screens/Language.js';
 import { LogSending } from './screens/LogSending.js';
 import { MarketingCalendar } from './screens/Calendar.js';
+import { SocialPage } from './screens/Social.js';
+import { PostPage } from './screens/SocialPost.js';
 import { Notifications, type NotificationList } from './screens/Notifications.js';
 
 export interface Me {
@@ -231,6 +240,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'scripts', label: 'Call scripts', needs: 'playbooks', hidden: true, group: 'contacts' },
   { path: 'health', label: 'Health', needs: 'customersHealth', hidden: true, group: 'contacts' },
   { path: 'map', label: 'Map', needs: 'customerMap', hidden: true, group: 'contacts' },
+  { path: 'calls', label: 'Calls', needs: 'missedCalls', hidden: true, group: 'contacts' },
   {
     path: 'call-notes',
     label: 'Call notes',
@@ -267,6 +277,14 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     hidden: true,
     group: 'emails',
   },
+  {
+    path: 'social',
+    label: 'Social and advertising',
+    needs: 'socialAccounts',
+    hidden: true,
+    group: 'emails',
+  },
+  { path: 'posts', label: 'Calendar', needs: 'socialPostTools', hidden: true, group: 'emails' },
   { path: 'found', label: 'Being found', needs: 'siteChecks', hidden: true, group: 'emails' },
   { path: 'pictures', label: 'Pictures', needs: 'pictureIdea', hidden: true, group: 'emails' },
   {
@@ -346,6 +364,22 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'money',
   },
   { path: 'expenses', label: 'Expenses', needs: 'expenses', hidden: true, group: 'money' },
+  {
+    path: 'bank-payments',
+    label: 'Bank payments',
+    needs: 'bankFiles',
+    hidden: true,
+    group: 'money',
+  },
+  {
+    path: 'accounting',
+    label: 'Accounting files',
+    needs: 'accounting',
+    hidden: true,
+    group: 'money',
+  },
+  { path: 'withdrawals', label: 'Withdrawals', needs: 'withdrawals', hidden: true, group: 'money' },
+  { path: 'ways-to-pay', label: 'Ways to pay', needs: 'payDetails', hidden: true, group: 'money' },
   {
     path: 'money-reports',
     label: 'Tax and profit',
@@ -464,6 +498,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'settings',
   },
   { path: 'hooks', label: 'Webhooks', needs: 'inboundWebhooks', hidden: true, group: 'settings' },
+  {
+    path: 'google-microsoft',
+    label: 'Google and Microsoft',
+    needs: 'ownApps',
+    hidden: true,
+    group: 'settings',
+  },
   { path: 'logs', label: 'Send logs', needs: 'logTargets', hidden: true, group: 'settings' },
   { path: 'activity', label: 'Activity', needs: 'activity' },
   { path: 'guide', label: 'Guide', needs: 'overview', hidden: true },
@@ -608,6 +649,18 @@ export function App() {
       page =
         id === undefined ? <PurchaseOrders can={can} /> : <PurchaseOrderPage id={id} can={can} />;
       break;
+    case 'bank-payments':
+      page = <BankFiles can={can} />;
+      break;
+    case 'accounting':
+      page = <Accounting can={can} />;
+      break;
+    case 'withdrawals':
+      page = <Withdrawals can={can} />;
+      break;
+    case 'ways-to-pay':
+      page = <WaysToPay can={can} />;
+      break;
     case 'money-reports':
       page = <MoneyReports can={can} />;
       break;
@@ -641,6 +694,12 @@ export function App() {
       break;
     case 'calendar':
       page = <MarketingCalendar can={can} />;
+      break;
+    case 'social':
+      page = <SocialPage can={can} />;
+      break;
+    case 'posts':
+      page = id === undefined ? <MarketingCalendar can={can} /> : <PostPage id={id} can={can} />;
       break;
     case 'gatherings':
       page = id === undefined ? <Gatherings can={can} /> : <GatheringPage id={id} can={can} />;
@@ -773,6 +832,9 @@ export function App() {
     case 'approvals':
       page = <Approvals can={can} />;
       break;
+    case 'calls':
+      page = <Calls can={can} id={id} />;
+      break;
     case 'call-notes':
       page =
         id === undefined || id.startsWith('new-') ? (
@@ -822,6 +884,9 @@ export function App() {
       break;
     case 'keys':
       page = <ApiKeys can={can} />;
+      break;
+    case 'google-microsoft':
+      page = <OwnAccounts can={can} />;
       break;
     case 'logs':
       page = <LogSending can={can} />;
@@ -1066,6 +1131,7 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           {setup ? 'Create account' : 'Sign in'}
         </button>
         {setup ? null : <PasskeySignIn onDone={onDone} />}
+        {setup ? null : <OwnSignInButtons onDone={onDone} />}
       </form>
     </div>
   );

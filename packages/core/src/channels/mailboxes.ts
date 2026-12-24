@@ -26,6 +26,8 @@ export interface MailboxInfo {
   name: string;
   /** Null when its password has to be entered again. */
   email: string | null;
+  /** The Google or Microsoft account it signs in with, or null with a password. */
+  accountId: string | null;
   /** Whose email it sends, or null for one of the business or a brand. */
   userId: string | null;
   fromName: string | null;
@@ -64,13 +66,15 @@ export function listMailboxes(ctx: Ctx): MailboxInfo[] {
     const id = key === 'mailbox_account' ? MAIN_MAILBOX : key.slice('mailbox_account:'.length);
     const secret = readSecret(ctx, key);
     const row = rows.get(id);
+    const saved =
+      secret === null
+        ? null
+        : (JSON.parse(secret) as { smtp?: { user?: string }; ownAccount?: string });
     return {
       id,
       name: row?.name ?? 'Main mailbox',
-      email:
-        secret === null
-          ? null
-          : ((JSON.parse(secret) as { smtp?: { user?: string } }).smtp?.user ?? null),
+      email: saved?.smtp?.user ?? null,
+      accountId: saved?.ownAccount ?? null,
       userId: row?.user_id ?? null,
       fromName: row?.from_name ?? null,
       isDefault: row?.is_default === 1,

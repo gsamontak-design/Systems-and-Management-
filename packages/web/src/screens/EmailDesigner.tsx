@@ -116,7 +116,7 @@ function Pic({ src, alt }: { src: string; alt: string }) {
 }
 
 /** Makes a big photo small enough for email (1200 px wide at most); GIFs stay as they are. */
-async function shrink(file: File): Promise<{ name: string; data: string }> {
+export async function shrink(file: File): Promise<{ name: string; data: string }> {
   if (file.type === 'image/gif' || file.size < 300 * 1024) {
     return { name: file.name, data: await base64(file) };
   }

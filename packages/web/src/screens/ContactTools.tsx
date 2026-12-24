@@ -48,6 +48,7 @@ import { CustomerValueCard } from './WorkReports.js';
 import { SimilarPeopleCard } from './MarketingExtras.js';
 import { ContactPicker } from './Marketing.js';
 import { CallNotesCard } from './CallNotes.js';
+import { AdConsentLine } from './Social.js';
 import { STAGES, stageText } from '../stages.js';
 import { OwnerSelect, useTeam } from '../owners.js';
 import { AiBadge, BulkLabels, LabelChips, LabelFilter, RecordLabels } from '../care.js';
@@ -70,6 +71,7 @@ export function ContactTabs({ current, can }: { current: string; can: Can }) {
         { path: 'quality', label: 'Data quality', show: can('dataQuality') },
         { path: 'email-check', label: 'Email check', show: can('checkAddresses') },
         { path: 'fields', label: 'Fields', show: can('defineCustomField') },
+        { path: 'calls', label: 'Calls', show: can('missedCalls') },
         { path: 'call-notes', label: 'Call notes', show: can('callNotes') },
         { path: 'scripts', label: 'Call scripts', show: can('playbooks') },
         { path: 'health', label: 'Customer health', show: can('customersHealth') },
@@ -1902,6 +1904,7 @@ export function ConsentCard({ contactId, can }: { contactId: string; can: Can })
         </Field>
       ) : null}
       <ErrorNote error={error} />
+      <AdConsentLine contactId={contactId} can={can} />
     </Card>
   );
 }

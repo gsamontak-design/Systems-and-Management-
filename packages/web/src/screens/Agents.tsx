@@ -13,6 +13,7 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { AgentTablesCard, DeleteCard } from './AgentTables.js';
 import type { ToolRule } from './AgentTools.js';
 import { AutomationTabs } from './AutomationData.js';
 
@@ -494,17 +495,8 @@ export function AgentPage({ id, can }: { id: string; can: Can }) {
         </ul>
       </Card>
       <NotesCard key={agent.memory} agent={agent} done={reload} />
-      <Card title="Delete this agent">
-        <p className="muted">Its results and notes go too. What it changed in SAM stays.</p>
-        <ActionButton
-          label="Delete agent"
-          confirm={`Delete “${agent.name}” with its results and notes?`}
-          run={() => call('deleteAiAgent', { id })}
-          done={() => {
-            go('/agents');
-          }}
-        />
-      </Card>
+      <AgentTablesCard agentId={id} />
+      <DeleteCard agent={agent} />
     </>,
     <>
       <button

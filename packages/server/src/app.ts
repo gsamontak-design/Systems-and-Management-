@@ -188,18 +188,18 @@ export async function startApp(
             ),
           ),
         );
+  const listener =
+    options.deps?.listener ??
+    (options.speechHelper === undefined ? undefined : macListener(options.speechHelper));
   const background = createBackground(ctx, {
     model: options.model,
     chatModel: model,
     engine,
     ...(options.onError === undefined ? {} : { onError: (_job, e) => options.onError?.(e) }),
-    ...(options.deps === undefined ? {} : { deps: options.deps }),
+    deps: { ...options.deps, ...(listener === undefined ? {} : { listener }) },
     workspace,
   });
   const registry = options.registry ?? background.registry;
-  const listener =
-    options.deps?.listener ??
-    (options.speechHelper === undefined ? undefined : macListener(options.speechHelper));
   const practice = createPractice({
     ctx,
     workspace,

@@ -14,7 +14,9 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { TextAiCard } from './FrontDesk.js';
 import { SupportTabs } from './Service.js';
+import { SocialAnswer } from './Social.js';
 import { SnippetPicker } from './Snippets.js';
 import { HeldTexts, TextAnswer, type TextDetails, TextPictures } from './Texts.js';
 
@@ -24,7 +26,7 @@ interface Conversation {
   id: string;
   contactId: string | null;
   contactName: string;
-  channel: 'email' | 'sms' | 'whatsapp';
+  channel: 'email' | 'sms' | 'whatsapp' | 'facebook' | 'instagram' | 'telegram';
   mailboxName: string | null;
   subject: string;
   assigneeId: string | null;
@@ -102,10 +104,13 @@ export function TeamInbox({ can }: { can: Can }) {
             setLimit(STEP);
           }}
         >
-          <option value="">Email and texts</option>
+          <option value="">Everywhere</option>
           <option value="email">Email</option>
           <option value="sms">Texts</option>
           <option value="whatsapp">WhatsApp</option>
+          <option value="facebook">Facebook</option>
+          <option value="instagram">Instagram</option>
+          <option value="telegram">Telegram</option>
         </select>
         <OwnerFilter
           team={team}
@@ -158,7 +163,8 @@ export function TeamInbox({ can }: { can: Can }) {
                   in <a href="#/settings">Settings</a>
                 </>
               ) : null}
-              . So do texts, once Twilio is connected.
+              . So do texts, once Twilio is connected, and messages on{' '}
+              <a href="#/social">Facebook, Instagram and Telegram</a>.
             </>
           )}
         </Empty>
@@ -272,7 +278,8 @@ export function MailPage({ id, can }: { id: string; can: Can }) {
     replyTo: string | null;
     others: string[];
   }>('mailConversation', { id });
-  const isText = data.data !== null && data.data.conversation.channel !== 'email';
+  const via = data.data?.conversation.channel;
+  const isText = via === 'sms' || via === 'whatsapp';
   const texts = useLoad<TextDetails>(isText ? 'textDetails' : null, { id }, [data.data]);
   const action = useAction();
   const unread = (data.data?.conversation.unread ?? 0) > 0 && can('markMail');
@@ -344,7 +351,12 @@ export function MailPage({ id, can }: { id: string; can: Can }) {
       </div>
       <ErrorNote error={action.error} />
       <Card>
-        <ol className="chat" aria-label={isText ? 'Texts and notes' : 'Emails and notes'}>
+        <ol
+          className="chat"
+          aria-label={
+            isText ? 'Texts and notes' : via === 'email' ? 'Emails and notes' : 'Messages and notes'
+          }
+        >
           {messages.map((m) => (
             <li key={m.id} className={m.kind}>
               <span className="muted small">
@@ -367,7 +379,10 @@ export function MailPage({ id, can }: { id: string; can: Can }) {
             </li>
           ))}
         </ol>
-        {c.ticketId === null && c.channel !== 'email' ? (
+        {c.ticketId === null &&
+        (c.channel === 'facebook' || c.channel === 'instagram' || c.channel === 'telegram') ? (
+          <SocialAnswer id={id} name={replyTo} can={can} changed={data.data} reload={data.reload} />
+        ) : c.ticketId === null && (c.channel === 'sms' || c.channel === 'whatsapp') ? (
           texts.data === null ? (
             <ErrorNote error={texts.error} />
           ) : (
@@ -396,6 +411,7 @@ export function MailPage({ id, can }: { id: string; can: Can }) {
           </p>
         )}
       </Card>
+      {isText ? <TextAiCard id={id} can={can} changed={data.data} /> : null}
     </>
   );
 }

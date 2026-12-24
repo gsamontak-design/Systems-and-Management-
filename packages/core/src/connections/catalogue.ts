@@ -4,6 +4,9 @@ import { slackChatStatus } from '../ai/slackChat.js';
 import { hasMailbox } from '../channels/mailboxes.js';
 import { getSmsAccount } from '../channels/smsAccount.js';
 import type { Ctx } from '../crm/context.js';
+import { readSecret } from '../security/secretBox.js';
+import { CALENDAR_KEY, listOwnAccounts } from './ownAccounts.js';
+import { ZOOM_KEY } from './videoLinks.js';
 import { listLogTargets } from '../events/logSending.js';
 import { listOutgoingWebhooks } from '../events/outgoingWebhooks.js';
 import { getRelayConnection } from '../relay/relay.js';
@@ -35,6 +38,7 @@ export interface Connectable {
 }
 export const CONNECT_AREAS = [
   'Email, texts and chat',
+  'Social networks and advertising',
   'Selling and money',
   'Moving in',
   'Team apps',
@@ -68,7 +72,7 @@ const LINES: readonly Line[] = [
     name: 'Email (Gmail, Outlook or any mailbox)',
     area: 'Email, texts and chat',
     text: 'Sends from your own address, and puts replies with the right person.',
-    needs: 'Your email address and an app password from your mail company.',
+    needs: 'Your email address and an app password, or a sign-in with Google or Microsoft.',
     path: 'settings',
     on: hasMailbox,
   },
@@ -76,7 +80,7 @@ const LINES: readonly Line[] = [
     id: 'texts',
     name: 'Texts and WhatsApp (Twilio)',
     area: 'Email, texts and chat',
-    text: 'Sends and answers text messages. WhatsApp works through the same account.',
+    text: 'Sends and answers text messages. WhatsApp works through the same account, and so can calls (set up under Calls).',
     needs: 'Your own Twilio account and a number there. Twilio charges for each message.',
     path: 'settings',
     on: (ctx) => getSmsAccount(ctx) !== null,
@@ -89,6 +93,78 @@ const LINES: readonly Line[] = [
     needs: 'The secret address of your calendar, from Google, Apple or Outlook.',
     path: 'bookings',
     on: (ctx) => getCalendarFeeds(ctx).length > 0,
+  },
+  {
+    id: 'calendar-both-ways',
+    name: 'Calendar, both ways (Google, Microsoft, iCloud)',
+    area: 'Email, texts and chat',
+    text: 'Puts your bookings and events in your own calendar, and makes Google Meet or Teams links.',
+    needs: 'An iCloud app password, or a sign-in with Google or Microsoft.',
+    path: 'bookings',
+    on: (ctx) => readSecret(ctx, CALENDAR_KEY) !== null,
+  },
+  {
+    id: 'zoom',
+    name: 'Zoom',
+    area: 'Email, texts and chat',
+    text: 'Makes a new meeting for each booking, and marks who came to an online event.',
+    needs: 'An app you make for your own Zoom account, and its keys.',
+    path: 'bookings',
+    on: (ctx) => readSecret(ctx, ZOOM_KEY) !== null,
+  },
+  {
+    id: 'own-accounts',
+    name: 'Google and Microsoft accounts',
+    area: 'Team apps',
+    text: 'For email, your calendar, files in Google Drive and OneDrive, and signing in to SAM.',
+    needs: 'An app you make for your own business at Google or Microsoft.',
+    path: 'google-microsoft',
+    on: (ctx) => listOwnAccounts(ctx).length > 0,
+  },
+  {
+    id: 'bluesky',
+    name: 'Bluesky',
+    area: 'Social networks and advertising',
+    text: 'Puts your planned posts up at their time, and reads likes and comments back.',
+    needs: 'Your Bluesky account and an app password you make there.',
+    path: 'social',
+    on: (ctx) => some(ctx, 'social_accounts', "network = 'bluesky'"),
+  },
+  {
+    id: 'mastodon',
+    name: 'Mastodon',
+    area: 'Social networks and advertising',
+    text: 'Puts your planned posts up at their time, and reads likes and comments back.',
+    needs: 'Your Mastodon account and an access token you make there.',
+    path: 'social',
+    on: (ctx) => some(ctx, 'social_accounts', "network = 'mastodon'"),
+  },
+  {
+    id: 'facebook-page',
+    name: 'Facebook Page and Instagram',
+    area: 'Social networks and advertising',
+    text: 'Puts posts up, brings messages and comments into your inbox, and collects advertisement forms.',
+    needs: 'Your own app at Meta and the key of your own Page.',
+    path: 'social',
+    on: (ctx) => some(ctx, 'social_accounts', "network = 'facebook'"),
+  },
+  {
+    id: 'google-leads',
+    name: 'Google lead forms',
+    area: 'Social networks and advertising',
+    text: 'People who fill in the form in your Google advertisement become contacts.',
+    needs: 'Your Google Ads account and your website relay.',
+    path: 'social',
+    on: (ctx) => some(ctx, 'lead_forms', "source = 'google'"),
+  },
+  {
+    id: 'telegram',
+    name: 'Telegram',
+    area: 'Email, texts and chat',
+    text: 'What people write to your own Telegram bot lands in your inbox, and you answer there.',
+    needs: 'A free bot you make in Telegram. Customers always write first.',
+    path: 'social',
+    on: (ctx) => some(ctx, 'social_accounts', "network = 'telegram'"),
   },
   {
     id: 'stripe',

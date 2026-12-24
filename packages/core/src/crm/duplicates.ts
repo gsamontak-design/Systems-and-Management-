@@ -136,8 +136,10 @@ const rank = (s: LifecycleStage) => (s === 'other' ? -1 : LIFECYCLE_STAGES.index
 
 /** Tables whose rows simply point at a contact (no one-per-contact rule), moved on merge. */
 const CONTACT_LINKS = [
+  'cloud_links',
   'identities',
   'discord_people',
+  'social_people',
   'mail_conversations',
   'messages',
   'tasks',
@@ -146,6 +148,7 @@ const CONTACT_LINKS = [
   'tickets',
   'survey_responses',
   'bookings',
+  'withdrawals',
   'quotes',
   'invoices',
   'recurring_invoices',
@@ -173,6 +176,8 @@ const CONTACT_LINKS = [
   'loyalty_points',
   'shop_orders',
   'shop_baskets',
+  'phone_calls',
+  'missed_calls',
 ] as const;
 
 /**
@@ -197,12 +202,38 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
       .prepare('UPDATE OR IGNORE segment_members SET contact_id = ? WHERE contact_id = ?')
       .run(p.id, d.id);
     moveLinks(ctx, d.id, p.id);
+    // A "no" to advertising from either of them stays a no.
+    ctx.db
+      .prepare(
+        `UPDATE ad_consents SET agreed = 0 WHERE contact_id = ?
+           AND EXISTS (SELECT 1 FROM ad_consents WHERE contact_id = ? AND agreed = 0)`,
+      )
+      .run(p.id, d.id);
     // One of each per person: the primary keeps theirs.
-    for (const table of ['age_checks', 'text_campaign_people', 'referrals', 'referral_partners']) {
+    for (const table of [
+      'ad_consents',
+      'age_checks',
+      'text_campaign_people',
+      'referrals',
+      'referral_partners',
+    ]) {
       ctx.db
         .prepare(`UPDATE OR IGNORE ${table} SET contact_id = ? WHERE contact_id = ?`)
         .run(p.id, d.id);
     }
+    ctx.db
+      .prepare('UPDATE OR IGNORE dial_people SET contact_id = ? WHERE contact_id = ?')
+      .run(p.id, d.id);
+    // A no to being called counts for both; what they agreed to only for who agreed.
+    ctx.db
+      .prepare(
+        `UPDATE call_choices SET do_not_call = 1 WHERE contact_id = ? AND EXISTS
+           (SELECT 1 FROM call_choices WHERE contact_id = ? AND do_not_call = 1)`,
+      )
+      .run(p.id, d.id);
+    ctx.db
+      .prepare('UPDATE OR IGNORE call_choices SET contact_id = ? WHERE contact_id = ?')
+      .run(p.id, d.id);
     mergePartners(ctx, d.id, p.id);
     // Where the primary is on the map stays; without a place it takes the duplicate's.
     ctx.db
@@ -335,6 +366,7 @@ export function findDuplicateCompanies(ctx: Ctx): CompanyDuplicateGroup[] {
 
 /** Every table that points at a company with a company_id column. */
 const COMPANY_LINKS = [
+  'cloud_links',
   'contacts',
   'deals',
   'tickets',

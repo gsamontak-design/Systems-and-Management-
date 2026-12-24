@@ -1,4 +1,7 @@
 import {
+  addAgentTable,
+  agentTables,
+  setAgentTableLimit,
   connectApp,
   decideAiRequest,
   deleteAgent,
@@ -20,11 +23,11 @@ import {
   startAgent,
   type McpDeps,
 } from '@sam/core';
-import { bool, modelOf, obj, optStr, str, type Operation } from '../opkit.js';
+import { as, bool, modelOf, num, obj, optStr, str, type Operation } from '../opkit.js';
 import type { AppOptions } from '../api.js';
 
 /** How connected apps are reached; tests hand in their own fetch. */
-const mcpDeps = (options: AppOptions): McpDeps =>
+export const mcpDeps = (options: AppOptions): McpDeps =>
   options.fetch === undefined ? {} : { fetch: options.fetch };
 
 /**
@@ -58,7 +61,23 @@ export const agentOps: Record<string, Operation> = {
   deleteAiAgent: {
     permission: 'automate',
     run: (c, a) => {
-      deleteAgent(c, str(a, 'id'));
+      deleteAgent(c, str(a, 'id'), { tables: a.tables === true });
+    },
+  },
+  agentTables: { permission: 'automate', reads: true, run: (c, a) => agentTables(c, str(a, 'id')) },
+  addAgentTable: {
+    permission: 'automate',
+    run: (c, a) =>
+      addAgentTable(c, str(a, 'id'), {
+        name: str(a, 'name'),
+        columns: as(a.columns),
+        rowLimit: num(a, 'rowLimit'),
+      }),
+  },
+  setAgentTableLimit: {
+    permission: 'automate',
+    run: (c, a) => {
+      setAgentTableLimit(c, str(a, 'id'), num(a, 'rowLimit'));
     },
   },
   /** Starts it and answers at once; the screen looks at the run to see how it goes. */

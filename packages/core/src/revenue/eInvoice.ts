@@ -13,6 +13,7 @@ import {
   type EInvoiceParty,
   type NoVat,
 } from './eInvoiceXml.js';
+import { getPayDetails } from './payDetails.js';
 import { getInvoice, invoiceLabel, type Invoice } from './invoices.js';
 
 /**
@@ -85,6 +86,16 @@ export function saveEInvoiceSeller(ctx: Ctx, input: z.input<typeof sellerSchema>
     registrationId: v.registrationId ?? null,
     iban: v.iban ?? null,
   };
+  // The account can't be swapped here without the password that Ways to pay asks for.
+  const ours = getPayDetails(ctx).banks.flatMap((b) => b.iban ?? []);
+  const before = getEInvoiceSeller(ctx)?.iban ?? null;
+  if (before !== null) ours.push(before);
+  if (seller.iban !== null && ours.length > 0 && !ours.includes(seller.iban)) {
+    throw new SamError(
+      'CONFLICT',
+      'This is another bank account than the one you use now. Change it under Money > Ways to pay first: that asks for your password.',
+    );
+  }
   ctx.db
     .prepare(
       'INSERT INTO workspace_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',

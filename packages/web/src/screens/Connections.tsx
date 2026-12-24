@@ -1,3 +1,4 @@
+import type { OwnAccount } from './OwnAccounts.js';
 import { useEffect, useState, type ReactNode } from 'react';
 import { call, when, type OutgoingWebhook, type WebhookDelivery } from '../api.js';
 import { ActionButton, CopyBox } from '../kit.js';
@@ -91,13 +92,25 @@ function MailboxForm({ onSaved, add = false }: { onSaved: () => void; add?: bool
   const { busy, error, run } = useAction();
   const other = provider === 'other';
   const help = PROVIDERS.find((p) => p.value === provider)?.help ?? '';
+  const apps = useLoad<{ accounts: OwnAccount[] }[]>('ownApps');
+  const accounts = (apps.data ?? [])
+    .flatMap((a) => a.accounts)
+    .filter((a) => a.uses.includes('mail'));
+  const [accountId, setAccountId] = useState('');
+  const account = accounts.find((a) => a.id === accountId);
+  const microsoft = provider === 'microsoft365' || provider === 'outlook';
   return (
     <form
       className="form-grid"
       onSubmit={(e) => {
         e.preventDefault();
-        const mailbox: Record<string, unknown> = { user, password, readReplies, newMailTickets };
-        if (other) {
+        const mailbox: Record<string, unknown> =
+          account === undefined
+            ? { user, password, readReplies, newMailTickets }
+            : { accountId, readReplies, newMailTickets };
+        if (account !== undefined) {
+          // Its address and servers are known.
+        } else if (other) {
           mailbox.smtpHost = smtpHost;
           mailbox.smtpPort = Number(smtpPort);
           if (imapHost !== '') mailbox.imapHost = imapHost;
@@ -112,74 +125,106 @@ function MailboxForm({ onSaved, add = false }: { onSaved: () => void; add?: bool
         });
       }}
     >
-      <Field label="Email provider">
-        <select
-          value={provider}
-          onChange={(e) => {
-            setProvider(e.target.value);
-          }}
-        >
-          {PROVIDERS.map((p) => (
-            <option key={p.value} value={p.value}>
-              {p.label}
-            </option>
-          ))}
-        </select>
-      </Field>
-      <Field label="Email address">
-        <input
-          type="email"
-          required
-          value={user}
-          onChange={(e) => {
-            setUser(e.target.value);
-          }}
-        />
-      </Field>
-      <Field label="App password">
-        <input
-          type="password"
-          required
-          autoComplete="new-password"
-          value={password}
-          onChange={(e) => {
-            setPassword(e.target.value);
-          }}
-        />
-      </Field>
-      {other ? (
+      {accounts.length === 0 ? null : (
+        <Field label="How SAM signs in">
+          <select
+            value={accountId}
+            onChange={(e) => {
+              setAccountId(e.target.value);
+            }}
+          >
+            <option value="">With an app password</option>
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                With {a.provider === 'google' ? 'Google' : 'Microsoft'}, as {a.email}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      {account === undefined ? (
         <>
-          <Field label="Outgoing mail server (SMTP)">
+          <Field label="Email provider">
+            <select
+              value={provider}
+              onChange={(e) => {
+                setProvider(e.target.value);
+              }}
+            >
+              {PROVIDERS.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Email address">
             <input
+              type="email"
               required
-              placeholder="mail.yourdomain.com"
-              value={smtpHost}
+              value={user}
               onChange={(e) => {
-                setSmtpHost(e.target.value);
+                setUser(e.target.value);
               }}
             />
           </Field>
-          <Field label="Outgoing port">
+          <Field label="App password">
             <input
-              type="number"
-              value={smtpPort}
+              type="password"
+              required
+              autoComplete="new-password"
+              value={password}
               onChange={(e) => {
-                setSmtpPort(e.target.value);
+                setPassword(e.target.value);
               }}
             />
           </Field>
-          <Field label="Incoming mail server (IMAP)">
-            <input
-              placeholder="mail.yourdomain.com"
-              value={imapHost}
-              onChange={(e) => {
-                setImapHost(e.target.value);
-              }}
-            />
-          </Field>
+          {other ? (
+            <>
+              <Field label="Outgoing mail server (SMTP)">
+                <input
+                  required
+                  placeholder="mail.yourdomain.com"
+                  value={smtpHost}
+                  onChange={(e) => {
+                    setSmtpHost(e.target.value);
+                  }}
+                />
+              </Field>
+              <Field label="Outgoing port">
+                <input
+                  type="number"
+                  value={smtpPort}
+                  onChange={(e) => {
+                    setSmtpPort(e.target.value);
+                  }}
+                />
+              </Field>
+              <Field label="Incoming mail server (IMAP)">
+                <input
+                  placeholder="mail.yourdomain.com"
+                  value={imapHost}
+                  onChange={(e) => {
+                    setImapHost(e.target.value);
+                  }}
+                />
+              </Field>
+            </>
+          ) : null}
+          <p className="muted">{help} SAM signs in to check before saving.</p>
+          {microsoft ? (
+            <p className="notice wide">
+              {provider === 'microsoft365'
+                ? 'At the end of December 2026 Microsoft switches off sending with a password for Microsoft 365, unless your IT admin allows it again. '
+                : 'Microsoft may refuse a password here. '}
+              The lasting way is to sign in with Microsoft: set it up under{' '}
+              <a href="#/google-microsoft">Google and Microsoft</a>, then choose it here.
+            </p>
+          ) : null}
         </>
-      ) : null}
-      <p className="muted">{help} SAM signs in to check before saving.</p>
+      ) : (
+        <p className="muted">SAM signs in to check before saving. No password is kept.</p>
+      )}
       <label className="check">
         <input
           type="checkbox"

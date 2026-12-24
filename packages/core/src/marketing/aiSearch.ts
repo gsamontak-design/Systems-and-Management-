@@ -2,7 +2,12 @@ import { z } from 'zod';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { SamError } from '../errors.js';
+import { getAiDoor } from '../aidoor/door.js';
+import { competitorNames } from '../crm/competitors.js';
 import { businessToday } from '../revenue/documents.js';
+import { getSettings } from '../settings/settings.js';
+import { namesFound } from '../util/namesFound.js';
+import { listSiteChecks } from './siteCheck.js';
 
 /**
  * Whether AI services name the business. SAM asks none of them: their answers can't be read by a
@@ -159,5 +164,80 @@ export function aiSearchView(ctx: Ctx): AiSearchView {
       asked,
       named,
     })),
+  };
+}
+
+/** What customers type, for a trade and a town. */
+const PREPARED = [
+  (trade: string, town: string) => `Who is a good ${trade} in ${town}?`,
+  (trade: string, town: string) => `What is the best ${trade} near ${town}?`,
+  (trade: string, town: string) => `Can you recommend a ${trade} in ${town} with good reviews?`,
+  (trade: string, town: string) => `How much does a ${trade} in ${town} cost?`,
+  (trade: string, town: string) => `Which ${trade} in ${town} can I book online?`,
+];
+
+const prepareSchema = z.object({ trade: text(60), town: text(60) }).strict();
+
+/** Puts the usual questions for this trade and town on the list; those there stay as they are. */
+export function prepareAiSearchQuestions(
+  ctx: Ctx,
+  input: z.input<typeof prepareSchema>,
+): { added: number } {
+  const v = parseInput(prepareSchema, input, 'trade and town');
+  let added = 0;
+  ctx.db.transaction(() => {
+    const had = new Set(
+      (ctx.db.prepare('SELECT question FROM ai_search_questions').pluck().all() as string[]).map(
+        (q) => q.toLowerCase(),
+      ),
+    );
+    for (const make of PREPARED) {
+      const question = make(v.trade, v.town);
+      if (had.has(question.toLowerCase())) continue;
+      addAiSearchQuestion(ctx, question);
+      added += 1;
+    }
+  })();
+  return { added };
+}
+
+const host = (address: string | undefined): string[] => {
+  const name = /^(?:https?:\/\/)?(?:www\.)?([^/:?#\s]+\.[^/:?#\s]+)/i.exec(address ?? '')?.[1];
+  return name === undefined ? [] : [name.toLowerCase()];
+};
+
+export interface PastedAnswer {
+  named: boolean;
+  linked: boolean;
+  /** Rivals the answer names: those on your deals, and names written down here before. */
+  others: string[];
+}
+
+/** Looks for the business, its website and known rivals in an answer someone pasted. */
+export function readPastedAnswer(ctx: Ctx, pasted: string): PastedAnswer {
+  const answer = parseInput(text(50_000), pasted, 'pasted answer');
+  const sites = [...host(getAiDoor(ctx).website), ...host(listSiteChecks(ctx).last?.address)];
+  const linked = sites.some((s) =>
+    new RegExp(
+      `(?:^|[^a-z0-9-])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9-]|\\.[a-z0-9])`,
+      'i',
+    ).test(answer),
+  );
+  const own = getSettings(ctx)?.businessName;
+  const before = (
+    ctx.db
+      .prepare('SELECT DISTINCT others FROM ai_search_answers WHERE others IS NOT NULL')
+      .pluck()
+      .all() as string[]
+  ).flatMap((o) => o.split(/[,;]/).map((n) => n.trim()));
+  const known = new Map(
+    [...competitorNames(ctx), ...before]
+      .filter((n) => n.length > 1 && n.toLowerCase() !== own?.toLowerCase())
+      .map((n) => [n.toLowerCase(), n]),
+  );
+  return {
+    named: linked || (own !== undefined && namesFound(answer, [own]).length > 0),
+    linked,
+    others: namesFound(answer, [...known.values()]),
   };
 }

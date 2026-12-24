@@ -6,6 +6,7 @@ import { useTeam } from '../owners.js';
 import { SignatureCard } from './EmailExtras.js';
 import { LanguageCard } from './Language.js';
 import { AiAppsCard, PasskeyCard, RolesCard, useRoles, WhoSeesWhatCard } from './Safety.js';
+import { GroupCard, OwnSignInCard } from './OwnSignIn.js';
 import { TerritoriesCard } from './Territories.js';
 import { AwayBadge, AwayCard } from './Work.js';
 
@@ -110,6 +111,17 @@ export function Team({ me }: { me: User }) {
           <WhoSeesWhatCard users={users.data ?? []} changed={users.reload} />
           <LeadSharing />
           <TerritoriesCard />
+          {me.role === 'owner' ? <OwnSignInCard users={users.data ?? []} /> : null}
+          {me.role === 'owner' ? (
+            <GroupCard
+              users={users.data ?? []}
+              changed={users.reload}
+              add={(p) => {
+                setForm({ ...form, ...p });
+                document.querySelector<HTMLInputElement>('#first-password')?.focus();
+              }}
+            />
+          ) : null}
           <Card title="Add someone">
             <form
               className="form-grid"
@@ -164,6 +176,7 @@ export function Team({ me }: { me: User }) {
               </Field>
               <Field label="First password (they can change it)">
                 <input
+                  id="first-password"
                   type="password"
                   minLength={10}
                   value={form.password}
