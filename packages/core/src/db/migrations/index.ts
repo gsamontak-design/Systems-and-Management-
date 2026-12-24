@@ -5198,4 +5198,28 @@ export const migrations: readonly Migration[] = [
       DROP TABLE ad_plans;
     `,
   },
+  {
+    version: 89,
+    name: 'connections_and_media',
+    up: `
+      -- A key the sender puts in a header, for programs that can't sign (Zapier, Make).
+      ALTER TABLE inbound_webhooks ADD COLUMN easy_key TEXT
+        CHECK (easy_key IS NULL OR length(easy_key) >= 32);
+      -- What was said and seen in a sound or video file on a record.
+      CREATE TABLE file_listens (
+        file_id TEXT PRIMARY KEY REFERENCES files (id) ON DELETE CASCADE,
+        transcript TEXT NOT NULL,
+        seen TEXT NOT NULL CHECK (json_valid(seen)),
+        summary TEXT,
+        warning TEXT,
+        language TEXT NOT NULL,
+        seconds INTEGER NOT NULL CHECK (seconds >= 0),
+        created_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE file_listens;
+      ALTER TABLE inbound_webhooks DROP COLUMN easy_key;
+    `,
+  },
 ];

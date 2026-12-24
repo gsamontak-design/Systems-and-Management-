@@ -7,7 +7,7 @@ import { getRelayConnection, oldRelay, relayPublicBaseUrl } from '../relay/relay
 import { randomToken, sha256 } from '../security/secrets.js';
 import { getTicket } from '../service/tickets.js';
 import { timestamp, type Ctx } from './context.js';
-import { getFile, readRecordFile } from './files.js';
+import { assertCanShare, getFile, readRecordFile } from './files.js';
 import { notFound, parseInput } from './validation.js';
 
 /**
@@ -90,6 +90,7 @@ export function createFileLink(
 ): FileLink {
   const days = parseInput(z.number().int().min(1).max(365), options.days ?? 30, 'link length');
   const file = getFile(ctx, fileId);
+  assertCanShare(file);
   if (liveRows(ctx).length >= MAX_LIVE_FILE_LINKS) {
     throw new SamError(
       'CONFLICT',

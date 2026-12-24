@@ -47,6 +47,11 @@ export function SettingsTabs({ current, can }: { current: string; can: Can }) {
         },
         { path: 'keys', label: say('API keys'), show: can('apiKeys') },
         { path: 'hooks', label: say('Webhooks'), show: can('inboundWebhooks') },
+        {
+          path: 'other-programs',
+          label: say('Zapier, Make and n8n'),
+          show: can('inboundWebhooks'),
+        },
         { path: 'logs', label: say('Send logs'), show: can('logTargets') },
       ]}
     />

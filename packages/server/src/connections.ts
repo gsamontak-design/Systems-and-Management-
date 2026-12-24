@@ -572,7 +572,7 @@ export function createBackground(
   if (options.workspace !== undefined) {
     const readers = deps.readers ?? readersOf({ workspace: options.workspace });
     registerMakePdf(registry, options.workspace);
-    registerReadDocument(registry, () => chatModel, options.workspace, readers);
+    registerReadDocument(registry, () => chatModel, options.workspace, readers, deps.listener);
   }
   const mcp = deps.fetch === undefined ? {} : { fetch: deps.fetch };
   registerAgentAction(registry, () => chatModel, mcp);

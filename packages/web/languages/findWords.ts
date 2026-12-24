@@ -37,6 +37,7 @@ const NAMED: Record<string, string> = {
   lt: '<',
   gt: '>',
   quot: '"',
+  rsquo: '’',
   apos: "'",
 };
 const unescape = (s: string) => s.replace(/&(\w+);/g, (all, n: string) => NAMED[n] ?? all);

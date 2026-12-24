@@ -440,6 +440,8 @@ export * from './crm/recordRelations.js';
 export * from './crm/places.js';
 export * from './insights/historyReports.js';
 export * from './calls/listen.js';
+export * from './calls/media.js';
+export * from './calls/listenFile.js';
 export * from './calls/callNotes.js';
 export * from './calls/readNote.js';
 export * from './calls/suggestions.js';

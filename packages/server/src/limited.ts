@@ -44,6 +44,7 @@ const CHANGES = new Set(
    linkContacts unlinkContacts setPlace lookUpCompany takeCompanyFacts watchCompany
    startCall hangUp leaveVoicemail saveCallResult saveCallChoice markCalledBack skipOnCallList saveMyPhone
    addCallNote updateCallNote deleteCallNote readCallNote deleteCallSound
+   listenToFile stopListening deleteFileListen
    replyToMail replyToText replyToSocial setAdConsent recordAge removeAgeCheck adjustPoints spendPoints
    addMailNote setMailOwner setMailStatus markMail ticketFromMail
    changePassword startTwoStep confirmTwoStep turnOffTwoStep seenNotifications setAway

@@ -4,8 +4,11 @@ import {
   dealProgressRules,
   deleteCallNote,
   deleteCallSound,
+  deleteFileListen,
   findFixes,
   getCallNote,
+  getFile,
+  getFileListen,
   isSamError,
   keepCurrentSettings,
   listCallNotes,
@@ -16,8 +19,10 @@ import {
   SamError,
   saveDealProgressRule,
   saveKeepCurrent,
+  sumUpFile,
   updateCallNote,
   writeDownCall,
+  writeDownFile,
   type Listener,
 } from '@sam/core';
 import type { AppOptions } from '../api.js';
@@ -58,6 +63,25 @@ const view = (c: Parameters<typeof getCallNote>[0], id: string) => ({
   ...(going.get(id) ?? { step: null, problem: null }),
   suggestions: listSuggestions(c, { noteId: id }).items,
 });
+
+interface Listening extends Going {
+  stop: AbortController;
+  /** How many tasks wait for a yes because of it. */
+  proposed: number;
+}
+/** The same for sound and video files on a record. */
+const listening = new Map<string, Listening>();
+
+const fileView = (c: Parameters<typeof getFile>[0], id: string) => {
+  getFile(c, id);
+  const now = listening.get(id);
+  return {
+    listen: getFileListen(c, id),
+    step: now?.step ?? null,
+    problem: now?.problem ?? null,
+    proposed: now?.proposed ?? 0,
+  };
+};
 
 export const callOps: Record<string, Operation> = {
   speechStatus: {
@@ -135,6 +159,66 @@ export const callOps: Record<string, Operation> = {
         }
       })();
       return view(c, id);
+    },
+  },
+
+  /** What was said in a sound or video file, or what is going on with it now. */
+  fileListen: { permission: 'read', reads: true, run: (c, a) => fileView(c, str(a, 'id')) },
+  /** Writes the file down when there is no text yet, then has the local AI sum it up. */
+  listenToFile: {
+    permission: 'write',
+    run: (c, a, { options, registry, user }) => {
+      const id = str(a, 'id');
+      const language = optStr(a, 'language');
+      const { listen, step } = fileView(c, id);
+      if (step !== null || (listen !== null && listen.summary !== null)) return fileView(c, id);
+      if ([...listening.values()].some((l) => l.step !== null)) {
+        throw new SamError(
+          'CONFLICT',
+          'SAM is listening to another file. Try again when it is done.',
+        );
+      }
+      const workspace = workspaceOf(options, 'Files can only be read');
+      const listener = listenerOf(options);
+      const stop = new AbortController();
+      const { signal } = stop;
+      const set = (step: Going['step'], problem: string | null = null, proposed = 0) => {
+        listening.set(id, { step, problem, stop, proposed });
+      };
+      set(listen === null ? 'writing' : 'reading');
+      void (async () => {
+        try {
+          if (listen === null) {
+            await writeDownFile(c, { workspace, listener }, id, {
+              ...(language === undefined ? {} : { language }),
+              signal,
+            });
+          }
+          set('reading');
+          const model = modelOf(options);
+          const { proposed } = await sumUpFile(c, { model, registry, user, signal }, id);
+          set(null, null, proposed);
+        } catch (error) {
+          set(null, isSamError(error) ? error.message : 'Something went wrong. Try again.');
+          if (!isSamError(error)) process.stderr.write(`Listening: ${String(error)}\n`);
+        }
+      })();
+      return fileView(c, id);
+    },
+  },
+  stopListening: {
+    permission: 'write',
+    run: (c, a) => {
+      const id = str(a, 'id');
+      getFile(c, id);
+      listening.get(id)?.stop.abort();
+    },
+  },
+  /** Throws the text away; the file itself stays. */
+  deleteFileListen: {
+    permission: 'write',
+    run: (c, a) => {
+      deleteFileListen(c, str(a, 'id'));
     },
   },
 

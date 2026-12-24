@@ -681,11 +681,10 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
 
 /** The largest request each operation takes. */
 function bodyLimit(operation: string): number {
-  // A recording of a call up to 45 MB (MAX_SOUND_BYTES) arrives base64 encoded (a third larger).
-  if (operation === 'addCallNote') return 61 * 1024 * 1024;
+  // A recording or video up to 45 MB (MAX_SOUND_BYTES) arrives base64 encoded (a third larger).
+  if (['addCallNote', 'attachFile'].includes(operation)) return 61 * 1024 * 1024;
   // A file up to 10 MB comes the same way.
   return [
-    'attachFile',
     'addTemplateFile',
     'sendChatFile',
     'addKnowledgeDocument',

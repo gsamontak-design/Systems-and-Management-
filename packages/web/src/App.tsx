@@ -136,6 +136,7 @@ import { WrittenContractPage, WrittenContracts } from './screens/WrittenContract
 import { PasskeySignIn } from './screens/Safety.js';
 import { Team, YourSignIn } from './screens/Team.js';
 import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
+import { OtherPrograms } from './screens/OtherPrograms.js';
 import { Outside } from './screens/Outside.js';
 import { Settings } from './screens/Settings.js';
 import { PracticeBanner, SafeCopies } from './screens/SafeCopies.js';
@@ -516,6 +517,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'settings',
   },
   { path: 'hooks', label: 'Webhooks', needs: 'inboundWebhooks', hidden: true, group: 'settings' },
+  {
+    path: 'other-programs',
+    label: 'Zapier, Make and n8n',
+    needs: 'inboundWebhooks',
+    hidden: true,
+    group: 'settings',
+  },
   {
     path: 'google-microsoft',
     label: 'Google and Microsoft',
@@ -920,6 +928,9 @@ export function App() {
       break;
     case 'api-guide':
       page = <ApiGuidePage can={can} />;
+      break;
+    case 'other-programs':
+      page = <OtherPrograms can={can} />;
       break;
     case 'hooks':
       page = <Webhooks can={can} />;

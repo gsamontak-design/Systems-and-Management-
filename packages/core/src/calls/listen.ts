@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { SamError } from '../errors.js';
+import { macMedia, type MediaReader } from './media.js';
 
 /**
  * Turning a recording into text on this computer. SAM.app carries a small helper (SamSpeech,
@@ -20,9 +21,11 @@ export interface SpeechStatus {
 export interface Listener {
   status: () => Promise<SpeechStatus>;
   /** The words in a sound file. */
-  write: (path: string, language: string) => Promise<string>;
+  write: (path: string, language: string, signal?: AbortSignal) => Promise<string>;
   /** Has macOS download a language from Apple. Only ever after a person asked for it. */
   install: (language: string) => Promise<void>;
+  /** Looks into sound and video files (see media.ts). */
+  media?: MediaReader;
 }
 
 const TYPE_INSTEAD = 'You can type or paste what was said instead.';
@@ -44,15 +47,15 @@ export const NO_LISTENER: SpeechStatus = {
 };
 
 /** Runs a program and gives back what it printed, whether it went well or not. */
-export type RunHelper = (path: string, args: string[]) => Promise<string>;
+export type RunHelper = (path: string, args: string[], signal?: AbortSignal) => Promise<string>;
 
 /* v8 ignore start -- starts the real helper; tests give their own */
-const runHelper: RunHelper = (path, args) =>
+const runHelper: RunHelper = (path, args, signal) =>
   new Promise((resolve) => {
     execFile(
       path,
       args,
-      { timeout: 60 * 60_000, maxBuffer: 20 * 1024 * 1024 },
+      { timeout: 60 * 60_000, maxBuffer: 20 * 1024 * 1024, signal },
       (_error, stdout) => {
         resolve(stdout);
       },
@@ -62,10 +65,10 @@ const runHelper: RunHelper = (path, args) =>
 
 /** The helper inside SAM.app. */
 export function macListener(helper: string, run: RunHelper = runHelper): Listener {
-  const ask = async (...args: string[]): Promise<Record<string, unknown>> => {
+  const ask = async (args: string[], signal?: AbortSignal): Promise<Record<string, unknown>> => {
     let answer: Record<string, unknown>;
     try {
-      answer = JSON.parse(await run(helper, args)) as Record<string, unknown>;
+      answer = JSON.parse(await run(helper, args, signal)) as Record<string, unknown>;
     } catch {
       throw new SamError('CONFLICT', FAILED);
     }
@@ -76,9 +79,10 @@ export function macListener(helper: string, run: RunHelper = runHelper): Listene
   };
   const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
   return {
+    media: macMedia(),
     status: async () => {
       try {
-        const s = await ask('status');
+        const s = await ask(['status']);
         const installed = new Set(list(s.installed));
         return {
           ready: installed.size > 0,
@@ -93,15 +97,24 @@ export function macListener(helper: string, run: RunHelper = runHelper): Listene
         return { ...NO_LISTENER, problem: (error as SamError).message };
       }
     },
-    write: async (path, language) => {
-      const { text } = await ask('transcribe', path, language);
+    write: async (path, language, signal) => {
+      const { text } = await ask(['transcribe', path, language], signal);
       if (typeof text !== 'string' || text.trim() === '') {
         throw new SamError('CONFLICT', `No words were heard in that recording. ${TYPE_INSTEAD}`);
       }
       return text;
     },
     install: async (language) => {
-      await ask('install', language);
+      await ask(['install', language]);
     },
   };
+}
+
+/** The spoken language to write down: the one asked for, else what fits this Mac. */
+export async function spokenLanguage(listener: Listener, wanted?: string): Promise<string> {
+  const { ready, problem, best, languages } = await listener.status();
+  if (!ready) throw new SamError('CONFLICT', problem ?? 'This Mac can’t write down speech');
+  if (wanted !== undefined) return wanted;
+  const here = languages.filter((l) => l.installed).map((l) => l.id);
+  return best !== null && here.includes(best) ? best : (here[0] ?? best ?? 'en_US');
 }

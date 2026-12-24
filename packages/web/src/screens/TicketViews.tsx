@@ -142,7 +142,7 @@ export function TicketViews({
                 change({ upset: e.target.checked });
               }}
             />
-            Only customers who may be upset (the AI&rsquo;s guess)
+            Only customers who may be upset (the AI’s guess)
           </label>
         ) : null}
       </div>

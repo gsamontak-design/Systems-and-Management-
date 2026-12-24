@@ -412,6 +412,11 @@ export const GUIDES: Guide[] = [
         text: 'Examples for programs that read or change SAM with a key.',
       },
       { path: 'hooks', title: 'Webhooks', text: 'Passes news between SAM and other apps.' },
+      {
+        path: 'other-programs',
+        title: 'Zapier, Make and n8n',
+        text: 'Joins SAM to other apps through these programs, step by step.',
+      },
     ],
   },
   {

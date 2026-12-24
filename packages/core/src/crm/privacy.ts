@@ -258,6 +258,13 @@ export function exportContactData(
       id,
     ),
     files: exportPersonFiles(ctx, workspace, id),
+    fileTexts: rows(
+      ctx,
+      `SELECT l.* FROM file_listens l JOIN files f ON f.id = l.file_id
+       WHERE f.contact_id = ? OR f.ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)`,
+      id,
+      id,
+    ),
     // Not the links' secrets: anyone with one could open the file.
     documentLinks: rows(
       ctx,

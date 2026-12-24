@@ -3,7 +3,7 @@ import { collectSealedFile } from '../channels/chatFiles.js';
 import type { Workspace } from '../config/workspace.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { publishFiles, type FileToPublish } from '../crm/fileLinks.js';
-import { attachFile, getFile, safeFileName, type RecordFile } from '../crm/files.js';
+import { assertCanShare, attachFile, getFile, safeFileName, type RecordFile } from '../crm/files.js';
 import { parseInput } from '../crm/validation.js';
 import { SamError } from '../errors.js';
 import { recordEvent } from '../events/events.js';
@@ -53,6 +53,7 @@ export function sharePortalFile(
     ctx.db.prepare('DELETE FROM portal_shares WHERE file_id = ?').run(file.id);
     return { shared };
   }
+  assertCanShare(file);
   const contactId = personOf(ctx, file);
   if (contactId === null) {
     throw new SamError('VALIDATION', 'Only files on a contact or on their ticket can be shared');

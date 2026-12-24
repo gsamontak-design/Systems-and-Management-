@@ -25,9 +25,9 @@ import { propose, proposeDetail } from './suggestions.js';
  * It may only use what the text says: every item comes with its sentence, and one whose
  * sentence or value isn't in the text is dropped. Nothing changes before a person says yes.
  */
-const PIECE = 4500;
+export const PIECE = 4500;
 /** About three hours of talking; the model reads one piece at a time. */
-const MAX_PIECES = 40;
+export const MAX_PIECES = 40;
 
 const said = z.string().trim().catch('');
 const factsSchema = z.object({
@@ -89,7 +89,7 @@ const FACTS_SCHEMA = {
   required: ['person', 'tasks', 'deal'],
 };
 
-async function factsIn(model: ChatModel, kind: string, piece: string): Promise<Facts> {
+export async function factsIn(model: ChatModel, kind: string, piece: string): Promise<Facts> {
   const reply = await model.chat(
     [
       {
@@ -158,6 +158,24 @@ function knownPerson(ctx: Ctx, p: Partial<Record<PersonField, string>>): Contact
       last: p.lastName ?? null,
     }) as string[];
   return ids.length === 1 && ids[0] !== undefined ? getContact(ctx, ids[0]) : null;
+}
+
+/** The things to do that are really in the text, each once, with the day it names. */
+export function tasksIn(
+  source: string,
+  facts: Facts[],
+  today: string,
+): { title: string; sentence: string; due: string | null }[] {
+  const out = new Map<string, { title: string; sentence: string; due: string | null }>();
+  for (const task of facts.flatMap((f) => f.tasks)) {
+    const sentence = sentenceIn(source, task.sentence ?? '');
+    const title = (task.title ?? '').slice(0, 200);
+    if (sentence === null || title === '' || out.has(title.toLowerCase())) continue;
+    const when = task.when ?? '';
+    const due = saysValue(source, 'words', when) ? spokenDate(when, today) : null;
+    out.set(title.toLowerCase(), { title, sentence, due });
+  }
+  return [...out.values()];
 }
 
 const reading = new Set<string>();
@@ -269,14 +287,7 @@ function proposeFrom(
   }
 
   const today = businessDate(ctx, new Date(note.happenedAt));
-  const titles = new Set<string>();
-  for (const task of facts.flatMap((f) => f.tasks)) {
-    const sentence = sentenceIn(source, task.sentence ?? '');
-    const title = (task.title ?? '').slice(0, 200);
-    if (sentence === null || title === '' || titles.has(title.toLowerCase())) continue;
-    titles.add(title.toLowerCase());
-    const when = task.when ?? '';
-    const due = saysValue(source, 'words', when) ? spokenDate(when, today) : null;
+  for (const { title, sentence, due } of tasksIn(source, facts, today)) {
     propose(ctx, {
       ...from,
       tool: 'call_task',

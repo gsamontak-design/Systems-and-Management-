@@ -7,6 +7,7 @@ import { getSmsAccount } from '../channels/smsAccount.js';
 import type { Ctx } from '../crm/context.js';
 import { readSecret } from '../security/secretBox.js';
 import { CALENDAR_KEY, listOwnAccounts } from './ownAccounts.js';
+import { NAMED } from './named.js';
 import { ZOOM_KEY } from './videoLinks.js';
 import { listLogTargets } from '../events/logSending.js';
 import { listOutgoingWebhooks } from '../events/outgoingWebhooks.js';
@@ -36,6 +37,15 @@ export interface Connectable {
   path: string;
   /** Whether it is on; null for what is used once, like bringing in a file. */
   on: boolean | null;
+  /**
+   * How we know it works: SAM's own tests against a stand-in, the maker's documentation, or a
+   * standard every such app follows (email, calendar links).
+   */
+  proof: 'tests' | 'maker' | 'standard';
+  /** What to do, where its own screen doesn't say it. */
+  steps?: string[];
+  /** The maker's own page about it. */
+  help?: string;
 }
 export const CONNECT_AREAS = [
   'Email, texts and chat',
@@ -48,7 +58,10 @@ export const CONNECT_AREAS = [
 ] as const;
 export type ConnectArea = (typeof CONNECT_AREAS)[number];
 
-type Line = Omit<Connectable, 'on'> & { on: (ctx: Ctx) => boolean | null };
+export type Line = Omit<Connectable, 'on' | 'proof'> & {
+  proof?: Connectable['proof'];
+  on: (ctx: Ctx) => boolean | null;
+};
 
 const once = () => null;
 const some = (ctx: Ctx, table: string, where = '1') =>
@@ -240,7 +253,7 @@ const LINES: readonly Line[] = [
   inSteps(
     'teams',
     'Microsoft Teams',
-    'Automations write in a channel.',
+    'Automations write in a channel. You can’t ask SAM something from Teams: Microsoft lets an app look for new messages only once a day, unless it has a public web address.',
     'A workflow link you make in Teams.',
   ),
   inSteps(
@@ -332,7 +345,7 @@ const LINES: readonly Line[] = [
   },
   {
     id: 'webhooks',
-    name: 'Zapier, Make, n8n and others (webhooks)',
+    name: 'Any other program (webhooks)',
     area: 'Your website and other programs',
     text: 'Passes news between SAM and any program that can send or take a webhook.',
     needs: 'An account with that program. News that comes in needs your website connection.',
@@ -380,4 +393,4 @@ const LINES: readonly Line[] = [
 ];
 
 export const listConnectables = (ctx: Ctx): Connectable[] =>
-  LINES.map((l) => ({ ...l, on: l.on(ctx) }));
+  [...LINES, ...NAMED].map((l) => ({ ...l, proof: l.proof ?? 'tests', on: l.on(ctx) }));

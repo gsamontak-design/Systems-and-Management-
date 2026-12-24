@@ -444,6 +444,9 @@ export async function runOutgoingWebhooks(
   return result;
 }
 
+/** Made up, so a program that learns from the test sees every box it can use. */
+const EXAMPLE_PERSON = { id: null, email: 'ann@example.com', firstName: 'Ann', lastName: 'Lee' };
+
 /** Posts a "webhook.test" event now, so the business can check the other app receives it. */
 export async function testOutgoingWebhook(
   ctx: Ctx,
@@ -461,7 +464,7 @@ export async function testOutgoingWebhook(
       occurredAt: at,
       properties: { message: 'This is a test from SAM' },
     },
-    contact: null,
+    contact: EXAMPLE_PERSON,
   });
   let status: number | null = null;
   let error: string | null = null;
