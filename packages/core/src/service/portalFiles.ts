@@ -3,7 +3,13 @@ import { collectSealedFile } from '../channels/chatFiles.js';
 import type { Workspace } from '../config/workspace.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { publishFiles, type FileToPublish } from '../crm/fileLinks.js';
-import { assertCanShare, attachFile, getFile, safeFileName, type RecordFile } from '../crm/files.js';
+import {
+  assertCanShare,
+  attachFile,
+  getFile,
+  safeFileName,
+  type RecordFile,
+} from '../crm/files.js';
 import { parseInput } from '../crm/validation.js';
 import { SamError } from '../errors.js';
 import { recordEvent } from '../events/events.js';

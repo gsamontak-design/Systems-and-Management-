@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { isSamError, keyStoreHere } from '@sam/core';
 import { parseAppArgs, startApp } from './app.js';
 import { readFileVault } from './diskEncryption.js';
+import { macUpdateParts, sayStarted } from './updates.js';
 
 try {
   const options = parseAppArgs(process.argv.slice(2), process.env, homedir(), process.platform);
@@ -34,12 +35,18 @@ try {
       : fileURLToPath(new URL('../../mcp/dist/main.js', import.meta.url)),
   };
   const keyStore = keyStoreHere(process.env, process.platform);
+  // In SAM.app this file is in Contents/Resources/app.
+  const updates = await macUpdateParts(fileURLToPath(new URL('..', import.meta.url)));
   const app = await startApp({
     ...options,
     webDir,
     portTries: 10,
     aiApp,
-    onLocked: (url) => process.stdout.write(`SAM is open at ${url}\n`),
+    updates,
+    onLocked: (url) => {
+      process.stdout.write(`SAM is open at ${url}\n`);
+      void sayStarted(updates.app);
+    },
     relayFile: fileURLToPath(new URL('./sam-relay.js', import.meta.url)),
     ...(localAi === undefined ? {} : { localAi }),
     ...(existsSync(speechHelper) ? { speechHelper } : {}),
@@ -47,6 +54,7 @@ try {
     ...(process.platform === 'darwin' ? { fileVault: readFileVault } : {}),
   });
   process.stdout.write(`SAM is open at ${app.url}\n`);
+  void sayStarted(updates.app);
   const stop = () => {
     void app.stop().then(() => process.exit(0));
   };

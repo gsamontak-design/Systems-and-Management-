@@ -17,6 +17,7 @@ import {
   recommendedModel,
   resolveWorkspaceRoot,
   SamError,
+  isSamError,
   privately,
   reachSettings,
   stoppable,
@@ -30,7 +31,8 @@ import {
 import { createBackground, type Background, type ConnectionDeps } from './connections.js';
 import type { ReadFileVault } from './diskEncryption.js';
 import { listen } from './listen.js';
-import { askForKey } from './unlockPage.js';
+import { askAboutNewerData, askForKey } from './unlockPage.js';
+import { createUpdates, type UpdateParts } from './updates.js';
 import { createPractice, type Practice } from './practice.js';
 import type { AppOptions } from './api.js';
 import { createOutside, type NetworkCard } from './outside.js';
@@ -129,6 +131,8 @@ export async function startApp(
     outside?: { cards?: () => NetworkCard[]; port?: number; idleMs?: number; newsMs?: number };
     /** The program in SAM.app that writes down recordings (packaging/mac/SamSpeech.swift). */
     speechHelper?: string;
+    /** How new versions of SAM are fetched and put in place (updates.ts). */
+    updates?: UpdateParts;
   },
 ): Promise<RunningApp> {
   const workspace = initWorkspace(options.workspace, { name: 'SAM' });
@@ -140,7 +144,17 @@ export async function startApp(
     const { portTries = 0, onLocked: waiting } = options;
     ({ key: dataKey, port: at } = await askForKey({ file, store, port: at, portTries, waiting }));
   }
-  const db = openWorkspaceDatabase(workspace, { restore: true });
+  const openData = () => openWorkspaceDatabase(workspace, { restore: true });
+  let db;
+  try {
+    db = openData();
+  } catch (error) {
+    const newer = isSamError(error, 'MIGRATION_INVALID') && error.details?.newerData === true;
+    const { portTries = 0, onLocked: waiting } = options;
+    if (!newer || waiting === undefined) throw error;
+    ({ port: at } = await askAboutNewerData({ workspace, port: at, portTries, waiting }));
+    db = openData();
+  }
   if (store !== undefined) protectSecrets(db, store);
   const ctx = createCtx(db);
   tellAboutRecoveryCode(ctx);
@@ -191,7 +205,10 @@ export async function startApp(
   const listener =
     options.deps?.listener ??
     (options.speechHelper === undefined ? undefined : macListener(options.speechHelper));
+  const updates =
+    options.updates === undefined ? undefined : createUpdates(ctx, workspace, options.updates);
   const background = createBackground(ctx, {
+    ...(updates === undefined ? {} : { updates }),
     model: options.model,
     chatModel: model,
     engine,
@@ -217,6 +234,7 @@ export async function startApp(
       channels: { email: background.email, sms: background.sms },
       connections: background.connections,
       workspace,
+      ...(updates === undefined ? {} : { updates }),
       ...(options.webDir === undefined ? {} : { webDir: options.webDir }),
       ...(dataKey === null ? {} : { dataKey }),
       ...(options.fileVault === undefined ? {} : { fileVault: options.fileVault }),

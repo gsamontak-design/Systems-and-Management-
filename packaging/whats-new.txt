@@ -1,0 +1,12 @@
+Updates: see which SAM you have and what is new, and install a newer one from a file. SAM makes a backup first and puts the old one back if the new one does not start.
+The axolotl is live 3D now: its poses flow into each other, and it has a real shadow.
+Connect your own Google, Microsoft, Zoom and Apple accounts for email, calendars, files and video links.
+Calls to return, call lists and a phone menu for your business number.
+SAM can put up social posts at the planned time, after a yes, and collect answers from advertisement forms.
+New ways to get paid: by bank with a code to scan, reading your bank's file, and files for your bookkeeper.
+Help from the AI at the front desk: answers to texts, and common questions answered at once.
+Company facts from public registers, and news about companies you watch.
+Reports on advertising and on income over time.
+Your data as files for other programs, and ready-made steps for Zapier, Make and n8n.
+SAM writes down what was said in sound and video files, on this Mac.
+The main screens in Bengali, French, German, Hindi and Spanish.

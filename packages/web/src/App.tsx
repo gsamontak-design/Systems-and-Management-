@@ -140,6 +140,7 @@ import { OtherPrograms } from './screens/OtherPrograms.js';
 import { Outside } from './screens/Outside.js';
 import { Settings } from './screens/Settings.js';
 import { PracticeBanner, SafeCopies } from './screens/SafeCopies.js';
+import { MoveNote, UpdateBanner, Updates } from './screens/Updates.js';
 import { GuidePage } from './screens/Guide.js';
 import { Activity } from './screens/Activity.js';
 import { ApiGuidePage } from './screens/ApiGuide.js';
@@ -478,6 +479,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     hidden: true,
     group: 'settings',
   },
+  { path: 'updates', label: 'Updates', needs: 'updates', hidden: true, group: 'settings' },
   {
     path: 'pipelines',
     label: 'Pipelines',
@@ -603,6 +605,7 @@ export function App() {
     return (
       <>
         <PracticeBanner />
+        <MoveNote />
         <SignIn setup={state === 'setup'} onDone={() => void refresh()} />
       </>
     );
@@ -935,6 +938,9 @@ export function App() {
     case 'hooks':
       page = <Webhooks can={can} />;
       break;
+    case 'updates':
+      page = <Updates can={can} />;
+      break;
     case 'copies':
       page = <SafeCopies can={can} />;
       break;
@@ -1025,6 +1031,8 @@ export function App() {
       </nav>
       <div className="stage">
         <PracticeBanner />
+        <MoveNote />
+        {can('updates') ? <UpdateBanner page={parts.join('/')} /> : null}
         <div className="topbar">
           <JumpTo pages={allowed.map((m) => ({ path: m.path, label: m.label }))} />
           <div className="topbar-actions">
