@@ -285,11 +285,15 @@ describe('barcodes', () => {
     ).toThrow(/Type the number/);
   });
 
-  it('takes no notice of what macOS itself says before the answer', async () => {
+  it('takes no notice of what macOS itself says around the answer', async () => {
     const program = join(tempDir('mac'), 'noisy');
-    writeFileSync(program, `#!/bin/sh\necho 'E5RT encountered an error'\necho '["222"]'\n`, {
-      mode: 0o755,
-    });
+    writeFileSync(
+      program,
+      `#!/bin/sh\necho 'E5RT error<answer>["222"]</answer>E5RT error'\necho 'E5RT error'\n`,
+      {
+        mode: 0o755,
+      },
+    );
     const read = macBarcodeReader(tempDir('scan'), { platform: 'darwin', program });
     expect(await read(Buffer.from('x'))).toEqual(['222']);
   });

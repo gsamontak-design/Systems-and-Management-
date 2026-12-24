@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 import { homedir } from 'node:os';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
-import { isSamError } from '@sam/core';
+import { isSamError, keyStoreHere } from '@sam/core';
 import { openForMcp, parseArgs } from './cli.js';
 import { createSamMcpServer } from './server.js';
 
 // stdout carries the MCP messages, so anything for people goes to stderr.
 try {
   const options = parseArgs(process.argv.slice(2), process.env, homedir(), process.platform);
-  const { ctx, user, check, close } = openForMcp(options);
+  const { ctx, user, check, close } = openForMcp(
+    options,
+    keyStoreHere(process.env, process.platform),
+  );
   const server = createSamMcpServer({
     ctx,
     user,

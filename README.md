@@ -30,7 +30,7 @@ the SSD volume name `Samsung 990 1TB `.
 ```
 <workspace>/
   sam.workspace.json   name, id, created date
-  data/sam.sqlite      the database (WAL mode)
+  data/sam.sqlite      the database (WAL mode), encrypted when there is a Keychain or SAM_KEY_FILE
   backups/  logs/  models/
 ```
 

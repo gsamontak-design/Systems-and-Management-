@@ -98,6 +98,7 @@ export async function startHarness(
     deps?: ConnectionDeps;
     aiApp?: { node: string; script: string };
     fileVault?: () => Promise<string>;
+    keyStore?: Parameters<typeof startApp>[0]['keyStore'];
     outside?: Parameters<typeof startApp>[0]['outside'];
   } = {},
 ): Promise<Harness> {
@@ -120,6 +121,7 @@ export async function startHarness(
     model: null,
     ...(options.model === undefined ? {} : { chatModel: options.model }),
     ...(options.fileVault === undefined ? {} : { fileVault: options.fileVault }),
+    ...(options.keyStore === undefined ? {} : { keyStore: options.keyStore }),
     ...(options.aiApp === undefined ? {} : { aiApp: options.aiApp }),
     // Never on a real network, whatever this computer is connected to.
     outside: options.outside ?? { cards: () => [], idleMs: 20 },

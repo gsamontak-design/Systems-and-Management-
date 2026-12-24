@@ -16,6 +16,9 @@ import {
   listPendingChanges,
   listTasks,
   openWorkspace,
+  DATABASE_FILE,
+  setFileKey,
+  unlockWithStore,
   openWorkspaceDatabase,
   seedEvalWorkspace,
   setUserAccess,
@@ -250,6 +253,26 @@ describe('the sam-mcp command', () => {
     expect(fails(['--user'])).toContain('Unknown or empty option --user');
     expect(fails(['--bogus', 'x'])).toContain('Unknown or empty option --bogus');
     expect(fails(['--writes', 'direct'], { SAM_KEY: 'k' })).toContain('approve or off');
+  });
+
+  it('opens locked data with the key from the Keychain, and says so when it has none', () => {
+    const root = tempDir('mcp');
+    const ws = initWorkspace(root, { name: 'Bloom' });
+    const store = { read: () => 'ab'.repeat(32), add: () => undefined };
+    unlockWithStore(ws.path(DATABASE_FILE), store);
+    const db = openWorkspaceDatabase(ws);
+    const ctx = createCtx(db);
+    const owner = createFirstOwner(ctx, { email: 'sam@bloom.example', name: 'Sam', password: PW });
+    const { key } = createAiConnection({ ...ctx, actor: actorFor(owner) }, owner, 'Codex');
+    db.close();
+    setFileKey(null);
+    const options = { workspace: root, key, writes: 'approve', clientName: 'x' } as const;
+    expect(() => openForMcp(options)).toThrow('Open SAM first');
+    expect(() => openForMcp(options, () => ({ ...store, read: () => null }))).toThrow('locked');
+    const opened = openForMcp(options, () => store);
+    expect(opened.user.id).toBe(owner.id);
+    opened.close();
+    setFileKey(null);
   });
 
   it('runs over stdio for Claude Desktop and Codex, as an active SAM user only', async () => {

@@ -147,7 +147,7 @@ const REFUSED =
   "SAM couldn't use your Mac's Keychain, so the keys to your connections are not encrypted. Everything still works. Unlock the Keychain (or restart your Mac) and open SAM again.";
 
 /** The key from the store, made and saved first if there is none. Read back before it's trusted. */
-function getKey(store: KeyStore): Buffer {
+export function masterKey(store: KeyStore): string {
   let hex = store.read();
   if (hex === null) {
     const made = randomBytes(32).toString('hex');
@@ -156,7 +156,7 @@ function getKey(store: KeyStore): Buffer {
     if (hex !== made) throw new Error('The Keychain did not give back the key it was given');
   }
   if (!/^[0-9a-f]{64}$/.test(hex)) throw new Error('The key in the Keychain is not valid');
-  return Buffer.from(hex, 'hex');
+  return hex;
 }
 
 /**
@@ -167,7 +167,7 @@ function getKey(store: KeyStore): Buffer {
 export function protectSecrets(db: Db, store: KeyStore): void {
   let key: Buffer;
   try {
-    key = getKey(store);
+    key = Buffer.from(masterKey(store), 'hex');
   } catch {
     boxes.set(db, { key: null, problem: REFUSED });
     return;
@@ -266,4 +266,15 @@ export function fileKeyStore(path: string): KeyStore {
       writeFileSync(path, `${key}\n`, { mode: 0o600, flag: 'wx' });
     },
   };
+}
+
+/** Where this computer keeps the key; nowhere (nothing is encrypted) without either of these. */
+export function keyStoreHere(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): ((workspaceId: string) => KeyStore) | undefined {
+  if (platform === 'darwin') return (id) => keychainStore(id);
+  // On a server without a keychain, the owner may keep the key in a file of its own.
+  const file = env.SAM_KEY_FILE;
+  return file === undefined ? undefined : () => fileKeyStore(file);
 }

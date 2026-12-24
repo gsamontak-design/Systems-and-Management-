@@ -14,6 +14,7 @@ import { Badge, Card, ErrorNote, Field, useAction, useLoad } from '../ui.js';
 
 interface SafetyCheck {
   secrets: { encrypted: boolean; problem: string | null; enterAgain: string[] };
+  file: { locked: boolean; codeShown: boolean } | null;
   disk: { state: 'on' | 'starting' | 'off' | 'external' | 'unknown'; disk: string | null } | null;
 }
 
@@ -82,12 +83,100 @@ function DiskPart({ disk }: { disk: NonNullable<SafetyCheck['disk']> }) {
   }
 }
 
+function FilePart({
+  file,
+  reload,
+}: {
+  file: NonNullable<SafetyCheck['file']>;
+  reload: () => void;
+}) {
+  const [password, setPassword] = useState('');
+  const [code, setCode] = useState<string | null>(null);
+  const { busy, error, run } = useAction();
+  return (
+    <>
+      <h3>Your customers and records</h3>
+      {file.locked ? (
+        <p>
+          <Badge tone="good">locked</Badge> SAM&apos;s data file and the backups on this Mac are
+          locked with a key in its Keychain. Someone who copies them can&apos;t read them.
+        </p>
+      ) : (
+        <p>
+          <Badge tone="warn">not locked</Badge> SAM couldn&apos;t lock its data file yet. Close
+          Claude or Codex if they are connected to SAM, then quit SAM and open it again.
+        </p>
+      )}
+      <p className="muted">
+        Files you attach to records are not locked by this, only by the disk&apos;s own lock (see
+        below).
+      </p>
+      {!file.locked ? null : code === null ? (
+        <form
+          className="form-grid"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run(async () => {
+              setCode((await call<{ code: string }>('showRecoveryCode', { password })).code);
+              setPassword('');
+              reload();
+            });
+          }}
+        >
+          <p className="wide">
+            {file.codeShown ? null : <Badge tone="bad">do this now</Badge>} The recovery code opens
+            your data if this Mac&apos;s Keychain is lost or you move SAM&apos;s folder to another
+            Mac. Without the code, nobody can open the data then, not even us.
+          </p>
+          <Field label="Your password, to see the recovery code">
+            <input
+              type="password"
+              value={password}
+              required
+              autoComplete="current-password"
+              onChange={(e) => {
+                setPassword(e.target.value);
+              }}
+            />
+          </Field>
+          <ErrorNote error={error} />
+          <div className="row">
+            <button type="submit" disabled={busy}>
+              Show the recovery code
+            </button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <p role="status">
+            Write this down or print it, and keep it somewhere that is not this Mac. Anyone with
+            this code and a copy of your data can read it.
+          </p>
+          <Field label="Recovery code">
+            <textarea readOnly rows={3} value={code} />
+          </Field>
+          <ActionButton label="Copy it" run={() => navigator.clipboard.writeText(code)} />{' '}
+          <button
+            type="button"
+            onClick={() => {
+              setCode(null);
+            }}
+          >
+            I saved it
+          </button>
+        </>
+      )}
+    </>
+  );
+}
+
 export function SafetyCard() {
   const loaded = useLoad<SafetyCheck>('safetyCheck');
   if (loaded.data === null) return <ErrorNote error={loaded.error} />;
-  const { secrets, disk } = loaded.data;
+  const { secrets, disk, file } = loaded.data;
   return (
     <Card title="Is my data safe on this Mac?">
+      {file === null ? null : <FilePart file={file} reload={loaded.reload} />}
       <h3>Passwords and keys for your accounts</h3>
       {secrets.encrypted ? (
         <p>
@@ -110,9 +199,8 @@ export function SafetyCard() {
         </p>
       ) : null}
       <p className="muted">
-        If you restore a backup on another Mac, everything comes back except these keys: connect
-        your accounts again there. Backups made before SAM locked the keys can still hold them as
-        plain text, so keep those somewhere safe or delete them.
+        If you restore a copy on another Mac, everything comes back except these keys: connect your
+        accounts again there.
       </p>
       <h3>If the Mac is lost or stolen</h3>
       {disk === null ? (

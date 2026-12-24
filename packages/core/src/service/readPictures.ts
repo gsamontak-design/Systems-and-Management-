@@ -30,7 +30,7 @@ function words(handler) {
   }
   return out;
 }
-function run(argv) {
+function read(argv) {
   const url = $.NSURL.fileURLWithPath(argv[0]);
   const doc = $.PDFDocument.alloc.initWithURL(url);
   if (doc.isNil()) return JSON.stringify([words($.VNImageRequestHandler.alloc.initWithURLOptions(url, $({})))]);

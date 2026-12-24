@@ -452,7 +452,10 @@ describe('background work and connections', () => {
   });
 
   it('cannot download when the AI is turned off', async () => {
-    const bg = createBackground(makeCtx(), { model: null });
+    const bg = createBackground(makeCtx(), {
+      model: null,
+      deps: { ollama: { fetch: () => Promise.reject(new Error('no Ollama here')) } },
+    });
     await expect(bg.connections.aiDownload()).rejects.toThrow('turned off');
     expect((await bg.connections.aiStatus()).ready).toBe(false);
   });
@@ -474,7 +477,10 @@ describe('the connections part of the app API', () => {
   async function start(ctx: TestCtx, withConnections: boolean) {
     const bg = createBackground(ctx, {
       model: null,
-      deps: { makeSmtp: fakeSmtp().make },
+      deps: {
+        makeSmtp: fakeSmtp().make,
+        ollama: { fetch: () => Promise.reject(new Error('no Ollama here')) },
+      },
     });
     server = createSamServer({
       ctx,

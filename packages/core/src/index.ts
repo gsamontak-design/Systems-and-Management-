@@ -1,6 +1,14 @@
 export { SamError, isSamError, type SamErrorCode } from './errors.js';
 export { createIdGenerator, idTime, isId, newId, type IdGenerator } from './util/ids.js';
-export { openDatabase, type Db, type OpenDatabaseOptions } from './db/database.js';
+export {
+  fileState,
+  isLocked,
+  lockFile,
+  openDatabase,
+  setFileKey,
+  type Db,
+  type OpenDatabaseOptions,
+} from './db/database.js';
 export {
   checksum,
   migrateDown,
@@ -23,6 +31,7 @@ export {
   type WorkspaceManifest,
 } from './config/workspace.js';
 export * from './config/backups.js';
+export * from './config/dataLock.js';
 export { createCtx, type Ctx } from './crm/context.js';
 export { parseInput } from './crm/validation.js';
 export * from './crm/normalize.js';

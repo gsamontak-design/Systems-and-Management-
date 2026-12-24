@@ -15,6 +15,7 @@ let kim: User;
 beforeAll(async () => {
   h = await startHarness({
     fileVault: () => Promise.resolve('FileVault is Off.'),
+    keyStore: () => ({ read: () => 'ab'.repeat(32), add: () => undefined }),
     aiApp: { node: '/SAM/node', script: '/SAM/mcp.mjs' },
   });
   const { ctx } = h.app;
@@ -88,7 +89,20 @@ it('shows whether the data is safe on this Mac', async () => {
     .filter({ hasText: 'Is my data safe on this Mac?' })
     .first()
     .waitFor();
+  // The data file is locked; the recovery code shows after the password.
+  await see('do this now');
+  const password = page.getByLabel('Your password, to see the recovery code');
+  await password.fill('not my password');
+  await button('Show the recovery code').click();
+  await see('The current password is not right');
+  await password.fill(PW);
+  await button('Show the recovery code').click();
+  await expect
+    .poll(() => page.getByLabel(/^Recovery code/).inputValue())
+    .toBe(Array(16).fill('abab').join(' '));
   await shot('safety-settings');
+  await button('I saved it').click();
+  expect(await page.getByText('do this now').count()).toBe(0);
 });
 
 it('connects an AI app with its own key, and stops it', async () => {

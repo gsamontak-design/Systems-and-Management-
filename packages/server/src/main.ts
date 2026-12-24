@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { fileKeyStore, isSamError, keychainStore } from '@sam/core';
+import { isSamError, keyStoreHere } from '@sam/core';
 import { parseAppArgs, startApp } from './app.js';
 import { readFileVault } from './diskEncryption.js';
 
@@ -33,21 +33,18 @@ try {
       ? bundled
       : fileURLToPath(new URL('../../mcp/dist/main.js', import.meta.url)),
   };
-  // On a server without a keychain, the owner may keep the key in a file of its own.
-  const keyFile = process.env.SAM_KEY_FILE;
+  const keyStore = keyStoreHere(process.env, process.platform);
   const app = await startApp({
     ...options,
     webDir,
     portTries: 10,
     aiApp,
+    onLocked: (url) => process.stdout.write(`SAM is open at ${url}\n`),
     relayFile: fileURLToPath(new URL('./sam-relay.js', import.meta.url)),
     ...(localAi === undefined ? {} : { localAi }),
     ...(existsSync(speechHelper) ? { speechHelper } : {}),
-    ...(process.platform === 'darwin'
-      ? { keyStore: (id: string) => keychainStore(id), fileVault: readFileVault }
-      : keyFile === undefined
-        ? {}
-        : { keyStore: () => fileKeyStore(keyFile) }),
+    ...(keyStore === undefined ? {} : { keyStore }),
+    ...(process.platform === 'darwin' ? { fileVault: readFileVault } : {}),
   });
   process.stdout.write(`SAM is open at ${app.url}\n`);
   const stop = () => {
