@@ -135,6 +135,7 @@ const until = async (ok: () => boolean) => {
   expect(ok()).toBe(true);
 };
 
+let started = 0;
 beforeAll(async () => {
   // Only the pretend Stripe and this computer: nothing here reaches the internet.
   const some = ((input: string | URL | Request, init?: RequestInit) => {
@@ -174,6 +175,7 @@ beforeAll(async () => {
       }),
     },
   });
+  started = Date.now();
   saveSettings(h.app.ctx, {
     businessName: 'Bloom',
     fromName: 'Bloom',
@@ -234,6 +236,9 @@ it('asks for a file on a form, and keeps it with the person who sent it', async 
 
 it('a repeat invoice is paid from a saved card, until the customer stops it', async () => {
   const { page, app, go, shot } = h;
+  // Every job runs by itself 5 seconds after the start. An invoice made then, before the customer
+  // agrees below, is rightly never charged to the card.
+  await page.waitForTimeout(Math.max(0, started + 6000 - Date.now()));
   const { ctx } = app;
   saveStripeAccount(ctx, { secretKey: 'sk_test_abcdefghijklmnop' });
   await app.background.connections.saveMailbox(ctx, {

@@ -117,7 +117,7 @@ export function MarketingApprovalCard({ can }: { can: Can }) {
       </label>
       <ErrorNote error={error} />
       {!on ? null : items.length === 0 ? (
-        <Empty>Nothing is waiting.</Empty>
+        <Empty>No email, page or post is waiting.</Empty>
       ) : (
         <ul className="list">
           {items.map((i) => (

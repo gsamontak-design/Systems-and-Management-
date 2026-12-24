@@ -5,9 +5,35 @@ import { Card, ErrorNote, Field, go, useAction, useLoad } from '../ui.js';
 
 type AgentTable = LookupTable & { rowLimit: number };
 
+interface Tables {
+  data: AgentTable[] | null;
+  error: string | null;
+  reload: () => void;
+}
+
+/**
+ * The tables an agent keeps, and deleting the agent. They share one list, so a table made a moment
+ * ago is asked about too.
+ */
+export function AgentTablesAndDelete({
+  agent,
+  lastRun,
+}: {
+  agent: { id: string; name: string };
+  /** Its latest run and how that stands: the tables are read again when this changes. */
+  lastRun: string;
+}) {
+  const tables = useLoad<AgentTable[]>('agentTables', { id: agent.id }, [lastRun]);
+  return (
+    <>
+      <AgentTablesCard agentId={agent.id} tables={tables} />
+      <DeleteCard agent={agent} tables={tables} />
+    </>
+  );
+}
+
 /** The tables one agent fills by itself, which people can read and change like any other. */
-export function AgentTablesCard({ agentId }: { agentId: string }) {
-  const tables = useLoad<AgentTable[]>('agentTables', { id: agentId });
+function AgentTablesCard({ agentId, tables }: { agentId: string; tables: Tables }) {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
   const [columns, setColumns] = useState('');
@@ -145,8 +171,7 @@ function Limit({ table, done }: { table: AgentTable; done: () => void }) {
 }
 
 /** Deleting an agent asks what should happen to the tables it kept. */
-export function DeleteCard({ agent }: { agent: { id: string; name: string } }) {
-  const tables = useLoad<AgentTable[]>('agentTables', { id: agent.id });
+function DeleteCard({ agent, tables }: { agent: { id: string; name: string }; tables: Tables }) {
   const [also, setAlso] = useState(false);
   const has = (tables.data ?? []).length > 0;
   return (

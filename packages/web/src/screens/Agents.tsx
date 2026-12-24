@@ -13,7 +13,7 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
-import { AgentTablesCard, DeleteCard } from './AgentTables.js';
+import { AgentTablesAndDelete } from './AgentTables.js';
 import type { ToolRule } from './AgentTools.js';
 import { AutomationTabs } from './AutomationData.js';
 
@@ -495,8 +495,10 @@ export function AgentPage({ id, can }: { id: string; can: Can }) {
         </ul>
       </Card>
       <NotesCard key={agent.memory} agent={agent} done={reload} />
-      <AgentTablesCard agentId={id} />
-      <DeleteCard agent={agent} />
+      <AgentTablesAndDelete
+        agent={agent}
+        lastRun={`${runs[0]?.id ?? ''} ${runs[0]?.status ?? ''}`}
+      />
     </>,
     <>
       <button

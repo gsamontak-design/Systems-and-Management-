@@ -291,18 +291,22 @@ it('gives an agent a table, and asks what to do with it at the end', async () =>
   await h.page.getByLabel('Its columns, with a comma between them').fill('Supplier, Answer');
   await h.page.getByRole('button', { name: 'Make this table' }).click();
   await h.see('Supplier, Answer · 0 of at most 100 rows');
+  // Asked at once, without opening the page again.
+  await h.page.getByLabel(/^Also delete the tables it keeps/).waitFor();
   chat = scripted(
     ['save_my_row', { table: 'Suppliers', column: 'supplier', value: 'Rose Bros' }],
     'Noted.',
   );
   await h.page.getByRole('button', { name: 'Run now' }).click();
   await h.see('Added “Rose Bros” in its table “Suppliers”');
+  await h.see(/1 of at most 100 rows/);
   await h.page.getByLabel('Most rows in Suppliers').fill('20');
   await h.page.getByRole('button', { name: 'Save limit' }).click();
   await h.see(/of at most 20 rows/);
   await h.shot('e-708');
   await fitsPhone(`agents/${id}`, 'Buyer', 'e-708-phone');
   await h.page.getByRole('link', { name: 'Suppliers' }).click();
+  await h.page.locator('h1').filter({ hasText: 'Suppliers' }).waitFor();
   await h.see('Rose Bros');
   await h.go(`agents/${id}`, 'Buyer');
   await h.page.getByLabel(/^Also delete the tables it keeps/).check();
