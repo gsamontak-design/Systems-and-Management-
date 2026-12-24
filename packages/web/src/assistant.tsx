@@ -7,7 +7,7 @@ import { ErrorNote, useAction, useLoad } from './ui.js';
 import { Proof } from './proof.js';
 import { FlowPreview } from './screens/Automations.js';
 import { AiSetup } from './screens/Connections.js';
-import { Mobius, type Mood } from './mobius.js';
+import { Axolotl, type Mood } from './axolotl.js';
 import { ReadAloud, SpeakButton, useReadAloud } from './voice.js';
 
 export interface WorkStep {
@@ -136,7 +136,7 @@ export function Working({ work, ms }: { work: WorkStep[]; ms: number }) {
   );
 }
 
-/** The AI strip's mood follows the conversation: thinking while busy, happy once changes are done. */
+/** The axolotl's mood follows the conversation: thinking while busy, happy once changes are done. */
 function useMood(busy: boolean, turns: Turn[], typing: boolean): Mood {
   const [cheer, setCheer] = useState(false);
   const doneCount = turns.filter((t) => t.done !== undefined).length;
@@ -204,7 +204,7 @@ export function ChatPanel({
   return (
     <div className={`ai-chat${compact ? ' compact' : ''}${chat.busy ? ' thinking' : ''}`}>
       <div className="ai-hello">
-        <Mobius mood={mood} size={compact ? 52 : 84} />
+        <Axolotl mood={mood} size={132} />
         <div>
           <strong>{greeting ?? 'Hi, I’m Systems and Management AI'}</strong>
           <p className="muted small">
@@ -410,7 +410,7 @@ export function Changes({
 const DOCK_QUERY = '(min-width: 1100px)';
 
 /**
- * The helper on every screen: a small Möbius strip button that opens a chat with suggestions for
+ * The helper on every screen: a small axolotl button that opens a chat with suggestions for
  * the screen you are on. On a wide window it docks as a column on the right and the page
  * narrows to make room, so it never covers anything; on a narrow one it floats as a card
  * and closes when you move to another screen.
@@ -496,7 +496,7 @@ export function HelperBubble({
               onOpenChange(true);
             }}
           >
-            <Mobius size={40} />
+            <Axolotl size={52} />
           </motion.button>
         )}
       </AnimatePresence>

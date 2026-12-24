@@ -39,7 +39,7 @@
   --accent-ink: #ffffff;
   --accent-soft: #ececf0;
   /*
-   * The only colour, kept for the AI (chat ring, Möbius strip, the glow on the black cards):
+   * The only colour, kept for the AI (chat ring, helper button ring, the glow on the black cards):
    * a Siri-like sweep of blue, sky, orange and rose. No violet or lavender anywhere
    * (the anti-slop rule: OKLCH hue 270-330 is out), so the loop turns back through orange
    * and sky instead of blending rose straight into blue, which would make purple.
@@ -2141,19 +2141,23 @@ button.send {
   }
 }
 
-/* ---------- The AI's Möbius strip ---------- */
+/* ---------- The AI's axolotl ---------- */
 .ai-mark {
+  position: relative;
   flex: none;
   display: block;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
-  transition: transform 200ms var(--ease-out);
 }
-.ai-mark:active {
-  transform: scale(0.94);
-}
-.ai-mark-happy {
-  filter: saturate(1.25) brightness(1.06);
+/* The picture reaches past its box (SPILL in axolotl/scene.ts), so jumps and confetti are not cut off. */
+.ai-mark img,
+.ai-mark canvas {
+  position: absolute;
+  inset: -25%;
+  width: 150%;
+  height: 150%;
+  max-width: none;
+  pointer-events: none;
 }
 
 /* ---------- Workflow canvas steps ---------- */

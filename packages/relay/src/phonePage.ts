@@ -120,7 +120,7 @@ const SCRIPT = String.raw`(function () {
     for (var i = 2; i < arguments.length; i++) if (arguments[i] !== null) el.append(arguments[i]);
     return el;
   }
-  function show() { main.replaceChildren.apply(main, arguments); }
+  function show() { main.replaceChildren.apply(main, Array.prototype.filter.call(arguments, Boolean)); }
   function say(text) { status.textContent = text; }
   async function attempt(work) {
     say('One moment…');

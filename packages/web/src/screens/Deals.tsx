@@ -20,7 +20,7 @@ import { WrittenContractsCard } from './WrittenContracts.js';
 import { say } from '../language.js';
 import { AiBadge, BulkLabels, LabelChips, LabelFilter, RecordLabels } from '../care.js';
 import { ActionButton } from '../kit.js';
-import { cheer } from '../mobius.js';
+import { cheer } from '../axolotl.js';
 import {
   Badge,
   Card,
