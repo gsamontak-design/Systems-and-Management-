@@ -396,12 +396,13 @@ describe('675: the helper that swaps the app', () => {
       const s = pretendApp();
       const program = join(s.folder, 'new', 'SAM.app', 'Contents', 'SAM');
       mkdirSync(join(program, '..'), { recursive: true });
-      // A program of this Mac's own that only waits.
-      execFileSync('/bin/cp', ['/bin/sleep', program]);
+      // Only goes by this name while it waits: starting a copied program makes macOS warn that
+      // "SAM" is damaged.
+      writeFileSync(program, '');
       writeFileSync(join(s.folder, 'swap.sh'), UPDATE_HELPER);
       writeFileSync(
         join(s.folder, 'open.sh'),
-        `#!/bin/bash\n[ -x "$1/Contents/SAM" ] && { "$1/Contents/SAM" 300 >/dev/null 2>&1 & echo $! >"${s.folder}/pid"; }\n`,
+        `#!/bin/bash\n[ -e "$1/Contents/SAM" ] && { (exec -a "$1/Contents/SAM" /bin/sleep 300) >/dev/null 2>&1 & echo $! >"${s.folder}/pid"; }\n`,
         { mode: 0o700 },
       );
       const helper = spawn(

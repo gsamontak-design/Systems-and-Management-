@@ -141,7 +141,9 @@ export async function writeDownFile(
         Math.round(looked.seconds),
         timestamp(ctx),
       );
-    return getFileListen(ctx, fileId) as FileListen;
+    const saved = getFileListen(ctx, fileId);
+    if (saved === null) throw new SamError('NOT_FOUND', 'That file is gone');
+    return saved;
   } finally {
     await rm(path, { force: true });
     await rm(sound, { force: true });

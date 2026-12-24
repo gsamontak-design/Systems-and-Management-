@@ -71,7 +71,7 @@ const runTool: RunHelper = (path, args, signal) =>
   new Promise((resolve, reject) => {
     execFile(path, args, { timeout: 10 * 60_000, signal }, (error, stdout) => {
       if (error === null) resolve(stdout);
-      else reject(error);
+      else reject(new Error(error.message));
     });
   });
 /* v8 ignore stop */

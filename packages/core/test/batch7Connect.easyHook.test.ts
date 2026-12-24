@@ -82,7 +82,7 @@ describe('a webhook for programs that can’t sign', () => {
         sent = init?.body as string;
         return Promise.resolve(new Response('ok'));
       },
-    } as Parameters<typeof testOutgoingWebhook>[2]);
+    });
     expect(done.status).toBe('sent');
     expect(JSON.parse(sent)).toMatchObject({ contact: { email: 'ann@example.com' } });
   });
