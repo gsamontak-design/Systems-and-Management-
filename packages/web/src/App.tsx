@@ -1007,7 +1007,7 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           });
         }}
       >
-        <Axolotl size={168} />
+        <Axolotl size={132} />
         <div className="brand big">
           <Logo size={40} /> SAM
         </div>

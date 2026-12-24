@@ -1,21 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useReducedMotion } from 'motion/react';
 import { pendingCalls } from './api.js';
+import type { Clip } from './axolotl/motion.js';
+import type { AxolotlScene } from './axolotl/scene.js';
 
 /** What the AI is doing: the axolotl works at its laptop, runs, cheers or naps to match. */
 export type Mood = 'idle' | 'listening' | 'thinking' | 'happy' | 'running';
-type Clip = 'idle' | 'wave' | 'cheer' | 'work' | 'run' | 'sleep';
-
-/** Looping pictures with clear backgrounds, rendered in Blender. */
-const CLIPS: Record<Clip, string> = {
-  idle: new URL('./axolotl/idle.webp', import.meta.url).href,
-  wave: new URL('./axolotl/wave.webp', import.meta.url).href,
-  cheer: new URL('./axolotl/cheer.webp', import.meta.url).href,
-  work: new URL('./axolotl/work.webp', import.meta.url).href,
-  run: new URL('./axolotl/run.webp', import.meta.url).href,
-  sleep: new URL('./axolotl/sleep.webp', import.meta.url).href,
-};
-/** The same poses, still, for people who ask for less motion. */
+/** The poses as still pictures: for people who ask for less motion, and until the 3D is ready. */
 const STILLS: Record<Clip, string> = {
   idle: new URL('./axolotl/idle-still.webp', import.meta.url).href,
   wave: new URL('./axolotl/wave-still.webp', import.meta.url).href,
@@ -45,7 +36,7 @@ export function cheer(): void {
 }
 
 /**
- * SAM's AI, drawn as a 3D axolotl. It waves hello, leans toward the pointer, leans in while you
+ * SAM's AI, drawn as a 3D axolotl. It waves hello, turns to look at the pointer, leans in while you
  * type, works while the AI thinks, runs while the app waits on slow work, cheers when poked or
  * when something is done, and naps when nobody is around.
  * Purely decorative: the controls around it carry the words.
@@ -61,6 +52,8 @@ export function Axolotl({
 }) {
   const reduce = useReducedMotion() === true;
   const ref = useRef<HTMLSpanElement>(null);
+  const scene = useRef<AxolotlScene | null>(null);
+  const [live, setLive] = useState(false);
   const [poked, setPoked] = useState(0);
   const [cheering, setCheering] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -73,10 +66,54 @@ export function Axolotl({
   const clip: Clip =
     shown !== 'idle' ? DOING[shown] : napping ? 'sleep' : hello || hover ? 'wave' : 'idle';
 
-  // Fetch every pose up front, so changing pose never shows a gap.
+  // The live 3D, fetched only when it is needed. Where it cannot run, the still picture stays.
   useEffect(() => {
-    for (const src of Object.values(reduce ? STILLS : CLIPS)) new Image().src = src;
-  }, [reduce]);
+    const box = ref.current;
+    if (reduce || box === null) return;
+    const canvas = document.createElement('canvas');
+    let [gone, seen, frame, last] = [false, true, 0, 0];
+    const watch = new IntersectionObserver(([e]) => {
+      seen = e?.isIntersecting ?? true;
+    });
+    const draw = (now: number) => {
+      frame = requestAnimationFrame(draw);
+      const dt = (now - last) / 1000;
+      // Asleep, 30 pictures a second are plenty.
+      if (!seen || (scene.current?.motion.pose === 'sleep' && dt < 0.03)) return;
+      last = now;
+      scene.current?.step(dt);
+    };
+    void import('./axolotl/scene.js')
+      .then(({ AxolotlScene }) => AxolotlScene.open(canvas, 'idle'))
+      .then((s) => {
+        if (gone) {
+          s.close();
+          return;
+        }
+        scene.current = s;
+        s.resize(size, Math.min(window.devicePixelRatio, 2));
+        box.append(canvas);
+        watch.observe(box);
+        setLive(true);
+        frame = requestAnimationFrame(draw);
+      })
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+      cancelAnimationFrame(frame);
+      watch.disconnect();
+      scene.current?.close();
+      scene.current = null;
+      canvas.remove();
+      setLive(false);
+    };
+  }, [reduce, size]);
+  useEffect(() => {
+    const m = scene.current?.motion;
+    if (!live || m === undefined) return;
+    m.play(clip);
+    m.listening = shown === 'listening';
+  }, [live, clip, shown]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -98,9 +135,10 @@ export function Axolotl({
       const el = ref.current;
       if (reduce || el === null || !(e instanceof PointerEvent)) return;
       const box = el.getBoundingClientRect();
-      const part = (v: number) => Math.max(-1, Math.min(1, v / 400)).toFixed(3);
-      el.style.setProperty('--look-x', part(e.clientX - (box.left + box.width / 2)));
-      el.style.setProperty('--look-y', part(e.clientY - (box.top + box.height / 2)));
+      scene.current?.motion.look(
+        (e.clientX - (box.left + box.width / 2)) / 400,
+        (e.clientY - (box.top + box.height / 2)) / 400,
+      );
     };
     awake();
     window.addEventListener('pointermove', awake, { passive: true });
@@ -174,7 +212,7 @@ export function Axolotl({
         setPoked((n) => n + 1);
       }}
     >
-      <img src={(reduce ? STILLS : CLIPS)[clip]} alt="" draggable={false} />
+      {live ? null : <img src={STILLS[clip]} alt="" draggable={false} />}
     </span>
   );
 }

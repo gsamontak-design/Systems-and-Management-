@@ -2143,27 +2143,21 @@ button.send {
 
 /* ---------- The AI's axolotl ---------- */
 .ai-mark {
+  position: relative;
   flex: none;
   display: block;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-/* It leans toward the pointer; the lean is set in axolotl.tsx. */
-.ai-mark img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  transform-origin: 50% 88%;
-  transform: translate(calc(var(--look-x, 0) * 3%), 0) rotate(calc(var(--look-x, 0) * 5deg))
-    scale(calc(1 + var(--look-y, 0) * 0.02));
-  transition: transform 260ms var(--ease-out);
-}
-.ai-mark-listening img {
-  transform: rotate(5deg) scale(1.06);
-}
-.ai-mark:active img {
-  transform: scale(0.94);
+/* The picture reaches past its box (SPILL in axolotl/scene.ts), so jumps and confetti are not cut off. */
+.ai-mark img,
+.ai-mark canvas {
+  position: absolute;
+  inset: -25%;
+  width: 150%;
+  height: 150%;
+  max-width: none;
+  pointer-events: none;
 }
 
 /* ---------- Workflow canvas steps ---------- */
