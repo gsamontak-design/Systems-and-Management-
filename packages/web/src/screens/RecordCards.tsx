@@ -1,11 +1,14 @@
+import { CloudFiles } from './CloudFiles.js';
 import { restoreLink } from './Restore.js';
 import { useState } from 'react';
 import { ago, call, day, downloadFrom, when, type RecordChange, type Task } from '../api.js';
 import { show } from '../kit.js';
 import { Card, Empty, ErrorNote, useAction, useLoad } from '../ui.js';
 import { AiBadge } from '../care.js';
+import { callCost, talkTime } from './CallCard.js';
 import { useTeam } from '../owners.js';
 import { UndoOne } from './AiControl.js';
+import { FileListen } from './FileListen.js';
 import { FileLinks } from './FileLinks.js';
 import { TaskMore } from './Work.js';
 
@@ -196,12 +199,21 @@ export function TimelineCard({ items, error }: { items: SamEvent[]; error: strin
         {items.map((e) => (
           <li key={e.id}>
             <span className="muted small">{when(e.occurredAt)}</span>{' '}
-            {e.type.replaceAll('.', ' ').replaceAll('_', ' ')}
+            {e.type === 'company.signal' && typeof e.properties.says === 'string'
+              ? `Their company: ${e.properties.says}`
+              : e.type.replaceAll('.', ' ').replaceAll('_', ' ')}
             {e.type === 'call.logged' || e.type === 'meeting.logged' ? (
               <span className="muted">
                 {' '}
                 · {typeof e.properties.outcome === 'string' ? e.properties.outcome : ''}
                 {typeof e.properties.by === 'string' ? ` by ${e.properties.by}` : ''}
+                {typeof e.properties.seconds === 'number'
+                  ? `, ${talkTime(e.properties.seconds)}`
+                  : ''}
+                {typeof e.properties.costMicros === 'number' &&
+                typeof e.properties.currency === 'string'
+                  ? `, ${callCost(e.properties.costMicros, e.properties.currency)}`
+                  : ''}
                 {typeof e.properties.notes === 'string' ? `: ${e.properties.notes}` : ''}
               </span>
             ) : null}
@@ -283,7 +295,9 @@ function download(file: RecordFile): Promise<void> {
   return downloadFrom('downloadFile', { id: file.id }, file.name);
 }
 
-/** Files on a contact, company, deal or ticket: add one (up to 10 MB), download, delete. */
+const isMedia = (name: string) => /\.(m4a|mp3|wav|aac|aiff?|caf|flac|mp4|m4v|mov)$/i.test(name);
+
+/** Files on a contact, company, deal or ticket: add one, listen, download, delete. */
 export function FilesCard({
   recordType,
   recordId,
@@ -295,6 +309,7 @@ export function FilesCard({
 }) {
   const files = useLoad<RecordFile[]>('files', { recordType, recordId });
   const [sharing, setSharing] = useState<string | null>(null);
+  const [listening, setListening] = useState<string | null>(null);
   const portal = recordType === 'contact' || recordType === 'ticket';
   const shares = useLoad<string[]>(
     portal && can('portalShares') && (files.data ?? []).length > 0 ? 'portalShares' : null,
@@ -308,7 +323,7 @@ export function FilesCard({
     <Card title="Files">
       {can('attachFile') ? (
         <label className="row">
-          <span>Add a file (up to 10 MB)</span>
+          <span>Add a file (up to 10 MB, sound and video up to 45 MB)</span>
           <input
             type="file"
             aria-label="Add a file"
@@ -319,8 +334,11 @@ export function FilesCard({
               if (chosen === undefined) return;
               void action
                 .run(async () => {
-                  if (chosen.size > 10 * 1024 * 1024) {
-                    throw new Error('The file is larger than 10 MB. Attach a smaller one.');
+                  const most = isMedia(chosen.name) ? 45 : 10;
+                  if (chosen.size > most * 1024 * 1024) {
+                    throw new Error(
+                      `The file is larger than ${String(most)} MB. Attach a smaller one.`,
+                    );
                   }
                   await call('attachFile', {
                     recordType,
@@ -337,6 +355,7 @@ export function FilesCard({
           />
         </label>
       ) : null}
+      <CloudFiles recordType={recordType} recordId={recordId} can={can} copied={files.reload} />
       <ErrorNote error={action.error ?? files.error} />
       {files.data?.length === 0 ? <Empty>No files yet.</Empty> : null}
       {online?.live === false ? (
@@ -360,6 +379,19 @@ export function FilesCard({
               {size(f.sizeBytes)} · {day(f.createdAt)}
               {f.uploadedByName === null ? '' : ` · ${f.uploadedByName}`}
             </span>{' '}
+            {can('fileListen') && isMedia(f.name) ? (
+              <button
+                type="button"
+                className="link"
+                aria-label={`Listen to ${f.name}`}
+                aria-expanded={listening === f.id}
+                onClick={() => {
+                  setListening(listening === f.id ? null : f.id);
+                }}
+              >
+                Listen to it
+              </button>
+            ) : null}{' '}
             {can('fileLinks') ? (
               <button
                 type="button"
@@ -406,6 +438,7 @@ export function FilesCard({
                 Delete
               </button>
             ) : null}
+            {listening === f.id ? <FileListen file={f} can={can} /> : null}
             {sharing === f.id ? <FileLinks file={f} can={can} /> : null}
           </li>
         ))}

@@ -27,9 +27,15 @@ export function SettingsTabs({ current, can }: { current: string; can: Can }) {
       tabs={[
         { path: 'settings', label: say('Business and connections') },
         { path: 'connect', label: say('All connections'), show: can('connectables') },
+        {
+          path: 'google-microsoft',
+          label: say('Google and Microsoft'),
+          show: can('ownApps'),
+        },
         { path: 'packs', label: say('Starter packs'), show: can('starterPacks') },
         { path: 'browser-add-on', label: say('Browser add-on'), show: can('addonKeys') },
         { path: 'copies', label: say('Copies and old data'), show: can('awayBackup') },
+        { path: 'updates', label: say('Updates'), show: can('updates') },
         { path: 'pipelines', label: say('Pipelines'), show: can('createPipeline') },
         { path: 'scoring', label: say('Lead scoring'), show: can('createScoreRule') },
         { path: 'ai', label: say('AI control'), show: can('aiStopped') },
@@ -42,6 +48,11 @@ export function SettingsTabs({ current, can }: { current: string; can: Can }) {
         },
         { path: 'keys', label: say('API keys'), show: can('apiKeys') },
         { path: 'hooks', label: say('Webhooks'), show: can('inboundWebhooks') },
+        {
+          path: 'other-programs',
+          label: say('Zapier, Make and n8n'),
+          show: can('inboundWebhooks'),
+        },
         { path: 'logs', label: say('Send logs'), show: can('logTargets') },
       ]}
     />

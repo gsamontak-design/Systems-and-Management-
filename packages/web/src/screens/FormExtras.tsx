@@ -79,6 +79,9 @@ export function SaveAnswer({
       <option value="firstName">Save as first name</option>
       <option value="lastName">Save as last name</option>
       <option value="phone">Save as phone</option>
+      {type === 'checkbox' || value === 'ads' ? (
+        <option value="ads">Permission for advertising services</option>
+      ) : null}
       {own.length === 0 ? null : (
         <optgroup label="Your own fields">
           {own.map((f) => (

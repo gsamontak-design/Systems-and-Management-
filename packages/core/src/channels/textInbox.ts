@@ -19,6 +19,7 @@ import { checkedFile } from './chatFiles.js';
 import { suppressionReason } from './consent.js';
 import type { Message } from './email.js';
 import { MAX_TEXT, receiveSms, sendSms, type SmsTransport } from './sms.js';
+import { giveTextToAi, handOverText, queueText } from './textAnswers.js';
 import {
   arrived,
   conversationRow,
@@ -190,7 +191,10 @@ function takeOne(ctx: Ctx, r: Received, fresh: boolean): boolean {
   }
   touch(ctx, id, at);
   // STOP, START and answers to the age question were dealt with: nobody has to answer them.
-  if (fresh && p.handled !== true) arrived(ctx, id, key, text === '' ? 'Sent a picture' : text, at);
+  if (fresh && p.handled !== true) {
+    arrived(ctx, id, key, text === '' ? 'Sent a picture' : text, at);
+    queueText(ctx, { conversationId: id, messageId, via, text, at });
+  }
   return true;
 }
 
@@ -355,6 +359,9 @@ export async function replyToText(
   const v = parseInput(replySchema, input, 'answer');
   const c = conversationRow(ctx, id);
   if (c.channel === 'email') throw new SamError('CONFLICT', 'They wrote by email. Answer there.');
+  if (c.channel !== 'sms' && c.channel !== 'whatsapp') {
+    throw new SamError('CONFLICT', 'They wrote on a social network. Answer there.');
+  }
   if (c.ticket_id !== null) {
     throw new SamError('CONFLICT', 'This is a ticket now. Answer it there.');
   }
@@ -415,6 +422,8 @@ export async function replyToText(
         ctx.actor?.kind === 'user' ? (ctx.actor.id ?? null) : null,
         id,
       );
+    if (v.done === true) giveTextToAi(ctx, id);
+    else handOverText(ctx, id, 'team');
   })();
   return mailFromRow(conversationRow(ctx, id));
 }

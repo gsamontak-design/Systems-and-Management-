@@ -21,7 +21,7 @@ export interface Notification {
 
 /** "the email “Spring sale”" or "the page “Weddings”", for approval messages. */
 const content = (p: Record<string, unknown>) =>
-  `the ${p.kind === 'page' ? 'page' : 'email'} “${typeof p.name === 'string' ? p.name : ''}”`;
+  `the ${p.kind === 'page' ? 'page' : p.kind === 'post' ? 'social post' : 'email'} “${typeof p.name === 'string' ? p.name : ''}”`;
 
 /** "3 Dec 2026, 09:00" in a time zone. */
 function momentIn(iso: string, zone: string): string {
@@ -42,6 +42,12 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
   'chat.received': (who) => `${who} sent a chat message`,
   'sms.received': (who) => `${who} sent a text`,
   'whatsapp.received': (who) => `${who} sent a WhatsApp message`,
+  'facebook.received': (who) => `${who} sent a message on Facebook`,
+  'facebook.commented': (who) => `${who} commented on Facebook`,
+  'instagram.received': (who) => `${who} sent a message on Instagram`,
+  'instagram.commented': (who) => `${who} commented on Instagram`,
+  'telegram.received': (who) => `${who} sent a message on Telegram`,
+  'lead.received': (who, p) => `${who} answered your advertisement form “${text(p.form, '')}”`,
   'booking.created': (who) => `${who} booked an appointment`,
   'booking.cancelled': (who) => `${who} cancelled an appointment`,
   'quote.opened': (who, p) => `${who} opened quote ${text(p.number, '')}: ${text(p.title, '')}`,
@@ -99,6 +105,12 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     } left for now`,
   'contract.ending': (who, p) =>
     `“${text(p.name, 'A contract')}” for ${text(p.for, who)} ends on ${text(p.endsOn, 'a day soon')}`,
+  'company.signal': (_who, p) =>
+    `${text(p.company, 'A company you watch')}: ${text(p.says, 'something changed')}`,
+  'company.watch_stopped': (_who, p) =>
+    `SAM stopped watching ${text(p.company, 'a company')}, because it did not work several times: ${text(p.reason, 'no answer')}`,
+  'ads.warning': (_who, p) =>
+    `Ads “${text(p.name, 'a campaign')}”: ${text(p.says, 'look at what they cost')}`,
   'stock.low': (_who, p) =>
     `${text(p.name, 'A product')} is running low: ${
       typeof p.onHand === 'number' ? String(p.onHand) : 'few'
@@ -124,6 +136,10 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `The webhook “${typeof p.name === 'string' ? p.name : 'unnamed'}” was turned off after 20 failed tries in a row. Check the address in Settings > Connections.`,
   'logs.stopped': (_who, p) =>
     `Sending SAM’s log to “${text(p.name, 'a tool')}” stopped after about a day of failed tries. See Settings > Send logs.`,
+  'pay_details.changed': (_who, p) =>
+    `${text(p.by, 'Someone')} changed where customers pay to. It was ${text(p.before, 'nothing')}, and is now ${text(p.now, 'nothing')}. Not expected? Look at Money > Ways to pay now.`,
+  'withdrawal.received': (_who, p) =>
+    `${text(p.name, 'A customer')} withdraws from ${text(p.reference, 'a contract')}. See Money > Withdrawals.`,
   'data.locked': () =>
     'SAM’s data file is now locked. Write down the recovery code, or you could lose everything with this computer: Settings > Is my data safe on this Mac?',
   /** `dueText` is the due time in the reader's own time zone. */
@@ -158,7 +174,7 @@ export function listNotifications(
   // whoever asked; everything else to the contact's owner (or all).
   const mine = `(CASE WHEN e.type = 'team.mentioned'
       THEN EXISTS (SELECT 1 FROM json_each(e.properties, '$.userIds') WHERE value = @me)
-      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested', 'number.unusual', 'data.locked')
+      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested', 'number.unusual', 'data.locked', 'pay_details.changed')
       THEN EXISTS (SELECT 1 FROM users u LEFT JOIN roles r ON r.id = u.custom_role_id
         WHERE u.id = @me AND (u.role IN ('owner', 'admin') OR r.permissions LIKE '%"configure"%'))
       WHEN e.type IN ('quote.approval_decided', 'marketing.approval_decided', 'change.approval_decided')

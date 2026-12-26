@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { call, when } from '../api.js';
 import { CopyBox, SpecForm } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Field, Header, Loading, useLoad } from '../ui.js';
+import { OnWebsiteCard } from './CompanyFacts.js';
 import { MarketingTabs } from './Marketing.js';
+import { ReviewAnswers } from './ReviewAnswers.js';
 
 type Can = (op: string) => boolean;
 
@@ -77,6 +79,7 @@ export function WebsiteVisits({ can }: { can: Can }) {
               Check again
             </button>
           </Card>
+          {can('companiesOnWebsite') ? <OnWebsiteCard /> : null}
           <Card title="Your visitors’ privacy">
             <ul>
               <li>Nothing is recorded until a visitor says yes.</li>
@@ -174,6 +177,7 @@ export function Reviews({ can }: { can: Can }) {
         ) : null}
         {saved ? <p role="status">Saved. Only what is finished from now on counts.</p> : null}
       </Card>
+      {can('reviews') ? <ReviewAnswers can={can} /> : null}
       <Card title="Who was asked">
         {asked.length === 0 ? (
           <Empty>Nobody yet.</Empty>

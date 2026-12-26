@@ -33,7 +33,10 @@ import { SignatureCard } from './Signing.js';
 import { RecordFieldsCard } from './Work.js';
 import { WrittenContractsCard } from './WrittenContracts.js';
 import { saveRecord } from '../saveRecord.js';
+import { InvoiceWays } from './WaysToPay.js';
 import { OthersOn } from '../others.js';
+import { WithdrawnNote } from './Withdrawals.js';
+import { say } from '../language.js';
 
 type Can = (op: string) => boolean;
 
@@ -47,6 +50,7 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
         { path: 'contracts-to-sign', label: 'Contracts to sign', show: can('writtenContracts') },
         { path: 'sales-orders', label: 'Sales orders', show: can('salesOrders') },
         { path: 'repeat', label: 'Repeat invoices', show: can('recurringInvoices') },
+        { path: 'income', label: 'Income over time', show: can('incomeReport') },
         { path: 'products', label: 'Products', show: can('products') },
         { path: 'stock', label: 'Stock', show: can('stock') },
         { path: 'suppliers', label: 'Suppliers', show: can('suppliers') },
@@ -55,6 +59,10 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
         { path: 'commission', label: 'Commission', show: can('commission') },
         { path: 'rewards', label: 'Rewards', show: can('loyalty') },
         { path: 'shops', label: 'Online shops', show: can('shops') },
+        { path: 'bank-payments', label: 'Bank payments', show: can('bankFiles') },
+        { path: 'accounting', label: 'Accounting files', show: can('accounting') },
+        { path: 'withdrawals', label: 'Withdrawals', show: can('withdrawals') },
+        { path: 'ways-to-pay', label: 'Ways to pay', show: can('payDetails') },
         { path: 'money-reports', label: 'Tax and profit', show: can('taxReport') },
       ]}
     />
@@ -675,36 +683,38 @@ export function Money({ can }: { can: Can }) {
         ) : invoices.data.length === 0 ? (
           <Empty>No invoices here.</Empty>
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Invoice</th>
-                <th>Customer</th>
-                <th>Total</th>
-                <th>Still owed</th>
-                <th>Due</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {invoices.data.map((i) => (
-                <tr key={i.id}>
-                  <td>
-                    <a href={`#/money/${i.id}`}>INV-{i.number}</a>
-                  </td>
-                  <td>
-                    {i.contactId === null ? '—' : <a href={`#/contacts/${i.contactId}`}>view</a>}
-                  </td>
-                  <td>{money(i.totalCents, i.currency)}</td>
-                  <td>{money(i.balanceCents, i.currency)}</td>
-                  <td>{day(i.dueDate)}</td>
-                  <td>
-                    <Badge tone={tone(i.status, i.overdue)}>{statusWord(i)}</Badge>
-                  </td>
+          <div className="table-scroll">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Invoice</th>
+                  <th>Customer</th>
+                  <th>Total</th>
+                  <th>Still owed</th>
+                  <th>Due</th>
+                  <th>Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {invoices.data.map((i) => (
+                  <tr key={i.id}>
+                    <td>
+                      <a href={`#/money/${i.id}`}>INV-{i.number}</a>
+                    </td>
+                    <td>
+                      {i.contactId === null ? '—' : <a href={`#/contacts/${i.contactId}`}>view</a>}
+                    </td>
+                    <td>{money(i.totalCents, i.currency)}</td>
+                    <td>{money(i.balanceCents, i.currency)}</td>
+                    <td>{day(i.dueDate)}</td>
+                    <td>
+                      <Badge tone={tone(i.status, i.overdue)}>{say(statusWord(i))}</Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </Card>
     </>
@@ -727,7 +737,7 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
   return (
     <>
       <Header title={label}>
-        <Badge tone={tone(inv.status, inv.overdue)}>{statusWord(inv)}</Badge>
+        <Badge tone={tone(inv.status, inv.overdue)}>{say(statusWord(inv))}</Badge>
       </Header>
       <OthersOn kind="invoice" id={id} writing={editing} />
       <MoneyTabs current="money" can={can} />
@@ -883,6 +893,10 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
           </strong>
         </div>
       </div>
+      <WithdrawnNote of={{ invoiceId: id }} can={can} />
+      {inv.status === 'open' && can('invoicePayWays') ? (
+        <InvoiceWays key={inv.balanceCents} id={id} can={can} />
+      ) : null}
       {inv.paymentLinkUrl === null ? null : (
         <CopyBox label="Card payment link" value={inv.paymentLinkUrl} />
       )}
@@ -1068,30 +1082,32 @@ export function Quotes({ can }: { can: Can }) {
           No quotes here. Write one, send it, and turn it into an invoice once accepted.
         </Empty>
       ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Quote</th>
-              <th>Title</th>
-              <th>Total</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {quotes.data.map((q) => (
-              <tr key={q.id}>
-                <td>
-                  <a href={`#/quotes/${q.id}`}>Q-{q.number}</a>
-                </td>
-                <td>{q.title}</td>
-                <td>{money(q.totalCents, q.currency)}</td>
-                <td>
-                  <Badge tone={tone(q.status)}>{q.status}</Badge>
-                </td>
+        <div className="table-scroll">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Quote</th>
+                <th>Title</th>
+                <th>Total</th>
+                <th>Status</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {quotes.data.map((q) => (
+                <tr key={q.id}>
+                  <td>
+                    <a href={`#/quotes/${q.id}`}>Q-{q.number}</a>
+                  </td>
+                  <td>{q.title}</td>
+                  <td>{money(q.totalCents, q.currency)}</td>
+                  <td>
+                    <Badge tone={tone(q.status)}>{say(q.status)}</Badge>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </>
   );
@@ -1120,7 +1136,7 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
     <>
       <Header title={`${label} ${q.title}`}>
         <OthersOn kind="quote" id={id} writing={editing} />
-        <Badge tone={tone(q.status)}>{q.status}</Badge>
+        <Badge tone={tone(q.status)}>{say(q.status)}</Badge>
         {q.approvalStatus === null ? null : (
           <Badge
             tone={
@@ -1468,54 +1484,56 @@ export function Products({ can }: { can: Can }) {
       ) : list.data.length === 0 ? (
         <Empty>No products yet. Add what you sell so quotes and invoices fill themselves in.</Empty>
       ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Product</th>
-              <th>Code</th>
-              <th>Price</th>
-              <th>Costs you</th>
-              <th>Tax</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {list.data.map((p) => (
-              <tr key={p.id}>
-                <td>
-                  {p.name} {p.active ? null : <Badge>retired</Badge>}
-                </td>
-                <td>{p.sku ?? '—'}</td>
-                <td>{money(p.unitPriceCents, p.currency)}</td>
-                <td>{p.costCents === null ? '—' : money(p.costCents, p.currency)}</td>
-                <td>{p.taxRateBp === 0 ? '—' : `${String(p.taxRateBp / 100)}%`}</td>
-                <td className="row">
-                  {can('updateProduct') ? (
-                    <>
-                      <button
-                        type="button"
-                        className="small"
-                        aria-label={`Edit ${p.name}`}
-                        onClick={() => {
-                          setEditing(p);
-                        }}
-                      >
-                        Edit
-                      </button>
-                      <ActionButton
-                        label={p.active ? 'Retire' : 'Bring back'}
-                        run={() =>
-                          call('updateProduct', { id: p.id, patch: { active: !p.active } })
-                        }
-                        done={list.reload}
-                      />
-                    </>
-                  ) : null}
-                </td>
+        <div className="table-scroll">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Product</th>
+                <th>Code</th>
+                <th>Price</th>
+                <th>Costs you</th>
+                <th>Tax</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {list.data.map((p) => (
+                <tr key={p.id}>
+                  <td>
+                    {p.name} {p.active ? null : <Badge>retired</Badge>}
+                  </td>
+                  <td>{p.sku ?? '—'}</td>
+                  <td>{money(p.unitPriceCents, p.currency)}</td>
+                  <td>{p.costCents === null ? '—' : money(p.costCents, p.currency)}</td>
+                  <td>{p.taxRateBp === 0 ? '—' : `${String(p.taxRateBp / 100)}%`}</td>
+                  <td className="row">
+                    {can('updateProduct') ? (
+                      <>
+                        <button
+                          type="button"
+                          className="small"
+                          aria-label={`Edit ${p.name}`}
+                          onClick={() => {
+                            setEditing(p);
+                          }}
+                        >
+                          Edit
+                        </button>
+                        <ActionButton
+                          label={p.active ? 'Retire' : 'Bring back'}
+                          run={() =>
+                            call('updateProduct', { id: p.id, patch: { active: !p.active } })
+                          }
+                          done={list.reload}
+                        />
+                      </>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       {can('priceLists') ? (
         <PriceListsCard products={(list.data ?? []).filter((p) => p.active)} can={can} />
@@ -1587,66 +1605,68 @@ export function RepeatInvoices({ can }: { can: Can }) {
       ) : list.data.items.length === 0 ? (
         <Empty>No repeat invoices. Set one up to bill a customer every week, month or year.</Empty>
       ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Amount</th>
-              <th>Next bill</th>
-              <th>Status</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {list.data.items.map((r) => (
-              <tr key={r.id}>
-                <td>
-                  {r.name} · <a href={`#/contacts/${r.contactId}`}>customer</a>
-                </td>
-                <td>{r.description}</td>
-                <td>{day(r.nextDate)}</td>
-                <td>
-                  <Badge tone={tone(r.status)}>{r.status}</Badge>
-                </td>
-                <td className="row">
-                  {can('cardPayments') ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCardFor(r);
-                      }}
-                    >
-                      Card payments
-                    </button>
-                  ) : null}
-                  {r.status === 'active' && can('pauseRecurringInvoice') ? (
-                    <ActionButton
-                      label="Pause"
-                      run={() => call('pauseRecurringInvoice', { id: r.id })}
-                      done={list.reload}
-                    />
-                  ) : null}
-                  {r.status === 'paused' && can('resumeRecurringInvoice') ? (
-                    <ActionButton
-                      label="Resume"
-                      run={() => call('resumeRecurringInvoice', { id: r.id })}
-                      done={list.reload}
-                    />
-                  ) : null}
-                  {(r.status === 'active' || r.status === 'paused') &&
-                  can('cancelRecurringInvoice') ? (
-                    <ActionButton
-                      label="Stop"
-                      confirm={`Stop billing "${r.name}"? Invoices already made stay.`}
-                      run={() => call('cancelRecurringInvoice', { id: r.id })}
-                      done={list.reload}
-                    />
-                  ) : null}
-                </td>
+        <div className="table-scroll">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Amount</th>
+                <th>Next bill</th>
+                <th>Status</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {list.data.items.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    {r.name} · <a href={`#/contacts/${r.contactId}`}>customer</a>
+                  </td>
+                  <td>{r.description}</td>
+                  <td>{day(r.nextDate)}</td>
+                  <td>
+                    <Badge tone={tone(r.status)}>{say(r.status)}</Badge>
+                  </td>
+                  <td className="row">
+                    {can('cardPayments') ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCardFor(r);
+                        }}
+                      >
+                        Card payments
+                      </button>
+                    ) : null}
+                    {r.status === 'active' && can('pauseRecurringInvoice') ? (
+                      <ActionButton
+                        label="Pause"
+                        run={() => call('pauseRecurringInvoice', { id: r.id })}
+                        done={list.reload}
+                      />
+                    ) : null}
+                    {r.status === 'paused' && can('resumeRecurringInvoice') ? (
+                      <ActionButton
+                        label="Resume"
+                        run={() => call('resumeRecurringInvoice', { id: r.id })}
+                        done={list.reload}
+                      />
+                    ) : null}
+                    {(r.status === 'active' || r.status === 'paused') &&
+                    can('cancelRecurringInvoice') ? (
+                      <ActionButton
+                        label="Stop"
+                        confirm={`Stop billing "${r.name}"? Invoices already made stay.`}
+                        run={() => call('cancelRecurringInvoice', { id: r.id })}
+                        done={list.reload}
+                      />
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </>
   );

@@ -3,6 +3,7 @@ import { call, downloadFrom, when } from '../api.js';
 import { ActionButton, CopyBox } from '../kit.js';
 import { qr } from '../qr.js';
 import { Badge, Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
+import { SpeakGuide } from './SpeakGuide.js';
 import { SettingsTabs } from './Admin.js';
 
 type Can = (op: string) => boolean;
@@ -322,6 +323,7 @@ function OwnersPart({ reloadMine }: { reloadMine: () => void }) {
             </label>
           </p>
         )}
+        <SpeakGuide />
       </Way>
       {status?.relay == null ? (
         <p className="muted">

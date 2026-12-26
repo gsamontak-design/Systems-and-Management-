@@ -19,6 +19,7 @@ import {
 import { answerVisitor } from './chatBot.js';
 import { AI_MARK, BOT_MARK, CHECKED_MARK } from './chatMarks.js';
 import { chatFiles, expectChatFile, type ChatFile } from './chatFiles.js';
+import { asksQuestions, chatLead, stopQuestions, type ChatLead } from './chatQuestions.js';
 
 /**
  * AI answers for people on the website. This is a switch of its own, apart from the rule that a
@@ -156,10 +157,17 @@ const PHRASES: Partial<Record<Language, Phrases>> & { en: Phrases } = {
 const phrases = (language: string | null): Phrases =>
   PHRASES[(language ?? 'en') as Language] ?? PHRASES.en;
 
+export const handoverWords = (language: string | null, business: string): string =>
+  phrases(language).handover(business);
 export const unknownWords = (language: string | null): string => phrases(language).unknown;
 
 const PERSON =
   /\b(?:(?:talk|speak|chat|connect me|put me through)\b.{0,20}\b(?:person|human|someone|agent|advisor|representative|manager|staff)|real (?:person|human)|human (?:please|agent)|customer service)\b|^\W*(?:an? )?(?:person|human|agent|persona|personne|mensch|pessoa|mens)\W*$/i;
+
+/** Whether a message only says hello. */
+export const saysHello = (text: string): boolean => HELLO.test(text);
+/** Whether a message only says thanks, OK or bye. */
+export const saysThanks = (text: string): boolean => THANKS.test(text);
 
 /** Whether a message asks for a person instead of the AI. */
 export const asksForPerson = (text: string): boolean => PERSON.test(text);
@@ -298,6 +306,7 @@ export function handOver(ctx: Ctx, chatId: string, why: HandoverReason): void {
     ctx.db
       .prepare('UPDATE chats SET handed_over_at = ?, handed_over_why = ? WHERE id = ?')
       .run(timestamp(ctx), why, chatId);
+    stopQuestions(ctx, chatId);
     ctx.db
       .prepare(
         "UPDATE ai_answers SET status = 'skipped' WHERE chat_id = ? AND status IN ('waiting', 'suggested')",
@@ -375,6 +384,8 @@ export interface ChatExtras extends ChatAi {
   teamText: Record<string, string>;
   files: ChatFile[];
   answers: AiAnswer[];
+  /** The owner's questions, and what this visitor answered. */
+  lead: ChatLead | null;
 }
 
 /** What the chat's page shows next to the messages. */
@@ -388,6 +399,7 @@ export function chatExtras(ctx: Ctx, chatId: string): ChatExtras {
     teamText: Object.fromEntries(texts.map((r) => [r.id, r.t])),
     files: chatFiles(ctx, chatId),
     answers: answers(ctx, 'WHERE chat_id = ? ORDER BY created_at, id', chatId),
+    lead: chatLead(ctx, chatId),
   };
 }
 
@@ -447,8 +459,10 @@ export function receiveFromVisitor(ctx: Ctx, raw: unknown, at: { key: string; at
     return;
   }
   if (chatAi(ctx, v.chat).handedOverAt !== null) return;
-  if (on && THANKS.test(v.text)) return; // Nothing to answer.
-  if (on && answersAlone(settings) && HELLO.test(v.text)) {
+  // While the owner's questions are asked, even "OK" may be an answer.
+  const asking = on && answersAlone(settings) && asksQuestions(ctx, v.chat);
+  if (on && !asking && saysThanks(v.text)) return; // Nothing to answer.
+  if (on && !asking && answersAlone(settings) && saysHello(v.text)) {
     replyAsAi(ctx, v.chat, phrases(chatAi(ctx, v.chat).language).hello);
     return;
   }

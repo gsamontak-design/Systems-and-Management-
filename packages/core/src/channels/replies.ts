@@ -1,3 +1,4 @@
+import { noteReviewEmail } from '../service/reviewAnswers.js';
 import { createHash } from 'node:crypto';
 import type { Ctx } from '../crm/context.js';
 import { findContactByEmail } from '../crm/contacts.js';
@@ -181,6 +182,9 @@ export function receiveEmail(
   const isCopy = (address: string | null) =>
     address !== null && found?.copied.includes(address) === true;
 
+  if (from !== null && noteReviewEmail(ctx, { ...mail, from })) {
+    return { action: 'unknown_sender', contactId: null };
+  }
   if (from !== null && DAEMON.test(from)) {
     const original = found;
     // A bounce. The dead address comes from the report, or from the email we sent.

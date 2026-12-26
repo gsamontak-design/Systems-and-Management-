@@ -11,6 +11,7 @@ import { formatMoney } from '../revenue/money.js';
 import { searchArticles } from '../service/knowledge.js';
 import { searchFiles } from '../service/knowledgeFiles.js';
 import { getTicket, listTickets, ticketMessages } from '../service/tickets.js';
+import { getReview } from '../service/reviewAnswers.js';
 import { getSettings } from '../settings/settings.js';
 import { listUsers } from '../team/users.js';
 import { hideWords } from '../util/hideWords.js';
@@ -363,7 +364,37 @@ export async function draftEmail(
     : { subject: (m[1] ?? '').trim().slice(0, 200), body: (m[2] ?? '').trim(), warnings };
 }
 
-const POST_LIMITS: Record<string, number> = { x: 270, google: 1400, instagram: 2000 };
+/**
+ * Drafts a public answer to a review, for a person to check, change and approve. The AI only
+ * sees the review itself: what SAM knows about a customer has no place where all can read it.
+ */
+export async function draftReviewAnswer(
+  ctx: Ctx,
+  model: ChatModel,
+  reviewId: string,
+): Promise<{ text: string; warnings: string[] }> {
+  const r = getReview(ctx, reviewId);
+  return write(
+    ctx,
+    model,
+    'Draft a short public answer (two to four sentences) from the business to this review. Thank them. ' +
+      'If they are unhappy, say sorry and ask them to get in touch so it can be put right. ' +
+      'Never offer money, a discount or a gift, never ask them to change or remove the review, ' +
+      'and never share anything about them that the review does not say. Reply with the answer only.',
+    {
+      business: getSettings(ctx)?.businessName ?? null,
+      review: { by: r.author, stars: r.stars, text: r.body },
+    },
+  );
+}
+
+const POST_LIMITS: Record<string, number> = {
+  x: 270,
+  google: 1400,
+  instagram: 2000,
+  bluesky: 280,
+  mastodon: 480,
+};
 
 /** Drafts a social media post for one channel (the person checks it and posts it). */
 export async function draftSocialPost(

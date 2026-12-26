@@ -6,16 +6,20 @@ import {
   getSettings,
   isAutoReply,
   isLogMail,
+  isMissedNotice,
   listMailboxes,
   logMail,
+  mailId,
   maySaveMail,
   parseInput,
   receiveEmail,
   saveMail,
+  takeMissedNotice,
   wantsNoEmail,
   type Ctx,
   type MailToSave,
   type ReplyAction,
+  type Workspace,
 } from '@sam/core';
 import { isReallyFrom } from './mailCheck.js';
 
@@ -88,10 +92,13 @@ interface MailError {
 }
 
 /** Turns IMAP errors into plain words a non-technical person can act on. */
-export function explainImapError(error: unknown): string {
+export function explainImapError(error: unknown, signedIn = false): string {
   const e = (typeof error === 'object' && error !== null ? error : {}) as MailError;
   const code = typeof e.code === 'string' ? e.code : '';
   if (e.authenticationFailed === true || code === 'AUTHENTICATIONFAILED') {
+    if (signedIn) {
+      return 'The mailbox refused the sign-in. Check that IMAP is switched on for it, or sign in again in Settings > Google and Microsoft.';
+    }
     return 'The mailbox refused the sign-in. Gmail, iCloud and Yahoo need an app password, not your normal password.';
   }
   if (code === 'ENOTFOUND' || code === 'EAI_AGAIN')
@@ -174,14 +181,48 @@ const toSave = (ctx: Ctx, parsed: ParsedMail): MailToSave => ({
 });
 
 /** Downloads and reads one email; null when it was deleted while we were reading. */
-async function read(client: ImapFlow, uid: number): Promise<ParsedMail | null> {
-  const msg = await client.fetchOne(
-    String(uid),
-    { source: { maxLength: MAX_SOURCE } },
-    { uid: true },
-  );
+async function read(
+  client: ImapFlow,
+  uid: number,
+  maxLength = MAX_SOURCE,
+): Promise<ParsedMail | null> {
+  const msg = await client.fetchOne(String(uid), { source: { maxLength } }, { uid: true });
   const source = msg === false ? undefined : msg.source;
   return source === undefined ? null : simpleParser(source, { skipHtmlToText: false });
+}
+
+/** A voicemail comes with its email, so that one is read as a whole. */
+const MAX_VOICEMAIL = 12 * 1024 * 1024;
+
+/** An email of the phone company about a missed call, as core takes it. */
+async function missedNotice(
+  ctx: Ctx,
+  client: ImapFlow,
+  uid: number,
+  mail: ParsedMail,
+  about: { from: string; host: string; workspace: Workspace | undefined },
+): Promise<void> {
+  const whole = (await read(client, uid, MAX_VOICEMAIL)) ?? mail;
+  const sound = whole.attachments.find(
+    (a) =>
+      a.contentType.startsWith('audio/') || /\.(wav|mp3|m4a|aac|amr|ogg)$/i.test(a.filename ?? ''),
+  );
+  const { from } = about;
+  const subject = mail.subject ?? '';
+  const text = whole.text ?? '';
+  const at = mail.date ?? ctx.now();
+  takeMissedNotice(ctx, about.workspace, {
+    id: mailId({ messageId: mail.messageId ?? null, from, subject, at, text }),
+    from,
+    subject,
+    text,
+    at,
+    checked: isReallyFrom(mail.headerLines, from, about.host),
+    sound:
+      sound === undefined
+        ? null
+        : { name: sound.filename ?? 'voicemail.wav', bytes: sound.content },
+  });
 }
 
 async function sentFolder(client: ImapFlow): Promise<string | null> {
@@ -298,6 +339,8 @@ export async function checkMailbox(
     mailboxId?: string;
     /** Save email with contacts too, received and sent. */
     save?: SaveOptions | null;
+    /** Where a voicemail that comes with an email is kept until it is written down. */
+    workspace?: Workspace;
   } = {},
 ): Promise<MailboxCheck> {
   const config = parseInput(imapConfigSchema, input, 'mailbox settings');
@@ -378,6 +421,13 @@ export async function checkMailbox(
             inSent.push(parsed.messageId);
           }
           result.counts.skipped++;
+        } else if (isMissedNotice(ctx, from)) {
+          await missedNotice(ctx, client, uid, parsed, {
+            from,
+            host,
+            workspace: options.workspace,
+          });
+          result.counts.skipped++;
         } else if (own.has(from.toLowerCase())) {
           result.counts.skipped++;
         } else {
@@ -434,7 +484,7 @@ export async function checkMailbox(
       }
     }
   } catch (error) {
-    throw new Error(explainImapError(error), { cause: error });
+    throw new Error(explainImapError(error, config.auth.type === 'oauth2'), { cause: error });
   } finally {
     await client.logout().catch(() => undefined);
   }

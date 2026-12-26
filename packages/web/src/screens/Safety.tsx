@@ -9,6 +9,7 @@ import {
   signInWithPasskey,
 } from '../passkeys.js';
 import { Badge, Card, ErrorNote, Field, useAction, useLoad } from '../ui.js';
+import { SpeakGuide } from './SpeakGuide.js';
 
 // ---- Settings: is the data safe on this Mac? ----
 
@@ -749,6 +750,7 @@ export function AiAppsCard() {
         every change it asks for waits in SAM until a person approves it. What it reads goes to the
         company behind that app.
       </p>
+      <SpeakGuide />
       <ErrorNote error={error ?? list.error} />
       {made !== null ? (
         <>

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  campaignPosts,
   composeEmail,
   createForm,
   campaignAdvice,
@@ -142,7 +143,7 @@ function checkApproved(c: Ctx, templateId: string): void {
 }
 
 const contentKind = (a: Record<string, unknown>): ContentKind =>
-  checked(z.enum(['email', 'page']), a.kind, 'kind of content');
+  checked(z.enum(['email', 'page', 'post']), a.kind, 'kind of content');
 
 /** Puts a form's pop-up on the relay after a change, if it has or had one. */
 /** Tells the website at once when a form closes, opens again or gets a limit. */
@@ -786,7 +787,12 @@ export const marketingOps: Record<string, Operation> = {
            ON cw.workflow_id = w.id WHERE cw.campaign_id = ? ORDER BY w.name`,
         )
         .all(campaign.id) as { id: string; name: string; status: string }[];
-      return { campaign, workflows: names, results: campaignResults(c, campaign.id) };
+      return {
+        campaign,
+        workflows: names,
+        results: campaignResults(c, campaign.id),
+        social: campaignPosts(c, campaign.id),
+      };
     },
   },
   campaignAdvice: {

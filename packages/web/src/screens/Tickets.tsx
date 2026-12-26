@@ -50,6 +50,7 @@ import {
   useLoad,
 } from '../ui.js';
 import { Proof } from '../proof.js';
+import { say } from '../language.js';
 
 const OPEN = ['new', 'open', 'pending'];
 const tone = (status: string) =>
@@ -212,10 +213,10 @@ export function Tickets({ can }: { can: (op: string) => boolean }) {
                     </span>
                   </td>
                   <td>
-                    <Badge tone={tone(t.status)}>{t.status}</Badge>
+                    <Badge tone={tone(t.status)}>{say(t.status)}</Badge>
                   </td>
-                  <td>{t.priority}</td>
-                  <td>{t.channel}</td>
+                  <td>{say(t.priority)}</td>
+                  <td>{say(t.channel)}</td>
                   <td>{when(t.resolutionDueAt)}</td>
                 </tr>
               ))}
@@ -278,8 +279,8 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
     <>
       <Header title={`#${String(t.number)} ${t.subject}`}>
         <AiBadge by={t.madeByAi} full />
-        <Badge tone={tone(t.status)}>{t.status}</Badge>
-        <Badge>{t.priority}</Badge>
+        <Badge tone={tone(t.status)}>{say(t.status)}</Badge>
+        <Badge>{say(t.priority)}</Badge>
         {t.assignee === null ? null : <Badge>{t.assignee}</Badge>}
         {t.contactId === null ? null : <a href={`#/contacts/${t.contactId}`}>Customer</a>}
         {t.mergedInto === null ? null : (
@@ -296,7 +297,9 @@ export function TicketPage({ id, can }: { id: string; can: (op: string) => boole
             }}
           >
             {['low', 'normal', 'high', 'urgent'].map((p) => (
-              <option key={p}>{p}</option>
+              <option key={p} value={p}>
+                {say(p)}
+              </option>
             ))}
           </select>
         ) : null}

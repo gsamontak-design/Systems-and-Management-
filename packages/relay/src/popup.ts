@@ -174,7 +174,7 @@ const SCRIPT = String.raw`(function () {
         fields[i.name] = many ? many + '\n' + i.value : i.value;
       });
       // Only there when the visitor agreed to be remembered (see track.ts).
-      try { var v = localStorage.getItem('sam-visitor:' + base); if (v && v !== 'no') fields._visitor = v; } catch (e) {}
+      try { var v = localStorage.getItem('sam-visitor:' + base); if (v && v !== 'no') { fields._visitor = v; Object.assign(fields, JSON.parse(sessionStorage.getItem('sam-visitor:' + base + ':ad') || '{}')); } } catch (e) {}
       send.disabled = true;
       error.textContent = '';
       fetch(base + '/f/' + P.formId, {

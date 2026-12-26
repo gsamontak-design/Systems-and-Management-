@@ -4,6 +4,7 @@ import { call, when } from '../api.js';
 import { ActionButton } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 import { SettingsTabs } from './Admin.js';
+import { SpeedCard } from './AiSpeed.js';
 
 type Can = (op: string) => boolean;
 
@@ -16,6 +17,7 @@ export function AiChat({ can }: { can: Can }) {
       <MemoryCard />
       <StyleCard />
       <PrivacyCard />
+      <SpeedCard />
       <TestsCard />
       <QuestionsCard />
     </>

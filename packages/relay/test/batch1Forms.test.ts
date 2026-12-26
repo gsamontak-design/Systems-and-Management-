@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -24,7 +25,7 @@ import {
 import { FORM_LOGIC } from '../../core/src/forms/formScript.js';
 import { FORM_LOGIC as RELAY_FORM_LOGIC } from '../src/formLogic.js';
 import { SiteStore, VISITOR_LIMITS, type SqlLike, type SqlValue } from '../src/store.js';
-import { cleanVisit } from '../src/track.js';
+import { cleanVisit, trackScript } from '../src/track.js';
 import worker, { RelaySite, type Env } from '../src/worker.js';
 import { makeCtx } from '../../core/test/helpers.js';
 
@@ -436,6 +437,64 @@ describe('page visits', () => {
     const ip = { 'cf-connecting-ip': '203.0.113.9' };
     for (let i = 0; i < VISITOR_LIMITS.visit; i++) await post('/visit', visit, ip);
     expect((await post('/visit', visit, ip)).status).toBe(429);
+  });
+
+  it('remember the ad for the form on a later page, only after a yes', () => {
+    const base = 'https://relay.example/s/abc';
+    const open = (kept: Map<string, string>, tab: Map<string, string>, search: string) => {
+      const store = (m: Map<string, string>) => ({
+        getItem: (k: string) => m.get(k) ?? null,
+        setItem: (k: string, v: string) => m.set(k, v),
+      });
+      let submit: (e: unknown) => void = () => undefined;
+      const document = {
+        currentScript: { src: `${base}/track.js`, getAttribute: () => 'website' },
+        addEventListener: (type: string, fn: typeof submit) => {
+          if (type === 'submit') submit = fn;
+        },
+        createElement: () => ({}),
+        title: 'Roses',
+        referrer: '',
+      };
+      const window: { samTracking?: (yes: boolean) => void; addEventListener: () => void } = {
+        addEventListener: () => undefined,
+      };
+      runInNewContext(trackScript(), {
+        ...{ window, document, URLSearchParams, location: { search, href: 'https://a.example/' } },
+        ...{ navigator: { sendBeacon: () => true }, setInterval: () => 1, clearInterval: () => 1 },
+        ...{
+          fetch: () => Promise.resolve(),
+          localStorage: store(kept),
+          sessionStorage: store(tab),
+        },
+        ...{ crypto: { getRandomValues: (b: Uint8Array) => b.fill(7) } },
+      });
+      const send = () => {
+        const fields: { name?: string; value?: string }[] = [];
+        submit({
+          target: {
+            action: `${base}/f/join`,
+            querySelector: () => null,
+            appendChild: (i: { name?: string }) => fields.push(i),
+          },
+        });
+        return Object.fromEntries(
+          fields.map((f): [string, string] => [f.name ?? '', f.value ?? '']),
+        );
+      };
+      return { agree: window.samTracking, send };
+    };
+    const [kept, tab] = [new Map<string, string>(), new Map<string, string>()];
+    const ad = '?utm_source=google&utm_campaign=spring&gclid=Cj0KCQ_a-1b2c3&other=1';
+    const first = open(kept, tab, ad);
+    expect(first.send()).toEqual({});
+    expect(tab.size).toBe(0);
+    first.agree?.(true);
+    const later = open(kept, tab, '');
+    expect(later.send()).toEqual({
+      ...{ _utm_source: 'google', _utm_campaign: 'spring', _gclid: 'Cj0KCQ_a-1b2c3' },
+      _visitor: '07'.repeat(16),
+    });
   });
 
   it('are cleaned', () => {

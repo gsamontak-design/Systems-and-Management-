@@ -97,7 +97,9 @@ export function AiRules({ can }: { can: Can }) {
       <p className="muted">
         These rules hold for every AI in SAM. The chat and AI apps such as Claude always ask you
         first, whatever you choose here; “Allow” lets your agents and automations go ahead when they
-        are set up to. Anything that sends, deletes or touches money can only ask, or never.
+        are set up to. Anything that sends, deletes or touches money can only ask, or never. Ask SAM
+        can use your connected apps too: with “Allow” it may look something up there straight away,
+        as long as it has not read anything else yet, and it always says what it sent.
       </p>
       <ErrorNote error={rules.error} />
       <Card title="Changes in SAM">

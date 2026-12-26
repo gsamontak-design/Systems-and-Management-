@@ -834,17 +834,22 @@ describe('landing pages on the relay', () => {
     expect(html).toContain('<input type="hidden" name="_utm_campaign" value="spring&quot;x">');
     expect(html).not.toContain('<!--sam:utm-->');
     expect(html).not.toContain('<script');
-    await call(env, `${path}/p/spring-sale`);
+    expect(html).not.toContain('_gclid');
+    // Google's id of the click on an ad goes along with the form; anything else is dropped.
+    const ad = await call(env, `${path}/p/spring-sale?gclid=Cj0KCQ_a-1b2c3`);
+    expect(await ad.text()).toContain('<input type="hidden" name="_gclid" value="Cj0KCQ_a-1b2c3">');
+    const odd = await call(env, `${path}/p/spring-sale?gclid=%22%3E%3Cscript%3Ealert(1)`);
+    expect(await odd.text()).not.toMatch(/_gclid|<script/);
     expect((await call(env, `${path}/p/draft`)).status).toBe(404);
 
     // Someone signs up through the form on the page.
     const form = await call(env, `${path}/f/join`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: 'email=tia%40mail.example&_page=spring-sale&_utm_source=Instagram&_utm_medium=Social&_hp=',
+      body: 'email=tia%40mail.example&_page=spring-sale&_utm_source=Instagram&_utm_medium=Social&_gclid=Cj0KCQ_a-1b2c3&_hp=',
     });
     expect(form.status).toBe(200);
-    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(3);
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(4);
     const tia = findContactByEmail(ctx, 'tia@mail.example');
     const signedUp = contactTimeline(ctx, tia?.id ?? '').items.find(
       (e) => e.type === 'form.submitted',
@@ -852,14 +857,15 @@ describe('landing pages on the relay', () => {
     expect(signedUp?.properties).toMatchObject({
       page: 'spring-sale',
       utm: { source: 'instagram', medium: 'social' },
+      gclid: 'Cj0KCQ_a-1b2c3',
     });
     expect(landingPageStats(ctx, spring.id)).toEqual({
       slug: 'spring-sale',
-      views: 2,
+      views: 3,
       signUps: 1,
-      conversion: 0.5,
+      conversion: 1 / 3,
       bySource: [
-        { source: '(direct)', views: 1 },
+        { source: '(direct)', views: 2 },
         { source: 'instagram', views: 1 },
       ],
     });

@@ -17,11 +17,18 @@ export interface WorkStep {
   ms: number;
 }
 
+/** A change that was made, or what came of asking another app. */
+interface MadeChange {
+  summary: string;
+  answer?: string;
+  problem?: string;
+}
+
 interface Turn {
   role: 'user' | 'assistant';
   content: string;
   changes?: PlannedChange[];
-  done?: string[];
+  done?: MadeChange[];
   work?: WorkStep[];
   ms?: number;
   warning?: string;
@@ -107,7 +114,7 @@ export function useChat() {
       setTurns((t) => [...t, { role: 'assistant', content: reply, ...rest }]);
     });
   };
-  const markDone = (i: number, done: string[]) => {
+  const markDone = (i: number, done: MadeChange[]) => {
     setTurns((all) => all.map((x, n) => (n === i ? { ...x, done } : x)));
   };
   return { turns, live, busy, error, send, markDone };
@@ -328,8 +335,8 @@ export function Changes({
 }: {
   changes: PlannedChange[];
   canApply: boolean;
-  onApplied: (done: string[]) => void;
-  done: string[] | undefined;
+  onApplied: (done: MadeChange[]) => void;
+  done: MadeChange[] | undefined;
 }) {
   const [picked, setPicked] = useState(() => new Set(changes.map((c) => c.id)));
   const [preview, setPreview] = useState<Definition | null>(null);
@@ -338,7 +345,14 @@ export function Changes({
     return (
       <ul className="changes done">
         {done.map((d) => (
-          <li key={d}>✓ {d}</li>
+          <li key={d.summary}>
+            {d.problem === undefined ? `✓ ${d.summary}` : `Not done: ${d.summary}. ${d.problem}`}
+            {d.answer === undefined ? null : (
+              <blockquote>
+                <strong>What the app answered:</strong> {d.answer === '' ? 'nothing' : d.answer}
+              </blockquote>
+            )}
+          </li>
         ))}
       </ul>
     );
@@ -391,8 +405,8 @@ export function Changes({
               const chosen = changes
                 .filter((c) => picked.has(c.id))
                 .map((c) => ({ tool: c.tool, args: c.args }));
-              const result = await call<{ summary: string }[]>('applyChanges', { changes: chosen });
-              onApplied(result.map((r) => r.summary));
+              const result = await call<MadeChange[]>('applyChanges', { changes: chosen });
+              onApplied(result);
             });
           }}
         >

@@ -41,16 +41,27 @@ export interface Practice {
 
 /** What makes no sense in a copy: connections, keys, backups and people's sign-ins. */
 export const NOT_IN_PRACTICE = new Set(
-  `saveMailbox addMailbox updateMailbox removeMailbox setNewMailContacts saveTexts saveStripe connectRelay saveApp removeApp testApp addAppAccount removeAppAccount
+  `savePayDetails tellPayChange setDocumentPages saveWithdrawSettings saveMailbox addMailbox updateMailbox removeMailbox setNewMailContacts saveTexts saveStripe connectRelay saveApp removeApp testApp addAppAccount removeAppAccount
    saveDiscordBot removeDiscordBot addDiscordChannel removeDiscordChannel addLiveLink switchLiveLink removeLiveLink
    createApiKey createInboundWebhook createOutgoingWebhook updateOutgoingWebhook testOutgoingWebhook
    saveLogTarget restartLogTarget testLogTarget
    connectApp refreshConnectedApp saveCalendarFeeds aiDownload getSpeechLanguage
    backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy saveRetention
+   saveDataExport exportDataNow
+   updates lookForUpdate downloadUpdate setAutoUpdate updateLater startUpdateFile addUpdatePart
+   installUpdate
    startPractice endPractice setAddressLookup
+   saveHouseKey lookUpCompany searchBusinesses readProspect watchCompany
    webLookup saveWebSearchKey saveAiReach startReachPhone startReachSlack saveSlackChat saveOtherEngine
    createUser updateUser disableUser changePassword startTwoStep confirmTwoStep turnOffTwoStep
    resetTwoStep setTwoStepRequired startPasskey addPasskey removePasskey
+   saveOwnApp removeOwnApp startOwnAccount ownAccountProgress disconnectOwnAccount
+   calendarChoices saveCalendar setCalendarDetails checkCalendarNow disconnectCalendar saveZoom
+   removeZoom takeZoomAttendance setCloudFilesForTeam searchCloudFiles linkCloudFile copyCloudFile
+   allowOwnSignIn companyGroups compareWithGroup
+   phoneNumbers startCall hangUp leaveVoicemail addVoiceMessage deleteVoiceMessage
+   previewPhoneMenu publishPhoneMenu restorePhoneNumber
+   connectSocial disconnectSocial setSocialInbox addGoogleLeadForm metaLeadForms addMetaLeadForm
    connectShop syncShop disconnectShop makeAddonKey stopAddonKey
    onlineFeatures relayUpdate openOutsideDoor closeOutsideDoor startPhonePairing cutOffPhone endOutsideSession
    answerOutsideAi cutOffOutsideAi
@@ -83,15 +94,23 @@ function disconnect(ctx: Ctx, real: Ctx): void {
     ctx.db
       .prepare(
         `DELETE FROM workspace_meta WHERE key LIKE 'app:%' OR key LIKE 'mailbox_account:%' OR key LIKE 'phone:%'
+           OR key LIKE 'own_app:%' OR key LIKE 'own_account:%'
            OR key IN ('mailbox_account',
-           'sms_account', 'stripe_account', 'relay_connection', 'relay_private_key',
+           'sms_account', 'phone_menu', 'stripe_account', 'relay_connection', 'relay_private_key',
            'relay_can', 'relay_own_address',
-           'calendar_feeds', 'away_backup', 'away_backup_key', 'retention',
+           'calendar_feeds', 'calendar_account', 'zoom_account', 'away_backup', 'away_backup_key', 'retention',
+           'data_export',
            'network_certificate', 'outside_ai_secret',
            'ai_reach', 'slack_chat_state')`,
       )
       .run();
+    ctx.db
+      .prepare(
+        "UPDATE workspace_meta SET value = json_set(value, '$.twilio', NULL) WHERE key = 'phone_settings'",
+      )
+      .run();
     for (const table of [
+      'phone_people',
       'sessions',
       'api_keys',
       'addon_keys',
@@ -101,11 +120,16 @@ function disconnect(ctx: Ctx, real: Ctx): void {
       'connected_apps',
       'ai_connections',
       'mailboxes',
+      'own_accounts',
+      'own_sign_ins',
+      'outside_events',
       'reach_people',
       'reach_codes',
       'outside_doors',
       'phones',
       'outside_ai_apps',
+      'social_accounts',
+      'lead_forms',
     ]) {
       ctx.db.prepare(`DELETE FROM ${table}`).run();
     }

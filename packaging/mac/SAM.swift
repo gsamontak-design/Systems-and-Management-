@@ -127,6 +127,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         log(text)
         output += text
         if output.count > 20_000 { output = String(output.suffix(10_000)) }
+        // An update is ready: SAM closes, and a helper puts the new app in place (server/src/updates.ts).
+        if output.contains("SAM is closing to update\n") {
+            NSApp.terminate(nil)
+            return
+        }
         guard appURL == nil else { return }
         for line in output.components(separatedBy: "\n") {
             if let range = line.range(of: "SAM is open at ") {
@@ -186,7 +191,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
         if isSam(url) {
             decisionHandler(.allow)
-        } else if url.scheme == "http" || url.scheme == "https" || url.scheme == "mailto" {
+        } else if ["http", "https", "mailto", "tel"].contains(url.scheme) {
+            // tel: goes to the app for calls on this Mac, which asks before it calls.
             NSWorkspace.shared.open(url)
             decisionHandler(.cancel)
         } else {

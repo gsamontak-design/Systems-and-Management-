@@ -137,17 +137,17 @@ export function OthersHere({
   if (now === null) return null;
   const writer = now.others.filter((o) => o.writing).map((o) => o.name);
   const reader = now.others.filter((o) => !o.writing).map((o) => o.name);
-  const are = (n: number) => (n === 1 ? 'is' : 'are');
   return (
     <div role="status">
       {writer.length === 0 ? null : (
         <p className="notice">
-          {writer.join(' and ')} {are(writer.length)} writing an answer here right now.
+          {writer.join(' and ')} {writer.length === 1 ? 'is' : 'are'} writing an answer here right
+          now.
         </p>
       )}
       {reader.length === 0 ? null : (
         <p className="muted">
-          {reader.join(' and ')} {are(reader.length)} looking at this ticket too.
+          {reader.join(' and ')} {reader.length === 1 ? 'is' : 'are'} looking at this ticket too.
         </p>
       )}
       {now.latest === last ? null : (

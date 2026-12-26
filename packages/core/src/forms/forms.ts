@@ -1,3 +1,4 @@
+import { setAdConsent } from '../marketing/adLists.js';
 import { z } from 'zod';
 import { SamError, isSamError } from '../errors.js';
 import { getSubscription, subscribe } from '../channels/consent.js';
@@ -57,6 +58,8 @@ const fieldSchema = z
         z.enum(CONTACT_TARGETS),
         z.string().regex(/^custom\.[a-z][a-z0-9_]{0,62}$/),
         z.string().regex(DEAL_TARGET),
+        // A tick box that lets ad services be told about them (see marketing/adLists.ts).
+        z.literal('ads'),
       ])
       .optional(),
     /** Adds the answer to what the contact's field already says, instead of only filling a gap. */
@@ -207,6 +210,9 @@ function checkForm(ctx: Ctx, form: z.infer<typeof formSchema>): void {
     targets.add(f.saveTo);
     if (f.saveTo === 'email' && f.type !== 'email') {
       problems.push(`field "${f.key}" saves to email but isn't an email field`);
+    }
+    if (f.saveTo === 'ads' && f.type !== 'checkbox') {
+      problems.push(`field "${f.key}" asks for permission to advertise, so it must be a tick box`);
     }
     if (f.saveTo.startsWith('custom.') && !customs.has(f.saveTo.slice(7))) {
       problems.push(`field "${f.key}" saves to unknown custom field ${f.saveTo.slice(7)}`);
@@ -417,6 +423,7 @@ function origin(raw: Record<string, string>): {
   pageTest?: string;
   pageVersion?: string;
   utm?: Record<string, string>;
+  gclid?: string;
 } {
   const page = raw._page?.trim() ?? '';
   const utm: Record<string, string> = {};
@@ -425,10 +432,13 @@ function origin(raw: Record<string, string>): {
     if (v !== '') utm[k] = v;
   }
   const test = /^([0-9A-Z]{26}):([ab])$/.exec(raw._variant ?? '');
+  // Google's own id of a click on an ad, kept to tell Google later which clicks brought customers.
+  const gclid = raw._gclid?.trim() ?? '';
   return {
     ...(/^[a-z0-9-]{1,80}$/.test(page) ? { page } : {}),
     ...(test === null ? {} : { pageTest: test[1] ?? '', pageVersion: test[2] ?? '' }),
     ...(Object.keys(utm).length === 0 ? {} : { utm }),
+    ...(/^[\w-]{10,200}$/.test(gclid) ? { gclid } : {}),
   };
 }
 
@@ -540,8 +550,9 @@ export function submitForm(
   for (const [f, value] of values) {
     if (f.addTo === true && f.saveTo !== undefined) adds.add(f.saveTo.slice(7));
     // Answers for the deal also stay with the entry, so the timeline shows what was asked for.
-    if (f.saveTo === undefined || DEAL_TARGET.test(f.saveTo)) answers[f.key] = value;
-    else if (f.saveTo.startsWith('custom.')) custom[f.saveTo.slice(7)] = value;
+    if (f.saveTo === undefined || f.saveTo === 'ads' || DEAL_TARGET.test(f.saveTo)) {
+      answers[f.key] = value;
+    } else if (f.saveTo.startsWith('custom.')) custom[f.saveTo.slice(7)] = value;
     else contactFields[f.saveTo] = String(value);
   }
   const consent = form.consentLabel !== null && TRUE.has((raw._consent ?? '').trim().toLowerCase());
@@ -586,6 +597,13 @@ export function submitForm(
           channel: 'email',
           basis: 'consent',
           source: `form:${form.id}`,
+        });
+      }
+      const ads = [...values].find(([q, v]) => q.saveTo === 'ads' && v === true)?.[0];
+      if (ads !== undefined) {
+        setAdConsent(ctx, contact.id, {
+          ...{ agreed: true, words: ads.label },
+          source: `form: ${form.name}`,
         });
       }
       signUpFromForm(ctx, form.id, contact.id, options.at ?? ctx.now(), raw._pay);

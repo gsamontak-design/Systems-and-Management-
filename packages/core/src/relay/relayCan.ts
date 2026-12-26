@@ -4,7 +4,15 @@ import type { Ctx } from '../crm/context.js';
  * What the connected relay said it can do, noted each time the app sends it the forms. A relay
  * from before something was added doesn't name it, so the app leaves that out for visitors.
  */
-export const RELAY_SKILLS = ['files', 'pays', 'cards', 'surveys', 'topics'] as const;
+export const RELAY_SKILLS = [
+  'files',
+  'pays',
+  'cards',
+  'surveys',
+  'topics',
+  'checks',
+  'withdraw',
+] as const;
 export type RelaySkill = (typeof RELAY_SKILLS)[number];
 
 const KEY = 'relay_can';

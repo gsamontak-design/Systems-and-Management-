@@ -18,6 +18,13 @@ import { notFound, parseInput } from './validation.js';
  * name, never the name the file came with; the table keeps a safe name to show and download.
  */
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
+/** Sound and video files may be bigger; SAM can listen to them (calls/listenFile.ts). */
+export const MAX_MEDIA_BYTES = 45 * 1024 * 1024;
+/** Whether a file is sound or video, by its name. */
+export function mediaKind(name: string): 'sound' | 'video' | null {
+  if (/\.(m4a|mp3|wav|aac|aiff?|caf|flac)$/i.test(name)) return 'sound';
+  return /\.(mp4|m4v|mov)$/i.test(name) ? 'video' : null;
+}
 export const FILE_RECORDS = ['contact', 'company', 'deal', 'ticket'] as const;
 export type FileRecord = (typeof FILE_RECORDS)[number];
 
@@ -47,7 +54,11 @@ interface FileRow {
   created_at: string;
 }
 
-const COLUMN: Record<FileRecord, 'contact_id' | 'company_id' | 'deal_id' | 'ticket_id'> = {
+/** Which column of a table with files or links names the record. */
+export const RECORD_COLUMN: Record<
+  FileRecord,
+  'contact_id' | 'company_id' | 'deal_id' | 'ticket_id'
+> = {
   contact: 'contact_id',
   company: 'company_id',
   deal: 'deal_id',
@@ -56,33 +67,34 @@ const COLUMN: Record<FileRecord, 'contact_id' | 'company_id' | 'deal_id' | 'tick
 /** Random names SAM makes: letters, digits, "-" and "_" only, so never a path. */
 const STORED = /^[A-Za-z0-9_-]{20,64}$/;
 /** base64 has 4 characters for every 3 bytes. */
-const MAX_BASE64 = Math.ceil(MAX_FILE_BYTES / 3) * 4;
+const dataUpTo = (bytes: number) =>
+  z
+    .string()
+    .min(1, 'the file is empty')
+    .max(Math.ceil(bytes / 3) * 4, `the file is larger than ${String(bytes / 1024 / 1024)} MB`)
+    .regex(/^[A-Za-z0-9+/]*={0,2}$/, 'is not base64');
 
 /** A file's bytes as people send them, base64 encoded. */
-export const fileData = z
-  .string()
-  .min(1, 'the file is empty')
-  .max(MAX_BASE64, 'the file is larger than 10 MB')
-  .regex(/^[A-Za-z0-9+/]*={0,2}$/, 'is not base64');
+export const fileData = dataUpTo(MAX_FILE_BYTES);
 
 const attachSchema = z
   .object({
     recordType: z.enum(FILE_RECORDS),
     recordId: z.string().min(1).max(100),
     name: z.string().max(1000),
-    data: fileData,
+    data: dataUpTo(MAX_MEDIA_BYTES),
   })
   .strict();
 export type AttachFileInput = z.input<typeof attachSchema>;
 
 function fromRow(r: FileRow): RecordFile {
-  const recordType = FILE_RECORDS.find((k) => r[COLUMN[k]] !== null) ?? 'contact';
+  const recordType = FILE_RECORDS.find((k) => r[RECORD_COLUMN[k]] !== null) ?? 'contact';
   return {
     id: r.id,
     name: r.name,
     sizeBytes: r.size_bytes,
     recordType,
-    recordId: r[COLUMN[recordType]] ?? '',
+    recordId: r[RECORD_COLUMN[recordType]] ?? '',
     uploadedBy: r.uploaded_by,
     uploadedByName: r.uploaded_by_name,
     createdAt: r.created_at,
@@ -146,7 +158,7 @@ export function removeStoredFile(workspace: Workspace, row: { stored_as: string 
   rmSync(stored(workspace, row), { force: true });
 }
 
-function checkRecord(ctx: Ctx, type: FileRecord, id: string): void {
+export function checkRecord(ctx: Ctx, type: FileRecord, id: string): void {
   if (type === 'contact') getContact(ctx, id);
   else if (type === 'company') getCompany(ctx, id);
   else if (type === 'deal') getDeal(ctx, id);
@@ -187,7 +199,7 @@ export function attachFile(ctx: Ctx, workspace: Workspace, input: AttachFileInpu
   const v = parseInput(attachSchema, input, 'file');
   const bytes = Buffer.from(v.data, 'base64');
   if (bytes.length === 0) throw new SamError('VALIDATION', 'The file is empty');
-  if (bytes.length > MAX_FILE_BYTES) {
+  if (bytes.length > MAX_FILE_BYTES && mediaKind(v.name) === null) {
     throw new SamError('VALIDATION', 'The file is larger than 10 MB. Attach a smaller one.');
   }
   checkRecord(ctx, v.recordType, v.recordId);
@@ -200,7 +212,7 @@ export function attachFile(ctx: Ctx, workspace: Workspace, input: AttachFileInpu
     company_id: null,
     deal_id: null,
     ticket_id: null,
-    [COLUMN[v.recordType]]: v.recordId,
+    [RECORD_COLUMN[v.recordType]]: v.recordId,
     uploaded_by: ctx.actor?.kind === 'user' ? ctx.actor.id : null,
     created_at: timestamp(ctx),
   };
@@ -239,10 +251,21 @@ export function listFiles(ctx: Ctx, recordType: FileRecord, recordId: string): R
   checkRecord(ctx, type, recordId);
   return (
     ctx.db
-      .prepare(`${SELECT} WHERE f.${COLUMN[type]} = ? ORDER BY f.created_at DESC, f.id DESC`)
+      .prepare(`${SELECT} WHERE f.${RECORD_COLUMN[type]} = ? ORDER BY f.created_at DESC, f.id DESC`)
       .all(recordId) as FileRow[]
   ).map(fromRow);
 }
+
+/** Links and the customer portal carry files of up to 10 MB. */
+export function assertCanShare(file: RecordFile): void {
+  if (file.sizeBytes > MAX_FILE_BYTES) {
+    throw new SamError('VALIDATION', 'Only files up to 10 MB can be shared');
+  }
+}
+
+/** Where a file's bytes are, for a program that reads the file itself. */
+export const recordFilePath = (ctx: Ctx, workspace: Workspace, id: string): string =>
+  stored(workspace, fileRow(ctx, id));
 
 /** A file's details and bytes, for downloading. */
 export function readRecordFile(

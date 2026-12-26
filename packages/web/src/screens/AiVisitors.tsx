@@ -487,6 +487,71 @@ function FactsCard({ state }: { state: State }) {
   );
 }
 
+interface Reading {
+  pages: { title: string; address: string; points: { ok: boolean; says: string }[] }[];
+  hidden: string[];
+}
+
+/** Opens the public pages as an assistant would, and says what can be read there. */
+function ReadingCard() {
+  const [reading, setReading] = useState<Reading | null>(null);
+  const { busy, error, run } = useAction();
+  return (
+    <Card title="Can an AI find out how to book you?">
+      <p className="muted">
+        SAM opens your public pages the way an assistant does, without running anything, and tells
+        you what it could read.
+      </p>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => {
+          void run(async () => {
+            setReading(await call<Reading>('aiReading'));
+          });
+        }}
+      >
+        {busy ? 'Reading…' : 'Read my pages now'}
+      </button>
+      <ErrorNote error={error} />
+      {reading === null ? null : (
+        <>
+          {reading.pages.length === 0 ? (
+            <Empty>There are no public pages yet. Connect your online relay in Settings.</Empty>
+          ) : null}
+          {reading.pages.map((p) => (
+            <section key={p.address}>
+              <h3>{p.title}</h3>
+              <p className="muted small" style={{ overflowWrap: 'anywhere' }}>
+                {p.address}
+              </p>
+              <ul className="plain">
+                {p.points.map((x) => (
+                  <li key={x.says} style={{ marginBottom: 6 }}>
+                    <Badge tone={x.ok ? 'good' : 'warn'}>{x.ok ? 'can read' : 'cannot'}</Badge>{' '}
+                    {x.says}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+          <h3>What an AI cannot read there</h3>
+          <ul>
+            {reading.hidden.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      <p className="muted">
+        Readable pages help, but nobody can promise that Google, ChatGPT or another service shows
+        your business or books for a customer: each decides that itself, and some only book through
+        partners they picked. SAM is not one of those partners.
+      </p>
+    </Card>
+  );
+}
+
 /** Customers' own AI assistants: what they may do, what they ask for, and who came by. */
 export function AiVisitors({ can }: { can: Can }) {
   const state = useLoad<State>('aiDoor');
@@ -537,6 +602,7 @@ export function AiVisitors({ can }: { can: Can }) {
         <>
           <Rules key={version} state={state.data} can={can} saved={again} />
           <FactsCard state={state.data} />
+          <ReadingCard />
         </>
       )}
       {report.data === null ? null : <ReportCard report={report.data} />}

@@ -253,6 +253,11 @@ export function GatheringPage({ id, can }: { id: string; can: Can }) {
         <OnlinePayCard target={{ gatheringId: g.id }} can={can} />
       ) : null}
       <Card title={`Guests: ${placesText(g)}`}>
+        {can('takeZoomAttendance') &&
+        g.onlineUrl?.includes('zoom.us/') === true &&
+        new Date(g.startsAt) < new Date() ? (
+          <ZoomAttendance id={g.id} done={data.reload} />
+        ) : null}
         {can('signUpGuest') && g.cancelledAt === null ? (
           <div className="row">
             <ContactPicker label="Guest" value={contactId} onChange={setContactId} />
@@ -326,6 +331,30 @@ export function GatheringPage({ id, can }: { id: string; can: Can }) {
           </table>
         )}
       </Card>
+    </>
+  );
+}
+
+/** Takes who came from Zoom's own report of the meeting. */
+function ZoomAttendance({ id, done }: { id: string; done: () => void }) {
+  const [found, setFound] = useState<{ came: number; unknown: string[] } | null>(null);
+  return (
+    <>
+      <ActionButton
+        label="Take who came from Zoom"
+        run={async () => {
+          setFound(await call('takeZoomAttendance', { id }));
+        }}
+        done={done}
+      />
+      {found === null ? null : (
+        <p role="status">
+          Marked as came: {found.came}.
+          {found.unknown.length === 0
+            ? ''
+            : ` Zoom also saw these, but gave no email address of a guest, so mark them yourself: ${found.unknown.join(', ')}.`}
+        </p>
+      )}
     </>
   );
 }

@@ -72,6 +72,11 @@ export const GUIDES: Guide[] = [
         text: 'Finds the same person twice and joins the two, keeping both histories.',
       },
       {
+        path: 'calls',
+        title: 'Calls',
+        text: 'Call people with your own iPhone for free, see who still waits for a call back, and go through a list one by one. A Twilio number can add recording and a phone menu.',
+      },
+      {
         path: 'call-notes',
         title: 'Call notes',
         text: 'Record or type what was said in a call, a meeting or on a visit. This computer writes it down and suggests a summary, tasks and changes for you to approve.',
@@ -391,6 +396,11 @@ export const GUIDES: Guide[] = [
         title: 'Copies and old data',
         text: 'A second, checked copy of everything in another place, rules for deleting old data, and a practice copy to try things in.',
       },
+      {
+        path: 'updates',
+        title: 'Updates',
+        text: 'Which SAM you have, what is new in it, and installing a newer one. SAM makes a backup first and asks before it installs.',
+      },
       { path: 'pipelines', title: 'Pipelines', text: 'The stages a sale goes through.' },
       { path: 'scoring', title: 'Lead scoring', text: 'What makes someone a hot lead.' },
       { path: 'ai', title: 'AI control', text: 'What the AI may do, and one button to stop it.' },
@@ -407,6 +417,11 @@ export const GUIDES: Guide[] = [
         text: 'Examples for programs that read or change SAM with a key.',
       },
       { path: 'hooks', title: 'Webhooks', text: 'Passes news between SAM and other apps.' },
+      {
+        path: 'other-programs',
+        title: 'Zapier, Make and n8n',
+        text: 'Joins SAM to other apps through these programs, step by step.',
+      },
     ],
   },
   {

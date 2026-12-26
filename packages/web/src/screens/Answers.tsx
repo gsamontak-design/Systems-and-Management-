@@ -13,6 +13,7 @@ import {
   useAction,
   useLoad,
 } from '../ui.js';
+import { TextAnswerSettings, VisitorQuestions, type ChatLead } from './FrontDesk.js';
 import { base64, size } from './RecordCards.js';
 import { SupportTabs } from './Service.js';
 
@@ -67,6 +68,8 @@ export function AiAnswers({ can }: { can: Can }) {
       <Header title="AI answers" />
       <SupportTabs current="ai-answers" can={can} />
       <AnswerSettings can={can} />
+      <VisitorQuestions can={can} />
+      <TextAnswerSettings can={can} />
       <Results can={can} />
     </>
   );
@@ -393,6 +396,7 @@ export interface ChatExtras {
   teamText: Record<string, string>;
   files: ChatFile[];
   answers: AiAnswer[];
+  lead: ChatLead | null;
 }
 
 /** The rest of a chat; the page loads it, and itself, again every 10 seconds. */

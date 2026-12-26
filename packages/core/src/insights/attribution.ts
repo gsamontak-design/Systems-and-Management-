@@ -60,6 +60,7 @@ interface TouchRow {
   utm_campaign: string | null;
   form_name: string | null;
   page: string | null;
+  lead_form: string | null;
   subject: string | null;
 }
 
@@ -72,12 +73,13 @@ export function contactTouches(ctx: Ctx, contactId: string): Touch[] {
          json_extract(e.properties, '$.utm.campaign') AS utm_campaign,
          json_extract(e.properties, '$.formName') AS form_name,
          json_extract(e.properties, '$.page') AS page,
+         json_extract(e.properties, '$.form') AS lead_form,
          m.subject
        FROM events e
        LEFT JOIN messages m ON e.type = 'email.clicked'
          AND m.id = json_extract(e.properties, '$.messageId')
        WHERE e.contact_id = ?
-         AND e.type IN ('form.submitted', 'email.clicked', 'chat.received', 'booking.created')
+         AND e.type IN ('form.submitted', 'lead.received', 'email.clicked', 'chat.received', 'booking.created')
        ORDER BY e.occurred_at, e.id`,
     )
     .all(contactId) as TouchRow[];
@@ -87,6 +89,12 @@ export function contactTouches(ctx: Ctx, contactId: string): Touch[] {
         return {
           source: r.utm_source ?? (r.page === null ? 'website' : 'landing page'),
           campaign: r.utm_campaign ?? r.page ?? r.form_name ?? '',
+          at: r.occurred_at,
+        };
+      case 'lead.received':
+        return {
+          source: r.utm_source ?? 'lead form',
+          campaign: r.utm_campaign ?? r.lead_form ?? '',
           at: r.occurred_at,
         };
       case 'email.clicked':

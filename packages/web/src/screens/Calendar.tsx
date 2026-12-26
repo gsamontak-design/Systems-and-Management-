@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { boxTime, call, typedTime } from '../api.js';
-import { Card, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
+import { Badge, Card, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 import { MarketingTabs } from './Marketing.js';
+import { CHANNELS, extrasOf, PostExtrasFields, type PostExtras } from './SocialPost.js';
 import { locale } from '../language.js';
 
 type Can = (op: string) => boolean;
@@ -13,16 +14,9 @@ interface CalendarItem {
   open: string | null;
   done: boolean;
   postId?: string;
+  /** What went wrong with putting a post up. */
+  problem?: string;
 }
-
-const CHANNELS = [
-  ['facebook', 'Facebook'],
-  ['instagram', 'Instagram'],
-  ['linkedin', 'LinkedIn'],
-  ['x', 'X (Twitter)'],
-  ['tiktok', 'TikTok'],
-  ['google', 'Google Business'],
-] as const;
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -110,6 +104,11 @@ export function MarketingCalendar({ can }: { can: Can }) {
                       {it.title}
                     </a>
                   )}
+                  {it.problem === undefined ? null : (
+                    <span title={it.problem}>
+                      <Badge tone="bad">please check</Badge>
+                    </span>
+                  )}
                   {it.postId !== undefined && !it.done && can('markPosted') ? (
                     <button
                       type="button"
@@ -145,8 +144,9 @@ export function MarketingCalendar({ can }: { can: Can }) {
         })}
       </div>
       <p className="muted small">
-        Social posts are yours to put up: tick ✓ once posted. Planned emails come from “Send at” on
-        an email; scheduled automations show their next run.
+        Open a social post to let SAM put it up at its time, or to put it up yourself; tick ✓ once
+        posted. Planned emails come from “Send at” on an email; scheduled automations show their
+        next run.
       </p>
       {can('createSocialPost') ? <PlanPost can={can} onDone={items.reload} /> : null}
     </>
@@ -159,6 +159,9 @@ function PlanPost({ can, onDone }: { can: Can; onDone: () => void }) {
   const [link, setLink] = useState('');
   const [at, setAt] = useState('');
   const [about, setAbout] = useState('');
+  const none: PostExtras = { pictureId: null, pictureAlt: '', campaignId: '' };
+  const [extras, setExtras] = useState(none);
+  const [round, setRound] = useState(0);
   const action = useAction();
   return (
     <Card title="Plan a social post">
@@ -232,6 +235,7 @@ function PlanPost({ can, onDone }: { can: Can; onDone: () => void }) {
           }}
         />
       </Field>
+      <PostExtrasFields key={round} value={extras} can={can} onChange={setExtras} />
       <button
         type="button"
         className="primary"
@@ -245,6 +249,7 @@ function PlanPost({ can, onDone }: { can: Can; onDone: () => void }) {
                   text,
                   plannedFor: typedTime(at),
                   ...(link.trim() === '' ? {} : { link: link.trim() }),
+                  ...extrasOf(extras),
                 },
               }),
             )
@@ -253,6 +258,8 @@ function PlanPost({ can, onDone }: { can: Can; onDone: () => void }) {
                 setText('');
                 setLink('');
                 setAbout('');
+                setExtras(none);
+                setRound((n) => n + 1);
               }
               onDone();
             });

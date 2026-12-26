@@ -32,7 +32,7 @@ interface Checked {
 }
 
 const KINDS = ['work', 'home', 'other'] as const;
-const kindText = (v: string) => (v === 'work' ? 'Work' : v === 'home' ? 'Home' : 'Other');
+const kindText = (v: string) => (v === 'work' ? 'Work' : v === 'home' ? 'At home' : 'Other');
 
 /** A person's email addresses: which is the main one, and which gets marketing. */
 export function EmailAddressesCard({

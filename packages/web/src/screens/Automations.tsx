@@ -107,6 +107,7 @@ import { AppStepFields } from './AppAccounts.js';
 import { PdfStepFields } from './PdfLayouts.js';
 import { CheckCard, PracticeMoves } from './AutomationChecks.js';
 import { FixWithAi } from './FixWithAi.js';
+import { ReviewAutomation } from './ReviewAutomation.js';
 import { CompareVersions } from './FlowChanges.js';
 import {
   addNote,
@@ -1136,6 +1137,15 @@ export function AutomationEditor({ id, can }: { id: string; can: Can }) {
                   stepName={(nodeId) => {
                     const n = def.nodes.find((x) => x.id === nodeId);
                     return n === undefined ? 'a step since removed' : describeStep(n, labels);
+                  }}
+                />
+              )}
+              {workflow === undefined || !can('reviewAutomation') ? null : (
+                <ReviewAutomation
+                  id={id}
+                  changed={dirty}
+                  onUse={(after) => {
+                    edit(() => after);
                   }}
                 />
               )}

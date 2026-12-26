@@ -15,8 +15,11 @@ and Settings > Local AI downloads the model with one button.
 - The data lives in `~/Library/Application Support/SAM`; logs in `~/Library/Logs/SAM`.
 - Closing the window keeps SAM running in the background (automations keep sending, and http://127.0.0.1:4100 keeps working in your browser). Click SAM in the Dock to bring the window back. Quit SAM (Cmd-Q) stops everything it runs. Only one SAM opens at a time.
 - The app is signed "ad hoc", which is free. On another Mac, the first open needs
-  right-click > Open (or System Settings > Privacy & Security > Open Anyway). Apple's
-  notarization, which removes that step, costs $99 a year.
+  System Settings > Privacy & Security > Open Anyway; the DMG holds the steps ("Open me first").
+  [releasing.md](releasing.md) tells how to make new versions, sign with Apple's certificate and
+  build for Intel Macs.
+- Settings > Updates shows which SAM you have and what is new, and installs a newer one from a file.
+- Phones and Windows: see [other-devices.md](other-devices.md).
 - For Claude or Codex, the MCP connector is inside the app:
   `/Applications/SAM.app/Contents/Resources/node /Applications/SAM.app/Contents/Resources/app/mcp.mjs`.
   It needs a private key, which SAM makes under Your sign-in > AI apps outside SAM.

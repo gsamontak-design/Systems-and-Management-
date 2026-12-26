@@ -1,5 +1,6 @@
 import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
+import { socialConversationOf } from '../channels/socialInbox.js';
 import { answerTicket, type AnswerDeps } from './ticketChannels.js';
 import { getTicket, listTickets, replyToTicket, type Ticket } from './tickets.js';
 
@@ -84,6 +85,10 @@ export async function solveLinkedTickets(
           await answerTicket(ctx, id, reply, deps);
           if (t.contactId !== null) told.add(t.contactId);
         } catch (error) {
+          // A social network whose time for answers has passed: solved here, and said below.
+          if (getTicket(ctx, id).status !== 'solved' && socialConversationOf(ctx, id) !== null) {
+            replyToTicket(ctx, id, reply);
+          }
           // The answer itself could not be saved (say, it was empty): nothing changed, so stop.
           if (getTicket(ctx, id).status !== 'solved') throw error;
           result.problems.push({

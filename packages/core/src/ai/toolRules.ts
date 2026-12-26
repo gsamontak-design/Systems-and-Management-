@@ -8,7 +8,8 @@ import type { AiTool } from './tools.js';
 /**
  * What the AI may do with each of its tools: ask a person first, do it straight away, or
  * never. The rule here is the most any AI may do; an agent or an automation step can only be
- * stricter. The chat and AI apps outside SAM always ask, whatever the rule says.
+ * stricter. AI apps outside SAM always ask, whatever the rule says, and so does the chat, but
+ * for one thing: a connected app's tool that only looks things up and is on "allow".
  */
 export const TOOL_RULES = ['ask', 'allow', 'never'] as const;
 export type ToolRule = (typeof TOOL_RULES)[number];

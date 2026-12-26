@@ -7,6 +7,7 @@ import {
   openPhoneMessage,
   setPhonePush,
   unlockPhone,
+  type CallNote,
   type Ctx,
   type Notification,
   type PhoneMessage,
@@ -14,6 +15,7 @@ import {
 } from '@sam/core';
 import { performOperation, type AppOptions } from './api.js';
 import { HttpError } from './http.js';
+import { takeSoundPart, wholeSound } from './phoneSounds.js';
 
 /**
  * What a paired phone may ask, answered as the person whose phone it is: the same operations
@@ -30,6 +32,9 @@ const PHONE_OPS = new Set([
   'decideApproval',
   'pendingChanges',
   'decideChange',
+  'missedCalls',
+  'callInfo',
+  'saveCallResult',
 ]);
 
 /** Answers one sealed message. `to` is a code's id ("pair-...") or a phone's channel. */
@@ -70,6 +75,22 @@ async function perform(ctx: Ctx, options: AppOptions, m: PhoneMessage): Promise<
   if (m.op === 'push') {
     setPhonePush(ctx, id, args.target ?? null, args.details === true);
     return null;
+  }
+  if (m.op === 'soundPart') return takeSoundPart(id, args.at, args.data);
+  if (m.op === 'soundDone') {
+    const sound = { name: args.name, data: wholeSound(id, args.size).toString('base64') };
+    const { title, contactId } = args;
+    const note = { kind: 'meeting', title, sound, ...(contactId == null ? {} : { contactId }) };
+    const made = (await performOperation(
+      ctx,
+      m.user,
+      'addCallNote',
+      { note },
+      options,
+    )) as CallNote;
+    // Writing it down goes on by itself; the note says it if that does not work.
+    await performOperation(ctx, m.user, 'readCallNote', { id: made.id }, options);
+    return { title: made.title };
   }
   if (!PHONE_OPS.has(m.op)) throw new HttpError(404, 'That does not work on a phone');
   return performOperation(ctx, m.user, m.op, args, options);

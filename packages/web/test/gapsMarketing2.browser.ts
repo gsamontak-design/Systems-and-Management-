@@ -264,7 +264,7 @@ describe('marketing extras', () => {
     const t = createTemplate(h.app.ctx, { name: 'News', subject: 'News', body: 'Hi' });
     await go('approvals', 'Approvals');
     await page.getByLabel(/need an admin's yes/).click();
-    await see('No email or page is waiting.');
+    await see('No email, page or post is waiting.');
     await h.shot('marketing-approvals');
     await go(`emails/${t.id}`, 'News');
     await see('An admin has to say yes before this email is sent.');
@@ -276,7 +276,7 @@ describe('marketing extras', () => {
     await go('approvals', 'Approvals');
     await page.getByLabel(/need an admin's yes/).click();
     await page
-      .getByText('No email or page is waiting.')
+      .getByText('No email, page or post is waiting.')
       .waitFor({ state: 'hidden', timeout: 5000 });
     expect(h.errors).toEqual([]);
   });

@@ -11,6 +11,8 @@ import { eraseHeldEntries, heldEntriesOf } from '../forms/heldEntries.js';
 import { forgetGuest } from '../marketing/gatherings.js';
 import { audit } from '../team/audit.js';
 import { eraseCallNotes, exportCallNotes } from '../calls/callNotes.js';
+import { dialNumber } from '../calls/phoneNumbers.js';
+import { phoneSettings } from '../calls/phoneSettings.js';
 import { getCompany } from './companies.js';
 import { contactLinks } from './contactLinks.js';
 import { allEmails, getContact, type Contact } from './contacts.js';
@@ -106,9 +108,23 @@ export function exportContactData(
       chats.map((c) => String(c.id)),
     ),
     aiAnswers: children('SELECT * FROM ai_answers WHERE chat_id = ?', chats),
+    chatQuestions: children('SELECT * FROM chat_leads WHERE chat_id = ?', chats),
+    aiAnswersToTexts: children(
+      'SELECT * FROM text_answers WHERE conversation_id = ?',
+      conversations,
+    ),
     chatMessages: children('SELECT * FROM chat_messages WHERE chat_id = ?', chats),
     notes: of('notes'),
     callNotes: exportCallNotes(ctx, id),
+    calls: of('phone_calls'),
+    missedCalls: of('missed_calls'),
+    callChoices: of('call_choices')[0] ?? null,
+    callLists: rows(
+      ctx,
+      `SELECT l.name, p.outcome, p.done_at FROM dial_people p JOIN dial_lists l ON l.id = p.list_id
+       WHERE p.contact_id = ? ORDER BY l.id`,
+      id,
+    ),
     suggestedChanges: of('ai_suggestions'),
     emailConversations: conversations,
     emails: children('SELECT * FROM mail_messages WHERE conversation_id = ?', conversations),
@@ -141,6 +157,8 @@ export function exportContactData(
     shopOrders: of('shop_orders'),
     shopBaskets: of('shop_baskets'),
     discordNames: of('discord_people'),
+    socialAccounts: of('social_people'),
+    advertisingConsent: of('ad_consents')[0] ?? null,
     emailsWaiting: rows(
       ctx,
       'SELECT * FROM mail_held WHERE lower(contact_address) IN (SELECT value FROM json_each(?))',
@@ -186,6 +204,12 @@ export function exportContactData(
     formEntries: timeline.filter((e) => e.type === 'form.submitted'),
     formEntriesWaiting: heldEntriesOf(ctx, allEmails(ctx, contact)),
     askedByAiAssistants: assistantAsksOf(ctx, id, allEmails(ctx, contact)),
+    withdrawals: rows(
+      ctx,
+      'SELECT * FROM withdrawals WHERE contact_id = ? OR lower(email) IN (SELECT value FROM json_each(?))',
+      id,
+      emails,
+    ),
     bookings: rows(
       ctx,
       'SELECT * FROM bookings WHERE contact_id = ? OR lower(email) IN (SELECT value FROM json_each(?))',
@@ -202,6 +226,12 @@ export function exportContactData(
     refunds: children(
       `SELECT r.id, r.amount_cents, r.status, r.reason, r.created_at, r.finished_at FROM refunds r
        JOIN payments p ON p.id = r.payment_id WHERE p.invoice_id = ?`,
+      invoices,
+    ),
+    bankLines: children(
+      `SELECT DISTINCT l.booked_on, l.amount_cents, l.currency, l.payer, l.reference FROM bank_lines l
+       JOIN bank_line_payments b ON b.line_id = l.id JOIN payments p ON p.id = b.payment_id
+       WHERE p.invoice_id = ?`,
       invoices,
     ),
     lateFees: children('SELECT * FROM late_fees WHERE invoice_id = ?', invoices),
@@ -228,6 +258,13 @@ export function exportContactData(
       id,
     ),
     files: exportPersonFiles(ctx, workspace, id),
+    fileTexts: rows(
+      ctx,
+      `SELECT l.* FROM file_listens l JOIN files f ON f.id = l.file_id
+       WHERE f.contact_id = ? OR f.ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)`,
+      id,
+      id,
+    ),
     // Not the links' secrets: anyone with one could open the file.
     documentLinks: rows(
       ctx,
@@ -241,6 +278,7 @@ export function exportContactData(
     // Nor those of the portal and the shared plans.
     filesShared: of('portal_shares').map(({ token: _token, ...s }) => s),
     filesSent: of('portal_uploads'),
+    linkedFiles: of('cloud_links'),
     filesSentWithForms: of('form_files'),
     automaticCardPayments: of('card_agreements'),
     onlinePayments: of('online_payments'),
@@ -332,6 +370,13 @@ export function eraseContact(
       id,
     );
     run('UPDATE projects SET details = NULL WHERE contact_id = ?', id);
+    // SAM's copy of a review they left somewhere no longer names them.
+    if (contact.firstName !== null && contact.lastName !== null) {
+      run(
+        "UPDATE reviews SET author = 'Someone' WHERE lower(author) = lower(?)",
+        `${contact.firstName} ${contact.lastName}`,
+      );
+    }
     run('UPDATE service_contracts SET notes = NULL WHERE contact_id = ?', id);
     run(
       'UPDATE time_entries SET note = NULL WHERE ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)',
@@ -358,6 +403,11 @@ export function eraseContact(
       emails,
     );
     run(
+      'DELETE FROM withdrawals WHERE contact_id = ? OR lower(email) IN (SELECT value FROM json_each(?))',
+      id,
+      emails,
+    );
+    run(
       'DELETE FROM bookings WHERE contact_id = ? OR lower(email) IN (SELECT value FROM json_each(?))',
       id,
       emails,
@@ -378,10 +428,26 @@ export function eraseContact(
          JOIN invoices i ON i.id = p.invoice_id WHERE i.contact_id = ?)`,
       id,
     );
+    // The bank wrote their name; the amount and the day stay, for the books.
+    run(
+      `UPDATE bank_lines SET payer = '(erased)', reference = ''
+       WHERE id IN (SELECT b.line_id FROM bank_line_payments b JOIN payments p ON p.id = b.payment_id
+           JOIN invoices i ON i.id = p.invoice_id WHERE i.contact_id = ?)
+         OR (? <> '' AND ? <> '' AND instr(lower(payer), lower(?)) > 0 AND instr(lower(payer), lower(?)) > 0)`,
+      id,
+      contact.firstName ?? '',
+      contact.lastName ?? '',
+      contact.firstName ?? '',
+      contact.lastName ?? '',
+    );
     forgetGuest(ctx, id);
     // Their own conversations go with the contact; here, copies of other people's emails.
     run(
       'DELETE FROM mail_held WHERE lower(contact_address) IN (SELECT value FROM json_each(?))',
+      emails,
+    );
+    run(
+      'UPDATE company_prospects SET email = NULL WHERE lower(email) IN (SELECT value FROM json_each(?))',
       emails,
     );
     for (const email of emailList) {
@@ -404,6 +470,10 @@ export function eraseContact(
       suppressErased(ctx, 'sms', contact.phone);
       suppressErased(ctx, 'whatsapp', contact.phone);
       run('DELETE FROM text_held WHERE phone = ?', contact.phone);
+      run(
+        'DELETE FROM missed_calls WHERE number = ?',
+        dialNumber(contact.phone, phoneSettings(ctx).country),
+      );
     }
     // What was paid to a partner stays in the numbers; their code may have their name in it.
     run(

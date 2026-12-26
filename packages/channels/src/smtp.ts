@@ -57,11 +57,14 @@ interface MailError {
 }
 
 /** Turns SMTP errors into plain words a non-technical person can act on. */
-export function explainSmtpError(error: unknown): string {
+export function explainSmtpError(error: unknown, signedIn = false): string {
   const e = (typeof error === 'object' && error !== null ? error : {}) as MailError;
   const detail = typeof e.message === 'string' ? e.message : String(error);
   switch (e.code) {
     case 'EAUTH':
+      if (signedIn) {
+        return `Your email provider refused the sign-in. With Microsoft 365, “Authenticated SMTP” must be allowed for this mailbox: ask whoever runs your Microsoft 365. Otherwise sign in again in Settings > Google and Microsoft (${detail})`;
+      }
       return `Your email provider refused the sign-in. Check the address and password; Gmail, iCloud and Yahoo need an "app password" (${detail})`;
     case 'ECONNECTION':
     case 'ESOCKET':
@@ -133,14 +136,14 @@ export function createSmtpTransport(input: SmtpConfig): SmtpTransport {
         });
         return { providerMessageId: info.messageId };
       } catch (error) {
-        throw new Error(explainSmtpError(error), { cause: error });
+        throw new Error(explainSmtpError(error, config.auth.type === 'oauth2'), { cause: error });
       }
     },
     verify: async () => {
       try {
         await mailer.verify();
       } catch (error) {
-        throw new Error(explainSmtpError(error), { cause: error });
+        throw new Error(explainSmtpError(error, config.auth.type === 'oauth2'), { cause: error });
       }
     },
     close: () => {

@@ -19,8 +19,10 @@ import { listUsers } from '../team/users.js';
 import { openPublic } from '../workflows/webRequest.js';
 import { busyTimes, invitation, wallTime, zonedTime, type BusyBlock } from './calendar.js';
 import { pageResources, resourceRoom } from './bookingResources.js';
+import { needVideo } from '../connections/videoLinks.js';
 import { closedDates, type BusinessHours } from './hours.js';
 import { slugify } from './knowledge.js';
+import { bookingReference, withdrawUrl } from './withdrawButton.js';
 
 /**
  * Booking links: a page where customers pick a free time with the business ("book a call"),
@@ -51,6 +53,8 @@ export interface BookingPage {
   /** When bookings can happen; null uses the business hours. */
   availability: BusinessHours | null;
   location: string | null;
+  /** A new video link for each booking: from the connected calendar, or from Zoom. */
+  video: 'calendar' | 'zoom' | null;
   active: boolean;
   /** Team members who take its bookings, in turn; empty means the business as a whole. */
   hostIds: string[];
@@ -66,7 +70,11 @@ export interface Booking {
   name: string;
   email: string;
   note: string | null;
+  /** Where it is; its video link once there is one. */
   location: string | null;
+  /** It gets a video link of its own from here. */
+  video: BookingPage['video'];
+  videoUrl: string | null;
   startsAt: string;
   endsAt: string;
   status: 'confirmed' | 'cancelled';
@@ -93,6 +101,7 @@ interface PageRow {
   days_ahead: number;
   availability: string | null;
   location: string | null;
+  video: BookingPage['video'];
   active: number;
   host_ids: string | null;
   daily_limit: number | null;
@@ -112,6 +121,8 @@ interface BookingRow {
   email: string;
   note: string | null;
   location: string | null;
+  video: BookingPage['video'];
+  video_url: string | null;
   starts_at: string;
   ends_at: string;
   buffer_minutes: number;
@@ -141,6 +152,7 @@ const pageFromRow = (r: PageRow): BookingPage => ({
   remindBy: r.remind_by,
   availability: r.availability === null ? null : (JSON.parse(r.availability) as BusinessHours),
   location: r.location,
+  video: r.video,
   active: r.active === 1,
   hostIds: r.host_ids === null ? [] : (JSON.parse(r.host_ids) as string[]),
   createdAt: r.created_at,
@@ -155,7 +167,9 @@ const bookingFromRow = (r: BookingRow): Booking => ({
   name: r.name,
   email: r.email,
   note: r.note,
-  location: r.location,
+  location: r.video_url ?? r.location,
+  video: r.video,
+  videoUrl: r.video_url,
   startsAt: r.starts_at,
   endsAt: r.ends_at,
   status: r.status,
@@ -197,6 +211,7 @@ const pageSchema = z
     daysAhead: z.number().int().min(1).max(365).optional(),
     availability: hoursSchema.nullable().optional(),
     location: z.string().trim().min(1).max(500).nullable().optional(),
+    video: z.enum(['calendar', 'zoom']).nullable().optional(),
     /** Team members who take its bookings, shared out in turn. */
     hostIds: z.array(z.string().min(1)).max(20).optional(),
     dailyLimit: z.number().int().min(1).max(500).nullable().optional(),
@@ -267,6 +282,7 @@ function slugTaken(ctx: Ctx, slug: string, selfId: string | null): boolean {
 
 export function createBookingPage(ctx: Ctx, input: BookingPageInput): BookingPage {
   const v = parseInput(pageSchema, input, 'booking page');
+  needVideo(ctx, v.video);
   let slug = v.slug ?? slugify(v.title).slice(0, 50).replace(/-+$/, '');
   if (v.slug !== undefined && slugTaken(ctx, slug, null)) {
     throw new SamError('CONFLICT', `A booking page already uses the address "${slug}"`);
@@ -279,8 +295,8 @@ export function createBookingPage(ctx: Ctx, input: BookingPageInput): BookingPag
     .prepare(
       `INSERT INTO booking_pages (id, slug, title, description, duration_minutes, buffer_minutes,
          notice_minutes, days_ahead, availability, location, active, host_ids,
-         daily_limit, capacity, remind_minutes, remind_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+         daily_limit, capacity, remind_minutes, remind_by, video, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -298,6 +314,7 @@ export function createBookingPage(ctx: Ctx, input: BookingPageInput): BookingPag
       v.capacity ?? 1,
       v.remindMinutes ?? null,
       v.remindBy ?? 'email',
+      v.video ?? null,
       now,
       now,
     );
@@ -315,6 +332,7 @@ export function updateBookingPage(
   }
   const v = parseInput(pageSchema.partial(), rest, 'booking page change');
   const p = getBookingPage(ctx, id);
+  if (v.video !== p.video) needVideo(ctx, v.video);
   if (v.slug !== undefined && slugTaken(ctx, v.slug, p.id)) {
     throw new SamError('CONFLICT', `A booking page already uses the address "${v.slug}"`);
   }
@@ -323,7 +341,7 @@ export function updateBookingPage(
     .prepare(
       `UPDATE booking_pages SET slug = ?, title = ?, description = ?, duration_minutes = ?, buffer_minutes = ?,
          notice_minutes = ?, days_ahead = ?, availability = ?, location = ?, active = ?, host_ids = ?,
-         daily_limit = ?, capacity = ?, remind_minutes = ?, remind_by = ?, updated_at = ?
+         daily_limit = ?, capacity = ?, remind_minutes = ?, remind_by = ?, video = ?, updated_at = ?
        WHERE id = ?`,
     )
     .run(
@@ -342,6 +360,7 @@ export function updateBookingPage(
       v.capacity ?? p.capacity,
       v.remindMinutes === undefined ? p.remindMinutes : v.remindMinutes,
       v.remindBy ?? p.remindBy,
+      v.video === undefined ? p.video : v.video,
       timestamp(ctx),
       p.id,
     );
@@ -400,6 +419,13 @@ export async function syncBusyTimes(
   const from = new Date(ctx.now().getTime() - 86_400_000);
   const to = new Date(ctx.now().getTime() + SYNC_DAYS * 86_400_000);
   const blocks: BusyBlock[] = [];
+  // What SAM itself put in a calendar is a booking already.
+  const own = new Set(
+    ctx.db
+      .prepare('SELECT uid FROM outside_events WHERE uid IS NOT NULL')
+      .pluck()
+      .all() as string[],
+  );
   const failed: { url: string; reason: string }[] = [];
   // Only the host is shown in errors: the rest of a private calendar link is a secret.
   const host = (u: string) => new URL(u).host;
@@ -416,7 +442,7 @@ export async function syncBusyTimes(
       const text = await res.text();
       if (text.length > MAX_FEED_BYTES) throw new Error('the calendar is too big');
       if (!text.includes('BEGIN:VCALENDAR')) throw new Error('this is not a calendar link');
-      blocks.push(...busyTimes(text, from, to, zone));
+      blocks.push(...busyTimes(text, from, to, zone, own));
     } catch (error) {
       failed.push({
         url: host(url),
@@ -428,7 +454,7 @@ export async function syncBusyTimes(
     return { busy: countBusy(ctx), failed };
   }
   ctx.db.transaction(() => {
-    ctx.db.prepare('DELETE FROM calendar_busy').run();
+    ctx.db.prepare("DELETE FROM calendar_busy WHERE source = 'link'").run();
     const insert = ctx.db.prepare('INSERT INTO calendar_busy (starts_at, ends_at) VALUES (?, ?)');
     for (const b of blocks) insert.run(b.start.toISOString(), b.end.toISOString());
   })();
@@ -683,8 +709,8 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
       ctx.db
         .prepare(
           `INSERT INTO bookings (id, page_id, title, contact_id, name, email, note, location, starts_at, ends_at,
-           buffer_minutes, status, clash, host_id, source_ref, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?)`,
+           buffer_minutes, status, clash, host_id, source_ref, video, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -701,6 +727,7 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
           free ? 0 : 1,
           host,
           v.sourceRef ?? null,
+          page.video,
           now,
           now,
         );
@@ -747,7 +774,8 @@ export function rescheduleBooking(
   ctx: Ctx,
   id: string,
   newStart: string,
-  input: { by?: 'customer' | 'team' } = {},
+  /** `agreed`: a person chose this time knowingly, so it need not be one customers can pick. */
+  input: { by?: 'customer' | 'team'; agreed?: boolean } = {},
 ): Booking {
   const b = getBooking(ctx, id);
   if (b.status !== 'confirmed') throw new SamError('CONFLICT', 'This booking was cancelled');
@@ -760,14 +788,22 @@ export function rescheduleBooking(
   ctx.db
     .transaction(() => {
       const free = availableSlots(ctx, page.id, { from: start, to: end, ignoreBookingId: b.id });
-      if (!free.some((s) => s.start === start.toISOString())) {
+      if (input.agreed !== true && !free.some((s) => s.start === start.toISOString())) {
         throw new SamError('CONFLICT', 'That time is not free');
       }
       ctx.db
         .prepare(
-          'UPDATE bookings SET starts_at = ?, ends_at = ?, clash = 0, sequence = sequence + 1, updated_at = ? WHERE id = ?',
+          `UPDATE bookings SET starts_at = ?, ends_at = ?, clash = 0, sequence = sequence + 1, updated_at = ?,
+             video_url = CASE WHEN ? THEN NULL ELSE video_url END WHERE id = ?`,
         )
-        .run(start.toISOString(), end.toISOString(), timestamp(ctx), b.id);
+        // Someone moving to another class meets there; anybody else keeps their link.
+        .run(
+          start.toISOString(),
+          end.toISOString(),
+          timestamp(ctx),
+          page.capacity > 1 && input.agreed !== true ? 1 : 0,
+          b.id,
+        );
       if (b.contactId !== null) {
         recordEvent(ctx, {
           type: 'booking.rescheduled',
@@ -939,9 +975,14 @@ export async function sendBookingEmails(
       // Stripe (this computer was offline, say) the customer is told anyway.
       `SELECT * FROM bookings b WHERE notified_sequence < sequence AND NOT (status = 'confirmed' AND EXISTS (
          SELECT 1 FROM online_payments p WHERE p.booking_id = b.id AND p.status = 'waiting' AND p.created_at > ?))
+       -- Nor does one that still gets its video link, for half an hour.
+       AND NOT (status = 'confirmed' AND video IS NOT NULL AND video_url IS NULL AND b.created_at > ?)
        ORDER BY created_at LIMIT 100`,
     )
-    .all(new Date(ctx.now().getTime() - 3 * 3_600_000).toISOString()) as BookingRow[];
+    .all(
+      new Date(ctx.now().getTime() - 3 * 3_600_000).toISOString(),
+      new Date(ctx.now().getTime() - 30 * 60_000).toISOString(),
+    ) as BookingRow[];
   let sent = 0;
   let failed = 0;
   for (const row of rows) {
@@ -963,6 +1004,7 @@ export async function sendBookingEmails(
     const cancelled = b.status === 'cancelled';
     const when = formatBookingTime(b.startsAt, zone);
     const link = cancelled ? null : bookingCancelLink(ctx, b);
+    const withdraw = withdrawUrl(ctx, 'booking', bookingReference(b));
     const subject = oneLine(
       `${cancelled ? 'Cancelled' : row.sequence > 0 ? 'Updated' : 'Confirmed'}: ${b.title} with ${settings.businessName}`,
     );
@@ -976,6 +1018,7 @@ export async function sendBookingEmails(
       ...(link === null
         ? []
         : ['', `Need to cancel? ${link}`, 'You can pick another time there too.']),
+      ...(cancelled || withdraw === null ? [] : [`Withdraw from contract here: ${withdraw}`]),
       '',
       settings.businessName,
     ];

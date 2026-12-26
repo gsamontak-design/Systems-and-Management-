@@ -113,7 +113,7 @@ export function periodDate(start: string, unit: BillingUnit, every: number, k: n
   return `${String(year)}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-const MONTHS_PER: Record<BillingUnit, number> = { week: 12 / 52, month: 1, year: 12 };
+export const MONTHS_PER: Record<BillingUnit, number> = { week: 12 / 52, month: 1, year: 12 };
 
 function describe(amountCents: number, currency: string, unit: BillingUnit, every: number) {
   return `${formatMoney(amountCents, currency)} every ${every === 1 ? unit : `${String(every)} ${unit}s`}`;

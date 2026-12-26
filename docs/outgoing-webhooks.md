@@ -28,7 +28,8 @@ One `POST` per event, with a JSON body:
 ```
 
 `id` is the delivery's id: retries of the same delivery keep it, so you can ignore repeats.
-The **Send a test** button posts an event of type `webhook.test`.
+The **Send a test** button posts an event of type `webhook.test` about a made-up person
+(`ann@example.com`, with `id` empty), so the other app sees every box it can use.
 
 Headers:
 

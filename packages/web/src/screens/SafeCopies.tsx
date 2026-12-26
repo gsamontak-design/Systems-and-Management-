@@ -3,6 +3,8 @@ import { ago, call, practising, when } from '../api.js';
 import { ActionButton } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 import { SettingsTabs } from './Admin.js';
+import { DataFilesCard } from './DataFiles.js';
+import { FolderPicker } from './FolderPicker.js';
 import { SampleOffer } from './Start.js';
 
 type Can = (op: string) => boolean;
@@ -16,54 +18,6 @@ interface Away {
   missing: boolean;
   old: boolean;
   sameDisk: boolean;
-}
-interface Place {
-  label: string;
-  folder: string;
-}
-
-/** Picks a drive or synced folder SAM found, or takes the address of another one. */
-function FolderPicker({ value, onChange }: { value: string; onChange: (folder: string) => void }) {
-  const places = useLoad<Place[]>('awayPlaces');
-  const known = places.data ?? [];
-  const [other, setOther] = useState(false);
-  const typed = other || (value !== '' && !known.some((p) => p.folder === value));
-  return (
-    <>
-      <Field label="Where the copies are">
-        <select
-          value={typed ? 'other' : value}
-          onChange={(e) => {
-            const own = e.target.value === 'other';
-            setOther(own);
-            onChange(own ? '' : e.target.value);
-          }}
-        >
-          <option value="" disabled>
-            Choose a drive or folder
-          </option>
-          {known.map((p) => (
-            <option key={p.folder} value={p.folder}>
-              {p.label}
-            </option>
-          ))}
-          <option value="other">Another folder</option>
-        </select>
-      </Field>
-      {typed ? (
-        <Field label="Folder address">
-          <input
-            value={value}
-            placeholder="/Volumes/My drive/Backups"
-            onChange={(e) => {
-              onChange(e.target.value);
-            }}
-          />
-        </Field>
-      ) : null}
-      <ErrorNote error={places.error} />
-    </>
-  );
 }
 
 function AwayCard({ canChange }: { canChange: boolean }) {
@@ -488,6 +442,7 @@ export function SafeCopies({ can }: { can: Can }) {
         <>
           <AwayCard canChange={can('saveAwayBackup')} />
           {can('bringBackCopy') ? <BringBackCard /> : null}
+          {can('dataExport') ? <DataFilesCard /> : null}
           {can('retention') ? <RetentionCard /> : null}
           {can('startPractice') ? <PracticeCard /> : null}
           {can('addSampleData') ? <SampleOffer /> : null}

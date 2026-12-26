@@ -256,6 +256,9 @@ const BOLD = /\*\*([^*]+)\*\*/g;
 const BUTTON = /^>> \[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/;
 /** A block that is only `![alt](https://…)` (or an added picture, `sam:<id>`) shows as a picture. */
 const IMAGE = /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+|sam:[A-Za-z0-9_-]{6,64})\)$/;
+/** The same picture as a link: `[![alt](sam:<id>)](https://…)`. */
+const LINKED_IMAGE =
+  /^\[(!\[[^\]]*\]\((?:https?:\/\/[^\s)]+|sam:[A-Za-z0-9_-]{6,64})\))\]\((https?:\/\/[^\s)]+)\)$/;
 /** First line of a block, e.g. `% align=center color=#ffffff bg=#0a84ff`: that block's look. */
 const STYLE = /^% (?:(?:align=(?:left|center|right)|(?:color|bg)=#[0-9a-fA-F]{6}) ?)+$/;
 /** A block on its own, e.g. `%% bg=#f5f5f7 card=#ffffff text=#1d1d1f accent=#0a84ff font=serif`. */
@@ -410,12 +413,15 @@ export function renderBody(
     const block = STYLE.test(first) ? whole.slice(first.length).trim() : whole;
     const lines = block.split('\n');
     const button = BUTTON.exec(block);
-    const image = IMAGE.exec(block);
+    const [, inside, target] = LINKED_IMAGE.exec(block) ?? [];
+    const image = IMAGE.exec(inside ?? block);
     const kind = nested ? null : /^:: (\w+)/.exec(lines[0] ?? '')?.[1];
     let out: string;
     if (lines.length === 1 && /^-{3,}$/.test(block)) out = '<hr>';
     else if (lines.length === 1 && image !== null) {
-      out = `<p><img src="${escapeHtml(src(image[2] ?? ''))}" alt="${escapeHtml(image[1] ?? '')}" style="max-width:100%;height:auto;border:0"></p>`;
+      const picture = `<img src="${escapeHtml(src(image[2] ?? ''))}" alt="${escapeHtml(image[1] ?? '')}" style="max-width:100%;height:auto;border:0">`;
+      if (target !== undefined) links.push(target);
+      out = `<p>${target === undefined ? picture : `<a href="${escapeHtml(wrapLink(target))}">${picture}</a>`}</p>`;
     } else if (lines.length === 1 && button !== null) {
       const url = button[2] ?? '';
       links.push(url);
@@ -523,7 +529,11 @@ export function renderBody(
     .map((b) => (STYLE.test(b.split('\n')[0] ?? '') ? b.split('\n').slice(1).join('\n') : b))
     .map(plain)
     .filter((b) => !/^-{3,}$/.test(b))
-    .map((b) => b.replace(IMAGE, '$1'))
+    .map((b) => {
+      const [, inside, target = ''] = LINKED_IMAGE.exec(b) ?? [];
+      const alt = (inside ?? b).replace(IMAGE, '$1');
+      return inside === undefined ? alt : alt === '' ? target : `[${alt}](${target})`;
+    })
     .filter((b) => b.trim() !== '')
     .join('\n\n')
     .replace(/^>> /gm, '')

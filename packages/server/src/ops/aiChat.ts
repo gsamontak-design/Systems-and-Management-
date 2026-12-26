@@ -2,8 +2,10 @@ import {
   aiLogDays,
   aiPrivacyFields,
   aiStyle,
+  checkAiSpeed,
   deleteAiTest,
   deleteMemory,
+  getAiSpeed,
   listAiQuestions,
   listAiTests,
   listMemories,
@@ -26,6 +28,13 @@ export const aiChatOps: Record<string, Operation> = {
     run: (c, a) => ({ ...listAiQuestions(c, as(a)), days: aiLogDays(c) }),
   },
   setAiLogDays: { permission: 'configure', run: (c, a) => setAiLogDays(c, num(a, 'days')) },
+
+  // ---- How fast it is on this computer ----
+  aiSpeed: { permission: 'configure', reads: true, run: (c) => getAiSpeed(c) },
+  checkAiSpeed: {
+    permission: 'configure',
+    run: (c, _a, { options, registry }) => checkAiSpeed(c, modelOf(options), { registry }),
+  },
 
   // ---- Things to remember ----
   aiMemories: { permission: 'configure', reads: true, run: (c) => listMemories(c) },

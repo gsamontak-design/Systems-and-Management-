@@ -77,9 +77,12 @@ export function detectDelimiter(text: string): string {
   return best[1] > 0 ? best[0] : ',';
 }
 
+/** A cell for a program that wants the text exactly as it is, and never opens it as a sheet. */
+export const csvPlainCell = (s: string): string =>
+  /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+
 /** One CSV cell; cells that a spreadsheet would read as a formula are made plain text. */
 export function csvCell(v: string | number | boolean | null | undefined): string {
-  let s = v === null || v === undefined ? '' : String(v);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  const s = v === null || v === undefined ? '' : String(v);
+  return csvPlainCell(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s);
 }

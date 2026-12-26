@@ -57,10 +57,10 @@ export interface SiteCheckDeps extends PublicFetchDeps {
   wait?: (ms: number) => Promise<void>;
 }
 
-const bare = (u: URL) => u.host.replace(/^www\./, '');
+export const bareHost = (u: URL) => u.host.replace(/^www\./, '');
 const count = (n: number, one: string, many: string) => `${String(n)} ${n === 1 ? one : many}`;
 
-function siteAddress(typed: string): URL {
+export function siteAddress(typed: string): URL {
   const text = typed.trim();
   let url: URL;
   try {
@@ -75,6 +75,8 @@ function siteAddress(typed: string): URL {
   return url;
 }
 
+export const pauseFor = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
 interface Answer {
   status: number;
   url: URL;
@@ -84,18 +86,19 @@ interface Answer {
 }
 
 /** One page, with its redirects; each new address is asked `may` first. */
-async function open(
+export async function openPolitely(
   start: URL,
   max: number,
   deps: SiteCheckDeps,
   may: (url: URL) => boolean,
+  agent = SITE_CHECK_AGENT,
 ): Promise<Answer | null> {
   let url = start;
   const signal = AbortSignal.timeout(PAGE_TIMEOUT_MS);
   for (let hop = 0; hop <= MAX_HOPS; hop++) {
     const res = await publicFetch(
       url,
-      { signal, headers: { 'User-Agent': `${SITE_CHECK_AGENT}/1`, Accept: 'text/html,*/*;q=0.5' } },
+      { signal, headers: { 'User-Agent': `${agent}/1`, Accept: 'text/html,*/*;q=0.5' } },
       deps,
     );
     const next = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
@@ -112,6 +115,44 @@ async function open(
   throw new SamError('CONFLICT', `${start.href} keeps sending visitors in a circle`);
 }
 
+/** What the website's robots.txt lets this program read. Throws when the website can't say. */
+export async function askRobots(
+  start: URL,
+  deps: SiteCheckDeps,
+  agent = SITE_CHECK_AGENT,
+): Promise<{ robots: string | null; pause: number; allowed: (url: URL) => boolean }> {
+  let robotsAt: Answer | null;
+  try {
+    robotsAt = await openPolitely(
+      new URL('/robots.txt', start),
+      MAX_ROBOTS_BYTES,
+      deps,
+      () => true,
+      agent,
+    );
+  } catch (error) {
+    if (error instanceof SamError) throw error;
+    throw new SamError('CONFLICT', `${start.hostname} could not be reached`, { cause: error });
+  }
+  // A website that can't say what it allows is left alone, as search engines do.
+  if (robotsAt === null || robotsAt.status >= 500 || robotsAt.status === 429) {
+    throw new SamError(
+      'CONFLICT',
+      'The website could not say what may be read (its robots.txt had an error). Try again later.',
+    );
+  }
+  const robots = robotsAt.status === 200 ? robotsAt.body : null;
+  const { rules, delay } = robotsRules(robots ?? '', agent);
+  const allowed = (url: URL) => robotsAllows(rules, `${url.pathname}${url.search}`);
+  if (!allowed(start)) {
+    throw new SamError(
+      'CONFLICT',
+      'The website’s robots.txt asks programs like this one not to read it. Whoever looks after the website can allow it.',
+    );
+  }
+  return { robots, pause: Math.max(PAUSE_MS, (delay ?? 0) * 1000), allowed };
+}
+
 interface Seen extends PageFacts {
   url: string;
 }
@@ -126,36 +167,13 @@ interface Crawl {
 }
 
 async function crawl(ctx: Ctx, start: URL, deps: SiteCheckDeps): Promise<Crawl> {
-  const wait = deps.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const wait = deps.wait ?? pauseFor;
   const began = ctx.now().getTime();
   const plain = (url: URL) => `${url.origin}${url.pathname}`;
 
   // Where the address really leads (http to https, www or not) decides which robots.txt counts.
-  const same = (url: URL) => bare(url) === bare(start);
-  let robotsAt: Answer | null;
-  try {
-    robotsAt = await open(new URL('/robots.txt', start), MAX_ROBOTS_BYTES, deps, () => true);
-  } catch (error) {
-    if (error instanceof SamError) throw error;
-    throw new SamError('CONFLICT', `${start.hostname} could not be reached`, { cause: error });
-  }
-  // A website that can't say what it allows is left alone, as search engines do.
-  if (robotsAt === null || robotsAt.status >= 500 || robotsAt.status === 429) {
-    throw new SamError(
-      'CONFLICT',
-      'The website could not say what may be read (its robots.txt had an error). Try again later.',
-    );
-  }
-  const robots = robotsAt.status === 200 ? robotsAt.body : null;
-  const { rules, delay } = robotsRules(robots ?? '', SITE_CHECK_AGENT);
-  const pause = Math.max(PAUSE_MS, (delay ?? 0) * 1000);
-  const allowed = (url: URL) => robotsAllows(rules, `${url.pathname}${url.search}`);
-  if (!allowed(start)) {
-    throw new SamError(
-      'CONFLICT',
-      'The website’s robots.txt asks programs like this one not to read it. Whoever looks after the website can allow it.',
-    );
-  }
+  const same = (url: URL) => bareHost(url) === bareHost(start);
+  const { robots, pause, allowed } = await askRobots(start, deps);
 
   const out: Crawl = {
     home: start,
@@ -197,7 +215,9 @@ async function crawl(ctx: Ctx, start: URL, deps: SiteCheckDeps): Promise<Crawl> 
   }
   let map: Answer | null = null;
   if (same(at) && allowed(at)) {
-    map = await open(at, MAX_PAGE_BYTES, deps, (u) => same(u) && allowed(u)).catch(() => null);
+    map = await openPolitely(at, MAX_PAGE_BYTES, deps, (u) => same(u) && allowed(u)).catch(
+      () => null,
+    );
   }
   out.sitemap = map?.status === 200 && /<(urlset|sitemapindex)\b/i.test(map.body);
 
@@ -215,7 +235,7 @@ async function crawl(ctx: Ctx, start: URL, deps: SiteCheckDeps): Promise<Crawl> 
     await wait(pause);
     let page: Answer | null;
     try {
-      page = await open(next.url, MAX_PAGE_BYTES, deps, (u) => same(u) && allowed(u));
+      page = await openPolitely(next.url, MAX_PAGE_BYTES, deps, (u) => same(u) && allowed(u));
     } catch (error) {
       if (next.from === '') {
         if (error instanceof SamError) throw error;

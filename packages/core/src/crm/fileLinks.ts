@@ -7,7 +7,7 @@ import { getRelayConnection, oldRelay, relayPublicBaseUrl } from '../relay/relay
 import { randomToken, sha256 } from '../security/secrets.js';
 import { getTicket } from '../service/tickets.js';
 import { timestamp, type Ctx } from './context.js';
-import { getFile, readRecordFile } from './files.js';
+import { assertCanShare, getFile, readRecordFile } from './files.js';
 import { notFound, parseInput } from './validation.js';
 
 /**
@@ -90,6 +90,7 @@ export function createFileLink(
 ): FileLink {
   const days = parseInput(z.number().int().min(1).max(365), options.days ?? 30, 'link length');
   const file = getFile(ctx, fileId);
+  assertCanShare(file);
   if (liveRows(ctx).length >= MAX_LIVE_FILE_LINKS) {
     throw new SamError(
       'CONFLICT',
@@ -171,6 +172,8 @@ export interface FileToPublish {
   fileId: string;
   token: string;
   expiresAt: string;
+  /** What it holds, when it is not one of the files on a record. */
+  content?: { name: string; bytes: Buffer };
 }
 
 /**
@@ -223,11 +226,15 @@ export async function publishFiles(
   let problem: Error | undefined;
   for (const f of files.filter((x) => missing.includes(sha256(x.token)))) {
     try {
-      const { file, bytes } = readRecordFile(ctx, workspace, f.fileId);
+      let content = f.content;
+      if (content === undefined) {
+        const { file, bytes } = readRecordFile(ctx, workspace, f.fileId);
+        content = { name: file.name, bytes };
+      }
       await send(
         `/${sha256(f.token)}`,
         'application/octet-stream',
-        new Uint8Array(sealFile(f.token, file.name, bytes)),
+        new Uint8Array(sealFile(f.token, content.name, content.bytes)),
       );
     } catch (error) {
       problem ??= error instanceof Error ? error : new Error(String(error)); // One bad file must not hold up the others.
@@ -236,17 +243,36 @@ export async function publishFiles(
   if (problem !== undefined) throw problem;
 }
 
+/** Pictures of posts that Instagram is about to fetch (see marketing/socialPublish.ts). */
+const postPictures = (ctx: Ctx): FileToPublish[] =>
+  (
+    ctx.db
+      .prepare(
+        `SELECT p.picture_token AS token, x.id, x.name, x.data FROM social_posts p
+         JOIN email_pictures x ON x.id = p.picture_id WHERE p.picture_token IS NOT NULL`,
+      )
+      .all() as { token: string; id: string; name: string; data: Buffer }[]
+  ).map((r) => ({
+    fileId: r.id,
+    token: r.token,
+    expiresAt: new Date(ctx.now().getTime() + 86_400_000).toISOString(),
+    content: { name: r.name, bytes: r.data },
+  }));
+
 /** Sends the relay the files with a live link (see publishFiles). */
 export async function publishFileLinks(
   ctx: Ctx,
   workspace: Workspace,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ links: number }> {
-  const files = liveRows(ctx).map((r) => ({
-    fileId: r.file_id,
-    token: r.token,
-    expiresAt: r.expires_at,
-  }));
+  const files = [
+    ...liveRows(ctx).map((r) => ({
+      fileId: r.file_id,
+      token: r.token,
+      expiresAt: r.expires_at,
+    })),
+    ...postPictures(ctx),
+  ];
   const where = { path: '/documents', meta: 'file_links_published' } as const;
   await publishFiles(ctx, workspace, where, files, fetchImpl);
   return { links: files.length };

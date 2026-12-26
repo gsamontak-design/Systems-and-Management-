@@ -6,6 +6,7 @@ import { normalizeEmail } from '../crm/normalize.js';
 import { unsubscribe } from '../channels/consent.js';
 import { recordEvent, type SamEvent } from '../events/events.js';
 import { findForm, submitForm } from '../forms/forms.js';
+import { findLeadForm, receiveGoogleLead } from '../marketing/leadForms.js';
 import { linkVisitor } from '../marketing/websiteVisits.js';
 import { hitKey, recordRobot, robotReason } from './robots.js';
 import { verifyInboundWebhook } from '../security/inboundWebhooks.js';
@@ -153,6 +154,9 @@ export function receiveWebhook(
     fallbackKey?: string | undefined;
   },
 ): SamEvent {
+  // Google's lead forms sign nothing: they carry their key inside (see leadForms.ts).
+  const leadForm = findLeadForm(ctx, input.hookId);
+  if (leadForm !== null) return receiveGoogleLead(ctx, leadForm, input.body, input.at);
   const hook = verifyInboundWebhook(ctx, input.hookId, input.body, input.signature);
   let payload: unknown;
   try {
@@ -163,7 +167,11 @@ export function receiveWebhook(
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
     throw new SamError('VALIDATION', 'The webhook body must be a JSON object');
   }
-  const { email, contactId, ...properties } = payload as Record<string, unknown>;
+  // An easy webhook is filled in by hand elsewhere, so names of boxes are read as forms' are.
+  const fields = payload as Record<string, unknown>;
+  const { traits, rest } =
+    hook.easyHeader === null ? { traits: {}, rest: fields } : byAlias(fields);
+  const { email, contactId, ...properties } = rest;
   if (typeof email !== 'string' && typeof contactId !== 'string') {
     throw new SamError('VALIDATION', 'The payload needs an "email" or "contactId"');
   }
@@ -175,7 +183,9 @@ export function receiveWebhook(
     recordEvent(ctx, {
       type: hook.eventType,
       contactId:
-        typeof contactId === 'string' ? contactId : contactForEmail(ctx, email as string).id,
+        typeof contactId === 'string'
+          ? contactId
+          : contactWithTraits(ctx, email as string, traits).id,
       source: 'api',
       properties: { ...properties, webhookId: hook.id },
       ...(input.at === undefined ? {} : { occurredAt: input.at.toISOString() }),
@@ -196,6 +206,41 @@ const FIELD_ALIASES: Record<string, keyof ContactTraits | 'email'> = {
   phone_number: 'phone',
   mobile: 'phone',
 };
+const aliasOf = (name: string) => FIELD_ALIASES[name.toLowerCase().replace(/[\s-]/g, '_')];
+
+/** The person's own details, found by the usual names, and everything else as it came. */
+function byAlias(fields: Record<string, unknown>): {
+  traits: ContactTraits;
+  rest: Record<string, unknown>;
+} {
+  const traits: ContactTraits = {};
+  const rest: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(fields)) {
+    const alias = aliasOf(name);
+    if (alias === 'email') rest.email = value;
+    else if (alias !== undefined) {
+      if (typeof value === 'string' || typeof value === 'number') {
+        traits[alias] = String(value).trim();
+      }
+    } else rest[name] = value;
+  }
+  return { traits, rest };
+}
+
+/** A badly typed phone number shouldn't lose the whole entry. */
+function contactWithTraits(
+  ctx: Ctx,
+  email: string,
+  traits: ContactTraits,
+  source?: string,
+): Contact {
+  try {
+    return contactForEmail(ctx, email, traits, source);
+  } catch (error) {
+    if (!isSamError(error, 'VALIDATION')) throw error;
+    return contactForEmail(ctx, email, {}, source);
+  }
+}
 
 /**
  * Records a website form entry. Forms built in SAM go through submitForm. Any other form
@@ -226,23 +271,17 @@ export function receiveFormSubmission(
   let email: string | null = null;
   const answers: Record<string, string> = {};
   for (const [name, value] of Object.entries(input.fields)) {
-    const alias = FIELD_ALIASES[name.toLowerCase().replace(/[\s-]/g, '_')];
+    const alias = aliasOf(name);
     if (alias === 'email') email = normalizeEmail(value);
     else if (alias !== undefined) traits[alias] = value.trim();
-    // Not an answer: how long it took to fill in, and the visitor's website id.
-    else if (name !== '_took' && name !== '_visitor') answers[name] = value;
+    // Not an answer: how long it took to fill in, the visitor's website id, and the ad's click.
+    else if (!['_took', '_visitor', '_gclid'].includes(name)) answers[name] = value;
   }
   return ctx.db.transaction(() => {
     const source = `form:${input.formId}`;
     let contact: Contact | null = null;
     if (email !== null) {
-      try {
-        contact = contactForEmail(ctx, email, traits, source);
-      } catch (error) {
-        // A badly typed phone number shouldn't lose the whole entry.
-        if (!isSamError(error, 'VALIDATION')) throw error;
-        contact = contactForEmail(ctx, email, {}, source);
-      }
+      contact = contactWithTraits(ctx, email, traits, source);
       linkVisitor(ctx, input.fields._visitor, contact.id);
     }
     return recordEvent(ctx, {

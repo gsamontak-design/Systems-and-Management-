@@ -409,7 +409,7 @@ it('plans a campaign with AI as drafts, and explains the results of one', async 
   await page.setViewportSize({ width: 1400, height: 900 });
   await button('Keep as drafts').click();
   await page.getByRole('heading', { name: 'Spring gardens', exact: true }).waitFor();
-  await see('Nothing belongs to this campaign yet, so there is nothing to measure.');
+  await see('No link or automation belongs to this campaign yet, so there is nothing to measure.');
   await go('emails', /.*/);
   await see('Spring gardens: email 1');
 

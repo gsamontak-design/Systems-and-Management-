@@ -110,6 +110,10 @@ describe.each(others)('$name', ({ code, locale: tag }) => {
     }
   });
 
+  it('has the same sentences as every other language', () => {
+    expect(Object.keys(words).sort()).toEqual(Object.keys(table('de')).sort());
+  });
+
   it('translates the screens that say they are translated', () => {
     const wanted = new Set([
       ...TRANSLATED.also,

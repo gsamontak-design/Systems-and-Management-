@@ -3,6 +3,7 @@ import { call, day, type Coverage, type ServiceContract } from '../api.js';
 import { ActionButton, SpecForm, opt, type FieldSpec } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, useLoad } from '../ui.js';
 import { useCustomerFields } from './Equipment.js';
+import { ContractIncome, PauseCard } from './ContractPauses.js';
 import { RenewalCard } from './MoneyExtras.js';
 import { SupportTabs } from './Service.js';
 import { hm } from './Time.js';
@@ -16,7 +17,7 @@ const PERIOD: Record<ServiceContract['period'], string> = {
   year: 'each year',
   whole: 'for the whole contract',
 };
-const STATUS = { upcoming: 'Not started', running: 'Running', ended: 'Ended' };
+const STATUS = { upcoming: 'Not started', running: 'Running', paused: 'Paused', ended: 'Ended' };
 
 const amount = (c: ServiceContract, n: number) =>
   c.unit === 'hours' ? hm(n) : `${String(n)} ${n === 1 ? 'ticket' : 'tickets'}`;
@@ -55,6 +56,8 @@ function useFields(): FieldSpec[] {
       type: 'select',
       options: choices(repeats.data?.items),
     },
+    { key: 'monthly', label: 'Or: what it brings in each month', type: 'number' },
+    { key: 'monthlyCurrency', label: 'In which currency (empty: your own)' },
     { key: 'productId', label: 'Product', type: 'select', options: choices(products.data ?? []) },
     { key: 'notes', label: 'Notes', type: 'textarea', wide: true },
   ];
@@ -66,6 +69,7 @@ const CLEARED = {
   contactId: null,
   endsOn: null,
   recurringInvoiceId: null,
+  monthly: null,
   productId: null,
   notes: null,
 };
@@ -73,7 +77,9 @@ const CLEARED = {
 function Badges({ contract: c }: { contract: ServiceContract }) {
   return (
     <>
-      <Badge tone={c.status === 'running' ? 'good' : 'plain'}>{STATUS[c.status]}</Badge>
+      <Badge tone={c.status === 'running' ? 'good' : c.status === 'paused' ? 'warn' : 'plain'}>
+        {STATUS[c.status]}
+      </Badge>
       {c.nearlyUsed ? (
         <Badge tone={c.current?.left === 0 ? 'bad' : 'warn'}>
           {c.current?.left === 0 ? 'Used up' : 'Nearly used up'}
@@ -138,6 +144,8 @@ export function Contracts({ can }: { can: Can }) {
                     startsOn: c.startsOn,
                     endsOn: c.endsOn ?? '',
                     recurringInvoiceId: c.recurringInvoiceId ?? '',
+                    monthly: c.monthlyCents === null ? '' : String(c.monthlyCents / 100),
+                    monthlyCurrency: c.monthlyCurrency ?? '',
                     productId: c.productId ?? '',
                     notes: c.notes ?? '',
                   }
@@ -157,82 +165,95 @@ export function Contracts({ can }: { can: Can }) {
         </Card>
       )}
       {c === null ? null : <RenewalCard key={c.id} of={{ contractId: c.id }} can={can} />}
+      {c === null ? null : (
+        <PauseCard key={`pause ${c.id}`} contract={c} can={can} changed={list.reload} />
+      )}
       <ErrorNote error={list.error} />
       {list.data === null ? (
         <Loading what="contracts" />
       ) : list.data.length === 0 ? (
         <Empty>No service contracts yet.</Empty>
       ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Contract</th>
-              <th>Customer</th>
-              <th>Included</th>
-              <th>Left now</th>
-              <th>Ends</th>
-              <th>Status</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {list.data.map((x) => (
-              <tr key={x.id}>
-                <td>
-                  {x.name}
-                  {x.productName === null && x.recurringInvoiceName === null ? null : (
-                    <div className="muted small">
-                      {[x.productName, x.recurringInvoiceName].filter((n) => n !== null).join(', ')}
-                    </div>
-                  )}
-                </td>
-                <td>
-                  {x.covers === 'person' && x.contactId !== null ? (
-                    <a href={`#/contacts/${x.contactId}`}>{customer(x)}</a>
-                  ) : x.companyId !== null ? (
-                    <a href={`#/companies/${x.companyId}`}>{customer(x)}</a>
-                  ) : (
-                    customer(x)
-                  )}
-                </td>
-                <td>
-                  {amount(x, x.included)} {PERIOD[x.period]}
-                </td>
-                <td>{left(x)}</td>
-                <td>{x.endsOn === null ? 'No end' : day(x.endsOn)}</td>
-                <td>
-                  <Badges contract={x} />
-                </td>
-                <td className="row">
-                  {can('updateContract') ? (
-                    <button
-                      type="button"
-                      className="small"
-                      aria-label={`Edit ${x.name}`}
-                      onClick={() => {
-                        setEditing(x);
-                      }}
-                    >
-                      Edit
-                    </button>
-                  ) : null}
-                  {can('deleteContract') ? (
-                    <ActionButton
-                      label="Delete"
-                      confirm={`Delete ${x.name}? Time it paid for that is not on an invoice yet can be billed again.`}
-                      run={() => call('deleteContract', { id: x.id })}
-                      done={() => {
-                        setEditing(null);
-                        list.reload();
-                      }}
-                    />
-                  ) : null}
-                </td>
+        <div className="table-scroll">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Contract</th>
+                <th>Customer</th>
+                <th>Included</th>
+                <th>Left now</th>
+                <th>Ends</th>
+                <th>Status</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {list.data.map((x) => (
+                <tr key={x.id}>
+                  <td>
+                    {x.name}
+                    {x.productName === null && x.recurringInvoiceName === null ? null : (
+                      <div className="muted small">
+                        {[x.productName, x.recurringInvoiceName]
+                          .filter((n) => n !== null)
+                          .join(', ')}
+                      </div>
+                    )}
+                  </td>
+                  <td>
+                    {x.covers === 'person' && x.contactId !== null ? (
+                      <a href={`#/contacts/${x.contactId}`}>{customer(x)}</a>
+                    ) : x.companyId !== null ? (
+                      <a href={`#/companies/${x.companyId}`}>{customer(x)}</a>
+                    ) : (
+                      customer(x)
+                    )}
+                  </td>
+                  <td>
+                    {amount(x, x.included)} {PERIOD[x.period]}
+                  </td>
+                  <td>{left(x)}</td>
+                  <td>{x.endsOn === null ? 'No end' : day(x.endsOn)}</td>
+                  <td>
+                    <Badges contract={x} />
+                  </td>
+                  <td className="row">
+                    {can('updateContract') ? (
+                      <button
+                        type="button"
+                        className="small"
+                        aria-label={`Edit ${x.name}`}
+                        onClick={() => {
+                          setEditing(x);
+                        }}
+                      >
+                        Edit
+                      </button>
+                    ) : null}
+                    {can('deleteContract') ? (
+                      <ActionButton
+                        label="Delete"
+                        confirm={`Delete ${x.name}? Time it paid for that is not on an invoice yet can be billed again.`}
+                        run={() => call('deleteContract', { id: x.id })}
+                        done={() => {
+                          setEditing(null);
+                          list.reload();
+                        }}
+                      />
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
+      {can('incomeReport') ? (
+        <p>
+          <a href="#/income">See what they bring in over time, and who is behind each change</a>
+        </p>
+      ) : null}
+      {can('contractIncome') ? <ContractIncome key={JSON.stringify(list.data)} /> : null}
     </>
   );
 }

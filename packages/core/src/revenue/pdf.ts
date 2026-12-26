@@ -378,6 +378,25 @@ export class PdfWriter {
     this.drawings.at(-1)?.push({ path: points, gray: 0, thick });
   }
 
+  /** A QR code. Each row of it is drawn as thick lines, which both ways of drawing know. */
+  squares(grid: boolean[][], x: number, y: number, width: number): void {
+    const one = width / grid.length;
+    grid.forEach((row, r) => {
+      const at = y + (r + 0.5) * one;
+      for (let c = 0; c < row.length; c++) {
+        if (row[c] !== true) continue;
+        const from = c;
+        while (row[c + 1] === true) c++;
+        const [a, b] = [x + from * one, x + (c + 1) * one];
+        const h = PAGE.height - at;
+        this.on().push(
+          `0 G 0 J ${one.toFixed(3)} w ${a.toFixed(3)} ${h.toFixed(3)} m ${b.toFixed(3)} ${h.toFixed(3)} l S`,
+        );
+        this.drawings.at(-1)?.push({ path: [[a, at], [b, at]], gray: 0, thick: one }); // prettier-ignore
+      }
+    });
+  }
+
   private on(page = this.pages.length - 1): string[] {
     const p = this.pages[page];
     if (p === undefined) throw new Error('add a page first');

@@ -1,3 +1,4 @@
+import type { PageReader } from '../channels/importDesign.js';
 import { SamError } from '../errors.js';
 import { fileKind } from '../util/fileKind.js';
 import { linesFromBoxes } from '../util/linesFromBoxes.js';
@@ -60,6 +61,8 @@ export const macPictureReader =
 export interface Readers {
   pdf: PdfReader;
   picture: PictureReader;
+  /** A page of a PDF as a picture. */
+  page?: PageReader;
 }
 
 /** An iPhone's own photo format (HEIC), by its first bytes. */

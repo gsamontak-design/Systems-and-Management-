@@ -68,10 +68,12 @@ export function campaignAdvice(ctx: Ctx, id: string): CampaignAdvice {
   const tooEarly: string[] = [];
   const steps: string[] = [];
   const fact = (text: string) => facts.push({ id: `F${String(facts.length + 1)}`, text });
-  if (r.links === 0 && c.workflowIds.length === 0) {
+  if (r.links === 0 && c.workflowIds.length === 0 && r.people === 0) {
     return {
       facts,
-      tooEarly: ['Nothing belongs to this campaign yet, so there is nothing to measure.'],
+      tooEarly: [
+        'No link or automation belongs to this campaign yet, so there is nothing to measure.',
+      ],
       steps: [
         'Make a tracking link with this campaign’s tag, or choose this campaign when you send an email to a list.',
       ],

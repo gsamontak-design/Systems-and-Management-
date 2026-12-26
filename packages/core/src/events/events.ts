@@ -250,6 +250,30 @@ export interface TimelinePage {
   nextCursor: string | null;
 }
 
+/**
+ * What is only known some time after a call: its price, its recording, and what was typed about
+ * it. An event never changes, so these stay with the call and are added when it is shown.
+ */
+function withCallFacts(ctx: Ctx, items: SamEvent[]): SamEvent[] {
+  const ids = items.filter((e) => /^(call|meeting)\./.test(e.type)).map((e) => e.id);
+  if (ids.length === 0) return items;
+  const facts = new Map(
+    (
+      ctx.db
+        .prepare(
+          `SELECT j.value AS id, p.outcome, p.said AS notes, p.cost_micros AS costMicros, p.currency,
+             (SELECT min(n.id) FROM call_notes n WHERE n.event_id = j.value) AS callNoteId
+           FROM json_each(?) j LEFT JOIN phone_calls p ON p.event_id = j.value`,
+        )
+        .all(JSON.stringify(ids)) as (Record<string, unknown> & { id: string })[]
+    ).map(({ id, ...late }) => [
+      id,
+      Object.fromEntries(Object.entries(late).filter(([, v]) => v !== null)),
+    ]),
+  );
+  return items.map((e) => ({ ...e, properties: { ...e.properties, ...facts.get(e.id) } }));
+}
+
 function timelineFor(
   ctx: Ctx,
   subjectSql: string,
@@ -278,7 +302,7 @@ function timelineFor(
   const page = rows.slice(0, limit);
   const last = page.at(-1);
   return {
-    items: page.map(fromRow),
+    items: withCallFacts(ctx, page.map(fromRow)),
     nextCursor: rows.length > limit && last !== undefined ? `${last.occurred_at}|${last.id}` : null,
   };
 }

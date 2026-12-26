@@ -420,9 +420,9 @@ function SlackCard(props: CardProps) {
         </>
       )}
       <p className="muted small">
-        Microsoft Teams is not possible yet: Teams only talks to an app with its own public web
-        address and a bot registered with Microsoft, and SAM opens nothing on this computer to the
-        internet. Automations can post to Teams already.
+        You can’t ask SAM from Microsoft Teams. Microsoft lets an app look for new Teams messages
+        only once a day, unless it has a public web address that Microsoft can call, and this
+        computer has none. Automations can write in a Teams channel already.
       </p>
     </Card>
   );

@@ -184,6 +184,8 @@ export function addCallNote(
   ctx: Ctx,
   workspace: Workspace | undefined,
   input: CallNoteInput,
+  /** The line about this very call that is on the timeline already. */
+  eventId?: string,
 ): CallNote {
   const v = parseInput(addSchema, input, 'call note');
   if (v.happenedAt !== undefined && new Date(v.happenedAt).getTime() > ctx.now().getTime() + 60_000)
@@ -212,8 +214,8 @@ export function addCallNote(
       ctx.db
         .prepare(
           `INSERT INTO call_notes (id, kind, title, contact_id, company_id, deal_id, transcript,
-             language, happened_at, created_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             language, happened_at, created_by, created_at, updated_at, event_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -228,6 +230,7 @@ export function addCallNote(
           ctx.actor?.kind === 'user' ? ctx.actor.id : null,
           at,
           at,
+          eventId ?? null,
         );
       if (sound !== null) {
         ctx.db

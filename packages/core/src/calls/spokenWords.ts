@@ -2,7 +2,7 @@ import { rm, writeFile } from 'node:fs/promises';
 import type { Workspace } from '../config/workspace.js';
 import type { Ctx } from '../crm/context.js';
 import { SamError } from '../errors.js';
-import type { Listener } from './listen.js';
+import { spokenLanguage, type Listener } from './listen.js';
 
 /** About two minutes of speech; anything longer is a note, which has its own page. */
 const MAX_BYTES = 700 * 1024;
@@ -24,10 +24,7 @@ export async function wordsFromSpeech(
   if (bytes.length > MAX_BYTES) {
     throw new SamError('VALIDATION', 'That was too long. Speak for two minutes at most.');
   }
-  const { ready, problem, best, languages } = await listener.status();
-  if (!ready) throw new SamError('CONFLICT', problem ?? 'This Mac can’t write down speech');
-  const here = languages.filter((l) => l.installed).map((l) => l.id);
-  const language = best !== null && here.includes(best) ? best : (here[0] ?? best ?? 'en_US');
+  const language = await spokenLanguage(listener);
   const path = workspace.path('files', `.speech-${ctx.newId()}.m4a`);
   try {
     await writeFile(path, bytes, { mode: 0o600 });

@@ -25,7 +25,10 @@
     "test:browser": "vitest run --config vitest.browser.config.ts",
     "eval:ai": "tsc -b packages/core && node --experimental-strip-types --no-warnings scripts/ai-eval.ts",
     "bundle": "npm run build && node --experimental-strip-types --no-warnings scripts/bundle-app.ts",
-    "package:mac": "bash scripts/package-mac.sh"
+    "package:mac": "bash scripts/package-mac.sh",
+    "release:key": "tsc -b packages/core && node --experimental-strip-types --no-warnings scripts/release-mac.ts key",
+    "release:mac": "bash scripts/package-mac.sh && node --experimental-strip-types --no-warnings scripts/release-mac.ts",
+    "release:mac:intel": "node --experimental-strip-types --no-warnings scripts/release-mac.ts dist-mac-intel"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

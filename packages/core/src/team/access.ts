@@ -82,6 +82,11 @@ function special(me: string, hidden: readonly string[]): Record<string, string> 
     // Form entries held back, before anyone has looked at whose they are; what the AI's own
     // helpers wrote after reading every record; and the test answers.
     held_entries: '0',
+    // The whole business's bank lines and books.
+    bank_files: '0',
+    bank_lines: '0',
+    bank_layouts: '0',
+    accounting_sent: '0',
     // Email sent in to be logged, before anyone has said whose it is.
     mail_held: '0',
     text_held: '0',
@@ -93,18 +98,25 @@ function special(me: string, hidden: readonly string[]): Record<string, string> 
     ai_memories: '0',
     ai_questions: `t.user_id = ${me}`,
     sample_records: '0',
+    // The business's own Google and Microsoft accounts, and what SAM wrote in its calendar.
+    own_accounts: '0',
+    outside_events: '0',
+    own_sign_ins: `t.user_id = ${me}`,
     // What was moved in from another program.
     moves: '0',
     move_records: '0',
     addon_keys: `t.user_id = ${me}`,
     web_lookups: '0',
     // Phone numbers of the team, and what they asked.
+    phone_people: `t.user_id = ${me}`,
     reach_people: `t.user_id = ${me}`,
     reach_codes: '0',
     reach_messages: '0',
     // Numbers of the whole business.
     number_alerts: '0',
     webhook_deliveries: '0',
+    // Which records the last export to files held.
+    export_seen: '0',
     // Postcodes of people they may not see.
     address_lookups: '0',
   };

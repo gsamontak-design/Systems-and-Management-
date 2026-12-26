@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { call, downloadFrom, when } from '../api.js';
 import { Card, Empty, ErrorNote, Field, go, Header, Loading, useAction, useLoad } from '../ui.js';
+import { TalkNumbers } from './CallCard.js';
 import { ContactTabs } from './ContactTools.js';
 import { Recorder, type Recording } from './Recorder.js';
 import { base64, size } from './RecordCards.js';
 import { RecordPicker, RECORD_PATHS, type RecordType } from './RecordPicker.js';
 import { RecordSuggestions, SuggestionList, type SuggestedChange } from './Suggestions.js';
-import { locale } from '../language.js';
+import { languageName, type Speech } from '../speech.js';
 
 type Can = (op: string) => boolean;
 type Kind = 'call' | 'meeting' | 'visit';
@@ -35,26 +36,9 @@ interface NoteView {
   problem: string | null;
   suggestions: SuggestedChange[];
 }
-/** core's SpeechStatus. */
-interface Speech {
-  ready: boolean;
-  problem: string | null;
-  languages: { id: string; installed: boolean }[];
-  best: string | null;
-}
-
 const KINDS: Record<Kind, string> = { call: 'Call', meeting: 'Meeting', visit: 'Visit' };
 const TYPES: RecordType[] = ['contact', 'company', 'deal'];
 const MAX_BYTES = 45 * 1024 * 1024;
-
-/** "en_GB" as "British English". */
-function languageName(id: string): string {
-  try {
-    return new Intl.DisplayNames(locale(), { type: 'language' }).of(id.replace('_', '-')) ?? id;
-  } catch {
-    return id;
-  }
-}
 
 /** Calls, meetings and visits: record, choose a recording or type; then see what SAM makes of it. */
 export function CallNotes({ can, about }: { can: Can; about?: string | undefined }) {
@@ -506,6 +490,9 @@ export function CallNotePage({ id, can }: { id: string; can: Can }) {
           <SuggestionList items={suggestions} can={can} changed={reload} />
         </Card>
       )}
+      {n.transcript !== null && can('callNumbers') ? (
+        <TalkNumbers key={n.transcript} noteId={id} />
+      ) : null}
       <Card title="What was said">
         {n.transcript === null && text === null ? (
           <Empty>Not written down yet.</Empty>

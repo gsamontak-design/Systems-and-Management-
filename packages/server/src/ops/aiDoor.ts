@@ -12,6 +12,7 @@ import {
   listBookingPages,
   listProducts,
   publishAiDoor,
+  readLikeAnAssistant,
   SamError,
   saveAiDoor,
   type Ctx,
@@ -74,6 +75,11 @@ export const aiDoorOps: Record<string, Operation> = {
       const door = closeAiDoor(c);
       return { door, problem: await tellRelay(c, options.fetch ?? globalThis.fetch) };
     },
+  },
+  aiReading: {
+    permission: 'read',
+    reads: true,
+    run: (c, _a, { options }) => readLikeAnAssistant(c, options.fetch ?? globalThis.fetch),
   },
   assistantAsks: { permission: 'read', reads: true, run: (c) => listAssistantAsks(c) },
   decideAssistantAsk: {

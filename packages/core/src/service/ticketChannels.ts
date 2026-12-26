@@ -7,7 +7,9 @@ import type { EmailTransport } from '../channels/email.js';
 import { senderFor } from '../channels/mailboxes.js';
 import { signatureParts } from '../channels/signature.js';
 import { sendSms, type SmsTransport } from '../channels/sms.js';
+import { assertMayAnswer, sendNoted, socialConversationOf } from '../channels/socialInbox.js';
 import { renderBody } from '../channels/templates.js';
+import type { SocialDeps } from '../marketing/socialNetworks.js';
 import { getSettings } from '../settings/settings.js';
 import {
   createTicket,
@@ -63,11 +65,13 @@ export function ticketFromChat(
 export interface AnswerDeps {
   email?: EmailTransport;
   sms?: SmsTransport;
+  social?: SocialDeps;
 }
 
 /**
  * Answers a ticket and sends the answer the way the customer wrote: into their chat, by
- * email (threaded with their emails, so their reply comes back to this ticket), or by text.
+ * email (threaded with their emails, so their reply comes back to this ticket), by text, or on
+ * the social network they used.
  * Internal notes are only saved.
  */
 export async function answerTicket(
@@ -75,10 +79,16 @@ export async function answerTicket(
   ticketId: string,
   input: { body: string; author?: string; internal?: boolean; status?: TicketStatus },
   deps: AnswerDeps = {},
-): Promise<{ message: TicketMessage; sentBy: 'chat' | 'email' | 'sms' | null }> {
+): Promise<{ message: TicketMessage; sentBy: 'chat' | 'email' | 'sms' | 'social' | null }> {
   const ticket = getTicket(ctx, ticketId);
+  const social = input.internal === true ? null : socialConversationOf(ctx, ticketId);
+  if (social !== null) assertMayAnswer(ctx, social, input.body.trim());
   const message = replyToTicket(ctx, ticketId, input);
   if (input.internal === true) return { message, sentBy: null };
+  if (social !== null) {
+    await sendNoted(ctx, social, message.body, deps.social ?? {});
+    return { message, sentBy: 'social' };
+  }
   if (ticket.channel === 'chat' && ticket.sourceRef?.startsWith('chat:') === true) {
     const chat = replyAsTeam(ctx, ticket.sourceRef.slice('chat:'.length), message.body);
     ctx.db

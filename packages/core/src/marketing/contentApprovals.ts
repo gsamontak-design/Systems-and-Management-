@@ -6,12 +6,13 @@ import { recordEvent } from '../events/events.js';
 import { requirePermission, type User } from '../team/users.js';
 
 /**
- * "Approve before publishing" (off by default), like the approval of quotes: marketing emails
- * and landing pages need an admin's or owner's yes before they are sent or go live. Changing
+ * "Approve before publishing" (off by default), like the approval of quotes: marketing emails,
+ * landing pages and the social posts SAM puts up need an admin's or owner's yes before they are
+ * sent or go live. Changing
  * the content takes the yes away. A page that is already live stays as it was approved until
  * its new version is approved too.
  */
-export type ContentKind = 'email' | 'page';
+export type ContentKind = 'email' | 'page' | 'post';
 export type ContentApprovalStatus = 'pending' | 'approved' | 'rejected';
 
 export interface ContentApproval {
@@ -33,6 +34,7 @@ const KEY = 'marketing_approval';
 const TABLES = {
   email: { table: 'email_templates', name: 'name', what: 'Email template' },
   page: { table: 'landing_pages', name: 'title', what: 'Landing page' },
+  post: { table: 'social_posts', name: 'text', what: 'Social post' },
 } as const;
 
 /** The page's content now, with its running test, as JSON. */
@@ -107,7 +109,7 @@ const select = (kind: ContentKind) =>
 const fromRow = (kind: ContentKind, r: Row): ContentApproval => ({
   kind,
   id: r.id,
-  name: r.name,
+  name: r.name.slice(0, 100),
   status: r.approval_status,
   requestedBy: r.approval_requested_by,
   requestedByName: r.requested_by_name,
@@ -125,7 +127,7 @@ export function getContentApproval(ctx: Ctx, kind: ContentKind, id: string): Con
 
 /** Everything someone asked an admin to approve, oldest first. */
 export function pendingContentApprovals(ctx: Ctx): ContentApproval[] {
-  return (['email', 'page'] as const)
+  return (['email', 'page', 'post'] as const)
     .flatMap((kind) =>
       (ctx.db.prepare(`${select(kind)} WHERE x.approval_status = 'pending'`).all() as Row[]).map(
         (r) => fromRow(kind, r),
@@ -243,6 +245,12 @@ export function approveSubject(ctx: Ctx, user: User, templateId: string, subject
     .prepare('UPDATE email_templates SET approved_subjects = ? WHERE id = ?')
     .run(JSON.stringify([...(JSON.parse(old ?? '[]') as string[]), subject]), templateId);
 }
+
+/** Why SAM may not put this post up yet, or null when it may. */
+export const postApprovalBlocker = (ctx: Ctx, id: string): string | null =>
+  marketingApprovalOn(ctx) && getContentApproval(ctx, 'post', id).status !== 'approved'
+    ? "This post needs an admin's approval before SAM puts it up"
+    : null;
 
 /** Why this email may not be sent yet, in plain words, or null when it may. */
 export function emailApprovalBlocker(

@@ -1,4 +1,5 @@
 import { day, longDay } from './days.js';
+import { waysHtml, type PayWay } from './documentPages.js';
 import { escapeHtml } from './html.js';
 
 /**
@@ -21,6 +22,7 @@ export interface PortalDocument {
   sums: [string, string][];
   facts: [string, string][];
   notes: string[];
+  pay?: PayWay[];
 }
 
 export interface PortalView {
@@ -44,6 +46,8 @@ export interface PortalView {
     title: string;
     steps: { id: string; title: string; dueOn: string | null; who: string; done: boolean }[];
   }[];
+  /** SAM from before these sends none. */
+  bookings?: { title: string; when: string; where: string | null }[];
   shortened?: true;
 }
 
@@ -67,6 +71,18 @@ const UPLOAD_WORDS: Record<string, string> = {
   refused: 'could not be used. Please send a picture or PDF',
 };
 
+/** Their bookings to come; a web address (a video link) can be pressed. */
+function bookings(view: PortalView): string {
+  const rows = (view.bookings ?? []).map((b) => {
+    const at = escapeHtml(b.where ?? '');
+    const where = /^https:\/\/\S+$/.test(b.where ?? '')
+      ? `<a href="${at}" rel="noreferrer">${at}</a>`
+      : at;
+    return `<p>${escapeHtml(b.title)}<br><span class="m">${escapeHtml(b.when)}</span>${where === '' ? '' : `<br>${where}`}</p>`;
+  });
+  return rows.length === 0 ? '' : `<section><h2>Your bookings</h2>${rows.join('')}</section>`;
+}
+
 const badge = (text: string, tone = '') => `<span class="s${tone}">${escapeHtml(text)}</span>`;
 
 const invoiceBadge = (d: PortalDocument) =>
@@ -86,8 +102,13 @@ const actions = (d: PortalDocument, kind: 'quote' | 'invoice') =>
       ? button(d.url, 'Accept or decline')
       : ''
     : d.status === 'open'
-      ? button(d.url, `Pay ${escapeHtml(d.owed ?? d.total)}`) ||
-        '<span class="m">To pay, use the details in the invoice or ask us.</span>'
+      ? button(
+          d.url,
+          `Pay ${escapeHtml(d.owed ?? d.total)}${(d.pay ?? []).length > 0 ? ' by card' : ''}`,
+        ) ||
+        (d.pay === undefined || d.pay.length === 0
+          ? '<span class="m">To pay, use the details in the invoice or ask us.</span>'
+          : '<span class="m">The ways to pay are on the invoice.</span>')
       : '';
 
 function documents(
@@ -199,6 +220,7 @@ export function portalHtml(token: string, view: PortalView): string {
     (view.shortened === true
       ? '<p class="m">Some older things are not shown here. Ask us if you miss something.</p>'
       : '') +
+    bookings(view) +
     plans(token, view) +
     money +
     files(token, view) +
@@ -237,6 +259,7 @@ export function documentHtml(
         .join('') +
       `</tbody><tfoot>${d.sums.map(([k, v]) => `<tr><th colspan="3">${escapeHtml(k)}</th>${cell(v)}</tr>`).join('')}</tfoot></table></div>` +
       d.notes.map((n) => `<p class="note">${escapeHtml(n)}</p>`).join('') +
+      waysHtml(d.pay ?? []) +
       `<p class="np row">${actions(d, kind)}</p><p class="np m">To keep a copy, use Print in your browser and choose “Save as PDF”.</p>`,
   };
 }

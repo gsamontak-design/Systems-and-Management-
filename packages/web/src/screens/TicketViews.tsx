@@ -1,3 +1,4 @@
+import { say } from '../language.js';
 import { useTeam } from '../owners.js';
 import { Field, useLoad } from '../ui.js';
 import { SavedViews } from './SavedViews.js';
@@ -91,7 +92,9 @@ export function TicketViews({
           >
             <option value="">Any priority</option>
             {['urgent', 'high', 'normal', 'low'].map((p) => (
-              <option key={p}>{p}</option>
+              <option key={p} value={p}>
+                {say(p)}
+              </option>
             ))}
           </select>
         </Field>
@@ -142,7 +145,7 @@ export function TicketViews({
                 change({ upset: e.target.checked });
               }}
             />
-            Only customers who may be upset (the AI&rsquo;s guess)
+            Only customers who may be upset (the AI’s guess)
           </label>
         ) : null}
       </div>

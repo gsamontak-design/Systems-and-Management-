@@ -22,6 +22,8 @@ export interface Zip {
   names: string[];
   /** A part as text, or null when the file has no such part. */
   text: (name: string) => string | null;
+  /** A part as it is, for a picture. */
+  bytes: (name: string) => Buffer | null;
 }
 
 export function openZip(bytes: Buffer): Zip {
@@ -50,28 +52,30 @@ export function openZip(bytes: Buffer): Zip {
     throw cause instanceof SamError ? cause : damaged(cause);
   }
   let left = MAX_UNPACKED;
+  const read = (name: string): Buffer | null => {
+    const p = parts.get(name);
+    if (p === undefined) return null;
+    try {
+      const start =
+        p.offset + 30 + bytes.readUInt16LE(p.offset + 26) + bytes.readUInt16LE(p.offset + 28);
+      const packed = bytes.subarray(start, start + p.packed);
+      if (p.method !== 0 && p.method !== 8) throw damaged();
+      const out = p.method === 0 ? packed : inflateRawSync(packed, { maxOutputLength: left + 1 });
+      left -= out.length;
+      if (left < 0) throw new RangeError('too large');
+      return out;
+    } catch (cause) {
+      if (cause instanceof SamError) throw cause;
+      if (cause instanceof RangeError) {
+        throw new SamError('VALIDATION', 'This file is too large once it is unpacked', { cause });
+      }
+      throw damaged(cause);
+    }
+  };
   return {
     names: [...parts.keys()],
-    text: (name) => {
-      const p = parts.get(name);
-      if (p === undefined) return null;
-      try {
-        const start =
-          p.offset + 30 + bytes.readUInt16LE(p.offset + 26) + bytes.readUInt16LE(p.offset + 28);
-        const packed = bytes.subarray(start, start + p.packed);
-        if (p.method !== 0 && p.method !== 8) throw damaged();
-        const out = p.method === 0 ? packed : inflateRawSync(packed, { maxOutputLength: left + 1 });
-        left -= out.length;
-        if (left < 0) throw new RangeError('too large');
-        return out.toString('utf8');
-      } catch (cause) {
-        if (cause instanceof SamError) throw cause;
-        if (cause instanceof RangeError) {
-          throw new SamError('VALIDATION', 'This file is too large once it is unpacked', { cause });
-        }
-        throw damaged(cause);
-      }
-    },
+    text: (name) => read(name)?.toString('utf8') ?? null,
+    bytes: read,
   };
 }
 

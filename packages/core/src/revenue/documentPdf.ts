@@ -5,8 +5,11 @@ import { creditNoteLabel, getCreditNote } from './creditNotes.js';
 import { businessDate, formatDate, needSettings } from './documents.js';
 import { getInvoice, invoiceLabel, type Invoice } from './invoices.js';
 import { EXTRAS, extraName, type NewLine, type Totals } from './lines.js';
+import { checkOf } from './documentCodes.js';
 import { formatMoney } from './money.js';
+import { payWays, type PayWay } from './payDetails.js';
 import { drawPdf, PAGE, PdfWriter, printable, textWidth, wrapText } from './pdf.js';
+import { qr } from '../util/qr.js';
 import { getQuote, quoteLabel, type Quote } from './quotes.js';
 import { stagesInWords } from './stages.js';
 
@@ -29,11 +32,17 @@ export interface Doc extends Totals {
   /** Rows under the total, e.g. what was paid; the last one is bold. */
   after: [string, number][];
   notes: string[];
+  /** How an open invoice can be paid. */
+  pay?: PayWay[];
+  /** Where the customer can check that this is real. */
+  check?: { code: string; url: string; page: string } | null;
 }
 
 export const LEFT = 48;
 export const RIGHT = PAGE.width - 48;
 export const BOTTOM = PAGE.height - 64;
+/** A code of the size banks ask for: big enough for a phone, on paper too. */
+const QR_SIZE = 100;
 const percent = (bp: number) => (bp === 0 ? '' : `${String(bp / 100)}%`);
 
 /** The top of a document: who it is from, what it is, and who it is for. Returns where it ends. */
@@ -204,13 +213,44 @@ function layOut(ctx: Ctx, doc: Doc): DocumentFile {
     y += 8;
   }
 
+  for (const way of doc.pay ?? []) {
+    const grid = way.code === null ? null : qr(way.code);
+    const rows = [
+      ...way.facts.map(([k, v]) => `${k}: ${v}`),
+      ...(way.url === null ? [] : [way.url]),
+      way.note,
+    ].flatMap((t) => wrapText(printable(t, 'the ways to pay'), RIGHT - LEFT - QR_SIZE - 20, 9));
+    room(Math.max(rows.length * 13 + 16, grid === null ? 0 : QR_SIZE + 24));
+    const top = y;
+    pdf.text(way.title, LEFT, y, { size: 10, bold: true });
+    y += 15;
+    for (const l of rows) {
+      pdf.text(l, LEFT, y, { size: 9 });
+      y += 13;
+    }
+    if (grid !== null) {
+      pdf.squares(grid, RIGHT - QR_SIZE, top - 8, QR_SIZE);
+      pdf.text(way.codeHint ?? '', RIGHT, top + QR_SIZE + 4, { size: 8, gray: 0.35, right: true });
+      y = Math.max(y, top + QR_SIZE + 16);
+    }
+    y += 10;
+  }
+  if (doc.check != null) {
+    room(26);
+    pdf.text('Is this really from us?', LEFT, y, { size: 9, bold: true });
+    pdf.text(`Go to ${doc.check.page} and type ${doc.check.code}`, LEFT, y + 12, { size: 8 });
+  }
+
   pageNumbers(pdf, doc.label);
   return { name: `${doc.label}.pdf`, bytes: pdf.finish(`${doc.kind} ${doc.label}`) };
 }
 
 /** `toSign`: a draft doesn't say so, because this is the file the customer signs. */
 export const quotePdf = (ctx: Ctx, id: string, toSign = false): DocumentFile =>
-  build(ctx, quoteDoc(ctx, getQuote(ctx, id), toSign));
+  build(ctx, {
+    ...quoteDoc(ctx, getQuote(ctx, id), toSign),
+    check: toSign ? null : checkOf(ctx, 'quote', id),
+  });
 
 /** What a quote says, for its PDF and for the customer's portal. */
 export function quoteDoc(ctx: Ctx, q: Quote, toSign = false): Doc {
@@ -246,8 +286,14 @@ export function quoteDoc(ctx: Ctx, q: Quote, toSign = false): Doc {
   };
 }
 
-export const invoicePdf = (ctx: Ctx, id: string): DocumentFile =>
-  build(ctx, invoiceDoc(getInvoice(ctx, id)));
+export function invoicePdf(ctx: Ctx, id: string): DocumentFile {
+  const inv = getInvoice(ctx, id);
+  return build(ctx, {
+    ...invoiceDoc(inv),
+    pay: payWays(ctx, inv),
+    check: checkOf(ctx, 'invoice', id),
+  });
+}
 
 /** What an invoice says, for its PDF and for the customer's portal. */
 export function invoiceDoc(inv: Invoice): Doc {

@@ -6,6 +6,7 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { given, notFound, parseInput } from '../crm/validation.js';
 import { recordEvent } from '../events/events.js';
 import { addDays, businessDate, businessToday } from '../revenue/documents.js';
+import { currencyInput, defaultCurrency, toCents } from '../revenue/money.js';
 import { getProduct } from '../revenue/products.js';
 import { getRecurringInvoice } from '../revenue/recurring.js';
 import {
@@ -17,6 +18,7 @@ import {
   type ContractTerms,
   type Span,
 } from './contractUse.js';
+import { PAUSES, pausedOn } from './contractPaused.js';
 import type { Ticket } from './tickets.js';
 import { redrawFor } from './time.js';
 
@@ -53,7 +55,10 @@ export interface ServiceContract {
   productId: string | null;
   productName: string | null;
   notes: string | null;
-  status: 'upcoming' | 'running' | 'ended';
+  status: 'upcoming' | 'running' | 'paused' | 'ended';
+  /** What it brings in each month, for one without a repeat invoice. */
+  monthlyCents: number | null;
+  monthlyCurrency: string | null;
   /** The period today falls in; null unless the contract is running. */
   current: (Span & { used: number; left: number }) | null;
   nearlyUsed: boolean;
@@ -71,6 +76,8 @@ interface ContractRow extends ContractTerms {
   product_id: string | null;
   product_name: string | null;
   notes: string | null;
+  monthly_cents: number | null;
+  monthly_currency: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -81,6 +88,7 @@ const used = (ctx: Ctx, c: ContractTerms, span: Span): number =>
 function fromRow(ctx: Ctx, r: ContractRow): ServiceContract {
   const today = businessToday(ctx);
   const span = contractPeriod(r, today);
+  const ended = r.ends_on !== null && r.ends_on < today;
   const n = span === null ? 0 : used(ctx, r, span);
   return {
     id: r.id,
@@ -100,17 +108,29 @@ function fromRow(ctx: Ctx, r: ContractRow): ServiceContract {
     productId: r.product_id,
     productName: r.product_name,
     notes: r.notes,
-    status: today < r.starts_on ? 'upcoming' : span === null ? 'ended' : 'running',
+    monthlyCents: r.monthly_cents,
+    monthlyCurrency: r.monthly_currency,
+    status:
+      today < r.starts_on
+        ? 'upcoming'
+        : ended
+          ? 'ended'
+          : pausedOn(r, today)
+            ? 'paused'
+            : 'running',
     current: span === null ? null : { ...span, used: n, left: Math.max(0, r.included - n) },
     nearlyUsed: span !== null && n >= r.included * NEARLY_USED,
     endingSoon:
-      span !== null && r.ends_on !== null && r.ends_on <= addDays(today, CONTRACT_ENDING_DAYS),
+      today >= r.starts_on &&
+      !ended &&
+      r.ends_on !== null &&
+      r.ends_on <= addDays(today, CONTRACT_ENDING_DAYS),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
 }
 
-const SELECT = `SELECT s.*, co.name AS company_name, i.name AS recurring_name, p.name AS product_name,
+const SELECT = `SELECT s.*, ${PAUSES}, co.name AS company_name, i.name AS recurring_name, p.name AS product_name,
     coalesce(nullif(trim(coalesce(c.first_name, '') || ' ' || coalesce(c.last_name, '')), ''), c.email)
       AS contact_name
   FROM service_contracts s LEFT JOIN companies co ON co.id = s.company_id
@@ -133,6 +153,9 @@ const updateSchema = z
     recurringInvoiceId: z.string().min(1).nullable(),
     productId: z.string().min(1).nullable(),
     notes: z.string().trim().max(5000).nullable(),
+    /** What it brings in each month, when no repeat invoice says so. */
+    monthly: z.number().nonnegative().max(1e9).nullable(),
+    monthlyCurrency: currencyInput.nullable(),
   })
   .partial()
   .strict();
@@ -150,7 +173,10 @@ type Terms = Pick<
   ServiceContract,
   'name' | 'contactId' | 'companyId' | 'startsOn' | 'endsOn' | 'unit' | 'included' | 'period'
 > &
-  Pick<ServiceContract, 'recurringInvoiceId' | 'productId' | 'notes'>;
+  Pick<
+    ServiceContract,
+    'recurringInvoiceId' | 'productId' | 'notes' | 'monthlyCents' | 'monthlyCurrency'
+  >;
 
 /** `included` as stored: whole minutes, or whole tickets. */
 function toStored(unit: ServiceContract['unit'], included: number): number {
@@ -160,6 +186,14 @@ function toStored(unit: ServiceContract['unit'], included: number): number {
   }
   return n;
 }
+
+const monthlyValue = (ctx: Ctx, v: UpdateContractInput) =>
+  v.monthly == null
+    ? { monthlyCents: null, monthlyCurrency: null }
+    : {
+        monthlyCents: toCents(v.monthly),
+        monthlyCurrency: v.monthlyCurrency ?? defaultCurrency(ctx),
+      };
 
 function check(ctx: Ctx, v: UpdateContractInput, next: Terms): void {
   if (v.contactId != null) getContact(ctx, v.contactId);
@@ -188,6 +222,7 @@ export function createContract(ctx: Ctx, input: CreateContractInput): ServiceCon
     recurringInvoiceId: v.recurringInvoiceId ?? null,
     productId: v.productId ?? null,
     notes: v.notes ?? null,
+    ...monthlyValue(ctx, v),
   };
   check(ctx, v, next);
   const id = ctx.newId();
@@ -196,8 +231,9 @@ export function createContract(ctx: Ctx, input: CreateContractInput): ServiceCon
     ctx.db
       .prepare(
         `INSERT INTO service_contracts (id, name, covers, contact_id, company_id, starts_on, ends_on,
-           unit, included, period, recurring_invoice_id, product_id, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           unit, included, period, recurring_invoice_id, product_id, notes, monthly_cents, monthly_currency,
+           created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(id, ...columns(next), at, at);
     redrawFor(ctx, next.contactId, next.companyId);
@@ -218,12 +254,19 @@ const columns = (t: Terms) => [
   t.recurringInvoiceId,
   t.productId,
   t.notes,
+  t.monthlyCents,
+  t.monthlyCurrency,
 ];
 
 export function updateContract(ctx: Ctx, id: string, patch: UpdateContractInput): ServiceContract {
   const v = parseInput(updateSchema, patch, 'service contract change');
   const before = getContract(ctx, id);
-  const next: Terms = { ...before, ...given(v) };
+  const { monthly: _m, monthlyCurrency: _c, ...terms } = v;
+  const next: Terms = {
+    ...before,
+    ...given(terms),
+    ...(v.monthly === undefined ? {} : monthlyValue(ctx, v)),
+  };
   if (v.included !== undefined) next.included = toStored(next.unit, v.included);
   else if (next.unit !== before.unit) {
     throw new SamError('VALIDATION', 'Say how much is included when changing hours to tickets');
@@ -234,9 +277,17 @@ export function updateContract(ctx: Ctx, id: string, patch: UpdateContractInput)
       .prepare(
         `UPDATE service_contracts SET name = ?, covers = ?, contact_id = ?, company_id = ?, starts_on = ?,
            ends_on = ?, unit = ?, included = ?, period = ?, recurring_invoice_id = ?, product_id = ?,
-           notes = ?, updated_at = ? WHERE id = ?`,
+           notes = ?, monthly_cents = ?, monthly_currency = ?, updated_at = ? WHERE id = ?`,
       )
       .run(...columns(next), timestamp(ctx), id);
+    // A later end is a renewal, for the report.
+    if (before.endsOn !== null && (next.endsOn === null || next.endsOn > before.endsOn)) {
+      ctx.db
+        .prepare(
+          'INSERT INTO contract_extensions (id, contract_id, old_end, new_end, extended_on) VALUES (?, ?, ?, ?, ?)',
+        )
+        .run(ctx.newId(), id, before.endsOn, next.endsOn, businessToday(ctx));
+    }
     redrawFor(ctx, before.contactId, before.companyId);
     redrawFor(ctx, next.contactId, next.companyId);
   })();
@@ -259,7 +310,7 @@ const listSchema = z
 /** Contracts, the ones ending first on top and ended ones last (at most 500). */
 export function listContracts(ctx: Ctx, query: z.input<typeof listSchema> = {}): ServiceContract[] {
   const q = parseInput(listSchema, query, 'contract list');
-  const order = { running: 0, upcoming: 1, ended: 2 };
+  const order = { running: 0, paused: 0, upcoming: 1, ended: 2 };
   return (
     ctx.db
       .prepare(
@@ -322,7 +373,8 @@ export function checkContracts(ctx: Ctx): number {
     for (const c of listContracts(ctx)) redrawFor(ctx, c.contactId, c.companyId);
   })();
   for (const c of listContracts(ctx)) {
-    if (c.current === null || (c.contactId === null && c.companyId === null)) continue;
+    if (c.status === 'upcoming' || c.status === 'ended') continue;
+    if (c.contactId === null && c.companyId === null) continue;
     const tell = (type: string, key: string, properties: Record<string, unknown>) => {
       const seen = ctx.db.prepare('SELECT 1 FROM events WHERE idempotency_key = ?').get(key);
       if (seen !== undefined) return;
@@ -341,7 +393,7 @@ export function checkContracts(ctx: Ctx): number {
       });
       told += 1;
     };
-    if (c.nearlyUsed) {
+    if (c.nearlyUsed && c.current !== null) {
       tell('contract.nearly_used', `contract-used:${c.id}:${c.current.start}`, {
         unit: c.unit,
         left: c.current.left,

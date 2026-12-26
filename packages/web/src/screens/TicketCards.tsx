@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { call, when, type Page, type Ticket, type TicketStep } from '../api.js';
 import { ActionButton } from '../kit.js';
 import { Badge, Card, ErrorNote, useAction, useLoad } from '../ui.js';
+import { say } from '../language.js';
 
 type Can = (op: string) => boolean;
 
@@ -153,7 +154,7 @@ export function LinkedCard({
           <a href={`#/tickets/${problem.id}`}>
             #{problem.number} {problem.subject}
           </a>
-          <Badge>{problem.status}</Badge>
+          <Badge>{say(problem.status)}</Badge>
           {unlink(problem)}
         </p>
       )}
@@ -163,7 +164,7 @@ export function LinkedCard({
             <a href={`#/tickets/${t.id}`}>
               #{t.number} {t.subject}
             </a>
-            <Badge tone={isOpen(t) ? 'plain' : 'good'}>{t.status}</Badge>
+            <Badge tone={isOpen(t) ? 'plain' : 'good'}>{say(t.status)}</Badge>
             {unlink(t)}
           </li>
         ))}

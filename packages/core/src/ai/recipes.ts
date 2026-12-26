@@ -148,6 +148,12 @@ export const KNOWN_EVENTS = [
   'email.bounced',
   'sms.received',
   'whatsapp.received',
+  'facebook.received',
+  'facebook.commented',
+  'instagram.received',
+  'instagram.commented',
+  'telegram.received',
+  'lead.received',
   'chat.received',
   'deal.created',
   'deal.stage_changed',
@@ -195,6 +201,7 @@ export const KNOWN_EVENTS = [
 /** More of them: fewer people need these, so the small AI is not told about each. */
 export const MORE_EVENTS = [
   'page.viewed',
+  'company.signal',
   'email.first_opened',
   'email.first_clicked',
   'email.confirmed',

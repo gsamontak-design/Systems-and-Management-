@@ -3,6 +3,7 @@ import { invoiceDoc, quoteDoc, type Doc } from '../revenue/documentPdf.js';
 import { businessToday, formatDate } from '../revenue/documents.js';
 import { invoiceLabel, listInvoices, rightPaymentLink } from '../revenue/invoices.js';
 import { formatMoney } from '../revenue/money.js';
+import { shownPayWays, type ShownPayWay } from '../revenue/payDetails.js';
 import { listQuotes, quoteLabel, quoteLink } from '../revenue/quotes.js';
 import { createPaymentLink, stripeStatus } from '../revenue/stripe.js';
 
@@ -28,6 +29,8 @@ export interface PortalDocument {
   sums: [string, string][];
   facts: [string, string][];
   notes: string[];
+  /** The ways to pay an open invoice without a card. */
+  pay?: ShownPayWay[];
 }
 
 const NEWEST = 50;
@@ -93,6 +96,7 @@ export function portalInvoices(ctx: Ctx, contactId: string): PortalDocument[] {
       when: i.status !== 'open' || i.dueDate === null ? null : `Due ${formatDate(i.dueDate)}`,
       url: webOnly(rightPaymentLink(ctx, i)),
       ...contents(invoiceDoc(i)),
+      ...(i.status === 'open' ? { pay: shownPayWays(ctx, i) } : {}),
     }));
 }
 

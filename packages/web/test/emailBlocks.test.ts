@@ -55,6 +55,14 @@ describe('email designer blocks', () => {
     ]);
   });
 
+  it('keeps a picture that is a link, and drops an address that is none', () => {
+    const body = '[![Tulips](sam:abcdef)](https://shop.example/a)';
+    const block = { type: 'image', alt: 'Tulips', src: 'sam:abcdef' } as const;
+    expect(parseEmail(body)).toEqual([{ ...block, url: 'https://shop.example/a' }]);
+    expect(writeEmail(parseEmail(body))).toBe(body);
+    expect(writeEmail([{ ...block, url: 'https://' }])).toBe('![Tulips](sam:abcdef)');
+  });
+
   it('keeps pictures, block colours and the page design', () => {
     const body = [
       '%% bg=#f5f5f7 accent=#0a84ff font=serif',

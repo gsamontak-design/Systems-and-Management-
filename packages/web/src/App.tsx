@@ -45,6 +45,10 @@ import {
 } from './screens/ContactTools.js';
 import { AddressCheckPage } from './screens/EmailExtras.js';
 import { DealPage, Deals } from './screens/Deals.js';
+import { Accounting } from './screens/Accounting.js';
+import { BankFiles } from './screens/BankFiles.js';
+import { Withdrawals } from './screens/Withdrawals.js';
+import { WaysToPay } from './screens/WaysToPay.js';
 import { MoneyReports, Renewals } from './screens/MoneyExtras.js';
 import {
   ArticlePage,
@@ -69,6 +73,7 @@ import {
   Surveys,
   TrackingLinks,
 } from './screens/Marketing.js';
+import { NewBusiness } from './screens/NewBusiness.js';
 import { Reviews, WebsiteVisits } from './screens/Website.js';
 import { Playbooks } from './screens/Playbooks.js';
 import { Snippets } from './screens/Snippets.js';
@@ -84,6 +89,8 @@ import { Shops } from './screens/Shops.js';
 import { AllConnections } from './screens/AllConnections.js';
 import { BrowserAddon } from './screens/BrowserAddon.js';
 import { MoveIn } from './screens/MoveIn.js';
+import { OwnAccounts } from './screens/OwnAccounts.js';
+import { OwnSignInButtons } from './screens/OwnSignIn.js';
 import { StarterPacks } from './screens/StarterPacks.js';
 import { PurchaseOrderPage, PurchaseOrders, Stock, Suppliers } from './screens/Stock.js';
 import { ProjectPage, Projects } from './screens/Projects.js';
@@ -112,9 +119,12 @@ import { AiReach } from './screens/AiReach.js';
 import { PicturesPage } from './screens/Pictures.js';
 import { AiControl, AiStoppedNote } from './screens/AiControl.js';
 import { DataQuality } from './screens/DataQuality.js';
+import { Calls } from './screens/Calls.js';
 import { CallNotePage, CallNotes } from './screens/CallNotes.js';
 import { Approvals } from './screens/Approvals.js';
 import { AiVisitors } from './screens/AiVisitors.js';
+import { Ads } from './screens/Ads.js';
+import { IncomeReport } from './screens/IncomeReport.js';
 import { FindOnline } from './screens/FindOnline.js';
 import { GatheringPage, Gatherings } from './screens/Gatherings.js';
 import { OwnSurveyPage } from './screens/OwnSurveys.js';
@@ -126,9 +136,11 @@ import { WrittenContractPage, WrittenContracts } from './screens/WrittenContract
 import { PasskeySignIn } from './screens/Safety.js';
 import { Team, YourSignIn } from './screens/Team.js';
 import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
+import { OtherPrograms } from './screens/OtherPrograms.js';
 import { Outside } from './screens/Outside.js';
 import { Settings } from './screens/Settings.js';
 import { PracticeBanner, SafeCopies } from './screens/SafeCopies.js';
+import { MoveNote, UpdateBanner, Updates } from './screens/Updates.js';
 import { GuidePage } from './screens/Guide.js';
 import { Activity } from './screens/Activity.js';
 import { ApiGuidePage } from './screens/ApiGuide.js';
@@ -136,6 +148,8 @@ import { rememberLanguage, savedLanguage } from './language.js';
 import { StillEnglish } from './screens/Language.js';
 import { LogSending } from './screens/LogSending.js';
 import { MarketingCalendar } from './screens/Calendar.js';
+import { SocialPage } from './screens/Social.js';
+import { PostPage } from './screens/SocialPost.js';
 import { Notifications, type NotificationList } from './screens/Notifications.js';
 
 export interface Me {
@@ -209,6 +223,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'notifications', label: 'Notifications', needs: 'notifications' },
   { path: 'contacts', label: 'Contacts', needs: 'contacts' },
   { path: 'companies', label: 'Companies', needs: 'companies', hidden: true, group: 'contacts' },
+  {
+    path: 'new-business',
+    label: 'Find new business',
+    needs: 'findBusiness',
+    hidden: true,
+    group: 'contacts',
+  },
   { path: 'lists', label: 'Lists', needs: 'segments', hidden: true, group: 'contacts' },
   { path: 'import', label: 'Import', needs: 'importContacts', hidden: true, group: 'contacts' },
   { path: 'move-in', label: 'Move in', needs: 'moves', hidden: true, group: 'contacts' },
@@ -231,6 +252,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'scripts', label: 'Call scripts', needs: 'playbooks', hidden: true, group: 'contacts' },
   { path: 'health', label: 'Health', needs: 'customersHealth', hidden: true, group: 'contacts' },
   { path: 'map', label: 'Map', needs: 'customerMap', hidden: true, group: 'contacts' },
+  { path: 'calls', label: 'Calls', needs: 'missedCalls', hidden: true, group: 'contacts' },
   {
     path: 'call-notes',
     label: 'Call notes',
@@ -267,6 +289,15 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     hidden: true,
     group: 'emails',
   },
+  {
+    path: 'social',
+    label: 'Social and advertising',
+    needs: 'socialAccounts',
+    hidden: true,
+    group: 'emails',
+  },
+  { path: 'posts', label: 'Calendar', needs: 'socialPostTools', hidden: true, group: 'emails' },
+  { path: 'ads', label: 'Ads', needs: 'adPlans', hidden: true, group: 'emails' },
   { path: 'found', label: 'Being found', needs: 'siteChecks', hidden: true, group: 'emails' },
   { path: 'pictures', label: 'Pictures', needs: 'pictureIdea', hidden: true, group: 'emails' },
   {
@@ -316,6 +347,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'changes', label: 'Changes', needs: 'changeRequests', hidden: true, group: 'tickets' },
   { path: 'status', label: 'Status page', needs: 'statusPage', hidden: true, group: 'tickets' },
   { path: 'money', label: 'Money', needs: 'invoices' },
+  {
+    path: 'income',
+    label: 'Income over time',
+    needs: 'incomeReport',
+    hidden: true,
+    group: 'money',
+  },
   { path: 'quotes', label: 'Quotes', needs: 'quotes', hidden: true, group: 'money' },
   {
     path: 'contracts-to-sign',
@@ -346,6 +384,22 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'money',
   },
   { path: 'expenses', label: 'Expenses', needs: 'expenses', hidden: true, group: 'money' },
+  {
+    path: 'bank-payments',
+    label: 'Bank payments',
+    needs: 'bankFiles',
+    hidden: true,
+    group: 'money',
+  },
+  {
+    path: 'accounting',
+    label: 'Accounting files',
+    needs: 'accounting',
+    hidden: true,
+    group: 'money',
+  },
+  { path: 'withdrawals', label: 'Withdrawals', needs: 'withdrawals', hidden: true, group: 'money' },
+  { path: 'ways-to-pay', label: 'Ways to pay', needs: 'payDetails', hidden: true, group: 'money' },
   {
     path: 'money-reports',
     label: 'Tax and profit',
@@ -425,6 +479,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     hidden: true,
     group: 'settings',
   },
+  { path: 'updates', label: 'Updates', needs: 'updates', hidden: true, group: 'settings' },
   {
     path: 'pipelines',
     label: 'Pipelines',
@@ -464,6 +519,20 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'settings',
   },
   { path: 'hooks', label: 'Webhooks', needs: 'inboundWebhooks', hidden: true, group: 'settings' },
+  {
+    path: 'other-programs',
+    label: 'Zapier, Make and n8n',
+    needs: 'inboundWebhooks',
+    hidden: true,
+    group: 'settings',
+  },
+  {
+    path: 'google-microsoft',
+    label: 'Google and Microsoft',
+    needs: 'ownApps',
+    hidden: true,
+    group: 'settings',
+  },
   { path: 'logs', label: 'Send logs', needs: 'logTargets', hidden: true, group: 'settings' },
   { path: 'activity', label: 'Activity', needs: 'activity' },
   { path: 'guide', label: 'Guide', needs: 'overview', hidden: true },
@@ -536,6 +605,7 @@ export function App() {
     return (
       <>
         <PracticeBanner />
+        <MoveNote />
         <SignIn setup={state === 'setup'} onDone={() => void refresh()} />
       </>
     );
@@ -558,6 +628,9 @@ export function App() {
       break;
     case 'companies':
       page = id === undefined ? <Companies can={can} /> : <CompanyPage id={id} can={can} />;
+      break;
+    case 'new-business':
+      page = <NewBusiness can={can} />;
       break;
     case 'lists':
       page = id === undefined ? <Lists can={can} /> : <ListPage id={id} can={can} />;
@@ -608,6 +681,18 @@ export function App() {
       page =
         id === undefined ? <PurchaseOrders can={can} /> : <PurchaseOrderPage id={id} can={can} />;
       break;
+    case 'bank-payments':
+      page = <BankFiles can={can} />;
+      break;
+    case 'accounting':
+      page = <Accounting can={can} />;
+      break;
+    case 'withdrawals':
+      page = <Withdrawals can={can} />;
+      break;
+    case 'ways-to-pay':
+      page = <WaysToPay can={can} />;
+      break;
     case 'money-reports':
       page = <MoneyReports can={can} />;
       break;
@@ -642,8 +727,20 @@ export function App() {
     case 'calendar':
       page = <MarketingCalendar can={can} />;
       break;
+    case 'social':
+      page = <SocialPage can={can} />;
+      break;
+    case 'posts':
+      page = id === undefined ? <MarketingCalendar can={can} /> : <PostPage id={id} can={can} />;
+      break;
     case 'gatherings':
       page = id === undefined ? <Gatherings can={can} /> : <GatheringPage id={id} can={can} />;
+      break;
+    case 'ads':
+      page = <Ads can={can} />;
+      break;
+    case 'income':
+      page = <IncomeReport can={can} />;
       break;
     case 'found':
       page = <FindOnline can={can} />;
@@ -773,6 +870,9 @@ export function App() {
     case 'approvals':
       page = <Approvals can={can} />;
       break;
+    case 'calls':
+      page = <Calls can={can} id={id} />;
+      break;
     case 'call-notes':
       page =
         id === undefined || id.startsWith('new-') ? (
@@ -823,14 +923,23 @@ export function App() {
     case 'keys':
       page = <ApiKeys can={can} />;
       break;
+    case 'google-microsoft':
+      page = <OwnAccounts can={can} />;
+      break;
     case 'logs':
       page = <LogSending can={can} />;
       break;
     case 'api-guide':
       page = <ApiGuidePage can={can} />;
       break;
+    case 'other-programs':
+      page = <OtherPrograms can={can} />;
+      break;
     case 'hooks':
       page = <Webhooks can={can} />;
+      break;
+    case 'updates':
+      page = <Updates can={can} />;
       break;
     case 'copies':
       page = <SafeCopies can={can} />;
@@ -922,6 +1031,8 @@ export function App() {
       </nav>
       <div className="stage">
         <PracticeBanner />
+        <MoveNote />
+        {can('updates') ? <UpdateBanner page={parts.join('/')} /> : null}
         <div className="topbar">
           <JumpTo pages={allowed.map((m) => ({ path: m.path, label: m.label }))} />
           <div className="topbar-actions">
@@ -1066,6 +1177,7 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
           {setup ? 'Create account' : 'Sign in'}
         </button>
         {setup ? null : <PasskeySignIn onDone={onDone} />}
+        {setup ? null : <OwnSignInButtons onDone={onDone} />}
       </form>
     </div>
   );

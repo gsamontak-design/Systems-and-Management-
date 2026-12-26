@@ -37,7 +37,7 @@ export function businessPeriod(ctx: Ctx, input: PeriodInput = {}): { from: strin
 }
 
 /** What a rate took of each invoice, to share out credits that name only an amount. */
-function ratesOf(ctx: Ctx, invoiceId: string) {
+export function ratesOf(ctx: Ctx, invoiceId: string) {
   return ctx.db
     .prepare(
       `SELECT tax_rate_bp AS rate, sum(net_cents) AS net, sum(tax_cents) AS tax FROM line_items

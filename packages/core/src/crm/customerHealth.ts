@@ -101,6 +101,9 @@ const IN_TOUCH = [
   'quote.accepted',
   'quote.declined',
   'sms.received',
+  'facebook.received',
+  'instagram.received',
+  'telegram.received',
   'survey.answered',
   'ticket.created',
 ];

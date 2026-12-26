@@ -29,6 +29,7 @@ import { say } from '../language.js';
 import { ActionButton, SpecField, cleanValues, type FormValues } from '../kit.js';
 import { OwnerFilter, OwnerSelect, ownerName, useTeam, type Team } from '../owners.js';
 import { EmailAddressesCard } from './EmailExtras.js';
+import { CallCard } from './CallCard.js';
 import { ContactEmails } from './Marketing.js';
 import { PreferenceLinkCard, SuggestedCard } from './EmailTools.js';
 import { PortalCard } from './Service.js';
@@ -72,6 +73,7 @@ import { PointsCard } from './Rewards.js';
 import { ShopOrdersCard } from './Shops.js';
 import { AgeCard } from './Texts.js';
 import { OthersOn } from '../others.js';
+import { WithdrawnNote } from './Withdrawals.js';
 
 type Can = (op: string) => boolean;
 
@@ -608,6 +610,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
             </>
           ) : null}
         </Card>
+        {can('callInfo') ? <CallCard contactId={id} can={can} onDone={reload} /> : null}
         <NotesCard link={{ contactId: id }} notes={card.data.notes} can={can} saved={reload} />
         <TasksCard link={{ contactId: id }} tasks={card.data.tasks} can={can} saved={reload} />
         <Card title="Deals, support and money">
@@ -658,6 +661,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
       <CustomerValueCard type="contact" id={id} />
       <ShopOrdersCard key={`shop ${id}`} contactId={id} />
       <StatementCard of={{ contactId: id }} people={[c]} can={can} />
+      <WithdrawnNote of={{ contactId: id }} can={can} />
       <ContractsCard link={{ contactId: id }} can={can} />
       <WrittenContractsCard key={`contracts ${id}`} link={{ contactId: id }} can={can} />
       <ProjectsCard link={{ contactId: id }} can={can} />

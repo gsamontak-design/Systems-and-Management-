@@ -22,7 +22,8 @@ export interface KeyStore {
 }
 
 /** Everything encrypted, with what people call it. "app:" covers every app connection,
- * "mailbox_account:" every mailbox after the first, and "phone:" every paired phone. */
+ * "mailbox_account:" every mailbox after the first, "phone:" every paired phone, and "own_app:"
+ * and "own_account:" the business's own Google and Microsoft apps and accounts. */
 const SECRETS: Record<string, string> = {
   mailbox_account: 'Your mailbox',
   sms_account: 'Twilio (texts)',
@@ -33,13 +34,17 @@ const SECRETS: Record<string, string> = {
   away_backup_key: 'The passphrase for copies in another place',
   signing_key: 'The key that seals signed documents',
   network_certificate: 'The certificate for other computers',
+  calendar_account: 'The calendar SAM writes to',
+  zoom_account: 'Zoom',
 };
 const nameOf = (key: string) =>
   key.startsWith('app:')
     ? `${key.slice(4, 5).toUpperCase()}${key.slice(5).replace(/:.*$/, '').replaceAll('-', ' ')}`
     : key.startsWith('phone:')
       ? 'A paired phone'
-      : (SECRETS[key] ?? 'Another mailbox');
+      : key.startsWith('own_')
+        ? 'Google and Microsoft'
+        : (SECRETS[key] ?? 'Another mailbox');
 
 const PREFIX = 'enc:v1:';
 
@@ -85,6 +90,7 @@ function rows(db: Db): { key: string; value: string }[] {
     .prepare(
       `SELECT key, value FROM workspace_meta
        WHERE key LIKE 'app:%' OR key LIKE 'mailbox_account:%' OR key LIKE 'phone:%'
+         OR key LIKE 'own_app:%' OR key LIKE 'own_account:%'
          OR key IN (${names.map(() => '?').join(', ')}) ORDER BY key`,
     )
     .all(...names) as { key: string; value: string }[];

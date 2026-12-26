@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { call, type Ticket } from '../api.js';
 import { ActionButton } from '../kit.js';
 import { Badge, Card, ErrorNote, Field, go, useAction, useLoad } from '../ui.js';
+import { say } from '../language.js';
 
 type Can = (op: string) => boolean;
 
@@ -22,7 +23,10 @@ const WANTS: Record<TicketHint['intent'], string | null> = {
   other: null,
 };
 const says = (h: TicketHint) =>
-  [`seems ${h.mood}`, WANTS[h.intent]].filter((x) => x !== null).join(', ');
+  [`seems ${h.mood}`, WANTS[h.intent]]
+    .filter((x) => x !== null)
+    .map((x) => say(x))
+    .join(', ');
 const strong = (h: TicketHint) =>
   h.mood === 'upset' || h.mood === 'angry' || h.intent === 'cancel' || h.intent === 'complaint';
 

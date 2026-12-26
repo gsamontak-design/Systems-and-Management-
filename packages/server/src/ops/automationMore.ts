@@ -23,6 +23,8 @@ import {
   moveToReal,
   previewPdfLayout,
   proposeFix,
+  reviewAutomation,
+  sumUpReview,
   removeAppAccount,
   requestWorkflowCheck,
   SamError,
@@ -62,6 +64,23 @@ export const automationMoreOps: Record<string, Operation> = {
     permission: 'automate',
     reads: true,
     run: (c, a, { options, registry }) => proposeFix(c, modelOf(options), registry, str(a, 'id')),
+  },
+
+  /** What could be better though nothing failed: worked out by code, worded by the AI. */
+  reviewAutomation: {
+    permission: 'automate',
+    reads: true,
+    run: (c, a, { options, registry }) => ({
+      ...reviewAutomation(c, registry, str(a, 'id')),
+      hasModel: options.model !== undefined && options.model !== null,
+    }),
+  },
+  sumUpReview: {
+    permission: 'automate',
+    reads: true,
+    run: async (c, a, { options, registry }) => ({
+      summary: await sumUpReview(c, modelOf(options), registry, str(a, 'id')),
+    }),
   },
 
   // ---- A colleague looks at it before it runs ----

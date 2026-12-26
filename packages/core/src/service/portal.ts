@@ -9,6 +9,7 @@ import { recordEvent } from '../events/events.js';
 import { getRelayConnection, oldRelay, relayPublicBaseUrl } from '../relay/relay.js';
 import { sendDocumentEmail } from '../revenue/documents.js';
 import { getSettings } from '../settings/settings.js';
+import { formatBookingTime } from './booking.js';
 import { linkedPlans, portalPlans, tickFromBuyer, type PortalPlan } from './dealPlans.js';
 import { portalInvoices, portalQuotes, type PortalDocument } from './portalDocuments.js';
 import {
@@ -145,6 +146,8 @@ export interface PortalView {
   files: PortalFile[];
   uploads: PortalUpload[];
   plans: PortalPlan[];
+  /** Their bookings to come. Relays from before these were added leave them out. */
+  bookings: { title: string; when: string; where: string | null }[];
   /** Older things were left out, because the page would be too big. */
   shortened?: true;
 }
@@ -212,7 +215,27 @@ export function portalView(ctx: Ctx, contactId: string): PortalView {
     files: portalFiles(ctx, contact.id),
     uploads: portalUploads(ctx, contact.id),
     plans: portalPlans(ctx, contact.id),
+    bookings: portalBookings(ctx, contact.id),
   });
+}
+
+function portalBookings(ctx: Ctx, contactId: string): PortalView['bookings'] {
+  const zone = getSettings(ctx)?.timezone ?? 'UTC';
+  const rows = ctx.db
+    .prepare(
+      `SELECT title, starts_at, coalesce(video_url, location) AS place FROM bookings
+       WHERE contact_id = ? AND status = 'confirmed' AND ends_at > ? ORDER BY starts_at LIMIT 20`,
+    )
+    .all(contactId, ctx.now().toISOString()) as {
+    title: string;
+    starts_at: string;
+    place: string | null;
+  }[];
+  return rows.map((r) => ({
+    title: r.title,
+    when: formatBookingTime(r.starts_at, zone),
+    where: r.place,
+  }));
 }
 
 /** What a plan's own private link shows: the plan and nothing else. */
@@ -290,15 +313,16 @@ interface Entry {
   ct: string;
 }
 
-/** The relay takes 3 MB at a time. */
+/** The relay takes 3 MB at a time, and this many pages. */
 const PART_CHARS = 2_800_000;
+const PART_ENTRIES = 2000;
 
-function inParts(entries: Entry[]): Entry[][] {
+export function inParts(entries: Entry[]): Entry[][] {
   const parts: Entry[][] = [[]];
   let room = PART_CHARS;
   for (const e of entries) {
     const size = JSON.stringify(e).length + 1;
-    if (size > room) {
+    if (size > room || (parts.at(-1)?.length ?? 0) >= PART_ENTRIES) {
       parts.push([]);
       room = PART_CHARS;
     }

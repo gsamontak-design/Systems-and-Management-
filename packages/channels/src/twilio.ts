@@ -1,4 +1,5 @@
 import type { OutgoingSms, SmsAccount, SmsTransport, WhatsAppTemplate } from '@sam/core';
+import { object, readUpTo, string, type Json } from './answers.js';
 
 /**
  * Sends texts and WhatsApp messages through the business's own Twilio account. Twilio is
@@ -15,7 +16,14 @@ export interface TwilioOptions {
 /** Twilio's error numbers, in plain words. */
 const KNOWN: Record<number, string> = {
   20003: 'Twilio refused the Account SID or Auth Token. Copy them again from the Twilio console.',
+  21210:
+    'Twilio does not let you call from this number yet. It has to be a number of your Twilio account.',
   21211: 'That phone number is not valid.',
+  21214: 'That phone number cannot be reached.',
+  21215:
+    'Your Twilio account is not allowed to call that country yet. Turn it on under Voice > Geo permissions.',
+  21216: 'Your Twilio account is not allowed to call that number.',
+  21219: 'Trial accounts can only call numbers you have verified in Twilio.',
   21408:
     'Your Twilio account is not allowed to text that country yet. Turn it on under Messaging > Geo permissions.',
   21606: 'Your "from" number cannot send texts. Pick a number with SMS turned on.',
@@ -38,10 +46,6 @@ export function explainTwilioError(status: number, body: unknown): string {
   return `Twilio answered ${String(status)}${detail}`;
 }
 
-type Json = Record<string, unknown>;
-const object = (v: unknown): Json => (typeof v === 'object' && v !== null ? (v as Json) : {});
-const string = (v: unknown): string => (typeof v === 'string' ? v : '');
-
 /** What Meta said about a template, or null when the answer doesn't tell. */
 function approval(raw: unknown): { status: string; category: string | null } | null {
   const about = object(raw);
@@ -52,18 +56,6 @@ function approval(raw: unknown): { status: string; category: string | null } | n
 
 const MAX_MEDIA = 5 * 1024 * 1024;
 const MAX_TEMPLATES = 200;
-
-/** Reads at most `max` bytes; null when there are more. */
-async function readUpTo(res: Response, max: number): Promise<Buffer | null> {
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  for await (const part of (res.body ?? []) as AsyncIterable<Uint8Array>) {
-    size += part.length;
-    if (size > max) return null;
-    parts.push(part);
-  }
-  return Buffer.concat(parts);
-}
 
 export function createTwilioTransport(options: TwilioOptions): SmsTransport {
   const { account } = options;

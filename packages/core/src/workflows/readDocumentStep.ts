@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import { documentFacts } from '../ai/documentFacts.js';
+import { hidePrivate } from '../ai/private.js';
 import type { Workspace } from '../config/workspace.js';
-import { readRecordFile } from '../crm/files.js';
+import type { Ctx } from '../crm/context.js';
+import type { Listener } from '../calls/listen.js';
+import { getFileListen, listenText, writeDownFile } from '../calls/listenFile.js';
+import { getFile, mediaKind, readRecordFile } from '../crm/files.js';
 import { SamError } from '../errors.js';
 import { readAnyDocument, type Readers } from '../service/readPictures.js';
 import type { ActionContext, ActionRegistry } from './actions.js';
@@ -15,6 +19,8 @@ import { aiNeed, fieldKey, modelOrThrow, saveToField, type ModelSource } from '.
  * nothing in a document can change what the automation does by itself.
  */
 export const NOT_FOUND = 'not found';
+/** Other automations wait while this one listens. */
+const STEP_SECONDS = 10 * 60;
 
 /**
  * The file that started the run, when it belongs to this contact, else their newest one: on
@@ -43,13 +49,26 @@ export function registerReadDocument(
   getModel: ModelSource,
   workspace: Workspace,
   readers: Readers,
+  listener?: Listener,
 ): ActionRegistry {
+  const textOf = async (ctx: Ctx, id: string): Promise<string> => {
+    if (mediaKind(getFile(ctx, id).name) === null) {
+      const { file, bytes } = readRecordFile(ctx, workspace, id);
+      return (await readAnyDocument(file.name, bytes, readers)).join('\n').trim();
+    }
+    const heard =
+      getFileListen(ctx, id) ??
+      (listener === undefined
+        ? null
+        : await writeDownFile(ctx, { workspace, listener }, id, { maxSeconds: STEP_SECONDS }));
+    return heard === null ? '' : hidePrivate(ctx, listenText(heard));
+  };
   return registry
     .register({
       name: 'read_document',
       label: 'Read a document',
       description:
-        'Reads the file that started the automation, or the contact’s newest file (a PDF, photo, Word, Excel or text file), and copies the facts you name, e.g. invoice number, total and date. Later steps use {{steps.<id>.<name>}}. A fact that is not in the document becomes “not found”, and {{steps.<id>.allFound}} says yes or no.',
+        'Reads the file that started the automation, or the contact’s newest file (a PDF, photo, Word, Excel or text file, or a sound or video file of up to 10 minutes), and copies the facts you name, e.g. invoice number, total and date. Later steps use {{steps.<id>.<name>}}. A fact that is not in the document becomes “not found”, and {{steps.<id>.allFound}} says yes or no.',
       params: z
         .object({
           facts: z
@@ -75,11 +94,10 @@ export function registerReadDocument(
         const got: Record<string, string | null> = {};
         let name = NOT_FOUND;
         if (id !== null) {
-          const { file, bytes } = readRecordFile(ac.ctx, workspace, id);
-          name = file.name;
+          name = getFile(ac.ctx, id).name;
           let text: string;
           try {
-            text = (await readAnyDocument(file.name, bytes, readers)).join('\n').trim();
+            text = await textOf(ac.ctx, id);
           } catch (error) {
             // A file nobody can read holds no facts; anything else is tried again.
             if (!(error instanceof SamError)) throw error;

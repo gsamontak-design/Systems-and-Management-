@@ -60,7 +60,10 @@ export interface LocalModelConfig {
   /** e.g. http://127.0.0.1:11434 for Ollama, http://127.0.0.1:8080 for llama-server. */
   baseUrl?: string;
   model: string;
-  /** How much text the model reads at once. Smaller uses less memory. Default 8192. */
+  /**
+   * How much text the model reads at once. Smaller uses less memory.
+   * Default 16384: SAM's instructions and tools alone are over 9,000 tokens.
+   */
   contextTokens?: number;
   /** Per answer. Default 120 seconds (a cold start loads the model first). */
   timeoutMs?: number;
@@ -253,7 +256,7 @@ export function createOllamaModel(config: LocalModelConfig): ChatModel {
           // A cap on each answer, so a model that starts repeating itself stops.
           options: {
             temperature: 0,
-            num_ctx: config.contextTokens ?? 8192,
+            num_ctx: config.contextTokens ?? 16_384,
             num_predict: options.maxTokens ?? 700,
           },
           messages: messages.map((m) => ({

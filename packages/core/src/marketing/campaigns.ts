@@ -229,7 +229,7 @@ export function campaignResults(ctx: Ctx, id: string): CampaignResults {
   const links = n('SELECT count(*) AS n FROM tracking_links WHERE campaign = ?', c.tag);
   const visits = n('SELECT sum(views) AS n FROM landing_page_views WHERE campaign = ?', c.tag);
   const signUps = n(
-    `SELECT count(*) AS n FROM events WHERE type = 'form.submitted'
+    `SELECT count(*) AS n FROM events WHERE type IN ('form.submitted', 'lead.received')
      AND json_extract(properties, '$.utm.campaign') = ?`,
     c.tag,
   );
@@ -250,7 +250,7 @@ export function campaignResults(ctx: Ctx, id: string): CampaignResults {
   // Each person and when the campaign first reached them.
   const touches = `WITH t AS (
       SELECT contact_id, occurred_at AS at FROM events
-       WHERE type = 'form.submitted' AND contact_id IS NOT NULL
+       WHERE type IN ('form.submitted', 'lead.received') AND contact_id IS NOT NULL
          AND json_extract(properties, '$.utm.campaign') = @tag
       UNION ALL
       SELECT en.contact_id, en.started_at FROM enrollments en

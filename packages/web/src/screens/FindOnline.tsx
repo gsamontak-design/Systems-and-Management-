@@ -189,15 +189,51 @@ interface AiSearch {
   services: { service: string; asked: number; named: number }[];
 }
 const SERVICES = ['ChatGPT', 'Google', 'Copilot', 'Perplexity', 'Claude', 'Gemini'];
+/** Where each one is asked. Only Google takes the question along; the others get it by pasting. */
+const PAGES: Record<string, string> = {
+  ChatGPT: 'https://chatgpt.com/',
+  Google: 'https://www.google.com/search?q=',
+  Copilot: 'https://copilot.microsoft.com/',
+  Perplexity: 'https://www.perplexity.ai/',
+  Claude: 'https://claude.ai/new',
+  Gemini: 'https://gemini.google.com/app',
+};
 const said = (a: Answer) => (a.linked ? 'named, with a link' : a.named ? 'named' : 'not named');
 
-function AnswerForm({ questionId, onDone }: { questionId: string; onDone: () => void }) {
+function AnswerForm({
+  questionId,
+  question,
+  onDone,
+}: {
+  questionId: string;
+  question: string;
+  onDone: () => void;
+}) {
+  const [pasted, setPasted] = useState('');
+  const [found, setFound] = useState<string | null>(null);
   const [service, setService] = useState(SERVICES[0] ?? '');
   // The computer's own calendar day, not the day in London.
   const [askedOn, setAskedOn] = useState(() => new Date().toLocaleDateString('en-CA'));
   const [result, setResult] = useState('');
   const [others, setOthers] = useState('');
   const { busy, error, run } = useAction();
+  const look = () => {
+    void run(async () => {
+      const r = await call<{ named: boolean; linked: boolean; others: string[] }>(
+        'readPastedAnswer',
+        { text: pasted },
+      );
+      setResult(r.linked ? 'link' : r.named ? 'yes' : 'no');
+      setOthers(r.others.join(', ').slice(0, 500));
+      setFound(
+        `${r.linked ? 'The answer names you, with your website.' : r.named ? 'The answer names you.' : 'SAM did not find your name in it.'} ${
+          r.others.length === 0
+            ? 'It names no rival SAM knows of: add any you see below, and SAM looks for them next time.'
+            : `It also names ${r.others.join(', ')}.`
+        } Check it, then save.`,
+      );
+    });
+  };
   return (
     <form
       onSubmit={(e) => {
@@ -229,6 +265,35 @@ function AnswerForm({ questionId, onDone }: { questionId: string; onDone: () => 
           ))}
         </select>
       </Field>
+      <p>
+        <a
+          href={`${PAGES[service] ?? ''}${service === 'Google' ? encodeURIComponent(question) : ''}`}
+          target="_blank"
+          rel="noreferrer"
+          onClick={() => {
+            // Not allowed to copy? Then the question is there to read, above.
+            void navigator.clipboard.writeText(question).catch(() => undefined);
+          }}
+        >
+          Copy the question and open {service}
+        </a>
+      </p>
+      <Field label="Paste the whole answer here (SAM does not keep it)">
+        <textarea
+          rows={4}
+          value={pasted}
+          maxLength={50_000}
+          onChange={(e) => {
+            setPasted(e.target.value);
+          }}
+        />
+      </Field>
+      <p>
+        <button type="button" disabled={busy || pasted.trim() === ''} onClick={look}>
+          Look for names
+        </button>
+      </p>
+      {found === null ? null : <p role="status">{found}</p>}
       <Field label="On">
         <input
           type="date"
@@ -271,6 +336,59 @@ function AnswerForm({ questionId, onDone }: { questionId: string; onDone: () => 
           Cancel
         </button>
       </div>
+    </form>
+  );
+}
+
+/** The questions customers usually ask, made from two words. */
+function Prepare({ done }: { done: () => void }) {
+  const [trade, setTrade] = useState('');
+  const [town, setTown] = useState('');
+  const [note, setNote] = useState<string | null>(null);
+  const { busy, error, run } = useAction();
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(async () => {
+          const r = await call<{ added: number }>('prepareAiSearchQuestions', { trade, town });
+          setNote(
+            r.added === 0
+              ? 'Those questions are on the list already.'
+              : `${String(r.added)} questions added.`,
+          );
+          done();
+        });
+      }}
+    >
+      <div className="grid2">
+        <Field label="Your trade, in one or two words">
+          <input
+            value={trade}
+            required
+            maxLength={60}
+            placeholder="florist"
+            onChange={(e) => {
+              setTrade(e.target.value);
+            }}
+          />
+        </Field>
+        <Field label="Your town">
+          <input
+            value={town}
+            required
+            maxLength={60}
+            onChange={(e) => {
+              setTown(e.target.value);
+            }}
+          />
+        </Field>
+      </div>
+      <button type="submit" disabled={busy}>
+        Prepare the usual questions
+      </button>
+      <ErrorNote error={error} />
+      {note === null ? null : <p role="status">{note}</p>}
     </form>
   );
 }
@@ -323,6 +441,7 @@ function AiSearchCard({ can }: { can: Can }) {
               {open === q.id ? (
                 <AnswerForm
                   questionId={q.id}
+                  question={q.question}
                   onDone={() => {
                     setOpen(null);
                     view.reload();
@@ -348,6 +467,7 @@ function AiSearchCard({ can }: { can: Can }) {
               ) : null}
             </section>
           ))}
+          {can('prepareAiSearchQuestions') ? <Prepare done={view.reload} /> : null}
           {can('addAiSearchQuestion') ? (
             <form
               onSubmit={(e) => {
