@@ -69,6 +69,7 @@ import {
   TimelineCard,
   type SamEvent,
 } from './RecordCards.js';
+import { PrepaidCard } from './Prepaid.js';
 import { PointsCard } from './Rewards.js';
 import { ShopOrdersCard } from './Shops.js';
 import { AgeCard } from './Texts.js';
@@ -671,6 +672,7 @@ export function ContactPage({ id, can }: { id: string; can: Can }) {
       {c.email === null ? null : <PreferenceLinkCard key={`link ${id}`} contactId={id} can={can} />}
       <AgeCard key={`age ${id}`} contactId={id} can={can} />
       <PointsCard key={`points ${id}`} contactId={id} can={can} />
+      <PrepaidCard key={`prepaid ${id}`} contactId={id} can={can} />
       {can('suggestedProducts') ? <SuggestedCard contactId={id} /> : null}
       <ContactEmails
         contactId={id}

@@ -42,6 +42,7 @@ export function pretendStripe(now: () => Date) {
     const path = url.pathname;
     const ok = (body: unknown) => ({ status: 200, body });
     const id = path.split('/')[path.startsWith('/v1/checkout/') ? 4 : 3] ?? '';
+    if (path === '/v1/prices') return ok({ id: `price_${String(++n)}` });
     if (path === '/v1/customers') return ok({ id: `cus_${String(++n)}` });
     if (path.startsWith('/v1/customers/')) return ok({ id });
     if (path === '/v1/payment_links') {
@@ -110,7 +111,10 @@ export function pretendStripe(now: () => Date) {
         amount: Number(p.amount),
         created: at(),
         customer: p.customer ?? '',
-        metadata: { sam_invoice: p['metadata[sam_invoice]'] ?? '' },
+        metadata: {
+          sam_invoice: p['metadata[sam_invoice]'] ?? '',
+          sam_booking: p['metadata[sam_booking]'] ?? '',
+        },
       };
       intents.push(intent);
       if (problem !== undefined) {

@@ -28,6 +28,7 @@ import {
   ReplyTools,
   useChatExtras,
 } from './Answers.js';
+import { BookingBadges, BookingMoreCard, JustBeen, type BookingExtras } from './BookingMore.js';
 import { BookingResourcesCard } from './BookingResources.js';
 import { LeadCard } from './FrontDesk.js';
 import { OnlinePayCard } from './OnlinePay.js';
@@ -822,6 +823,7 @@ function BookingPageForm({
 export function Bookings({ can }: { can: Can }) {
   const pages = useLoad<BookingPage[]>('bookingPages');
   const bookings = useLoad<Booking[]>('bookings', { status: 'confirmed' });
+  const extras = useLoad<BookingExtras>(can('bookingExtras') ? 'bookingExtras' : null);
   const [repeating, setRepeating] = useState<string | null>(null);
   const [repeated, setRepeated] = useState<string | null>(null);
   const again = bookings.data?.find((b) => b.id === repeating);
@@ -884,6 +886,7 @@ export function Bookings({ can }: { can: Can }) {
                       <span className="muted"> · {ownerName(team, b.hostId)}</span>
                     )}
                     {withdrawn.has(b.id) ? <Badge tone="warn">customer withdrew</Badge> : null}
+                    <BookingBadges id={b.id} extras={extras.data} />
                     {b.clash ? <Badge tone="bad">clashes with your calendar</Badge> : null}
                     {Object.keys(b.answers).length === 0 ? null : (
                       <ul className="plain muted small">
@@ -943,6 +946,7 @@ export function Bookings({ can }: { can: Can }) {
           </table>
         )}
       </Card>
+      <JustBeen extras={extras.data} can={can} changed={extras.reload} />
       {again === undefined ? null : (
         <Card title={`Repeat ${again.name}, ${when(again.startsAt)}`}>
           <SpecForm
@@ -1119,6 +1123,9 @@ export function BookingPageView({ id, can }: { id: string; can: Can }) {
         <CopyBox label="Booking link for customers" value={address} />
       )}
       {can('onlinePay') ? <OnlinePayCard target={{ pageId: page.id }} can={can} /> : null}
+      {can('bookingMore') ? (
+        <BookingMoreCard pageId={page.id} can={can} onChanged={data.reload} />
+      ) : null}
       {can('bookingResources') ? (
         <BookingResourcesCard pageId={page.id} can={can} onChanged={data.reload} />
       ) : null}

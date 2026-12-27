@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createTask } from '../crm/activities.js';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
@@ -15,6 +16,7 @@ import {
   setPaymentLink,
   type Invoice,
 } from './invoices.js';
+import { getPayWays, payTypes } from './payWays.js';
 
 /**
  * Card payments through the business's own Stripe account: each invoice gets a Stripe
@@ -166,12 +168,15 @@ export async function createPaymentLink(
   }
   const inv = issueInvoice(ctx, invoiceId);
   const amount = toStripeAmount(inv.balanceCents, inv.currency);
+  const ways = getPayWays(ctx);
+  const types = payTypes(ways, inv.balanceCents, inv.currency);
+  const waysKey = ways === null ? '' : [...(types ?? []), ...ways.tips].join(' ');
   const oldId = paymentLinkId(ctx, inv.id);
   if (oldId !== null && inv.paymentLinkUrl !== null) {
     const old = await stripeCall(ctx, fetchImpl, 'GET', `/v1/payment_links/${oldId}`, {});
     if (old.active === true && old.metadata !== null && typeof old.metadata === 'object') {
       const meta = old.metadata as Record<string, unknown>;
-      if (meta.sam_amount === String(amount)) {
+      if (meta.sam_amount === String(amount) && (meta.sam_ways ?? '') === waysKey) {
         const same = { id: oldId, url: inv.paymentLinkUrl, cents: inv.balanceCents };
         if (rightPaymentLink(ctx, inv) === null) setPaymentLink(ctx, inv.id, same);
         return getInvoice(ctx, inv.id);
@@ -179,6 +184,7 @@ export async function createPaymentLink(
     }
   }
   const business = getSettings(ctx)?.businessName ?? 'Invoice';
+  const tips = await tipItems(ctx, fetchImpl, inv, ways?.tips ?? []);
   const link = await stripeCall(ctx, fetchImpl, 'POST', '/v1/payment_links', {
     'line_items[0][quantity]': '1',
     'line_items[0][price_data][currency]': inv.currency.toLowerCase(),
@@ -187,6 +193,9 @@ export async function createPaymentLink(
     'restrictions[completed_sessions][limit]': '1',
     'metadata[sam_invoice]': inv.id,
     'metadata[sam_amount]': String(amount),
+    ...(waysKey === '' ? {} : { 'metadata[sam_ways]': waysKey }),
+    ...Object.fromEntries((types ?? []).map((t, i) => [`payment_method_types[${String(i)}]`, t])),
+    ...tips,
   });
   if (typeof link.id !== 'string' || typeof link.url !== 'string') {
     throw new SamError('CONFLICT', 'Stripe did not return a payment link');
@@ -196,6 +205,29 @@ export async function createPaymentLink(
   setPaymentLink(ctx, inv.id, { id: link.id, url: link.url, cents: inv.balanceCents });
   if (oldId !== null) await deactivate(ctx, fetchImpl, oldId);
   return getInvoice(ctx, inv.id);
+}
+
+/** The tips a customer can add on Stripe's page, as items they may choose. */
+async function tipItems(
+  ctx: Ctx,
+  fetchImpl: typeof fetch,
+  inv: Invoice,
+  tips: number[],
+): Promise<Record<string, string>> {
+  const items: Record<string, string> = {};
+  for (const [i, percent] of tips.entries()) {
+    const cents = Math.round((inv.balanceCents * percent) / 100);
+    const amount = toStripeAmount(cents, inv.currency);
+    if (amount <= 0) continue;
+    const price = await stripeCall(ctx, fetchImpl, 'POST', '/v1/prices', {
+      currency: inv.currency.toLowerCase(),
+      unit_amount: String(amount),
+      'product_data[name]': `Tip ${String(percent)}%`,
+    });
+    items[`optional_items[${String(i)}][price]`] = String(price.id);
+    items[`optional_items[${String(i)}][quantity]`] = '1';
+  }
+  return items;
 }
 
 /** Whether a saved card is being charged for an invoice right now (see cardCharges.ts). */
@@ -253,6 +285,67 @@ interface Session {
   amount_total: number | null;
   currency: string | null;
   created: number;
+  payment_intent?: { status?: string } | string | null;
+}
+
+/** A bank payment takes days. Notes that it is on its way, or that the bank sent it back. */
+function noteOnWay(ctx: Ctx, invoiceId: string, s: Session): void {
+  const status = typeof s.payment_intent === 'object' ? s.payment_intent?.status : undefined;
+  const inv = getInvoice(ctx, invoiceId);
+  if (status === 'processing') {
+    ctx.db
+      .prepare(
+        'INSERT OR IGNORE INTO payments_on_way (session_id, invoice_id, cents, since) VALUES (?, ?, ?, ?)',
+      )
+      .run(
+        s.id,
+        invoiceId,
+        fromStripeAmount(s.amount_total ?? 0, (s.currency ?? inv.currency).toUpperCase()),
+        new Date(s.created * 1000).toISOString(),
+      );
+    return;
+  }
+  if (status !== 'requires_payment_method' && status !== 'canceled') return;
+  ctx.db.transaction(() => {
+    ctx.db.prepare('DELETE FROM payments_on_way WHERE session_id = ?').run(s.id);
+    // The page took its one payment, so the next one needs a new page.
+    setPaymentLink(ctx, invoiceId, null);
+    createTask(ctx, {
+      title: `The bank payment for ${invoiceLabel(inv)} did not go through`,
+      details:
+        'The bank sent it back, for example because there was not enough money. The invoice is still open. Send it again, or ask for another way to pay.',
+      contactId: inv.contactId,
+      priority: 'high',
+      dueAt: ctx.now().toISOString(),
+    });
+  })();
+}
+
+/** Bank payments that Stripe has started, by invoice. */
+export const paymentsOnWay = (ctx: Ctx): { invoiceId: string; cents: number; since: string }[] =>
+  ctx.db
+    .prepare('SELECT invoice_id AS invoiceId, cents, since FROM payments_on_way ORDER BY since')
+    .all() as { invoiceId: string; cents: number; since: string }[];
+
+/** What was paid on top of the amount asked: a tip, for whoever did the work. */
+function saveTip(ctx: Ctx, inv: Invoice, s: Session, currency: string): void {
+  if (getPayWays(ctx) === null) return;
+  const asked = ctx.db
+    .prepare('SELECT payment_link_cents FROM invoices WHERE id = ?')
+    .pluck()
+    .get(inv.id) as number | null;
+  const tip = fromStripeAmount(s.amount_total ?? 0, currency) - (asked ?? Infinity);
+  if (tip <= 0) return;
+  const user = ctx.db
+    .prepare('SELECT user_id FROM field_jobs WHERE invoice_id = ? LIMIT 1')
+    .pluck()
+    .get(inv.id) as string | null | undefined;
+  ctx.db
+    .prepare(
+      `INSERT OR IGNORE INTO tips (id, reference, invoice_id, user_id, amount_cents, currency, paid_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(ctx.newId(), s.id, inv.id, user ?? null, tip, currency, new Date(s.created * 1000).toISOString()); // prettier-ignore
 }
 
 async function syncInvoice(
@@ -265,15 +358,19 @@ async function syncInvoice(
     payment_link: linkId,
     status: 'complete',
     limit: '100',
+    'expand[0]': 'data.payment_intent',
   });
   const sessions = Array.isArray(list.data) ? (list.data as Session[]) : [];
   let saved = 0;
   for (const s of sessions) {
+    if (s.payment_status === 'unpaid') noteOnWay(ctx, invoiceId, s);
     if (s.payment_status !== 'paid' || s.amount_total === null || s.amount_total <= 0) continue;
     const inv = getInvoice(ctx, invoiceId);
     const currency = (s.currency ?? inv.currency).toUpperCase();
     const cents = Math.min(fromStripeAmount(s.amount_total, currency), inv.balanceCents);
     const already = ctx.db.prepare('SELECT 1 FROM payments WHERE reference = ?').get(s.id);
+    if (already === undefined) saveTip(ctx, inv, s, currency);
+    ctx.db.prepare('DELETE FROM payments_on_way WHERE session_id = ?').run(s.id);
     if (already !== undefined || inv.status !== 'open' || cents <= 0) continue;
     recordPayment(ctx, invoiceId, {
       amount: cents / 100,

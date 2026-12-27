@@ -573,6 +573,15 @@ const isBookingQuestion = (v: unknown): boolean => {
   );
 };
 
+const isAddOn = (v: unknown): boolean => {
+  const x = (v ?? {}) as Record<string, unknown>;
+  return (
+    isShort(x.name, 60) &&
+    Number.isInteger(x.minutes) &&
+    Number(x.minutes) >= 0 &&
+    (x.price === null || isShort(x.price, 40))
+  );
+};
 const isPayPage = (v: unknown): v is PayPage => {
   const x = (v ?? {}) as Record<string, unknown>;
   return (
@@ -637,11 +646,62 @@ const hostIn = (p: BookingPageData, url: string): string | undefined => {
 const timesOf = (slots: BookingSlot[], who: string | undefined): BookingSlot[] =>
   who === undefined ? slots : slots.filter((s) => s.hosts?.includes(who) !== false);
 
+/** The services chosen to add, from the page's address. */
+const addedIn = (p: BookingPageData, url: string) => {
+  const names = new URL(url).searchParams.getAll('add');
+  return (p.addOns ?? []).filter((a) => names.includes(a.name));
+};
+type AddOns = NonNullable<BookingPageData['addOns']>;
+const minutesOf = (added: AddOns) => added.reduce((sum, a) => sum + a.minutes, 0);
+/** Only times with room for what is added. Room comes in steps of 15 (core's bookingMore.ts). */
+const longEnough = (slots: BookingSlot[], added: AddOns, who: string | undefined) => {
+  const need = Math.ceil(minutesOf(added) / 15) * 15;
+  return need === 0 ? slots : slots.filter((s) => (s.rooms?.[who ?? ''] ?? 0) >= need);
+};
+/** The page's address with other choices in it. */
+const choicesQuery = (who: string | undefined, added: AddOns): string => {
+  const q = new URLSearchParams(who === undefined ? {} : { with: who });
+  for (const a of added) q.append('add', a.name);
+  return `?${q.toString()}`;
+};
+
+/** Tick boxes for more services. Works without scripts: the button shows the times that fit. */
+function addOnsHtml(p: BookingPageData, who: string | undefined, added: AddOns): string {
+  if (p.addOns === undefined) return '';
+  return (
+    '<form method="get"><fieldset><legend><h2>Would you like anything else?</h2></legend>' +
+    (who === undefined ? '' : `<input type="hidden" name="with" value="${escapeHtml(who)}">`) +
+    p.addOns
+      .map(
+        (a) =>
+          `<label><input type="checkbox" name="add" value="${escapeHtml(a.name)}"${added.includes(a) ? ' checked' : ''}> ` +
+          `${escapeHtml([a.name, ...(a.minutes === 0 ? [] : [`${String(a.minutes)} minutes more`]), ...(a.price === null ? [] : [a.price])].join(', '))}</label><br>`,
+      )
+      .join('') +
+    '</fieldset><button type="submit">Show times that fit</button></form>'
+  );
+}
+
+/** Asks for a day that is full. */
+function waitHtml(p: BookingPageData, typed: Record<string, string>): string {
+  if (p.waiting === undefined) return '';
+  const was = (key: string) => escapeHtml(typed[key] ?? '');
+  return (
+    '<hr><form method="post"><h2 id="wait">No time that suits you?</h2>' +
+    '<p>Tell us the day. When a time comes free, <strong>we book it for you</strong> and email you at once. You can cancel with one press.</p>' +
+    `<p><label>The day<br><input type="date" name="wait_day" min="${escapeHtml(p.waiting)}" value="${was('wait_day')}" required></label></p>` +
+    '<p><label>When on that day?<br><select name="wait_part"><option value="any">Any time</option><option value="morning">Morning</option><option value="afternoon">Afternoon</option></select></label></p>' +
+    `<p><label>Your name<br><input type="text" name="name" value="${was('name')}" maxlength="200" required autocomplete="name"></label></p>` +
+    `<p><label>Your email<br><input type="email" name="email" value="${was('email')}" maxlength="254" required autocomplete="email"></label></p>` +
+    '<button type="submit" name="do" value="wait">Put me on the list</button></form>'
+  );
+}
+
 /** Links to see the times of one person, or of anyone. Works without scripts. */
-function hostsHtml(p: BookingPageData, who: string | undefined): string {
+function hostsHtml(p: BookingPageData, who: string | undefined, added: AddOns): string {
   if (p.hosts === undefined) return '';
   const link = (id: string | undefined, name: string, photo: string | null) =>
-    `<a href="${id === undefined ? '?' : `?with=${encodeURIComponent(id)}`}"${id === who ? ' aria-current="true"' : ''}>` +
+    `<a href="${escapeHtml(choicesQuery(id, added))}"${id === who ? ' aria-current="true"' : ''}>` +
     (photo === null ? '' : `<img src="${escapeHtml(photo)}" alt="" width="40" height="40">`) +
     `${escapeHtml(name)}</a>`;
   return (
@@ -711,15 +771,17 @@ function bookingPage(
   data = '',
   /** The person whose times are shown. */
   who?: string,
+  /** The services added. */
+  added: AddOns = [],
 ): Response {
-  const slots = timesOf(p.slots, who);
+  const slots = longEnough(timesOf(p.slots, who), added, who);
   const was = (key: string) => escapeHtml(typed[key] ?? '');
   const times =
     slots.length === 0
       ? '<p>There are no free times right now. Please check back soon.</p>'
       : timesHtml(slots, typed.start);
   const meta = [
-    `${String(p.durationMinutes)} minutes`,
+    `${String(p.durationMinutes + minutesOf(added))} minutes`,
     ...(p.location === null ? [] : [p.location]),
     ...(p.pay === undefined ? [] : [`${p.pay.label} to pay when you book`]),
     `times in ${timeZone}`,
@@ -734,7 +796,8 @@ function bookingPage(
       (p.description === null ? '' : `<p>${escapeHtml(p.description)}</p>`) +
       `<p style="color:#666;font-size:15px">${escapeHtml(meta.join(' · '))}</p>` +
       (notice === '' ? '' : `<p role="alert"><strong>${escapeHtml(notice)}</strong></p>`) +
-      hostsHtml(p, who) +
+      hostsHtml(p, who, added) +
+      addOnsHtml(p, who, added) +
       (slots.length === 0
         ? times
         : `<form method="post">${times}` +
@@ -742,7 +805,9 @@ function bookingPage(
           `<p><label>Your email<br><input type="email" name="email" value="${was('email')}" maxlength="254" required autocomplete="email"></label></p>` +
           (p.questions ?? []).map((q) => questionHtml(q, typed)).join('') +
           `<p><label>Anything we should know? (optional)<br><textarea name="note" maxlength="2000" rows="3">${was('note')}</textarea></label></p>` +
-          `<input type="hidden" name="_at" value="${shown}"><button type="submit">Book</button></form>`),
+          (p.fee === undefined ? '' : `<p>${escapeHtml(p.fee)}</p>`) +
+          `<input type="hidden" name="_at" value="${shown}"><button type="submit">Book</button></form>`) +
+      waitHtml(p, typed),
     p.hosts === undefined ? '' : 'img-src data:; ',
   );
 }
@@ -1583,6 +1648,7 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         {},
         data,
         hostIn(found.page, request.url),
+        addedIn(found.page, request.url),
       );
     },
   },
@@ -1597,6 +1663,7 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         return page(404, 'Not found', '<h1>This booking page isn’t here</h1>');
       }
       const who = hostIn(found.page, request.url);
+      const added = addedIn(found.page, request.url);
       const raw = await readLimited(request, 64 * 1024);
       const fields =
         raw === null ? null : parseFormFields(request.headers.get('content-type') ?? '', raw);
@@ -1614,15 +1681,41 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
           fields ?? {},
           '',
           who,
+          added,
         );
       const name = fields?.name?.trim() ?? '';
       const email = fields?.email?.trim() ?? '';
       const note = fields?.note?.trim().slice(0, 2000) ?? '';
-      const slot = timesOf(found.page.slots, who).find((x) => x.start === fields?.start);
+      const slot = longEnough(timesOf(found.page.slots, who), added, who).find(
+        (x) => x.start === fields?.start,
+      );
       if (fields === null || name === '' || name.length > 200)
         return again('Please add your name.');
       if (email.length > 254 || !EMAIL.test(email))
         return again('Please check your email address.');
+      if (fields.do === 'wait' && found.page.waiting !== undefined) {
+        const day = fields.wait_day ?? '';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day))) {
+          return again('Please choose the day you would like.');
+        }
+        if (day < found.page.waiting) return again('Please choose a day to come.');
+        if (!(await allowed(req, 'booking'))) return again(TOO_MANY);
+        const part = ['morning', 'afternoon'].includes(fields.wait_part ?? '')
+          ? fields.wait_part
+          : 'any';
+        const asked = await seal(
+          config.publicKey,
+          JSON.stringify({ slug, name, email, wait: { day, part } }),
+        );
+        if (!store.push('booking', JSON.stringify(asked), now().toISOString())) {
+          return page(503, 'Try again', '<h1>Please try again later</h1>');
+        }
+        return page(
+          200,
+          'You’re on the list',
+          `<h1>You’re on the list</h1><p>When a time comes free that day, we book it for you and email ${escapeHtml(email)}. ${escapeHtml(config.businessName)}</p>`,
+        );
+      }
       const said = answersOf(found.page, fields);
       if ('missing' in said) return again(`Please answer: ${said.missing}`);
       if (slot === undefined) return again('That time was just taken. Please pick another.');
@@ -1642,11 +1735,12 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
           note,
           ...(pay === undefined ? {} : { payRef: ref }),
           ...(who === undefined ? {} : { host: who }),
+          ...(added.length === 0 ? {} : { addOns: added.map((a) => a.name) }),
           ...(found.page.questions === undefined ? {} : { answers: said.answers }),
         }),
       );
       // Taken only now, after the last wait, so two people can't both get the time.
-      if (!store.takeSlot(slug, slot.start, who)) {
+      if (!store.takeSlot(slug, slot.start, who, minutesOf(added))) {
         return again('That time was just taken. Please pick another.');
       }
       if (!store.push('booking', JSON.stringify(sealed), now().toISOString())) {
@@ -2860,7 +2954,11 @@ async function ownerRoute(
               text(y.time, 20) &&
               (y.left === undefined || (Number.isInteger(y.left) && Number(y.left) > 0)) &&
               (y.hosts === undefined ||
-                (Array.isArray(y.hosts) && y.hosts.every((h) => text(h, 60))))
+                (Array.isArray(y.hosts) && y.hosts.every((h) => text(h, 60)))) &&
+              (y.rooms === undefined ||
+                (typeof y.rooms === 'object' &&
+                  y.rooms !== null &&
+                  Object.values(y.rooms).every((n) => Number.isInteger(n) && Number(n) > 0)))
             );
           }) &&
           (x.dayLeft === undefined ||
@@ -2868,6 +2966,10 @@ async function ownerRoute(
               x.dayLeft !== null &&
               Object.values(x.dayLeft).every((n) => Number.isInteger(n) && Number(n) > 0))) &&
           (x.pay === undefined || isPayPage(x.pay)) &&
+          (x.waiting === undefined || text(x.waiting, 10)) &&
+          (x.fee === undefined || text(x.fee, 500)) &&
+          (x.addOns === undefined ||
+            (Array.isArray(x.addOns) && x.addOns.length <= 10 && x.addOns.every(isAddOn))) &&
           (x.hosts === undefined || (Array.isArray(x.hosts) && x.hosts.every(isBookingHost))) &&
           (x.questions === undefined ||
             (Array.isArray(x.questions) &&
@@ -2888,6 +2990,7 @@ async function ownerRoute(
         time: t.time,
         ...(t.left === undefined ? {} : { left: t.left }),
         ...(t.hosts === undefined ? {} : { hosts: t.hosts }),
+        ...(t.rooms === undefined ? {} : { rooms: t.rooms }),
       })),
       ...(p.hosts === undefined
         ? {}
@@ -2903,6 +3006,11 @@ async function ownerRoute(
               ...(q.options === undefined ? {} : { options: q.options }),
             })),
           }),
+      ...(p.addOns === undefined
+        ? {}
+        : { addOns: p.addOns.map((a) => ({ name: a.name, minutes: a.minutes, price: a.price })) }),
+      ...(p.waiting === undefined ? {} : { waiting: p.waiting }),
+      ...(p.fee === undefined ? {} : { fee: p.fee }),
       ...(p.dayLeft === undefined ? {} : { dayLeft: p.dayLeft }),
       ...(p.pay === undefined ? {} : { pay: { url: p.pay.url, label: p.pay.label } }),
     }));

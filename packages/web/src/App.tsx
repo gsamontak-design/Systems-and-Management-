@@ -88,6 +88,7 @@ import { Expenses } from './screens/Expenses.js';
 import { Health } from './screens/Health.js';
 import { StatusPage } from './screens/StatusPage.js';
 import { TextCampaignPage, TextCampaigns } from './screens/Texts.js';
+import { GiftCards, PrepaidPage } from './screens/Prepaid.js';
 import { Rewards } from './screens/Rewards.js';
 import { Shops } from './screens/Shops.js';
 import { AllConnections } from './screens/AllConnections.js';
@@ -392,6 +393,14 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'money',
   },
   { path: 'bills', label: 'Bills to pay', needs: 'bills', hidden: true, group: 'money' },
+  {
+    path: 'prepaid',
+    label: 'Packs and memberships',
+    needs: 'prepaid',
+    hidden: true,
+    group: 'money',
+  },
+  { path: 'gift-cards', label: 'Gift cards', needs: 'giftCards', hidden: true, group: 'money' },
   { path: 'cash-flow', label: 'Cash flow', needs: 'cashFlow', hidden: true, group: 'money' },
   { path: 'job-profit', label: 'Job profit', needs: 'jobProfits', hidden: true, group: 'money' },
   {
@@ -798,6 +807,12 @@ export function App() {
       break;
     case 'bills':
       page = <Bills can={can} />;
+      break;
+    case 'prepaid':
+      page = <PrepaidPage can={can} />;
+      break;
+    case 'gift-cards':
+      page = <GiftCards can={can} />;
       break;
     case 'cash-flow':
       page = <CashFlowPage can={can} />;

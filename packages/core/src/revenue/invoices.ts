@@ -699,7 +699,9 @@ export function voidInvoice(ctx: Ctx, id: string): Invoice {
 export function checkOverdueInvoices(ctx: Ctx): number {
   const rows = ctx.db
     .prepare(
-      "SELECT id FROM invoices WHERE status = 'open' AND due_date < ? AND overdue_at IS NULL",
+      // One whose bank payment is on its way is not chased.
+      `SELECT id FROM invoices WHERE status = 'open' AND due_date < ? AND overdue_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM payments_on_way w WHERE w.invoice_id = invoices.id)`,
     )
     .all(businessToday(ctx)) as { id: string }[];
   for (const { id } of rows) {

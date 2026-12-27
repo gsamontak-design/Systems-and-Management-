@@ -8,6 +8,7 @@ import type { EmailTransport, Message } from '../channels/email.js';
 import { recordEvent } from '../events/events.js';
 import { getRelayConnection, oldRelay, relayPublicBaseUrl } from '../relay/relay.js';
 import { sendDocumentEmail } from '../revenue/documents.js';
+import { leftWords, listPrepaid } from '../revenue/prepaid.js';
 import { getSettings } from '../settings/settings.js';
 import { formatBookingTime } from './booking.js';
 import { linkedPlans, portalPlans, tickFromBuyer, type PortalPlan } from './dealPlans.js';
@@ -148,6 +149,8 @@ export interface PortalView {
   plans: PortalPlan[];
   /** Their bookings to come. Relays from before these were added leave them out. */
   bookings: { title: string; when: string; where: string | null }[];
+  /** Packs and memberships: what is left. Relays from before these were added leave them out. */
+  prepaid: { name: string; left: string }[];
   /** Older things were left out, because the page would be too big. */
   shortened?: true;
 }
@@ -216,6 +219,9 @@ export function portalView(ctx: Ctx, contactId: string): PortalView {
     uploads: portalUploads(ctx, contact.id),
     plans: portalPlans(ctx, contact.id),
     bookings: portalBookings(ctx, contact.id),
+    prepaid: listPrepaid(ctx, contact.id)
+      .filter((p) => p.status !== 'ended' && p.visits > 0)
+      .map((p) => ({ name: p.name, left: leftWords(p) })),
   });
 }
 

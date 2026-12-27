@@ -3,6 +3,7 @@ import { call, ownMoney } from '../api.js';
 import { ActionButton, CopyBox, SpecField, type FieldSpec } from '../kit.js';
 import { qr } from '../qr.js';
 import { Card, Empty, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
+import { PayWaysCard } from './Prepaid.js';
 import { MoneyTabs } from './Money.js';
 
 type Can = (op: string) => boolean;
@@ -59,6 +60,7 @@ export function WaysToPay({ can }: { can: Can }) {
     <>
       <Header title="Ways to pay" />
       <MoneyTabs current="ways-to-pay" can={can} />
+      <PayWaysCard can={can} />
       <p>
         Your open invoices show how to pay straight into your own account, with a code to scan, no
         card fee. The bank may have its own charges. An invoice only counts as paid when you record

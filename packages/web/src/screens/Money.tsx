@@ -1,4 +1,5 @@
 import { InvoicePoints } from './Rewards.js';
+import { GiftCardPay, PayOnWay } from './Prepaid.js';
 import { EInvoiceCard } from './EInvoice.js';
 import { useState } from 'react';
 import { call, day, money, ownMoney, toShown, when, type Invoice, type Quote } from '../api.js';
@@ -61,6 +62,8 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
         { path: 'cash-flow', label: 'Cash flow', show: can('cashFlow') },
         { path: 'job-profit', label: 'Job profit', show: can('jobProfits') },
         { path: 'quote-report', label: 'Quote report', show: can('quoteReport') },
+        { path: 'prepaid', label: 'Packs and memberships', show: can('prepaid') },
+        { path: 'gift-cards', label: 'Gift cards', show: can('giftCards') },
         { path: 'commission', label: 'Commission', show: can('commission') },
         { path: 'rewards', label: 'Rewards', show: can('loyalty') },
         { path: 'shops', label: 'Online shops', show: can('shops') },
@@ -944,6 +947,10 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
         </div>
       </div>
       <WithdrawnNote of={{ invoiceId: id }} can={can} />
+      <PayOnWay invoiceId={id} can={can} />
+      {inv.status === 'open' && can('useGiftCard') ? (
+        <GiftCardPay invoiceId={id} paid={reload('Gift card used.')} />
+      ) : null}
       {inv.status === 'open' && can('invoicePayWays') ? (
         <InvoiceWays key={inv.balanceCents} id={id} can={can} />
       ) : null}

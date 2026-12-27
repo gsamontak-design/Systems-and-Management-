@@ -100,6 +100,8 @@ export interface BookingSlot {
   left?: number;
   /** Who is free then, where customers choose. */
   hosts?: string[];
+  /** Minutes that can be added, by who takes it; '' for anyone. */
+  rooms?: Record<string, number>;
 }
 
 export interface BookingPageData {
@@ -115,6 +117,12 @@ export interface BookingPageData {
   pay?: PayPage;
   /** The people a customer can choose from, with a small picture as a data address. */
   hosts?: { id: string; name: string; photo: string | null }[];
+  /** Services to add, each with its price as text. */
+  addOns?: { name: string; minutes: number; price: string | null }[];
+  /** People can ask for a day that is full; the day it was sent. */
+  waiting?: string;
+  /** What not showing up costs, in words. */
+  fee?: string;
   /** Questions asked besides the name and email. */
   questions?: BookingQuestion[];
 }
@@ -742,7 +750,7 @@ export class SiteStore {
    * Takes a free time (or one place in a class) so nobody else can book it before the app
    * publishes again. A day that then has all its bookings closes.
    */
-  takeSlot(slug: string, start: string, host?: string): boolean {
+  takeSlot(slug: string, start: string, host?: string, addedMinutes = 0): boolean {
     const found = this.bookingPage(slug);
     if (found === null) return false;
     const taken = found.page.slots.find((s) => s.start === start);
@@ -755,6 +763,14 @@ export class SiteStore {
     const left = hosts?.length ?? (taken.left ?? 1) - 1;
     const slots = found.page.slots
       .filter((s) => (s !== taken || left > 0) && (dayLeft[s.day] ?? 1) > 0)
+      // A longer visit also takes the times it runs into, for whoever does it.
+      .flatMap((s) => {
+        const at = Date.parse(s.start);
+        const end = Date.parse(start) + (found.page.durationMinutes + addedMinutes) * 60_000;
+        if (addedMinutes === 0 || at <= Date.parse(start) || at >= end) return [s];
+        const rest = s.hosts?.filter((h) => h !== host) ?? [];
+        return host === undefined || rest.length === 0 ? [] : [{ ...s, hosts: rest }];
+      })
       .map((s) => (s === taken ? { ...s, ...(hosts === undefined ? { left } : { hosts }) } : s));
     this.sql.exec(
       'UPDATE booking SET data = ? WHERE slug = ?',

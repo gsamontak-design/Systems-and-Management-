@@ -1,5 +1,13 @@
 import { z } from 'zod';
+import { giveVisitBack, leftWords, paidFrom, takeVisit } from '../revenue/prepaid.js';
 import { blockedBetween } from './blockedTimes.js';
+import {
+  addedLengths,
+  addedMinutes,
+  chosenAddOns,
+  getBookingMore,
+  type AddOn,
+} from './bookingMore.js';
 import { SamError, isSamError } from '../errors.js';
 import { createTask } from '../crm/activities.js';
 import { updateContact } from '../crm/contacts.js';
@@ -13,6 +21,7 @@ import { contactForEmail } from '../inbound/inbound.js';
 import { getRelayConnection } from '../relay/relay.js';
 import { readSecret, saveSecret } from '../security/secretBox.js';
 import { periodDate } from '../revenue/recurring.js';
+import { defaultCurrency, formatMoney, toCents } from '../revenue/money.js';
 import { endPayments, expectPayment, payPage } from '../revenue/expectPayment.js';
 import { findForm, getForm, submitForm } from '../forms/forms.js';
 import { signTrackingToken, verifyTrackingToken } from '../security/tracking.js';
@@ -98,6 +107,10 @@ export interface Booking {
   answers: Record<string, string>;
   /** Bookings made together, every week or month, have the same one. */
   seriesId: string | null;
+  /** Services added to it. */
+  addOns: AddOn[];
+  /** When someone said that the customer did not come. */
+  noShowAt: string | null;
   cancelledAt: string | null;
   createdAt: string;
 }
@@ -149,6 +162,8 @@ interface BookingRow {
   remind_error: string | null;
   answers: string | null;
   series_id: string | null;
+  add_ons: string | null;
+  no_show_at: string | null;
   cancelled_at: string | null;
   created_at: string;
 }
@@ -197,6 +212,8 @@ const bookingFromRow = (r: BookingRow): Booking => ({
   remindError: r.remind_error,
   answers: JSON.parse(r.answers ?? '{}') as Record<string, string>,
   seriesId: r.series_id,
+  addOns: JSON.parse(r.add_ons ?? '[]') as AddOn[],
+  noShowAt: r.no_show_at,
   cancelledAt: r.cancelled_at,
   createdAt: r.created_at,
 });
@@ -673,6 +690,8 @@ export function availableSlots(
     ignoreBookingId?: string;
     /** Only times this person can take. */
     hostId?: string;
+    /** How much longer than the page's own length it takes. */
+    extraMinutes?: number;
   } = {},
   /** How far ahead to look, when it is not up to a customer. */
   daysAhead?: number,
@@ -691,7 +710,8 @@ export function availableSlots(
   if (earliest >= latest) return [];
   const busy = busyBetween(ctx, earliest, latest, options.ignoreBookingId ?? null);
   const pad = page.bufferMinutes * 60_000;
-  const length = page.durationMinutes * 60_000;
+  const minutes = page.durationMinutes + (options.extraMinutes ?? 0);
+  const length = minutes * 60_000;
   const open = minutesOf(hours.start);
   const close = hours.end === '24:00' ? 1440 : minutesOf(hours.end);
   const closed = closedDates(settings);
@@ -728,7 +748,7 @@ export function availableSlots(
     }
     const wall = { y: day.getUTCFullYear(), m: day.getUTCMonth() + 1, d: day.getUTCDate() };
     if (perDay !== null && (perDay.get(dayKey(wall)) ?? 0) >= (page.dailyLimit ?? 0)) continue;
-    for (let m = open; m + page.durationMinutes <= close; m += page.durationMinutes) {
+    for (let m = open; m + minutes <= close; m += page.durationMinutes) {
       const start = zonedTime({ ...wall, h: Math.floor(m / 60), mi: m % 60 }, zone);
       const end = new Date(start.getTime() + length);
       if (start < earliest || end > latest) continue;
@@ -814,6 +834,8 @@ const bookSchema = z
      * longer fits, keep it and ask the team to sort it out instead of refusing.
      */
     acceptClash: z.boolean().optional(),
+    /** Names of the services they add. */
+    addOns: z.array(z.string().max(60)).max(10).optional(),
     /** The customer was shown a page to pay the deposit on, with this reference. */
     payRef: z.string().max(100).optional(),
   })
@@ -843,7 +865,10 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
     }),
   );
   const start = new Date(v.start);
-  const end = new Date(start.getTime() + page.durationMinutes * 60_000);
+  const chosen = chosenAddOns(getBookingMore(ctx, page.id), v.addOns ?? [], v.acceptClash !== true);
+  const extraMinutes = addedMinutes(chosen);
+  const title = [page.title, ...chosen.map((a) => a.name)].join(' + ');
+  const end = new Date(start.getTime() + (page.durationMinutes + extraMinutes) * 60_000);
   const [firstName, ...rest] = v.name.split(/\s+/);
   // Looked up and saved in one go, so two people never both get the last place.
   return ctx.db
@@ -863,6 +888,7 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
         availableSlots(ctx, page.id, {
           from: start,
           to: end,
+          extraMinutes,
           ...(wanted === undefined ? {} : { hostId: wanted }),
         }).some((s) => s.start === start.toISOString());
       if (!free && v.acceptClash !== true) {
@@ -884,13 +910,13 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
       ctx.db
         .prepare(
           `INSERT INTO bookings (id, page_id, title, contact_id, name, email, note, location, starts_at, ends_at,
-           buffer_minutes, status, clash, host_id, source_ref, video, answers, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?)`,
+           buffer_minutes, status, clash, host_id, source_ref, video, answers, add_ons, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
           page.id,
-          page.title,
+          title,
           contact.id,
           v.name,
           v.email,
@@ -904,10 +930,15 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
           v.sourceRef ?? null,
           page.video,
           Object.keys(answers).length === 0 ? null : JSON.stringify(answers),
+          chosen.length === 0 ? null : JSON.stringify(chosen),
           now,
           now,
         );
-      if (v.payRef !== undefined) {
+      if (v.payRef === undefined) {
+        const w = wallTime(start, getSettings(ctx)?.timezone ?? 'UTC');
+        const day = new Date(Date.UTC(w.y, w.m - 1, w.d)).toISOString().slice(0, 10);
+        takeVisit(ctx, { contactId: contact.id, pageId: page.id, bookingId: id, day });
+      } else {
         expectPayment(ctx, {
           target: { pageId: page.id },
           contactId: contact.id,
@@ -1014,7 +1045,12 @@ export function repeatBooking(
       const free = availableSlots(
         ctx,
         page.id,
-        { from: start, to: end, ...(b.hostId === null ? {} : { hostId: b.hostId }) },
+        {
+          from: start,
+          to: end,
+          extraMinutes: addedMinutes(b.addOns),
+          ...(b.hostId === null ? {} : { hostId: b.hostId }),
+        },
         366 * 2,
       ).some((s) => s.start === start.toISOString());
       if (!free) {
@@ -1026,11 +1062,14 @@ export function repeatBooking(
       ctx.db
         .prepare(
           `INSERT INTO bookings (id, page_id, title, contact_id, name, email, note, location,
-             starts_at, ends_at, buffer_minutes, status, clash, host_id, video, series_id, created_at, updated_at)
+             starts_at, ends_at, buffer_minutes, status, clash, host_id, video, add_ons, series_id, created_at, updated_at)
            SELECT ?, page_id, title, contact_id, name, email, note, location, ?, ?, buffer_minutes,
-             'confirmed', 0, host_id, video, ?, ?, ? FROM bookings WHERE id = ?`,
+             'confirmed', 0, host_id, video, add_ons, ?, ?, ? FROM bookings WHERE id = ?`,
         )
         .run(copyId, start.toISOString(), end.toISOString(), b.id, now, now, b.id);
+      if (b.contactId !== null) {
+        takeVisit(ctx, { contactId: b.contactId, pageId: page.id, bookingId: copyId, day });
+      }
       made.push(getBooking(ctx, copyId));
     }
   })();
@@ -1095,6 +1134,7 @@ export function rescheduleBooking(
         from: start,
         to: end,
         ignoreBookingId: b.id,
+        extraMinutes: addedMinutes(b.addOns),
         // Whoever they chose stays the one they see.
         ...(page.chooseHost && b.hostId !== null ? { hostId: b.hostId } : {}),
       });
@@ -1149,6 +1189,7 @@ export function cancelBooking(
       )
       .run(now, now, b.id);
     moveItsVisit(ctx, getBooking(ctx, b.id));
+    giveVisitBack(ctx, b.id);
     if (b.contactId !== null) {
       recordEvent(ctx, {
         type: 'booking.cancelled',
@@ -1192,6 +1233,7 @@ export function timesToMoveTo(ctx: Ctx, booking: Booking): BookingTime[] {
   const zone = getSettings(ctx)?.timezone ?? 'UTC';
   return availableSlots(ctx, page.id, {
     ignoreBookingId: booking.id,
+    extraMinutes: addedMinutes(booking.addOns),
     ...(page.chooseHost && booking.hostId !== null ? { hostId: booking.hostId } : {}),
   })
     .filter((s) => s.start !== booking.startsAt)
@@ -1276,6 +1318,18 @@ export function formatBookingTime(iso: string, timeZone: string): string {
 
 const oneLine = (s: string) => s.replace(/[\r\n]+/g, ' ').trim();
 
+/** What else a customer should know: that they had waited for it, and what paid for it. */
+function extraLines(ctx: Ctx, b: Booking): string[] {
+  const waited = ctx.db.prepare('SELECT 1 FROM booking_waits WHERE booking_id = ?').get(b.id);
+  const paid = paidFrom(ctx, b.id);
+  return [
+    ...(waited === undefined
+      ? []
+      : ['You asked us to book you when a time came free, and one did. If you can not come after all, please cancel, so the next person can have it.']), // prettier-ignore
+    ...(paid === null ? [] : [`Paid with your ${paid.name}: ${leftWords(paid)}.`]),
+  ];
+}
+
 /**
  * Emails every booking whose customer hasn't heard about its latest change: an invitation
  * for a new or moved booking, a cancellation for a cancelled one. Safe to run often.
@@ -1333,6 +1387,7 @@ export async function sendBookingEmails(
         ? `Your ${b.title} on ${when} is cancelled.`
         : `Your ${b.title} is booked for ${when}.`,
       ...(cancelled || b.location === null ? [] : [`Where: ${b.location}`]),
+      ...(cancelled ? [] : extraLines(ctx, b)),
       ...(link === null
         ? []
         : ['', `Need to cancel? ${link}`, 'You can pick another time there too.']),
@@ -1418,6 +1473,22 @@ export function bookingsCalendar(ctx: Ctx): string {
 /* ------------------------------------------------------------------ relay */
 
 /**
+ * How many minutes can be added at each time, by who takes it ('' for anyone), in steps of
+ * 15. The relay then offers only times that are long enough.
+ */
+function roomsFor(ctx: Ctx, page: BookingPage, addOns: AddOn[]) {
+  const rooms = new Map<string, Record<string, number>>();
+  for (const extraMinutes of addedLengths(addOns)) {
+    for (const s of availableSlots(ctx, page.id, { extraMinutes })) {
+      const room = rooms.get(s.start) ?? {};
+      for (const who of ['', ...(s.hosts ?? [])]) room[who] = extraMinutes;
+      rooms.set(s.start, room);
+    }
+  }
+  return rooms;
+}
+
+/**
  * Sends every active booking page, with its free times, to the relay, which shows them at
  * <relay>/s/<site>/book/<slug>. Run it after anything that changes free time (a booking,
  * a calendar sync) and every so often, so the oldest times drop off.
@@ -1433,6 +1504,8 @@ export async function publishBookingPages(
   const pages = listBookingPages(ctx)
     .filter((p) => p.active)
     .map((p) => {
+      const more = getBookingMore(ctx, p.id);
+      const rooms = roomsFor(ctx, p, more.addOns);
       const slots = availableSlots(ctx, p.id)
         .slice(0, 1000)
         .map((s) => {
@@ -1443,6 +1516,7 @@ export async function publishBookingPages(
             time: l.time,
             ...(s.left === undefined ? {} : { left: s.left }),
             ...(s.hosts === undefined ? {} : { hosts: s.hosts }),
+            ...(rooms.has(s.start) ? { rooms: rooms.get(s.start) } : {}),
           };
         });
       total += slots.length;
@@ -1457,6 +1531,21 @@ export async function publishBookingPages(
         location: p.location,
         slots,
         ...(pay === null ? {} : { pay }),
+        ...(more.waiting ? { waiting: ctx.now().toISOString().slice(0, 10) } : {}),
+        ...(more.addOns.length === 0
+          ? {}
+          : {
+              addOns: more.addOns.map((a) => ({
+                name: a.name,
+                minutes: a.minutes,
+                price: a.price === 0 ? null : formatMoney(toCents(a.price), defaultCurrency(ctx)),
+              })),
+            }),
+        ...(more.noShowCents === null
+          ? {}
+          : {
+              fee: `If you do not come, or cancel less than ${String(more.freeCancelHours)} hours before, it costs ${formatMoney(more.noShowCents, defaultCurrency(ctx))}. We email you a page to save your card for that. Nothing is charged when you book.`,
+            }),
         ...(p.chooseHost
           ? {
               hosts: listUsers(ctx)
@@ -1537,6 +1626,18 @@ export function receiveRelayBooking(ctx: Ctx, data: unknown, key: string): void 
     }
     return;
   }
+  if (typeof o.wait === 'object' && o.wait !== null) {
+    const w = o.wait as Record<string, unknown>;
+    joinWaitingList(ctx, {
+      page: str(o.slug),
+      name: str(o.name),
+      email: str(o.email),
+      day: str(w.day),
+      part: str(w.part) as WaitInput['part'],
+      sourceRef: key,
+    });
+    return;
+  }
   bookSlot(ctx, {
     page: str(o.slug),
     start: str(o.start),
@@ -1547,8 +1648,128 @@ export function receiveRelayBooking(ctx: Ctx, data: unknown, key: string): void 
     acceptClash: true,
     ...(typeof o.payRef === 'string' ? { payRef: o.payRef } : {}),
     ...(typeof o.host === 'string' ? { hostId: o.host } : {}),
+    ...(Array.isArray(o.addOns) ? { addOns: o.addOns.map(str) } : {}),
     ...(typeof o.answers === 'object' && o.answers !== null
       ? { answers: o.answers as Record<string, string> }
       : {}),
   });
+}
+
+/* ------------------------------------------------------------------ waiting list */
+
+export interface BookingWait {
+  id: string;
+  pageId: string;
+  contactId: string;
+  name: string;
+  email: string;
+  day: string;
+  part: 'any' | 'morning' | 'afternoon';
+  status: 'waiting' | 'booked' | 'gone';
+  bookingId: string | null;
+  createdAt: string;
+}
+const waitSchema = z
+  .object({
+    page: z.string().min(1),
+    name: z.string().trim().min(1).max(200),
+    email: z.email().max(254),
+    day: z.iso.date(),
+    part: z.enum(['any', 'morning', 'afternoon']),
+    sourceRef: z.string().max(200).optional(),
+  })
+  .strict();
+export type WaitInput = z.input<typeof waitSchema>;
+
+const WAIT = `SELECT id, page_id AS pageId, contact_id AS contactId, name, email, day, part, status,
+  booking_id AS bookingId, created_at AS createdAt FROM booking_waits`;
+
+/** People who wait for a time on a page, or on every page; first in line first. */
+export const listWaits = (ctx: Ctx, pageId: string | null = null): BookingWait[] =>
+  ctx.db
+    .prepare(
+      `${WAIT} WHERE status = 'waiting' AND (? IS NULL OR page_id = ?) ORDER BY day, created_at, id`,
+    )
+    .all(pageId, pageId) as BookingWait[];
+
+/** Puts someone in line for a day. Asking twice keeps their first place. */
+export function joinWaitingList(ctx: Ctx, input: WaitInput): BookingWait {
+  const v = parseInput(waitSchema, input, 'waiting list');
+  const page = getBookingPage(ctx, v.page);
+  return ctx.db.transaction(() => {
+    const [firstName, ...rest] = v.name.split(/\s+/);
+    const contact = contactForEmail(
+      ctx,
+      v.email,
+      { firstName, lastName: rest.length === 0 ? undefined : rest.join(' ') },
+      'booking',
+    );
+    const had = ctx.db
+      .prepare(
+        `${WAIT} WHERE source_ref = ? OR (page_id = ? AND contact_id = ? AND day = ? AND status = 'waiting')`,
+      )
+      .get(v.sourceRef ?? null, page.id, contact.id, v.day) as BookingWait | undefined;
+    if (had !== undefined) return had;
+    const id = ctx.newId();
+    ctx.db
+      .prepare(
+        `INSERT INTO booking_waits (id, page_id, contact_id, name, email, day, part, status, source_ref, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)`,
+      )
+      .run(id, page.id, contact.id, v.name, v.email, v.day, v.part, v.sourceRef ?? null, timestamp(ctx)); // prettier-ignore
+    return ctx.db.prepare(`${WAIT} WHERE id = ?`).get(id) as BookingWait;
+  })();
+}
+
+/** Takes someone off the list. */
+export function leaveWaitingList(ctx: Ctx, id: string): void {
+  ctx.db
+    .prepare("UPDATE booking_waits SET status = 'gone' WHERE id = ? AND status = 'waiting'")
+    .run(id);
+}
+
+/** Books people in line for whom a time came free, first come first served. Safe to run often. */
+export function fillWaits(ctx: Ctx): Booking[] {
+  const made: Booking[] = [];
+  const zone = getSettings(ctx)?.timezone ?? 'UTC';
+  const w = wallTime(ctx.now(), zone);
+  const today = new Date(Date.UTC(w.y, w.m - 1, w.d)).toISOString().slice(0, 10);
+  ctx.db
+    .prepare("UPDATE booking_waits SET status = 'gone' WHERE status = 'waiting' AND day < ?")
+    .run(today);
+  for (const x of listWaits(ctx)) {
+    const page = getBookingPage(ctx, x.pageId);
+    if (!page.active) continue;
+    const [y = 0, m = 1, d = 1] = x.day.split('-').map(Number);
+    const at = (h: number) => zonedTime({ y, m, d, h, mi: 0 }, zone);
+    const midnight = zonedTime({ y, m, d: d + 1, h: 0, mi: 0 }, zone);
+    const had = ctx.db
+      .prepare(
+        `SELECT 1 FROM bookings WHERE page_id = ? AND contact_id = ? AND status = 'confirmed'
+           AND starts_at >= ? AND starts_at < ?`,
+      )
+      .get(page.id, x.contactId, at(0).toISOString(), midnight.toISOString());
+    // They found a time themselves.
+    if (had !== undefined) {
+      leaveWaitingList(ctx, x.id);
+      continue;
+    }
+    const slot = availableSlots(ctx, page.id, {
+      from: at(x.part === 'afternoon' ? 12 : 0),
+      to: midnight,
+    }).find((s) => x.part !== 'morning' || new Date(s.start) < at(12));
+    if (slot === undefined) continue;
+    const b = bookSlot(ctx, {
+      page: page.id,
+      start: slot.start,
+      name: x.name,
+      email: x.email,
+      ...(payPage(ctx, { pageId: page.id }) === null ? {} : { payRef: `wait-${x.id}` }),
+    });
+    ctx.db
+      .prepare("UPDATE booking_waits SET status = 'booked', booking_id = ? WHERE id = ?")
+      .run(b.id, x.id);
+    made.push(b);
+  }
+  return made;
 }

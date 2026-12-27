@@ -275,6 +275,16 @@ export const GUIDES: Guide[] = [
       { path: 'suppliers', title: 'Suppliers', text: 'Who you buy from.' },
       { path: 'bills', title: 'Bills to pay', text: 'What you owe, and when it is due.' },
       {
+        path: 'prepaid',
+        title: 'Packs and memberships',
+        text: 'Visits paid ahead: sell them, and see what is left.',
+      },
+      {
+        path: 'gift-cards',
+        title: 'Gift cards',
+        text: 'Sell them, and see what is still on them.',
+      },
+      {
         path: 'cash-flow',
         title: 'Cash flow',
         text: 'Money in the bank over the next 13 weeks, and the lowest point.',

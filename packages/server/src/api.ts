@@ -213,6 +213,7 @@ import { officeOps } from './ops/office.js';
 import { portalOps } from './ops/portal.js';
 import { automationDataOps } from './ops/automationData.js';
 import { businessOps } from './ops/business.js';
+import { regularOps } from './ops/regulars.js';
 import { emailOps } from './ops/email.js';
 import { emailMarketingOps } from './ops/emailMarketing.js';
 import { mailOps } from './ops/mail.js';
@@ -414,6 +415,7 @@ export const OPERATIONS: Record<string, Operation> = {
   ...phoneOps,
   ...workOps,
   ...businessOps,
+  ...regularOps,
   ...moneyOps,
   ...gettingPaidOps,
   ...moneyExtraOps,

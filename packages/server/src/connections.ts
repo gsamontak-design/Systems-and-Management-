@@ -161,6 +161,11 @@ import {
   saveSmsAccount,
   saveStripeAccount,
   SamError,
+  fillWaits,
+  remindPacks,
+  runBookingCards,
+  sendBookingPapers,
+  sendGiftCards,
   runCardPayments,
   preparePayLinks,
   publishOwnSurveys,
@@ -758,7 +763,8 @@ export function createBackground(
       const mail = sendingBox(ctx) === null ? null : email;
       const cards = await runCardPayments(ctx, mail, fetchImpl);
       const online = await syncOnlinePayments(ctx, mail, fetchImpl);
-      const problems = [...cards.problems, ...online.problems];
+      const fees = await runBookingCards(ctx, mail, fetchImpl);
+      const problems = [...cards.problems, ...online.problems, ...fees.problems];
       if (problems.length > 0) throw new SamError('CONFLICT', problems.join(' '));
       return done;
     },
@@ -778,6 +784,8 @@ export function createBackground(
             (error: unknown) => error,
           );
       const mail = sendingBox(ctx) === null ? null : email;
+      // Before the emails: whoever gets a time from the waiting list hears it now.
+      const filled = fillWaits(ctx).length;
       if (mail !== null) await sendWithdrawalReceipts(ctx, mail);
       if (mail !== null) await sendBookingEmails(ctx, mail);
       await sendBookingReminders(ctx, {
@@ -789,6 +797,13 @@ export function createBackground(
         sms: getSmsAccount(ctx) === null ? null : sms,
       });
       if (mail !== null) await sendReviewRequests(ctx, mail);
+      if (mail !== null) await remindPacks(ctx, mail);
+      if (mail !== null) await sendGiftCards(ctx, mail);
+      const papers = mail === null ? null : await sendBookingPapers(ctx, mail, fetchImpl);
+      if (filled > 0) void runJob('publish');
+      if (papers !== null && papers.problems.length > 0) {
+        throw new SamError('CONFLICT', papers.problems.join(' '));
+      }
       if (away !== null) throw away as Error;
     },
     service: () => {

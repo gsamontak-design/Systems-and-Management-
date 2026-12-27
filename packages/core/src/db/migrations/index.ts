@@ -5383,4 +5383,144 @@ export const migrations: readonly Migration[] = [
       DROP TABLE bills;
     `,
   },
+  {
+    version: 92,
+    name: 'regular_customers',
+    up: `
+      -- What a booking page does besides: other services, a waiting list, a paper to sign, a fee.
+      CREATE TABLE booking_more (
+        page_id TEXT PRIMARY KEY REFERENCES booking_pages(id) ON DELETE CASCADE,
+        add_ons TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(add_ons)),
+        waiting INTEGER NOT NULL DEFAULT 0 CHECK (waiting IN (0, 1)),
+        template_id TEXT REFERENCES contract_templates(id) ON DELETE SET NULL,
+        no_show_cents INTEGER CHECK (no_show_cents > 0),
+        free_cancel_hours INTEGER NOT NULL DEFAULT 24 CHECK (free_cancel_hours BETWEEN 0 AND 336)
+      ) STRICT;
+      ALTER TABLE bookings ADD COLUMN add_ons TEXT CHECK (add_ons IS NULL OR json_valid(add_ons));
+      ALTER TABLE bookings ADD COLUMN no_show_at TEXT;
+      CREATE TABLE booking_waits (
+        id TEXT PRIMARY KEY,
+        page_id TEXT NOT NULL REFERENCES booking_pages(id) ON DELETE CASCADE,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        day TEXT NOT NULL,
+        part TEXT NOT NULL CHECK (part IN ('any', 'morning', 'afternoon')),
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'booked', 'gone')),
+        booking_id TEXT REFERENCES bookings(id) ON DELETE SET NULL,
+        source_ref TEXT UNIQUE,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX booking_waits_open ON booking_waits (status, day);
+      -- One signed paper can count for several bookings.
+      CREATE TABLE booking_papers (
+        booking_id TEXT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+        contract_id TEXT NOT NULL REFERENCES written_contracts(id) ON DELETE CASCADE,
+        reminded_at TEXT,
+        PRIMARY KEY (booking_id, contract_id)
+      ) STRICT;
+      -- A card saved for the fee of one booking. SAM never sees the card itself.
+      CREATE TABLE booking_cards (
+        booking_id TEXT PRIMARY KEY REFERENCES bookings(id) ON DELETE CASCADE,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK (status IN ('asked', 'saved', 'charging', 'charged', 'failed', 'over')),
+        consent TEXT NOT NULL CHECK (length(trim(consent)) > 0),
+        cents INTEGER NOT NULL CHECK (cents > 0),
+        currency TEXT NOT NULL,
+        customer_id TEXT NOT NULL,
+        session_id TEXT NOT NULL UNIQUE,
+        payment_method TEXT,
+        card_label TEXT,
+        problem TEXT,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        asked_at TEXT NOT NULL,
+        agreed_at TEXT
+      ) STRICT;
+      -- Packs of visits and memberships.
+      CREATE TABLE offers (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('pack', 'membership', 'gift')),
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        price_cents INTEGER NOT NULL CHECK (price_cents > 0),
+        currency TEXT NOT NULL,
+        visits INTEGER NOT NULL CHECK (visits >= 0),
+        unit TEXT CHECK (unit IN ('week', 'month', 'year')),
+        valid_days INTEGER CHECK (valid_days > 0),
+        page_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(page_ids)),
+        price_list_id TEXT REFERENCES price_lists(id) ON DELETE SET NULL,
+        form_id TEXT UNIQUE REFERENCES forms(id) ON DELETE SET NULL,
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        CHECK ((kind = 'membership') = (unit IS NOT NULL))
+      ) STRICT;
+      CREATE TABLE offer_sales (
+        id TEXT PRIMARY KEY,
+        offer_id TEXT NOT NULL REFERENCES offers(id),
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        visits INTEGER NOT NULL,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        recurring_id TEXT REFERENCES recurring_invoices(id) ON DELETE SET NULL,
+        starts_on TEXT NOT NULL,
+        ends_on TEXT,
+        reminded_at TEXT,
+        source_ref TEXT UNIQUE,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX offer_sales_contact ON offer_sales (contact_id);
+      CREATE TABLE offer_uses (
+        id TEXT PRIMARY KEY,
+        sale_id TEXT NOT NULL REFERENCES offer_sales(id) ON DELETE CASCADE,
+        booking_id TEXT UNIQUE REFERENCES bookings(id) ON DELETE CASCADE,
+        -- The first day of the period it counts in.
+        period TEXT NOT NULL,
+        note TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX offer_uses_sale ON offer_uses (sale_id, period);
+      CREATE TABLE gift_cards (
+        id TEXT PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        cents INTEGER NOT NULL CHECK (cents > 0),
+        currency TEXT NOT NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        to_name TEXT,
+        to_email TEXT,
+        message TEXT,
+        send_on TEXT NOT NULL,
+        sent_at TEXT,
+        ends_on TEXT,
+        stopped_at TEXT,
+        source_ref TEXT UNIQUE,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE gift_card_uses (
+        id TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL REFERENCES gift_cards(id),
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        cents INTEGER NOT NULL CHECK (cents > 0),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      -- A bank payment that Stripe has started but that has not landed yet.
+      CREATE TABLE payments_on_way (
+        session_id TEXT PRIMARY KEY,
+        invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+        cents INTEGER NOT NULL,
+        since TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE payments_on_way;
+      DROP TABLE gift_card_uses;
+      DROP TABLE gift_cards;
+      DROP TABLE offer_uses;
+      DROP TABLE offer_sales;
+      DROP TABLE offers;
+      DROP TABLE booking_cards;
+      DROP TABLE booking_papers;
+      DROP TABLE booking_waits;
+      ALTER TABLE bookings DROP COLUMN no_show_at;
+      ALTER TABLE bookings DROP COLUMN add_ons;
+      DROP TABLE booking_more;
+    `,
+  },
 ];

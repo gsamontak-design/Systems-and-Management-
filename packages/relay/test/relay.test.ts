@@ -31,7 +31,9 @@ import {
   findContactByEmail,
   openSealed,
   createBookingPage,
+  listWaits,
   publishBookingPages,
+  saveBookingMore,
   listBookings,
   sendBookingEmails,
   bookingCancelLink,
@@ -1065,6 +1067,52 @@ describe('booking pages on the relay', () => {
       [kimId, { 'Any <pets>?': 'Cat' }],
       [samId, { 'Any <pets>?': 'Dog' }],
     ]);
+  });
+
+  it('adds services to a visit and puts people on the waiting list', async () => {
+    const { ctx, env, base, fetchImpl } = await connected();
+    saveSettings(ctx, { publicBaseUrl: base, timezone: 'Europe/London' });
+    const p = createBookingPage(ctx, {
+      title: 'Cut',
+      slug: 'cut',
+      durationMinutes: 60,
+      availability: { days: [1, 2, 3, 4, 5], start: '09:00', end: '11:00' },
+    });
+    saveBookingMore(ctx, p.id, {
+      addOns: [{ name: 'Colour <x>', minutes: 60, price: 30 }],
+      waiting: true,
+      templateId: null,
+      noShowFee: 25,
+      freeCancelHours: 24,
+    });
+    await publishBookingPages(ctx, fetchImpl);
+    const url = `${base.slice(RELAY.length)}/book/cut`;
+    const longer = `${url}?add=${encodeURIComponent('Colour <x>')}`;
+    const plain = await (await call(env, url)).text();
+    expect(plain).toContain('Colour &lt;x&gt;, 60 minutes more, $30.00');
+    expect(plain).toContain('it costs $25.00');
+    expect(plain).toContain('2026-12-07T10:00');
+    const long = await (await call(env, longer)).text();
+    expect(long).toContain('120 minutes');
+    expect(long).toContain('2026-12-07T09:00');
+    expect(long).not.toContain('2026-12-07T10:00');
+    const post = (to: string, body: string) =>
+      call(env, to, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: `name=Ann&email=ann%40mail.example&${body}`,
+      });
+    const at = (h: string) => `start=${encodeURIComponent(`2026-12-07T${h}:00:00.000Z`)}`;
+    expect((await post(longer, at('10'))).status).toBe(400);
+    expect((await post(longer, at('09'))).status).toBe(200);
+    // The second hour is taken with it.
+    expect((await post(url, at('10'))).status).toBe(400);
+    expect((await post(url, 'do=wait&wait_day=2026-01-01')).status).toBe(400);
+    const listed = await post(url, 'do=wait&wait_day=2026-12-07&wait_part=morning');
+    expect(await listed.text()).toContain('on the list');
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(2);
+    expect(listBookings(ctx).map((b) => b.title)).toEqual(['Cut + Colour <x>']);
+    expect(listWaits(ctx)).toMatchObject([{ day: '2026-12-07', part: 'morning' }]);
   });
 
   it('shows free times, takes bookings and cancellations, and the app saves them', async () => {
