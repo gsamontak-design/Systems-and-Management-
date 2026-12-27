@@ -993,6 +993,10 @@ ol.list {
   border-color: transparent;
   border-bottom-right-radius: 6px;
 }
+.bubble.user .muted {
+  color: inherit;
+  opacity: 0.8;
+}
 .bubble.note {
   background: var(--warn-soft);
   border-color: transparent;
@@ -1781,7 +1785,7 @@ fieldset.choices legend {
   overflow: hidden;
 }
 .calendar-day.other {
-  opacity: 0.5;
+  opacity: 0.7;
 }
 .calendar-day.today {
   border-color: var(--accent);
