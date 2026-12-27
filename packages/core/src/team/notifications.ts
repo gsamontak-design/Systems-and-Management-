@@ -147,6 +147,11 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `Reminder: “${text(p.title, 'a task')}”${typeof p.dueText === 'string' ? `, due ${p.dueText}` : ''}`,
   'number.unusual': (_who, p) =>
     `${text(p.label, 'A number')} ${p.direction === 'down' ? 'dropped' : 'jumped'} on ${text(p.day, 'one day')}: ${text(p.value, 'unusual')}. That weekday usually has about ${text(p.usual, 'another number')}`,
+  'customer.waiting': (_who, p) =>
+    `${text(p.name, 'A customer')} has waited ${typeof p.minutes === 'number' ? formatMinutes(p.minutes) : 'long'} for an answer`,
+  'clock.forgotten': (_who, p) =>
+    `${text(p.name, 'Someone')} is still clocked in. Forgot to clock out?`,
+  'schedule.changed': (_who, p) => text(p.says, 'Your plan changed'),
   'team.mentioned': (who, p) =>
     `${typeof p.by === 'string' ? p.by : 'Someone'} mentioned you${
       who === 'Someone' ? '' : ` about ${who}`
@@ -179,7 +184,7 @@ export function listNotifications(
         WHERE u.id = @me AND (u.role IN ('owner', 'admin') OR r.permissions LIKE '%"configure"%'))
       WHEN e.type IN ('quote.approval_decided', 'marketing.approval_decided', 'change.approval_decided')
       THEN json_extract(e.properties, '$.requestedBy') IS @me
-      WHEN e.type IN ('task.reminder', 'plan.step', 'mail.assigned') AND json_extract(e.properties, '$.userId') IS NOT NULL
+      WHEN e.type IN ('task.reminder', 'plan.step', 'mail.assigned', 'clock.forgotten', 'schedule.changed') AND json_extract(e.properties, '$.userId') IS NOT NULL
       THEN json_extract(e.properties, '$.userId') = @me
       ELSE (c.id IS NULL OR c.owner_id IS NULL OR c.owner_id = @me) END)`;
   const rows = ctx.db

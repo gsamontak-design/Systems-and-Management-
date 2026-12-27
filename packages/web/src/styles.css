@@ -3465,3 +3465,53 @@ pre.code {
 .wrap-anywhere {
   overflow-wrap: anywhere;
 }
+
+/* The team's week: a column for each person, sideways by itself when there are many. */
+.team-week {
+  overflow-x: auto;
+}
+.team-week .table td {
+  min-width: 9rem;
+}
+.team-week .week-item {
+  margin-bottom: 0.35rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  font-size: 0.85rem;
+}
+.team-week .week-item[draggable='true'] {
+  cursor: grab;
+}
+.team-week .week-item.off,
+.team-week .week-item.blocked {
+  background: var(--accent-soft);
+}
+.team-week .week-item.shift {
+  border-style: dashed;
+  background: none;
+}
+.team-week .week-item .link {
+  text-align: start;
+}
+.cash-bars {
+  display: flex;
+  gap: 4px;
+  height: 160px;
+  margin: 0.5rem 0 1rem;
+}
+.cash-bars > span {
+  flex: 1;
+  position: relative;
+}
+.cash-bars > span > i {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 4px;
+  background: var(--c-green);
+}
+.cash-bars > span.low > i {
+  background: var(--c-pink);
+}

@@ -50,6 +50,7 @@ const CHANGES = new Set(
    replyToMail replyToText replyToSocial setAdConsent recordAge removeAgeCheck adjustPoints spendPoints
    addMailNote setMailOwner setMailStatus markMail ticketFromMail
    changePassword startTwoStep confirmTwoStep turnOffTwoStep seenNotifications setAway
+   punch askClockChange askShiftChange
    setWorkWeek addDayOff removeDayOff setPhoto
    setTimeZone setLanguage saveSignature startPasskey addPasskey removePasskey connectAiApp
    stopAiConnection createWrittenContract updateWrittenContract deleteWrittenContract

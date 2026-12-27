@@ -37,6 +37,9 @@ const PHONE_OPS = new Set([
   'missedCalls',
   'callInfo',
   'saveCallResult',
+  // The clock.
+  'myClock',
+  'punch',
   // Visits.
   'fieldJob',
   'tickCheck',

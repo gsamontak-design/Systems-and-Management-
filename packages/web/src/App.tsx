@@ -1,3 +1,7 @@
+import { Bills, CashFlowPage, JobProfitPage, QuoteReportPage } from './screens/BusinessMoney.js';
+import { Clock } from './screens/Clock.js';
+import { Shifts, TeamWeekPage } from './screens/TeamWeek.js';
+import { WhoWaits } from './screens/Waiting.js';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   Bell,
@@ -325,6 +329,10 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'ai-answers', label: 'AI answers', needs: 'aiAnswers', hidden: true, group: 'tickets' },
   { path: 'bookings', label: 'Bookings', needs: 'bookingPages', hidden: true, group: 'tickets' },
   { path: 'visits', label: 'Visits', needs: 'fieldJobs', hidden: true, group: 'tickets' },
+  { path: 'waiting', label: 'Who still waits', needs: 'whoWaits', hidden: true, group: 'tickets' },
+  { path: 'team-week', label: 'Week', needs: 'teamWeek', hidden: true, group: 'tickets' },
+  { path: 'shifts', label: 'Shifts', needs: 'shifts', hidden: true, group: 'tickets' },
+  { path: 'clock', label: 'Clock in and out', needs: 'myClock', hidden: true, group: 'tickets' },
   { path: 'targets', label: 'Targets', needs: 'servicePolicy', hidden: true, group: 'tickets' },
   {
     path: 'ticket-kinds',
@@ -380,6 +388,16 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     path: 'purchase-orders',
     label: 'Purchase orders',
     needs: 'purchaseOrders',
+    hidden: true,
+    group: 'money',
+  },
+  { path: 'bills', label: 'Bills to pay', needs: 'bills', hidden: true, group: 'money' },
+  { path: 'cash-flow', label: 'Cash flow', needs: 'cashFlow', hidden: true, group: 'money' },
+  { path: 'job-profit', label: 'Job profit', needs: 'jobProfits', hidden: true, group: 'money' },
+  {
+    path: 'quote-report',
+    label: 'Quote report',
+    needs: 'quoteReport',
     hidden: true,
     group: 'money',
   },
@@ -765,6 +783,30 @@ export function App() {
       break;
     case 'visits':
       page = id === undefined ? <Visits can={can} /> : <VisitPage id={id} can={can} />;
+      break;
+    case 'waiting':
+      page = <WhoWaits can={can} />;
+      break;
+    case 'team-week':
+      page = <TeamWeekPage can={can} />;
+      break;
+    case 'shifts':
+      page = <Shifts can={can} />;
+      break;
+    case 'clock':
+      page = <Clock can={can} />;
+      break;
+    case 'bills':
+      page = <Bills can={can} />;
+      break;
+    case 'cash-flow':
+      page = <CashFlowPage can={can} />;
+      break;
+    case 'job-profit':
+      page = <JobProfitPage can={can} />;
+      break;
+    case 'quote-report':
+      page = <QuoteReportPage can={can} />;
       break;
     case 'ticket-kinds':
       page = <TicketKinds can={can} />;

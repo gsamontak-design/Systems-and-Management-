@@ -22,6 +22,8 @@ export interface Expense {
   projectName: string | null;
   companyId: string | null;
   companyName: string | null;
+  /** The visit it was for. */
+  jobId: string | null;
   note: string | null;
   billable: boolean;
   invoiceId: string | null;
@@ -55,6 +57,7 @@ interface ExpenseRow {
   project_name: string | null;
   company_id: string | null;
   company_name: string | null;
+  job_id: string | null;
   note: string | null;
   billable: number;
   live_invoice_id: string | null;
@@ -84,6 +87,7 @@ const fromRow = (r: ExpenseRow): Expense => ({
   projectName: r.project_name,
   companyId: r.company_id,
   companyName: r.company_name,
+  jobId: r.job_id,
   note: r.note,
   billable: r.billable === 1,
   invoiceId: r.live_invoice_id,
@@ -126,6 +130,7 @@ const updateSchema = z
     supplierId: z.string().min(1).nullable(),
     projectId: z.string().min(1).nullable(),
     companyId: z.string().min(1).nullable(),
+    jobId: z.string().min(1).nullable(),
     note: z.string().trim().max(2000).nullable(),
     billable: z.boolean(),
   })
@@ -145,6 +150,13 @@ function checkLinks(ctx: Ctx, v: UpdateExpenseInput): void {
   if (v.supplierId != null) getSupplier(ctx, v.supplierId);
   if (v.projectId != null) getProject(ctx, v.projectId);
   if (v.companyId != null) getCompany(ctx, v.companyId);
+  // Asked here, not through fieldJobs.ts: that file would load this one before it is ready.
+  if (
+    v.jobId != null &&
+    ctx.db.prepare('SELECT 1 FROM field_jobs WHERE id = ?').get(v.jobId) === undefined
+  ) {
+    throw notFound('visit', v.jobId);
+  }
 }
 
 export function createExpense(ctx: Ctx, input: CreateExpenseInput): Expense {
@@ -158,8 +170,8 @@ export function createExpense(ctx: Ctx, input: CreateExpenseInput): Expense {
   ctx.db
     .prepare(
       `INSERT INTO expenses (id, amount_cents, currency, spent_on, category, supplier_id, project_id,
-         company_id, note, billable, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         company_id, job_id, note, billable, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -170,6 +182,7 @@ export function createExpense(ctx: Ctx, input: CreateExpenseInput): Expense {
       v.supplierId ?? null,
       v.projectId ?? null,
       companyId,
+      v.jobId ?? null,
       v.note ?? null,
       v.billable === true ? 1 : 0,
       at,
@@ -198,7 +211,7 @@ export function updateExpense(ctx: Ctx, id: string, patch: UpdateExpenseInput): 
   ctx.db
     .prepare(
       `UPDATE expenses SET amount_cents = ?, currency = ?, spent_on = ?, category = ?, supplier_id = ?,
-         project_id = ?, company_id = ?, note = ?, billable = ?, updated_at = ? WHERE id = ?`,
+         project_id = ?, company_id = ?, job_id = ?, note = ?, billable = ?, updated_at = ? WHERE id = ?`,
     )
     .run(
       cents,
@@ -208,6 +221,7 @@ export function updateExpense(ctx: Ctx, id: string, patch: UpdateExpenseInput): 
       next.supplierId,
       next.projectId,
       next.companyId,
+      next.jobId,
       next.note,
       next.billable ? 1 : 0,
       timestamp(ctx),

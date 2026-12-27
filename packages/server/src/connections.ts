@@ -38,6 +38,8 @@ import {
   readsDiscord,
   hasFeeds,
   checkOverdueInvoices,
+  remindClockOut,
+  warnWhoWaits,
   checkServiceTargets,
   expireQuotes,
   chargeLateFees,
@@ -793,6 +795,8 @@ export function createBackground(
       openRecurringTickets(ctx);
       remindGuests(ctx);
       checkServiceTargets(ctx);
+      warnWhoWaits(ctx);
+      remindClockOut(ctx);
       takeDueReminders(ctx);
       clearOldAiQuestions(ctx);
       tidyAiVisitors(ctx);

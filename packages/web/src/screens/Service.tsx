@@ -42,12 +42,16 @@ export function SupportTabs({ current, can }: { current: string; can: Can }) {
       current={current}
       tabs={[
         { path: 'tickets', label: 'Tickets' },
+        { path: 'waiting', label: 'Who still waits', show: can('whoWaits') },
         { path: 'inbox', label: 'Team inbox', show: can('inbox') },
         { path: 'chats', label: 'Website chat', show: can('chats') },
         { path: 'ai-answers', label: 'AI answers', show: can('aiAnswers') },
         { path: 'help', label: 'Help centre', show: can('articles') },
         { path: 'bookings', label: 'Bookings', show: can('bookingPages') },
         { path: 'visits', label: 'Visits', show: can('fieldJobs') },
+        { path: 'team-week', label: 'Week', show: can('teamWeek') },
+        { path: 'shifts', label: 'Shifts', show: can('shifts') },
+        { path: 'clock', label: 'Clock', show: can('myClock') },
         { path: 'targets', label: 'Response targets', show: can('servicePolicy') },
         { path: 'ticket-kinds', label: 'Kinds of ticket', show: can('ticketTypes') },
         { path: 'ticket-templates', label: 'Templates', show: can('ticketTemplates') },

@@ -108,6 +108,12 @@ export function worksOn(
     'SELECT 1 FROM days_off WHERE user_id = ? AND from_on <= ? AND until_on >= ?',
   ).get(userId, day, day);
   if (off !== undefined) return false;
+  const shifts = shiftsOn(ctx, userId, day);
+  if (shifts !== null) {
+    return shifts.some(
+      (s) => at === undefined || (at.from >= minutes(s.start) && at.until <= minutes(s.end)),
+    );
+  }
   const week = getWorkWeek(ctx, userId);
   if (week === null) return true;
   const hours = week[new Date(`${day}T00:00:00Z`).getUTCDay()] ?? null;
@@ -134,3 +140,13 @@ export function setPhoto(ctx: Ctx, userId: string, photo: string | null): void {
 export const getPhoto = (ctx: Ctx, userId: string): string | null =>
   (ctx.db.prepare('SELECT photo FROM users WHERE id = ?').pluck().get(userId) as
     string | null | undefined) ?? null;
+
+/** The shifts of a day for someone, or null in a week (from Monday) where they have none planned. */
+function shiftsOn(ctx: Ctx, userId: string, day: string): { start: string; end: string }[] | null {
+  const week = hot(
+    ctx,
+    `SELECT day, start_at AS start, end_at AS "end" FROM shifts
+     WHERE user_id = ? AND day BETWEEN date(?, 'weekday 0', '-6 days') AND date(?, 'weekday 0')`,
+  ).all(userId, day, day) as { day: string; start: string; end: string }[];
+  return week.length === 0 ? null : week.filter((s) => s.day === day);
+}

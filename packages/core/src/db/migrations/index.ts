@@ -5302,4 +5302,85 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE field_jobs DROP COLUMN lines;
     `,
   },
+  {
+    version: 91,
+    name: 'run_the_business',
+    up: `
+      -- Bills the business has to pay.
+      CREATE TABLE bills (
+        id TEXT PRIMARY KEY,
+        supplier_id TEXT REFERENCES suppliers(id) ON DELETE SET NULL,
+        payee TEXT NOT NULL CHECK (length(trim(payee)) > 0),
+        amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+        currency TEXT NOT NULL,
+        due_on TEXT NOT NULL,
+        reference TEXT,
+        category TEXT NOT NULL,
+        note TEXT,
+        repeats TEXT CHECK (repeats IN ('week', 'month', 'year')),
+        purchase_order_id TEXT REFERENCES purchase_orders(id) ON DELETE SET NULL,
+        paid_on TEXT,
+        expense_id TEXT REFERENCES expenses(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX bills_due ON bills(paid_on, due_on);
+      -- What a job cost: people's hours and what was spent on a visit.
+      ALTER TABLE users ADD COLUMN hour_cost_cents INTEGER CHECK (hour_cost_cents >= 0);
+      ALTER TABLE expenses ADD COLUMN job_id TEXT REFERENCES field_jobs(id) ON DELETE SET NULL;
+      CREATE TABLE clock_entries (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        -- Empty for a time that was never clocked and waits for a yes.
+        in_at TEXT NOT NULL,
+        out_at TEXT,
+        break_minutes INTEGER NOT NULL DEFAULT 0 CHECK (break_minutes >= 0),
+        break_since TEXT,
+        asked TEXT CHECK (asked IS NULL OR json_valid(asked)),
+        reminded INTEGER NOT NULL DEFAULT 0 CHECK (reminded IN (0, 1))
+      ) STRICT;
+      CREATE INDEX clock_entries_time ON clock_entries(in_at);
+      CREATE UNIQUE INDEX clock_entries_now ON clock_entries(user_id)
+        WHERE out_at IS NULL AND in_at <> '';
+      CREATE TABLE shifts (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        day TEXT NOT NULL,
+        start_at TEXT NOT NULL,
+        end_at TEXT NOT NULL,
+        note TEXT,
+        CHECK (start_at < end_at)
+      ) STRICT;
+      CREATE INDEX shifts_user ON shifts(user_id, day);
+      CREATE INDEX shifts_day ON shifts(day);
+      CREATE TABLE shift_requests (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('give', 'off')),
+        shift_id TEXT REFERENCES shifts(id) ON DELETE CASCADE,
+        to_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+        from_on TEXT,
+        until_on TEXT,
+        note TEXT
+      ) STRICT;
+      -- Tips belong to whoever did the work; they are not sales and carry no tax.
+      CREATE TABLE tips (
+        id TEXT PRIMARY KEY,
+        reference TEXT NOT NULL UNIQUE,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+        currency TEXT NOT NULL,
+        paid_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE tips;
+      DROP TABLE shift_requests;
+      DROP TABLE shifts;
+      DROP TABLE clock_entries;
+      ALTER TABLE expenses DROP COLUMN job_id;
+      ALTER TABLE users DROP COLUMN hour_cost_cents;
+      DROP TABLE bills;
+    `,
+  },
 ];

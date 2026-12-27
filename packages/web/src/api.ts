@@ -868,6 +868,7 @@ export interface Expense {
   projectName: string | null;
   companyId: string | null;
   companyName: string | null;
+  jobId: string | null;
   note: string | null;
   billable: boolean;
   invoiceId: string | null;
