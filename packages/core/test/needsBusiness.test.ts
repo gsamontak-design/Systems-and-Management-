@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addDayOff,
-  blockTime,
   NOTIFY_TYPES,
   recordEvent,
   actorFor,
