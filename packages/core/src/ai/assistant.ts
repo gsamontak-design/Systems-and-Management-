@@ -188,7 +188,7 @@ export function toolbox(registry: ActionRegistry): Map<string, AiTool> {
 export async function warmAssistant(
   ctx: Ctx,
   model: ChatModel,
-  options: { registry?: ActionRegistry; apps?: boolean } = {},
+  options: { registry?: ActionRegistry; apps?: boolean; ifUnread?: boolean } = {},
 ): Promise<void> {
   assertAiOn(ctx);
   const registry = options.registry ?? builtInActions();
@@ -203,6 +203,7 @@ export async function warmAssistant(
       tools: [...toolSpecs([...toolsOn(ctx, own).values()]), ...apps.map((a) => a.spec)],
       maxTokens: 1,
       keep: true,
+      ...(options.ifUnread === true ? { ifUnread: true } : {}),
     },
   );
 }
