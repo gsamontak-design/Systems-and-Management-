@@ -5547,6 +5547,21 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE bookings ADD COLUMN branch_id TEXT REFERENCES branches(id);
       ALTER TABLE field_jobs ADD COLUMN branch_id TEXT REFERENCES branches(id);
       ALTER TABLE invoices ADD COLUMN branch_id TEXT REFERENCES branches(id);
+      -- What comes from something of one place belongs to it, unless someone says otherwise.
+      CREATE TRIGGER booking_branch AFTER INSERT ON bookings WHEN NEW.branch_id IS NULL BEGIN
+        UPDATE bookings SET branch_id = (SELECT branch_id FROM booking_pages WHERE id = NEW.page_id)
+        WHERE id = NEW.id;
+      END;
+      CREATE TRIGGER job_branch AFTER INSERT ON field_jobs WHEN NEW.branch_id IS NULL BEGIN
+        UPDATE field_jobs SET branch_id = coalesce(
+          (SELECT branch_id FROM bookings WHERE id = NEW.booking_id),
+          (SELECT max(branch_id) FROM branch_people WHERE user_id = NEW.user_id HAVING count(*) = 1))
+        WHERE id = NEW.id;
+      END;
+      CREATE TRIGGER invoice_branch AFTER UPDATE OF invoice_id ON field_jobs
+      WHEN NEW.invoice_id IS NOT NULL BEGIN
+        UPDATE invoices SET branch_id = NEW.branch_id WHERE id = NEW.invoice_id AND branch_id IS NULL;
+      END;
       -- A visit done by someone outside the business, who works through a link without a login.
       CREATE TABLE job_helpers (
         job_id TEXT PRIMARY KEY REFERENCES field_jobs(id) ON DELETE CASCADE,
@@ -5556,12 +5571,17 @@ export const migrations: readonly Migration[] = [
         status TEXT NOT NULL DEFAULT 'asked' CHECK (status IN ('asked', 'accepted', 'declined', 'finished')),
         note TEXT,
         bill_id TEXT,
+        -- Photos that still wait on the relay.
+        files TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(files)),
         answered_at TEXT,
         created_at TEXT NOT NULL
       ) STRICT;
     `,
     down: `
       DROP TABLE job_helpers;
+      DROP TRIGGER invoice_branch;
+      DROP TRIGGER job_branch;
+      DROP TRIGGER booking_branch;
       ALTER TABLE invoices DROP COLUMN branch_id;
       ALTER TABLE field_jobs DROP COLUMN branch_id;
       ALTER TABLE bookings DROP COLUMN branch_id;

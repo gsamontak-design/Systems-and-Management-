@@ -142,8 +142,14 @@ export function updateBill(ctx: Ctx, id: string, patch: Partial<BillInput>): Bil
 export function payBill(ctx: Ctx, id: string, paidOn?: string): { bill: Bill; next: Bill | null } {
   const bill = unpaid(ctx, id);
   const on = parseInput(z.iso.date().default(businessToday(ctx)), paidOn, 'day');
+  // What a helper from outside did is a cost of that visit.
+  const jobId = ctx.db
+    .prepare('SELECT job_id FROM job_helpers WHERE bill_id = ?')
+    .pluck()
+    .get(id) as string | undefined;
   return ctx.db.transaction(() => {
     const expense = createExpense(ctx, {
+      ...(jobId === undefined ? {} : { jobId }),
       amount: bill.amountCents / 100,
       currency: bill.currency,
       spentOn: on,

@@ -1,3 +1,4 @@
+import { UsTextsNote } from './UsTexts.js';
 import { useEffect, useState } from 'react';
 import { AiDraftButton } from './AiDraft.js';
 import { call, money, when } from '../api.js';
@@ -136,6 +137,7 @@ export function TextCampaigns({ can }: { can: Can }) {
         ) : null
       ) : (
         <>
+          <UsTextsNote />
           {data.data.connected ? null : (
             <p className="muted">
               Texts are sent through your own Twilio account. You can write one now, and connect

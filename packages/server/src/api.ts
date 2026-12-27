@@ -224,6 +224,7 @@ import { safetyOps } from './ops/safety.js';
 import { automationMoreOps } from './ops/automationMore.js';
 import { stockPlaceOps } from './ops/stockPlaces.js';
 import { agentOps, mcpDeps } from './ops/agents.js';
+import { smallTeamOps } from './ops/smallTeams.js';
 import { easeOps } from './ops/ease.js';
 import { startOps } from './ops/start.js';
 import { aiChatOps } from './ops/aiChat.js';
@@ -438,6 +439,7 @@ export const OPERATIONS: Record<string, Operation> = {
   ...agentOps,
   ...startOps,
   ...easeOps,
+  ...smallTeamOps,
   ...logOps,
   // ---- You and the business ----
   me: {
@@ -1070,6 +1072,10 @@ export const OPERATIONS: Record<string, Operation> = {
     permission: 'configure',
     run: (c, a, { options }) =>
       connections(options).addMailbox(c, obj(a, 'mailbox'), as(obj(a, 'about'))),
+  },
+  addMailService: {
+    permission: 'configure',
+    run: (c, a, { options }) => connections(options).addMailService(c, obj(a, 'service')),
   },
   removeMailbox: {
     permission: 'configure',

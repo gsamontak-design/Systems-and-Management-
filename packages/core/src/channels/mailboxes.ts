@@ -69,11 +69,11 @@ export function listMailboxes(ctx: Ctx): MailboxInfo[] {
     const saved =
       secret === null
         ? null
-        : (JSON.parse(secret) as { smtp?: { user?: string }; ownAccount?: string });
+        : (JSON.parse(secret) as { smtp?: { user?: string }; ownAccount?: string; from?: string });
     return {
       id,
       name: row?.name ?? 'Main mailbox',
-      email: saved?.smtp?.user ?? null,
+      email: saved?.from ?? saved?.smtp?.user ?? null,
       accountId: saved?.ownAccount ?? null,
       userId: row?.user_id ?? null,
       fromName: row?.from_name ?? null,

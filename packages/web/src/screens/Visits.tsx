@@ -1,3 +1,5 @@
+import { HelperCard } from './Helpers.js';
+import { BranchPick } from './Branches.js';
 import { useRef, useState, type PointerEvent } from 'react';
 import { boxTime, call, day, fileFrom, type Ticket } from '../api.js';
 import { ActionButton, SpecForm, type FieldSpec } from '../kit.js';
@@ -493,6 +495,10 @@ export function VisitPage({ id, can }: { id: string; can: Can }) {
           {v.details === null ? null : <p className="pre">{v.details}</p>}
         </Card>
       )}
+      {can('jobHelper') && v.status !== 'cancelled' ? (
+        <HelperCard key={v.status} id={id} planned={planned} can={can} />
+      ) : null}
+      <BranchPick kind="visit" id={id} can={can} />
       <OnMyWay visit={v} can={can} done={data.reload} />
       <VisitChecks visit={v} can={can} done={data.reload} />
       <Card title={`Photos (${String(v.photos.length)})`}>

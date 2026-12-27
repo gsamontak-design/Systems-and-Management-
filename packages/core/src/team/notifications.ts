@@ -151,6 +151,12 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `${text(p.name, 'A customer')} has waited ${typeof p.minutes === 'number' ? formatMinutes(p.minutes) : 'long'} for an answer`,
   'clock.forgotten': (_who, p) =>
     `${text(p.name, 'Someone')} is still clocked in. Forgot to clock out?`,
+  'helper.accepted': (_who, p) =>
+    `${text(p.name, 'A helper')} takes the visit “${text(p.title, '')}”`,
+  'helper.declined': (_who, p) =>
+    `${text(p.name, 'A helper')} can not do the visit “${text(p.title, '')}”. Ask someone else.`,
+  'helper.finished': (_who, p) =>
+    `${text(p.name, 'A helper')} finished the visit “${text(p.title, '')}”`,
   'morning.check': (_who, p) => `This morning’s check: ${text(p.says, 'look at Settings')}`,
   'schedule.changed': (_who, p) => text(p.says, 'Your plan changed'),
   'team.mentioned': (who, p) =>

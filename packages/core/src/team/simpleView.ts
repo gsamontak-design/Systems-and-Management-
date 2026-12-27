@@ -23,7 +23,11 @@ const viewSchema = z
   })
   .strict()
   .nullable();
-export interface SimpleView { kind: keyof typeof SIMPLE_VIEWS; pages: string[]; kept: string[] }
+export interface SimpleView {
+  kind: keyof typeof SIMPLE_VIEWS;
+  pages: string[];
+  kept: string[];
+}
 
 const key = (userId: string) => `simple_view:${userId}`;
 

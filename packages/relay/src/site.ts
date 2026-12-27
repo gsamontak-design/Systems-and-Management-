@@ -13,6 +13,7 @@ import {
   openPortal,
   CHECK_INFO,
   PAY_INFO,
+  HELPER_INFO,
   QUOTE_INFO,
   randomToken,
   safeEqual,
@@ -30,11 +31,13 @@ import {
   type HelpArticle,
   type LandingPageData,
   type PortalEntry,
+  type PortalTable,
   SERVICE_STATES,
   type SiteConfig,
   type SiteStore,
   type StatusPageData,
 } from './store.js';
+import { HELPER_PHOTOS, helperChecks, helperHtml, type HelperView } from './helperPage.js';
 import { MAX_FORM_FILES, readUploadForm, type UploadedFile } from './formUpload.js';
 import { downloadHeaders, fileKind, fileName, MAX_CHAT_FILE_BYTES, toBase64 } from './chatFiles.js';
 import { ownName, pickLanguage, putRight } from './helpWords.js';
@@ -303,6 +306,16 @@ async function openPortalFor(
   } catch {
     return null;
   }
+}
+
+const HELPER_GONE = '<h1>This link does not work any more</h1><p>Ask who sent it to you.</p>';
+
+/** The job a helper's link opens. */
+async function helperView(store: SiteStore, token: string, now: Date): Promise<HelperView | null> {
+  const entry = store.portalEntry(await sha256Hex(token), 'helpers');
+  if (entry === null || entry.expiresAt <= now.toISOString()) return null;
+  const plain = await openPortal(token, entry, HELPER_INFO);
+  return plain === null ? null : (JSON.parse(plain) as HelperView);
 }
 
 const CHECK_TITLE = 'Check an invoice or quote';
@@ -2290,6 +2303,74 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
     },
   },
   {
+    method: 'GET',
+    pattern: /^\/job\/([A-Za-z0-9_-]{32})$/,
+    run: async ({ store, now }, _config, token) => {
+      const view = await helperView(store, token, now());
+      return view === null
+        ? page(404, 'Link expired', HELPER_GONE)
+        : page(200, view.title, helperHtml(view));
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/job\/([A-Za-z0-9_-]{32})$/,
+    run: async (req, config, token) => {
+      const { request, store, now } = req;
+      const view = await helperView(store, token, now());
+      if (view === null) return page(404, 'Link expired', HELPER_GONE);
+      const again = (status: number, notice: string) =>
+        page(status, view.title, helperHtml(view, notice));
+      if (!(await allowed(req, 'file'))) return again(429, TOO_MANY);
+      const type = request.headers.get('content-type') ?? '';
+      let fields: Record<string, string>;
+      let files: UploadedFile[] = [];
+      if (type.includes('multipart/form-data')) {
+        const got = await readUploadForm(request, HELPER_PHOTOS);
+        if ('status' in got) return again(got.status, got.message);
+        fields = Object.fromEntries(got.entries);
+        files = got.files;
+      } else {
+        fields = parseFormFields(type, (await readLimited(request, 32 * 1024)) ?? '') ?? {};
+      }
+      const wanted = view.status === 'asked' ? ['accept', 'decline'] : ['finish'];
+      if (!wanted.includes(fields.do ?? '')) return again(400, 'Please choose a button');
+      if (files.some((f) => !/\.(jpe?g|png|webp|gif)$/i.test(f.name))) {
+        return again(415, 'Only photos can be sent here (JPG, PNG, WebP or GIF).');
+      }
+      const kept = files.map((f) => ({ ...f, id: randomToken(18) }));
+      const boxes: ArrayBuffer[] = [];
+      for (const f of kept) {
+        const inside = JSON.stringify({ name: f.name, data: toBase64(f.bytes) });
+        const box = JSON.stringify(await seal(config.publicKey, inside));
+        boxes.push(new TextEncoder().encode(box).buffer);
+      }
+      const sealed = await seal(
+        config.publicKey,
+        JSON.stringify({
+          token,
+          do: fields.do,
+          note: (fields.note ?? '').trim().slice(0, 5000),
+          checks: helperChecks(view, fields),
+          files: kept.map(({ key, id, name, bytes }) => ({ key, id, name, size: bytes.length })),
+        }),
+      );
+      const saved =
+        kept.every((f, i) => store.addPortalUpload(f.id, boxes[i] ?? new ArrayBuffer(0), now())) &&
+        store.push('helper', JSON.stringify(sealed), now().toISOString());
+      if (!saved) {
+        for (const f of kept) store.dropPortalUpload(f.id);
+        return again(503, 'That did not get through. Please try again later.');
+      }
+      const says = {
+        accept: ['Thank you!', 'We know you will do it. In a few minutes this same link shows the button to press when it is done.'],
+        decline: ['Thank you for telling us', 'We will ask someone else.'],
+        finish: ['Thank you, well done!', 'We got it. We take care of what you get for it.'],
+      }[fields.do as 'accept' | 'decline' | 'finish']; // prettier-ignore
+      return page(200, says[0] ?? '', `<h1>${says[0] ?? ''}</h1><p>${says[1] ?? ''}</p>`);
+    },
+  },
+  {
     method: 'POST',
     pattern: /^\/portal\/([A-Za-z0-9_-]{43})\/file$/,
     run: async (req, config, token) => {
@@ -2689,10 +2770,7 @@ async function ownerRoute(
     store.replaceHelp(title.trim(), articles as HelpArticle[]);
     return json(200, { ok: true, articles: articles.length });
   }
-  if (
-    request.method === 'PUT' &&
-    (path === '/portal' || path === '/quotes' || path === '/checks')
-  ) {
+  if (request.method === 'PUT' && ['/portal', '/quotes', '/checks', '/helpers'].includes(path)) {
     const raw = await readLimited(request, MAX_HELP_BYTES);
     if (raw === null) return fail(413, 'The portal is too big (3 MB at most)');
     const body = (() => {
@@ -2729,7 +2807,7 @@ async function ownerRoute(
         iv: e.iv,
         ct: e.ct,
       })),
-      path === '/quotes' ? 'quotes' : path === '/checks' ? 'checks' : 'portal',
+      path.slice(1) as PortalTable,
       body?.add === true,
     );
     store.forgetOldUploads(now());
@@ -2958,7 +3036,17 @@ async function ownerRoute(
     return json(200, {
       ok: true,
       forms: forms.length,
-      can: ['files', 'pays', 'cards', 'surveys', 'topics', 'checks', 'withdraw', 'reviews'],
+      can: [
+        'files',
+        'pays',
+        'cards',
+        'surveys',
+        'topics',
+        'checks',
+        'withdraw',
+        'reviews',
+        'helpers',
+      ],
     });
   }
   if (request.method === 'PUT' && path === '/booking') {

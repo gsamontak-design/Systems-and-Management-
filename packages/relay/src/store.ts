@@ -51,8 +51,10 @@ export const ITEM_KINDS = [
   'card',
   'ask',
   'topics',
+  'helper',
   'ai',
 ] as const;
+export type PortalTable = 'portal' | 'quotes' | 'checks' | 'helpers';
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
 export interface InboxItem {
@@ -320,6 +322,10 @@ export class SiteStore {
     sql.exec(
       `CREATE TABLE IF NOT EXISTS portal_files (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0)`,
     );
+    // Pages for helpers from outside the business, one per job.
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS helpers (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, iv TEXT NOT NULL, ct TEXT NOT NULL)`,
+    );
     sql.exec(`CREATE TABLE IF NOT EXISTS portal_uploads (id TEXT PRIMARY KEY, at TEXT NOT NULL)`);
     sql.exec(
       `CREATE TABLE IF NOT EXISTS help_versions (slug TEXT NOT NULL, language TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (slug, language))`,
@@ -530,7 +536,7 @@ export class SiteStore {
   /** Replaces every customer portal page (or quote page) with what the app published. */
   replacePortal(
     entries: PortalEntry[],
-    table: 'portal' | 'quotes' | 'checks' = 'portal',
+    table: PortalTable = 'portal',
     /** More pages next to the ones there, when they didn't fit in one go. */
     add = false,
   ): void {
@@ -546,7 +552,7 @@ export class SiteStore {
     }
   }
 
-  portalEntry(id: string, table: 'portal' | 'quotes' | 'checks' = 'portal'): PortalEntry | null {
+  portalEntry(id: string, table: PortalTable = 'portal'): PortalEntry | null {
     const r = this.sql
       .exec(`SELECT id, expires_at, iv, ct FROM ${table} WHERE id = ?`, id)
       .toArray()[0];

@@ -1,3 +1,4 @@
+import { CardScan } from './CardScan.js';
 import { useState } from 'react';
 import {
   call,
@@ -84,6 +85,7 @@ export function Contacts({ can }: { can: Can }) {
   const [owner, setOwner] = useState('');
   const [label, setLabel] = useState('');
   const [adding, setAdding] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const team = useTeam();
   const list = useLoad<Page<Contact>>('contacts', {
@@ -124,6 +126,16 @@ export function Contacts({ can }: { can: Can }) {
         </select>
         <OwnerFilter team={team} value={owner} onChange={setOwner} />
         <LabelFilter type="contact" value={label} onChange={setLabel} version={list.data} />
+        {can('createContact') && can('readCard') ? (
+          <button
+            type="button"
+            onClick={() => {
+              setScanning(true);
+            }}
+          >
+            Scan a card
+          </button>
+        ) : null}
         {can('createContact') ? (
           <button
             type="button"
@@ -137,6 +149,15 @@ export function Contacts({ can }: { can: Can }) {
         ) : null}
       </Header>
       <ContactTabs current="contacts" can={can} />
+      {scanning ? (
+        <CardScan
+          can={can}
+          onDone={(id) => {
+            setScanning(false);
+            if (id !== null) go(`/contacts/${id}`);
+          }}
+        />
+      ) : null}
       {adding ? (
         <NewContact
           onDone={(id) => {

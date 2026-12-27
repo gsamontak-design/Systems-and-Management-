@@ -430,6 +430,11 @@ export const GUIDES: Guide[] = [
         text: 'Saves a person from an email or a website to SAM with one click.',
       },
       {
+        path: 'places',
+        title: 'Your places',
+        text: 'For a business with more than one address: who works where, and how each place does.',
+      },
+      {
         path: 'copies',
         title: 'Copies and old data',
         text: 'A second, checked copy of everything in another place, rules for deleting old data, and a practice copy to try things in.',

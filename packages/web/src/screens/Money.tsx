@@ -1,3 +1,4 @@
+import { BranchPick } from './Branches.js';
 import { InvoicePoints } from './Rewards.js';
 import { GiftCardPay, PayOnWay } from './Prepaid.js';
 import { EInvoiceCard } from './EInvoice.js';
@@ -962,6 +963,7 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
         {inv.notes === null ? null : <p className="muted">{inv.notes}</p>}
       </Card>
       <InvoiceVisit id={id} can={can} />
+      <BranchPick kind="invoice" id={id} can={can} />
       <RecordFieldsCard type="invoice" id={id} can={can} />
       <Card title="Payments">
         {one.data.payments.length === 0 ? (

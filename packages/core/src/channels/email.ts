@@ -20,6 +20,7 @@ import {
 import { getEmailPicture, pictureIds } from './emailPictures.js';
 import { emailContent, sampleContent, type EmailContent } from './emailContent.js';
 import type { RecordChoice } from './recordFields.js';
+import { bulkSender, warmUpLimit } from './bulkMail.js';
 import { senderFor, type SendAs } from './mailboxes.js';
 import { signatureParts } from './signature.js';
 import { listTopics, topicBlocker } from './topics.js';
@@ -194,11 +195,13 @@ export function composeEmail(
   } = {},
 ): OutgoingEmail {
   const settings = requireSettings(ctx);
-  const sender = senderFor(ctx, settings, extra.sendAs);
+  const marketing = getTemplate(ctx, templateId).kind === 'marketing';
+  const sender =
+    (marketing && extra.sendAs === undefined ? bulkSender(ctx, settings) : null) ??
+    senderFor(ctx, settings, extra.sendAs);
   const answers = sender.replyTo ?? sender.from.address;
   const template = getTemplate(ctx, templateId);
   const contact = getContact(ctx, contactId);
-  const marketing = template.kind === 'marketing';
   const to = marketing ? marketingEmail(ctx, contact) : contact.email;
   if (to === null) throw new SamError('VALIDATION', 'The contact has no email address');
   const { source, subject } =
@@ -347,7 +350,8 @@ export function emailBlocker(
  * RetryLater with the time the next email may go; workflows simply wait until then.
  */
 function checkHourlyLimit(ctx: Ctx): void {
-  const limit = getSettings(ctx)?.emailsPerHour;
+  const limits = [getSettings(ctx)?.emailsPerHour, warmUpLimit(ctx)].filter((n) => n != null);
+  const limit = limits.length === 0 ? undefined : Math.min(...limits);
   if (limit === undefined) return;
   const since = new Date(ctx.now().getTime() - HOUR_MS).toISOString();
   const sent = ctx.db

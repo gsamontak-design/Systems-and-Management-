@@ -33,7 +33,12 @@ export const formPriceSchema = z
   .strict();
 export type FormPrice = z.infer<typeof formPriceSchema>;
 
-interface Question { key: string; type: string; label: string; options?: string[] | undefined }
+interface Question {
+  key: string;
+  type: string;
+  label: string;
+  options?: string[] | undefined;
+}
 
 export function checkFormPrice(
   ctx: Ctx,

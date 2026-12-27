@@ -1,3 +1,4 @@
+import { CallTips } from './CallTips.js';
 import { useEffect, useState } from 'react';
 import { call, downloadFrom, when } from '../api.js';
 import { Card, Empty, ErrorNote, Field, go, Header, Loading, useAction, useLoad } from '../ui.js';
@@ -492,6 +493,9 @@ export function CallNotePage({ id, can }: { id: string; can: Can }) {
       )}
       {n.transcript !== null && can('callNumbers') ? (
         <TalkNumbers key={n.transcript} noteId={id} />
+      ) : null}
+      {n.transcript !== null && can('coachCall') ? (
+        <CallTips key={`tips ${n.transcript}`} noteId={id} />
       ) : null}
       <Card title="What was said">
         {n.transcript === null && text === null ? (

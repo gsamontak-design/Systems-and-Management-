@@ -1,3 +1,4 @@
+import { Branches } from './screens/Branches.js';
 import { Bills, CashFlowPage, JobProfitPage, QuoteReportPage } from './screens/BusinessMoney.js';
 import { Clock } from './screens/Clock.js';
 import { Shifts, TeamWeekPage } from './screens/TeamWeek.js';
@@ -565,6 +566,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     hidden: true,
     group: 'settings',
   },
+  { path: 'places', label: 'Your places', needs: 'branches', hidden: true, group: 'settings' },
   { path: 'logs', label: 'Send logs', needs: 'logTargets', hidden: true, group: 'settings' },
   { path: 'activity', label: 'Activity', needs: 'activity' },
   { path: 'guide', label: 'Guide', needs: 'overview', hidden: true },
@@ -1022,6 +1024,9 @@ export function App() {
       break;
     case 'guide':
       page = <GuidePage about={id} allowed={new Set(allowed.map((m) => m.path))} key={id} />;
+      break;
+    case 'places':
+      page = <Branches can={can} />;
       break;
     case 'get-help':
       page = <GetHelp screen={id ?? 'home'} />;

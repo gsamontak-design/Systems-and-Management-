@@ -36,6 +36,8 @@ const SKILLS: [Parameters<typeof relayCan>[1], string][] = [
   ['cards', 'Business cards'],
   ['surveys', 'Your own surveys'],
   ['topics', 'Choosing email topics'],
+  ['reviews', 'Reviews on your website'],
+  ['helpers', 'Jobs for helpers from outside'],
 ];
 
 export interface OnlineFeatures {

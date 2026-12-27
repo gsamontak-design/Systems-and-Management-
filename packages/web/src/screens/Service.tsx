@@ -1,3 +1,4 @@
+import { BranchPick } from './Branches.js';
 import { CalendarAsksCard, CalendarCard, useVideoChoices, ZoomCard } from './CalendarSync.js';
 import { BlockedTimesCard } from './BlockedTimes.js';
 import { useState } from 'react';
@@ -1123,6 +1124,7 @@ export function BookingPageView({ id, can }: { id: string; can: Can }) {
         <CopyBox label="Booking link for customers" value={address} />
       )}
       {can('onlinePay') ? <OnlinePayCard target={{ pageId: page.id }} can={can} /> : null}
+      <BranchPick kind="page" id={page.id} can={can} done={data.reload} />
       {can('bookingMore') ? (
         <BookingMoreCard pageId={page.id} can={can} onChanged={data.reload} />
       ) : null}

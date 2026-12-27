@@ -20,7 +20,7 @@ export function isReview(v: unknown): v is ReviewData {
     typeof r.body === 'string' &&
     r.body.length <= 1000 &&
     /^\d{4}-\d{2}-\d{2}$/.test(String(r.reviewedOn)) &&
-    (r.url === null || (typeof r.url === 'string' && r.url.startsWith("https://")))
+    (r.url === null || (typeof r.url === 'string' && r.url.startsWith('https://')))
   );
 }
 
