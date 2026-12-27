@@ -43,6 +43,8 @@ export interface ChatOptions {
    * it read on disk, so the next start need not read it again.
    */
   keep?: boolean;
+  /** Does nothing when SAM's own engine already keeps what it read of these instructions. */
+  ifUnread?: boolean;
 }
 
 export interface ChatReply {

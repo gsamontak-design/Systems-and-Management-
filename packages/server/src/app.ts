@@ -14,6 +14,7 @@ import {
   fileState,
   tellAboutRecoveryCode,
   unlockWithStore,
+  warmAssistant,
   recommendedModel,
   resolveWorkspaceRoot,
   SamError,
@@ -111,7 +112,7 @@ export async function startApp(
     onError?: (error: unknown) => void;
     /** For tests: how outside services are reached. */
     deps?: ConnectionDeps;
-    /** When background jobs first run. Default within 5 seconds. */
+    /** When background jobs first run (default within 5 seconds) and the AI gets ready (20). */
     firstRunMs?: number;
     /**
      * SAM's own AI engine (llama-server inside SAM.app). Its model is kept in `dir`, by
@@ -290,6 +291,15 @@ export async function startApp(
       ...(options.firstRunMs === undefined ? {} : { firstRunMs: options.firstRunMs }),
     });
   }
+  // After an update SAM's instructions are new, and reading them takes a minute or two: done now,
+  // so nobody waits for it with a question. It is skipped when they were read before.
+  const ready = setTimeout(() => {
+    const { light, otherEngine } = reachSettings(ctx);
+    const may = aiStopped(ctx) === null && !light && !otherEngine;
+    if (engine?.status().downloaded !== true || model === null || !may) return;
+    void warmAssistant(ctx, model, { registry, apps: true, ifUnread: true }).catch(() => undefined);
+  }, options.firstRunMs ?? 20_000);
+  ready.unref();
   // Opens only what the owner switched on; with everything off this does nothing.
   void outside.sync().catch(report);
   const { port } = server.address() as AddressInfo;
@@ -302,6 +312,7 @@ export async function startApp(
     stop: () =>
       new Promise<void>((resolve) => {
         if (retry !== null) clearInterval(retry);
+        clearTimeout(ready);
         background.stop();
         staysOn.stop();
         practice.close();

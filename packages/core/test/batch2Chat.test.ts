@@ -591,6 +591,7 @@ describe('the writing style', () => {
 });
 
 describe('what the engine has read is kept for the next start', () => {
+  let late = false;
   /** An engine whose reading lands in a file, as llama-server does it. */
   function engineWith(dir: string, slotOk: () => boolean) {
     const calls: string[] = [];
@@ -616,6 +617,7 @@ describe('what the engine has read is kept for the next start', () => {
         if (action === undefined) {
           return Promise.resolve(Response.json({ choices: [{ message: { content: 'Hi' } }] }));
         }
+        if (late) return Promise.reject(new DOMException('too late', 'TimeoutError'));
         if (!slotOk()) return Promise.reject(new Error('broken'));
         const { filename } = JSON.parse(init?.body as string) as { filename: string };
         if (action === 'save') writeFileSync(join(dir, 'read', filename), 'x');
@@ -647,7 +649,22 @@ describe('what the engine has read is kept for the next start', () => {
     const second = engineWith(dir, () => ok);
     await askAssistant(ctx, second.engine.chatModel, 'Hello');
     expect(second.calls).toEqual(['restore', 'chat']);
+    // Another job's instructions push SAM's own out; they come back from the file, not by reading.
+    await second.engine.chatModel.chat([{ role: 'system', content: 'Another job' }]);
+    await askAssistant(ctx, second.engine.chatModel, 'Hello');
+    await askAssistant(ctx, second.engine.chatModel, 'Hello again');
+    expect(second.calls.slice(2)).toEqual(['chat', 'restore', 'chat', 'chat']);
+    // An engine too busy to answer in time does not cost the kept file.
+    late = true;
+    await second.engine.chatModel.chat([{ role: 'system', content: 'Another job' }]);
+    await askAssistant(ctx, second.engine.chatModel, 'Hello');
+    late = false;
+    expect(readdirSync(join(dir, 'read'))).toEqual(kept);
+    // Getting ready after an update costs nothing when it is all kept already.
     await second.engine.stop();
+    await warmAssistant(ctx, second.engine.chatModel, { ifUnread: true });
+    expect(second.calls).toHaveLength(9);
+    expect(second.engine.status().running).toBe(false);
 
     ok = false;
     const third = engineWith(dir, () => ok);

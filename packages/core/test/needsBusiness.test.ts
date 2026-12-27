@@ -5,9 +5,11 @@ import {
   NOTIFY_TYPES,
   recordEvent,
   actorFor,
+  addDayOff,
   addShift,
   askClockChange,
   askShiftChange,
+  blockTime,
   bookSlot,
   availableSlots,
   cashFlow,
@@ -421,6 +423,36 @@ describe('the week of the team (need 48)', () => {
       ['visit', '2026-12-09', 660, true],
       ['booking', '2026-12-09', 690, true],
     ]);
+  });
+
+  it('shows blocked times over several days, days off and shifts, and what they clash with', () => {
+    const { ctx, kim, boss } = setup();
+    const j = createFieldJob(ctx, { title: 'Fix', day: '2026-12-08', atTime: '10:00', userId: kim.id }); // prettier-ignore
+    const any = createFieldJob(ctx, { title: 'Any time', day: '2026-12-10', userId: boss.id });
+    // The whole business is shut from Tuesday 9:00 to Thursday 0:00; the boss is off on Thursday.
+    blockTime(ctx, { userId: null, start: '2026-12-08T09:00:00Z', end: '2026-12-10T00:00:00Z' });
+    addDayOff(ctx, boss.id, { from: '2026-12-10', until: '2026-12-10' });
+    addShift(ctx, { userId: kim.id, day: '2026-12-08', start: '09:00', end: '17:00' });
+    const seen = (day: string) =>
+      teamWeek(ctx, '2026-12-07')
+        .items.filter((i) => i.day === day)
+        .map((i) => [i.kind, i.userId, i.from, i.until, i.title, i.clash]);
+    expect(seen('2026-12-08')).toEqual([
+      ['visit', kim.id, 600, 660, 'Fix', true],
+      ['blocked', null, 540, 1440, 'Blocked', false],
+      ['shift', kim.id, 540, 1020, 'Shift', false],
+    ]);
+    expect(seen('2026-12-09')).toEqual([['blocked', null, 0, 1440, 'Blocked', false]]);
+    expect(seen('2026-12-10')).toEqual([
+      ['visit', boss.id, null, null, 'Any time', true],
+      ['off', boss.id, null, null, 'Day off', false],
+    ]);
+    // Moved to nobody yet, at the same time: the one who had it hears so.
+    moveOnWeek(ctx, { kind: 'visit', id: j.id, userId: null, day: '2026-12-11' });
+    expect(getFieldJob(ctx, j.id)).toMatchObject({ userId: null, atTime: '10:00' });
+    expect(listNotifications(ctx, kim.id).items[0]?.text).toBe('“Fix” went to nobody yet');
+    expect(teamWeek(ctx, '2026-12-11', 1).items).toMatchObject([{ id: j.id, clash: false }]);
+    expect(getFieldJob(ctx, any.id).atTime).toBeNull();
   });
 });
 
