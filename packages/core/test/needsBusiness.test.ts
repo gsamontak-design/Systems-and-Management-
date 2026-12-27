@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addDayOff,
+  blockTime,
+  NOTIFY_TYPES,
+  recordEvent,
   actorFor,
   addShift,
   askClockChange,
@@ -418,4 +422,58 @@ describe('the week of the team (need 48)', () => {
       ['booking', '2026-12-09', 690, true],
     ]);
   });
+});
+
+it('puts shifts, days off and blocked times beside the visits, and sees who can’t be there', () => {
+  const { ctx, kim } = setup();
+  const visit = (day: string, atTime: string | null) =>
+    createFieldJob(ctx, { title: day, day, atTime, userId: kim.id });
+  visit('2026-12-08', null);
+  visit('2026-12-10', '01:00');
+  visit('2026-12-11', '01:00');
+  createFieldJob(ctx, { title: 'Nobody', day: '2026-12-08' });
+  // Only noted afterwards: SAM refuses a visit on a day someone is away.
+  addShift(ctx, { userId: kim.id, day: '2026-12-07', start: '10:00', end: '14:00' });
+  addDayOff(ctx, kim.id, { from: '2026-12-08', until: '2026-12-08' });
+  blockTime(ctx, { userId: null, start: '2026-12-09T22:00:00.000Z', end: '2026-12-10T02:00:00.000Z', note: null }); // prettier-ignore
+  const all = teamWeek(ctx, '2026-12-07').items;
+  const of = (kind: string) =>
+    all.filter((i) => i.kind === kind).map((i) => [i.day, i.from, i.until, i.clash]);
+  expect(of('off')).toEqual([['2026-12-08', null, null, false]]);
+  expect(of('shift')).toEqual([['2026-12-07', 600, 840, false]]);
+  // A blocked time over midnight is on both days.
+  expect(of('blocked')).toEqual([
+    ['2026-12-09', 1320, 1440, false],
+    ['2026-12-10', 0, 120, false],
+  ]);
+  expect(
+    Object.fromEntries(all.filter((i) => i.kind === 'visit').map((i) => [i.title, i.clash])),
+  ).toEqual({
+    '2026-12-08': true,
+    Nobody: false,
+    '2026-12-10': true,
+    '2026-12-11': false,
+  });
+});
+
+it('has a readable sentence for every kind of notification, also when details are missing', () => {
+  const { ctx, boss } = setup();
+  const ann = createContact(ctx, { firstName: 'Ann' });
+  const said = (contactId: string | null, properties: Record<string, unknown>) => {
+    for (const type of NOTIFY_TYPES) {
+      recordEvent(ctx, { type, source: 'system', properties, ...(contactId === null ? { anonymousId: 'x' } : { contactId }) }); // prettier-ignore
+    }
+    return listNotifications(ctx, boss.id, 200).items.map((i) => i.text);
+  };
+  const bare = said(null, { userIds: [boss.id], requestedBy: boss.id });
+  const words = 'message formName by form number title label reason note name stage companyName for renewsOn endsOn company says step deal subject before now reference day value usual preview'; // prettier-ignore
+  const full = said(ann.id, {
+    ...Object.fromEntries(words.split(' ').map((k) => [k, `the ${k}`])),
+    ...{ userIds: [boss.id], requestedBy: boss.id, userId: boss.id, decision: 'approved' },
+    ...{ days: 3, leftMinutes: 60, left: 1, onHand: 2, minutes: 90, done: true, kind: 'page' },
+    ...{ dueAt: '2026-12-08T09:00:00.000Z', direction: 'down' },
+  });
+  expect(bare).toHaveLength(NOTIFY_TYPES.length);
+  expect(full.length).toBeGreaterThan(NOTIFY_TYPES.length);
+  for (const t of [...bare, ...full]) expect(t).not.toMatch(/undefined|null|NaN|\[object|^\s*$/);
 });

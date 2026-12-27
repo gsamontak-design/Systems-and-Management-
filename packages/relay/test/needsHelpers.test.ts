@@ -18,6 +18,7 @@ import {
   takeHelperOff,
   type OutgoingEmail,
 } from '@sam/core';
+import { helperChecks, helperHtml, type HelperView } from '../src/helperPage.js';
 import { connected } from './batch4Forms.helpers.js';
 
 const PNG = Buffer.from(
@@ -114,4 +115,25 @@ it('stops the link when the helper is taken off, and tells when a finished visit
   expect(() => {
     takeHelperOff(ctx, job.id);
   }).toThrow('finished');
+});
+
+it('shows a helper only what is known, and reads back what they ticked and read off', () => {
+  const view: HelperView = {
+    ...{ business: 'Bloom', title: 'Boiler', when: 'Today', pay: '£80', status: 'accepted' },
+    ...{ address: null, details: null, customer: 'Bo', phone: null },
+    checks: [
+      { text: 'Pressure', required: true, needs: 'reading' },
+      { text: 'Picture', required: false, needs: 'photo' },
+    ],
+  };
+  const page = helperHtml(view, 'Add <it>');
+  expect(page).toContain('Add &lt;it&gt;');
+  expect(page).toContain('aria-label="Pressure: what you read off"');
+  expect(page).toContain('Picture (add a photo below) (optional)');
+  expect(page).not.toMatch(/Where|tel:|What to do/);
+  expect(helperHtml({ ...view, customer: null })).not.toContain('Customer');
+  expect(helperChecks(view, { check0: '1', reading0: ' 1.5 bar ', reading1: 'x' })).toEqual([
+    { index: 0, reading: '1.5 bar' },
+  ]);
+  expect(helperChecks(view, { check1: '1' })).toEqual([{ index: 1, reading: '' }]);
 });
