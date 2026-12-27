@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { memberPriceList } from './prepaid.js';
 import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
@@ -137,14 +138,19 @@ export function customerPrice(
   const own = ctx.db
     .prepare(
       `SELECT l.name, l.currency, x.unit_price_cents AS cents
-       FROM companies co JOIN price_lists l ON l.id = co.price_list_id
-       JOIN price_list_prices x ON x.list_id = l.id
-       WHERE co.id = coalesce(?, (SELECT company_id FROM contacts WHERE id = ?))
+       FROM price_lists l JOIN price_list_prices x ON x.list_id = l.id
+       WHERE l.id = coalesce(?, (SELECT price_list_id FROM companies
+           WHERE id = coalesce(?, (SELECT company_id FROM contacts WHERE id = ?))))
          AND x.product_id = ? AND x.min_quantity <= ?
        ORDER BY x.min_quantity DESC LIMIT 1`,
     )
-    .get(customer.companyId ?? null, customer.contactId ?? null, product.id, quantity) as
-    { name: string; currency: string; cents: number } | undefined;
+    .get(
+      customer.contactId == null ? null : memberPriceList(ctx, customer.contactId),
+      customer.companyId ?? null,
+      customer.contactId ?? null,
+      product.id,
+      quantity,
+    ) as { name: string; currency: string; cents: number } | undefined;
   return own === undefined
     ? {
         unitPriceCents: convertCents(ctx, product.unitPriceCents, product.currency, currency),

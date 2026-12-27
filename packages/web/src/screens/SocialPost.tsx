@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { boxTime, call, saveFile, typedTime, when } from '../api.js';
-import { ActionButton } from '../kit.js';
+import { ActionButton, copyText } from '../kit.js';
 import {
   Badge,
   Card,
@@ -384,7 +384,7 @@ export function PostPage({ id, can }: { id: string; can: Can }) {
                 type="button"
                 onClick={() => {
                   const all = post.link === null ? post.text : `${post.text}\n\n${post.link}`;
-                  void navigator.clipboard.writeText(all).then(() => {
+                  void copyText(all).then(() => {
                     setCopied(true);
                   });
                 }}

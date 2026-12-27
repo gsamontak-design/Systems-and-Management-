@@ -147,6 +147,18 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `Reminder: “${text(p.title, 'a task')}”${typeof p.dueText === 'string' ? `, due ${p.dueText}` : ''}`,
   'number.unusual': (_who, p) =>
     `${text(p.label, 'A number')} ${p.direction === 'down' ? 'dropped' : 'jumped'} on ${text(p.day, 'one day')}: ${text(p.value, 'unusual')}. That weekday usually has about ${text(p.usual, 'another number')}`,
+  'customer.waiting': (_who, p) =>
+    `${text(p.name, 'A customer')} has waited ${typeof p.minutes === 'number' ? formatMinutes(p.minutes) : 'long'} for an answer`,
+  'clock.forgotten': (_who, p) =>
+    `${text(p.name, 'Someone')} is still clocked in. Forgot to clock out?`,
+  'helper.accepted': (_who, p) =>
+    `${text(p.name, 'A helper')} takes the visit “${text(p.title, '')}”`,
+  'helper.declined': (_who, p) =>
+    `${text(p.name, 'A helper')} can not do the visit “${text(p.title, '')}”. Ask someone else.`,
+  'helper.finished': (_who, p) =>
+    `${text(p.name, 'A helper')} finished the visit “${text(p.title, '')}”`,
+  'morning.check': (_who, p) => `This morning’s check: ${text(p.says, 'look at Settings')}`,
+  'schedule.changed': (_who, p) => text(p.says, 'Your plan changed'),
   'team.mentioned': (who, p) =>
     `${typeof p.by === 'string' ? p.by : 'Someone'} mentioned you${
       who === 'Someone' ? '' : ` about ${who}`
@@ -174,36 +186,41 @@ export function listNotifications(
   // whoever asked; everything else to the contact's owner (or all).
   const mine = `(CASE WHEN e.type = 'team.mentioned'
       THEN EXISTS (SELECT 1 FROM json_each(e.properties, '$.userIds') WHERE value = @me)
-      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested', 'number.unusual', 'data.locked', 'pay_details.changed')
+      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested', 'number.unusual', 'data.locked', 'pay_details.changed', 'morning.check')
       THEN EXISTS (SELECT 1 FROM users u LEFT JOIN roles r ON r.id = u.custom_role_id
         WHERE u.id = @me AND (u.role IN ('owner', 'admin') OR r.permissions LIKE '%"configure"%'))
       WHEN e.type IN ('quote.approval_decided', 'marketing.approval_decided', 'change.approval_decided')
       THEN json_extract(e.properties, '$.requestedBy') IS @me
-      WHEN e.type IN ('task.reminder', 'plan.step', 'mail.assigned') AND json_extract(e.properties, '$.userId') IS NOT NULL
+      WHEN e.type IN ('task.reminder', 'plan.step', 'mail.assigned', 'clock.forgotten', 'schedule.changed') AND json_extract(e.properties, '$.userId') IS NOT NULL
       THEN json_extract(e.properties, '$.userId') = @me
       ELSE (c.id IS NULL OR c.owner_id IS NULL OR c.owner_id = @me) END)`;
-  const rows = ctx.db
-    .prepare(
-      `SELECT e.id, e.type, e.contact_id, e.recorded_at, e.properties,
+  const most = Math.trunc(Math.min(Math.max(limit, 1), 200));
+  const latest = ctx.db.prepare(
+    `SELECT e.id, e.type, e.contact_id, e.recorded_at, e.properties,
               trim(coalesce(c.first_name, '') || ' ' || coalesce(c.last_name, '')) AS name, c.email
        FROM events e LEFT JOIN contacts c ON c.id = e.contact_id
-       WHERE e.type IN (${types}) AND ${mine}
+       WHERE e.type IN (${types}) AND e.recorded_at > ? AND ${mine}
        ORDER BY e.recorded_at DESC, e.id DESC LIMIT ?`,
-    )
-    .all(...NOTIFY_TYPES, Math.min(Math.max(limit, 1), 200), { me: userId }) as {
-    id: string;
-    type: string;
-    contact_id: string | null;
-    recorded_at: string;
-    properties: string;
-    name: string | null;
-    email: string | null;
-  }[];
+  );
+  const after = (since: string) =>
+    latest.all(...NOTIFY_TYPES, since, most, { me: userId }) as {
+      id: string;
+      type: string;
+      contact_id: string | null;
+      recorded_at: string;
+      properties: string;
+      name: string | null;
+      email: string | null;
+    }[];
+  // A busy business has enough in the last month; only a quiet one needs a look at everything.
+  const month = after(new Date(ctx.now().getTime() - 30 * 86_400_000).toISOString());
+  const rows = month.length === most ? month : after('');
   const newCount = (
     ctx.db
       .prepare(
-        `SELECT COUNT(*) AS n FROM events e LEFT JOIN contacts c ON c.id = e.contact_id
-         WHERE e.type IN (${types}) AND ${mine} AND e.recorded_at > ?`,
+        // shortcut: counts to 1,000 and stops, as the menu asks on every move; nobody reads more
+        `SELECT COUNT(*) AS n FROM (SELECT 1 FROM events e LEFT JOIN contacts c ON c.id = e.contact_id
+         WHERE e.type IN (${types}) AND ${mine} AND e.recorded_at > ? LIMIT 1000)`,
       )
       .get(...NOTIFY_TYPES, seen, { me: userId }) as { n: number }
   ).n;

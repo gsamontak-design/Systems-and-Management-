@@ -1,8 +1,11 @@
+import { BranchPick } from './Branches.js';
 import { InvoicePoints } from './Rewards.js';
+import { GiftCardPay, PayOnWay } from './Prepaid.js';
 import { EInvoiceCard } from './EInvoice.js';
 import { useState } from 'react';
 import { call, day, money, ownMoney, toShown, when, type Invoice, type Quote } from '../api.js';
-import { ActionButton, CopyBox, SpecForm, Tabs, type FieldSpec } from '../kit.js';
+import { ActionButton, CopyBox, SpecForm, Tabs, type FieldSpec, type FormValues } from '../kit.js';
+import { SmallPictureInput } from '../smallPicture.js';
 import {
   Badge,
   Card,
@@ -56,6 +59,12 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
         { path: 'suppliers', label: 'Suppliers', show: can('suppliers') },
         { path: 'purchase-orders', label: 'Purchase orders', show: can('purchaseOrders') },
         { path: 'expenses', label: 'Expenses', show: can('expenses') },
+        { path: 'bills', label: 'Bills to pay', show: can('bills') },
+        { path: 'cash-flow', label: 'Cash flow', show: can('cashFlow') },
+        { path: 'job-profit', label: 'Job profit', show: can('jobProfits') },
+        { path: 'quote-report', label: 'Quote report', show: can('quoteReport') },
+        { path: 'prepaid', label: 'Packs and memberships', show: can('prepaid') },
+        { path: 'gift-cards', label: 'Gift cards', show: can('giftCards') },
         { path: 'commission', label: 'Commission', show: can('commission') },
         { path: 'rewards', label: 'Rewards', show: can('loyalty') },
         { path: 'shops', label: 'Online shops', show: can('shops') },
@@ -136,6 +145,7 @@ interface Product {
   taxRateBp: number;
   costCents: number | null;
   active: boolean;
+  hasPicture: boolean;
 }
 
 interface Payment {
@@ -173,9 +183,47 @@ const tone = (status: string, overdue = false) =>
       ? 'good'
       : 'plain';
 
+/** The visit an invoice was made from. */
+function InvoiceVisit({ id, can }: { id: string; can: Can }) {
+  const visit = useLoad<{ id: string; title: string } | null>(
+    can('jobOfInvoice') ? 'jobOfInvoice' : null,
+    { invoiceId: id },
+  );
+  return visit.data === null ? null : (
+    <p>
+      For the visit <a href={`#/visits/${visit.data.id}`}>{visit.data.title}</a>
+    </p>
+  );
+}
+
+/** Sending it by text or WhatsApp, with the link to its page. */
+function TextButtons({
+  op,
+  id,
+  can,
+  done,
+}: {
+  op: 'textInvoice' | 'textQuote';
+  id: string;
+  can: Can;
+  done: () => void;
+}) {
+  if (!can(op)) return null;
+  return (
+    <>
+      <ActionButton label="Send by text" run={() => call(op, { id })} done={done} />
+      <ActionButton
+        label="Send by WhatsApp"
+        run={() => call(op, { id, via: 'whatsapp' })}
+        done={done}
+      />
+    </>
+  );
+}
+
 // ---------------------------------------------------------------- Lines
 
-interface LineDraft {
+export interface LineDraft {
   productId: string;
   name: string;
   quantity: string;
@@ -190,7 +238,7 @@ interface LineDraft {
   picked: boolean;
 }
 
-const blankLine = (): LineDraft => ({
+export const blankLine = (): LineDraft => ({
   productId: '',
   name: '',
   quantity: '1',
@@ -202,7 +250,7 @@ const blankLine = (): LineDraft => ({
   picked: false,
 });
 
-function toLines(drafts: LineDraft[]) {
+export function toLines(drafts: LineDraft[]) {
   return drafts
     .filter((d) => d.name.trim() !== '' || d.productId !== '')
     .map((d) => ({
@@ -238,11 +286,12 @@ const fromLine = (l: Line): LineDraft => ({
 });
 
 /** What is being sold: pick a product or type a line, with quantity, price and tax. */
-function LinesEditor({
+export function LinesEditor({
   lines,
   contactId = '',
   currency = '',
   choices = false,
+  canEmpty = false,
   onChange,
 }: {
   lines: LineDraft[];
@@ -251,6 +300,8 @@ function LinesEditor({
   currency?: string;
   /** A quote: each line can be left to the customer to pick. */
   choices?: boolean;
+  /** The last line can go too. */
+  canEmpty?: boolean;
   onChange: (lines: LineDraft[]) => void;
 }) {
   const products = useLoad<Product[]>('products');
@@ -406,7 +457,7 @@ function LinesEditor({
                   </td>
                 ) : null}
                 <td>
-                  {lines.length > 1 ? (
+                  {lines.length > 1 || canEmpty ? (
                     <button
                       type="button"
                       className="small"
@@ -610,12 +661,37 @@ function DocForm({
 
 // ---------------------------------------------------------------- Invoices
 
+const PAGE = 200;
+
+/** Under a long list: loads the next ones. */
+function ShowMore({
+  list,
+  latest,
+  more,
+}: {
+  list: unknown[];
+  latest: number;
+  more: (latest: number) => void;
+}) {
+  return list.length < latest ? null : (
+    <button
+      type="button"
+      onClick={() => {
+        more(latest + PAGE);
+      }}
+    >
+      Show older ones
+    </button>
+  );
+}
+
 export function Money({ can }: { can: Can }) {
   const [status, setStatus] = useState('');
-  const invoices = useLoad<Invoice[]>(
-    'invoices',
-    status === 'overdue' ? { overdue: true } : status === '' ? {} : { status },
-  );
+  const [latest, setLatest] = useState(PAGE);
+  const invoices = useLoad<Invoice[]>('invoices', {
+    latest,
+    ...(status === 'overdue' ? { overdue: true } : status === '' ? {} : { status }),
+  });
   const owed =
     useLoad<{ currency: string; openCents: number; overdueCents: number }[]>('receivables');
   const [adding, setAdding] = useState(false);
@@ -714,6 +790,7 @@ export function Money({ can }: { can: Can }) {
                 ))}
               </tbody>
             </table>
+            <ShowMore list={invoices.data} latest={latest} more={setLatest} />
           </div>
         )}
       </Card>
@@ -782,6 +859,9 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
             run={() => call('sendInvoice', { id })}
             done={reload('Sent to the customer.')}
           />
+        ) : null}
+        {(inv.status === 'draft' || inv.status === 'open') && inv.contactId !== null ? (
+          <TextButtons op="textInvoice" id={id} can={can} done={reload('Sent to the customer.')} />
         ) : null}
         {inv.status === 'open' && can('sendPaymentReminder') ? (
           <ActionButton
@@ -894,6 +974,10 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
         </div>
       </div>
       <WithdrawnNote of={{ invoiceId: id }} can={can} />
+      <PayOnWay invoiceId={id} can={can} />
+      {inv.status === 'open' && can('useGiftCard') ? (
+        <GiftCardPay invoiceId={id} paid={reload('Gift card used.')} />
+      ) : null}
       {inv.status === 'open' && can('invoicePayWays') ? (
         <InvoiceWays key={inv.balanceCents} id={id} can={can} />
       ) : null}
@@ -904,6 +988,8 @@ export function InvoicePage({ id, can }: { id: string; can: Can }) {
         <LinesTable doc={inv} />
         {inv.notes === null ? null : <p className="muted">{inv.notes}</p>}
       </Card>
+      <InvoiceVisit id={id} can={can} />
+      <BranchPick kind="invoice" id={id} can={can} />
       <RecordFieldsCard type="invoice" id={id} can={can} />
       <Card title="Payments">
         {one.data.payments.length === 0 ? (
@@ -1009,7 +1095,8 @@ function RecordPayment({ invoice, onDone }: { invoice: Invoice; onDone: () => vo
 
 export function Quotes({ can }: { can: Can }) {
   const [status, setStatus] = useState('');
-  const quotes = useLoad<Quote[]>('quotes', status === '' ? {} : { status });
+  const [latest, setLatest] = useState(PAGE);
+  const quotes = useLoad<Quote[]>('quotes', { latest, ...(status === '' ? {} : { status }) });
   const [adding, setAdding] = useState(false);
   const [reading, setReading] = useState(false);
   return (
@@ -1107,6 +1194,7 @@ export function Quotes({ can }: { can: Can }) {
               ))}
             </tbody>
           </table>
+          <ShowMore list={quotes.data} latest={latest} more={setLatest} />
         </div>
       )}
     </>
@@ -1180,6 +1268,9 @@ export function QuotePage({ id, can }: { id: string; can: Can }) {
             run={() => call('sendQuote', { id })}
             done={reload('Sent to the customer, with a link to accept it.')}
           />
+        ) : null}
+        {(q.status === 'draft' || q.status === 'sent') && !blocked && q.contactId !== null ? (
+          <TextButtons op="textQuote" id={id} can={can} done={reload('Sent to the customer.')} />
         ) : null}
         {q.status === 'sent' && can('decideQuote') ? (
           <>
@@ -1401,6 +1492,41 @@ const PRODUCT_FIELDS: FieldSpec[] = [
   { key: 'description', label: 'Description', type: 'textarea' },
 ];
 
+/** A product's fields and its picture. */
+function ProductForm({
+  initial,
+  productId,
+  onSave,
+  onCancel,
+}: {
+  initial?: FormValues;
+  productId?: string;
+  onSave: (values: Record<string, unknown>) => Promise<unknown>;
+  onCancel: () => void;
+}) {
+  const saved = useLoad<{ picture: string | null }>(
+    productId === undefined ? null : 'productPicture',
+    { id: productId },
+  );
+  // Undefined until a person changes it, so saving never loses one that is still loading.
+  const [picture, setPicture] = useState<string | null>();
+  return (
+    <SpecForm
+      specs={PRODUCT_FIELDS}
+      {...(initial === undefined ? {} : { initial })}
+      submit="Save product"
+      onCancel={onCancel}
+      onSubmit={(v) => onSave({ ...v, ...(picture === undefined ? {} : { picture }) })}
+    >
+      <SmallPictureInput
+        label="Picture, shown on quotes"
+        value={picture === undefined ? (saved.data?.picture ?? null) : picture}
+        onChange={setPicture}
+      />
+    </SpecForm>
+  );
+}
+
 export function Products({ can }: { can: Can }) {
   const [retired, setRetired] = useState(false);
   const list = useLoad<Product[]>('products', { includeInactive: retired });
@@ -1434,13 +1560,11 @@ export function Products({ can }: { can: Can }) {
       <MoneyTabs current="products" can={can} />
       {adding ? (
         <Card title="New product">
-          <SpecForm
-            specs={PRODUCT_FIELDS}
-            submit="Save product"
+          <ProductForm
             onCancel={() => {
               setAdding(false);
             }}
-            onSubmit={async (product) => {
+            onSave={async (product) => {
               await call('createProduct', { product });
               setAdding(false);
               list.reload();
@@ -1450,9 +1574,9 @@ export function Products({ can }: { can: Can }) {
       ) : null}
       {editing === null ? null : (
         <Card title={`Edit ${editing.name}`}>
-          <SpecForm
+          <ProductForm
             key={editing.id}
-            specs={PRODUCT_FIELDS}
+            productId={editing.id}
             initial={{
               name: editing.name,
               sku: editing.sku ?? '',
@@ -1463,11 +1587,10 @@ export function Products({ can }: { can: Can }) {
               currency: editing.currency,
               description: editing.description ?? '',
             }}
-            submit="Save product"
             onCancel={() => {
               setEditing(null);
             }}
-            onSubmit={async (patch) => {
+            onSave={async (patch) => {
               await call('updateProduct', {
                 id: editing.id,
                 patch: { cost: null, barcode: null, ...patch },

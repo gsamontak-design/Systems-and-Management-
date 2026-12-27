@@ -10,6 +10,8 @@ import { builtInActions } from '../src/workflows/actions.js';
 import { registerAiActions } from '../src/workflows/aiSteps.js';
 import { drain, enrollmentSteps, listEnrollments } from '../src/workflows/engine.js';
 import { eventDetails } from '../src/workflows/eventRules.js';
+import { createFieldJob, finishFieldJob } from '../src/service/fieldJobs.js';
+import { setJobLines } from '../src/service/visitWork.js';
 import { MORE_READY_MADE } from '../src/workflows/libraryMore.js';
 import { createWorkflow, setWorkflowStatus } from '../src/workflows/store.js';
 import { makeCtx } from './helpers.js';
@@ -59,6 +61,15 @@ describe('more ready-made automations', () => {
         await sendQuote(ctx, transport, q.id);
         decideQuote(ctx, q.id, { decision: 'accepted', by: 'Ann' });
       }
+      if (id === 'visit-invoice') {
+        const visit = createFieldJob(ctx, {
+          title: 'Fix',
+          day: '2026-12-03',
+          contactId: contact.id,
+        });
+        setJobLines(ctx, visit.id, [{ name: 'Time', quantity: 1, unitPrice: 40 }]);
+        finishFieldJob(ctx, visit.id, { workDone: 'Fixed' });
+      }
       const wf = createWorkflow(ctx, registry, {
         name: r.recipe.name,
         definition: recipeToWorkflow(ctx, r.recipe, registry),
@@ -73,7 +84,7 @@ describe('more ready-made automations', () => {
         source: 'system',
         properties: HAPPENED[id] ?? { name: 'Service plan', subject: 'Hello' },
       });
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 5; i++) {
         await drain(ctx, registry);
         ctx.advance(91 * DAY);
       }

@@ -207,14 +207,16 @@ export async function askForCard(
 export const goneAtStripe = (error: unknown): boolean =>
   isSamError(error) && [400, 404].includes(Number(error.details?.stripeStatus));
 
-async function stripeCustomer(
+export async function stripeCustomer(
   ctx: Ctx,
   contact: { id: string; email: string | null },
   fetchImpl: typeof fetch,
 ): Promise<string> {
   const had = ctx.db
     .prepare(
-      'SELECT customer_id FROM card_agreements WHERE contact_id = ? ORDER BY asked_at DESC, id DESC LIMIT 1',
+      `SELECT customer_id FROM (SELECT customer_id, contact_id, asked_at, id FROM card_agreements
+         UNION ALL SELECT customer_id, contact_id, asked_at, booking_id FROM booking_cards)
+       WHERE contact_id = ? ORDER BY asked_at DESC, id DESC LIMIT 1`,
     )
     .pluck()
     .get(contact.id) as string | undefined;

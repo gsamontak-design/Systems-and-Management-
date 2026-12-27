@@ -1,3 +1,5 @@
+import { HelperCard } from './Helpers.js';
+import { BranchPick } from './Branches.js';
 import { useRef, useState, type PointerEvent } from 'react';
 import { boxTime, call, day, fileFrom, type Ticket } from '../api.js';
 import { ActionButton, SpecForm, type FieldSpec } from '../kit.js';
@@ -18,11 +20,19 @@ import {
 import { useCustomerFields } from './Equipment.js';
 import { base64 } from './RecordCards.js';
 import { SupportTabs } from './Service.js';
+import {
+  OnMyWay,
+  VisitChecklistsCard,
+  VisitChecks,
+  VisitCost,
+  type VisitCheck,
+  type VisitLine,
+} from './VisitWork.js';
 
 type Can = (op: string) => boolean;
 
 /** core's FieldJob: work at the customer's place. */
-interface Visit {
+export interface Visit {
   id: string;
   title: string;
   details: string | null;
@@ -45,6 +55,13 @@ interface Visit {
   signedAt: string | null;
   place: { lat: number; lng: number } | null;
   photos: { fileId: string; name: string }[];
+  lines: VisitLine[];
+  invoiceId: string | null;
+  checks: VisitCheck[];
+  seriesId: string | null;
+  tellCustomer: boolean;
+  tellError: string | null;
+  onWayAt: string | null;
 }
 
 const STATUS: Record<Visit['status'], string> = {
@@ -79,7 +96,39 @@ function useFields(team: Team): FieldSpec[] {
     ...customer,
     { key: 'address', label: 'Address (empty: what SAM knows)', wide: true },
     { key: 'details', label: 'Details', type: 'textarea', wide: true },
+    {
+      key: 'tellCustomer',
+      label: 'Message the customer now and the day before',
+      type: 'checkbox',
+      wide: true,
+    },
   ];
+}
+
+const REPEAT: FieldSpec[] = [
+  {
+    key: 'repeat',
+    label: 'Repeat (empty: once)',
+    type: 'select',
+    options: [
+      { value: 'week 1', label: 'Every week' },
+      { value: 'week 2', label: 'Every 2 weeks' },
+      { value: 'week 4', label: 'Every 4 weeks' },
+      { value: 'month 1', label: 'Every month' },
+      { value: 'month 3', label: 'Every 3 months' },
+      { value: 'month 6', label: 'Every 6 months' },
+      { value: 'month 12', label: 'Every year' },
+    ],
+  },
+  { key: 'repeatUntil', label: 'Repeat until', type: 'date' },
+];
+
+/** The repeat as core takes it; empty when it is planned once. */
+function repeatOf(repeat: unknown, until: unknown) {
+  if (typeof repeat !== 'string') return {};
+  if (until === undefined) throw new Error('Choose until which day the visit repeats.');
+  const [unit, every] = repeat.split(' ');
+  return { repeat: { unit, every: Number(every), until } };
 }
 
 export function Visits({ can }: { can: Can }) {
@@ -161,14 +210,16 @@ export function Visits({ can }: { can: Can }) {
         <Card title="Plan a visit">
           <SpecForm
             key={team.meId}
-            specs={fields}
-            initial={{ day: on, minutes: '60', userId: team.meId ?? '' }}
+            specs={[...fields, ...REPEAT]}
+            initial={{ day: on, minutes: '60', userId: team.meId ?? '', tellCustomer: true }}
             submit="Save visit"
             onCancel={() => {
               setAdding(false);
             }}
-            onSubmit={async (v) => {
-              await call('createFieldJob', { job: { userId: null, ...v } });
+            onSubmit={async ({ repeat, repeatUntil, ...v }) => {
+              await call('createFieldJob', {
+                job: { userId: null, ...v, ...repeatOf(repeat, repeatUntil) },
+              });
               setAdding(false);
               list.reload();
             }}
@@ -247,6 +298,7 @@ export function Visits({ can }: { can: Can }) {
           )}
         </>
       )}
+      <VisitChecklistsCard can={can} />
     </>
   );
 }
@@ -291,6 +343,7 @@ export function VisitPage({ id, can }: { id: string; can: Can }) {
   const team = useTeam();
   const data = useLoad<Visit>('fieldJob', { id });
   const [editing, setEditing] = useState(false);
+  const [following, setFollowing] = useState(false);
   const fields = useFields(team);
   const action = useAction();
   if (data.error !== null) return <ErrorNote error={data.error} />;
@@ -311,6 +364,16 @@ export function VisitPage({ id, can }: { id: string; can: Can }) {
             >
               Edit
             </button>
+            {planned && v.seriesId !== null ? (
+              <ActionButton
+                label="Cancel this and later ones"
+                confirm="Cancel this visit and all later ones that repeat with it?"
+                run={() =>
+                  call('updateFieldJob', { id, patch: { status: 'cancelled' }, following: true })
+                }
+                done={data.reload}
+              />
+            ) : null}
             <ActionButton
               label={planned ? 'Cancel this visit' : 'Plan it again'}
               run={() =>
@@ -348,6 +411,7 @@ export function VisitPage({ id, can }: { id: string; can: Can }) {
               companyId: v.companyId ?? '',
               address: v.address ?? '',
               details: v.details ?? '',
+              tellCustomer: v.tellCustomer,
             }}
             submit="Save visit"
             onCancel={() => {
@@ -362,11 +426,24 @@ export function VisitPage({ id, can }: { id: string; can: Can }) {
                 address: null,
                 details: null,
               };
-              await call('updateFieldJob', { id, patch: { ...cleared, ...patch } });
+              await call('updateFieldJob', { id, patch: { ...cleared, ...patch }, following });
               setEditing(false);
               data.reload();
             }}
-          />
+          >
+            {v.seriesId === null ? null : (
+              <label className="check wide">
+                <input
+                  type="checkbox"
+                  checked={following}
+                  onChange={(e) => {
+                    setFollowing(e.target.checked);
+                  }}
+                />
+                Change the later visits that repeat with it too
+              </label>
+            )}
+          </SpecForm>
         </Card>
       ) : (
         <Card title="Details">
@@ -407,9 +484,19 @@ export function VisitPage({ id, can }: { id: string; can: Can }) {
               </>
             )}
           </dl>
+          {v.seriesId === null ? null : <p className="muted">This visit repeats.</p>}
+          {!v.tellCustomer || v.status !== 'planned' ? null : v.tellError === null ? (
+            <p className="muted">
+              The customer gets a message when it is planned and the day before.
+            </p>
+          ) : (
+            <p role="alert">The customer was not told: {v.tellError}</p>
+          )}
           {v.details === null ? null : <p className="pre">{v.details}</p>}
         </Card>
       )}
+      <OnMyWay visit={v} can={can} done={data.reload} />
+      <VisitChecks visit={v} can={can} done={data.reload} />
       <Card title={`Photos (${String(v.photos.length)})`}>
         {can('addJobPhoto') && v.signedAt === null ? (
           <label className="row">
@@ -475,6 +562,11 @@ export function VisitPage({ id, can }: { id: string; can: Can }) {
       ) : planned && can('finishFieldJob') ? (
         <Finish visit={v} done={data.reload} />
       ) : null}
+      {can('jobHelper') && v.status !== 'cancelled' ? (
+        <HelperCard key={v.status} id={id} planned={planned} can={can} />
+      ) : null}
+      <BranchPick kind="visit" id={id} can={can} />
+      <VisitCost key={`cost ${v.invoiceId ?? ''}`} visit={v} can={can} done={data.reload} />
     </>
   );
 }

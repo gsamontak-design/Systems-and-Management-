@@ -1,3 +1,8 @@
+import { Branches } from './screens/Branches.js';
+import { Bills, CashFlowPage, JobProfitPage, QuoteReportPage } from './screens/BusinessMoney.js';
+import { Clock } from './screens/Clock.js';
+import { Shifts, TeamWeekPage } from './screens/TeamWeek.js';
+import { WhoWaits } from './screens/Waiting.js';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   Bell,
@@ -84,6 +89,7 @@ import { Expenses } from './screens/Expenses.js';
 import { Health } from './screens/Health.js';
 import { StatusPage } from './screens/StatusPage.js';
 import { TextCampaignPage, TextCampaigns } from './screens/Texts.js';
+import { GiftCards, PrepaidPage } from './screens/Prepaid.js';
 import { Rewards } from './screens/Rewards.js';
 import { Shops } from './screens/Shops.js';
 import { AllConnections } from './screens/AllConnections.js';
@@ -142,6 +148,8 @@ import { Settings } from './screens/Settings.js';
 import { PracticeBanner, SafeCopies } from './screens/SafeCopies.js';
 import { MoveNote, UpdateBanner, Updates } from './screens/Updates.js';
 import { GuidePage } from './screens/Guide.js';
+import { GetHelp, keepInMenu, type SimpleView } from './screens/Ease.js';
+import { setSimplePages } from './simple.js';
 import { Activity } from './screens/Activity.js';
 import { ApiGuidePage } from './screens/ApiGuide.js';
 import { rememberLanguage, savedLanguage } from './language.js';
@@ -183,6 +191,9 @@ const ICONS: Record<string, [LucideIcon, string]> = {
   settings: [SettingsIcon, 'Admin'],
   activity: [History, 'Admin'],
 };
+
+/** Pages that are always one click away, so nobody has to keep them. */
+const SHOWN_ALWAYS = new Set(['home', 'settings', 'guide', 'get-help', 'notifications', 'ask']);
 
 type Theme = 'light' | 'dark' | 'system';
 
@@ -325,6 +336,10 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'ai-answers', label: 'AI answers', needs: 'aiAnswers', hidden: true, group: 'tickets' },
   { path: 'bookings', label: 'Bookings', needs: 'bookingPages', hidden: true, group: 'tickets' },
   { path: 'visits', label: 'Visits', needs: 'fieldJobs', hidden: true, group: 'tickets' },
+  { path: 'waiting', label: 'Who still waits', needs: 'whoWaits', hidden: true, group: 'tickets' },
+  { path: 'team-week', label: 'Week', needs: 'teamWeek', hidden: true, group: 'tickets' },
+  { path: 'shifts', label: 'Shifts', needs: 'shifts', hidden: true, group: 'tickets' },
+  { path: 'clock', label: 'Clock in and out', needs: 'myClock', hidden: true, group: 'tickets' },
   { path: 'targets', label: 'Targets', needs: 'servicePolicy', hidden: true, group: 'tickets' },
   {
     path: 'ticket-kinds',
@@ -380,6 +395,24 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     path: 'purchase-orders',
     label: 'Purchase orders',
     needs: 'purchaseOrders',
+    hidden: true,
+    group: 'money',
+  },
+  { path: 'bills', label: 'Bills to pay', needs: 'bills', hidden: true, group: 'money' },
+  {
+    path: 'prepaid',
+    label: 'Packs and memberships',
+    needs: 'prepaid',
+    hidden: true,
+    group: 'money',
+  },
+  { path: 'gift-cards', label: 'Gift cards', needs: 'giftCards', hidden: true, group: 'money' },
+  { path: 'cash-flow', label: 'Cash flow', needs: 'cashFlow', hidden: true, group: 'money' },
+  { path: 'job-profit', label: 'Job profit', needs: 'jobProfits', hidden: true, group: 'money' },
+  {
+    path: 'quote-report',
+    label: 'Quote report',
+    needs: 'quoteReport',
     hidden: true,
     group: 'money',
   },
@@ -533,9 +566,11 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     hidden: true,
     group: 'settings',
   },
+  { path: 'places', label: 'Your places', needs: 'branches', hidden: true, group: 'settings' },
   { path: 'logs', label: 'Send logs', needs: 'logTargets', hidden: true, group: 'settings' },
   { path: 'activity', label: 'Activity', needs: 'activity' },
   { path: 'guide', label: 'Guide', needs: 'overview', hidden: true },
+  { path: 'get-help', label: 'Get help', needs: 'aboutThisSam', hidden: true },
 ];
 
 function useHash(): string[] {
@@ -558,6 +593,9 @@ export function App() {
   const [state, setState] = useState<'loading' | 'setup' | 'login' | 'in'>('loading');
   const parts = useHash();
   const [theme, toggleTheme] = useTheme();
+  const [simple, setSimple] = useState<SimpleView | null>(null);
+  // The simple view's "Show more": the whole menu, until SAM is opened again.
+  const [allMenu, setAllMenu] = useState(false);
   const [helperOpen, setHelperOpen] = useState(false);
   // Bumped when "Show amounts in" changes, so the page reloads its amounts in the new currency.
   const [shown, setShown] = useState(0);
@@ -578,6 +616,11 @@ export function App() {
         }
       }
       setZone(signedIn.zone);
+      const view = signedIn.operations.includes('simpleView')
+        ? await call<SimpleView | null>('simpleView')
+        : null;
+      setSimplePages(view?.pages ?? null);
+      setSimple(view);
       setMe(signedIn);
       setState('in');
     } catch (e) {
@@ -588,6 +631,11 @@ export function App() {
   }, []);
   useEffect(() => {
     void refresh();
+    const on = () => void refresh();
+    window.addEventListener('sam:menu', on);
+    return () => {
+      window.removeEventListener('sam:menu', on);
+    };
   }, [refresh]);
   // The count of new notifications in the menu, checked again on each move.
   const notes = useLoad<NotificationList>(
@@ -765,6 +813,36 @@ export function App() {
       break;
     case 'visits':
       page = id === undefined ? <Visits can={can} /> : <VisitPage id={id} can={can} />;
+      break;
+    case 'waiting':
+      page = <WhoWaits can={can} />;
+      break;
+    case 'team-week':
+      page = <TeamWeekPage can={can} />;
+      break;
+    case 'shifts':
+      page = <Shifts can={can} />;
+      break;
+    case 'clock':
+      page = <Clock can={can} />;
+      break;
+    case 'bills':
+      page = <Bills can={can} />;
+      break;
+    case 'prepaid':
+      page = <PrepaidPage can={can} />;
+      break;
+    case 'gift-cards':
+      page = <GiftCards can={can} />;
+      break;
+    case 'cash-flow':
+      page = <CashFlowPage can={can} />;
+      break;
+    case 'job-profit':
+      page = <JobProfitPage can={can} />;
+      break;
+    case 'quote-report':
+      page = <QuoteReportPage can={can} />;
       break;
     case 'ticket-kinds':
       page = <TicketKinds can={can} />;
@@ -947,6 +1025,12 @@ export function App() {
     case 'guide':
       page = <GuidePage about={id} allowed={new Set(allowed.map((m) => m.path))} key={id} />;
       break;
+    case 'places':
+      page = <Branches can={can} />;
+      break;
+    case 'get-help':
+      page = <GetHelp screen={id ?? 'home'} />;
+      break;
     case 'activity':
       page = <Activity />;
       break;
@@ -958,7 +1042,11 @@ export function App() {
   }
 
   const newCount = notes.data?.newCount ?? 0;
-  const top = allowed.filter((m) => m.hidden !== true);
+  const short = allMenu ? null : simple;
+  const top =
+    short === null
+      ? allowed.filter((m) => m.hidden !== true)
+      : ['home', ...short.pages, 'settings'].flatMap((p) => allowed.filter((m) => m.path === p));
   const helper = can('ask') && screen !== 'home' && screen !== 'ask' && !mustSetUp;
   const dark =
     theme === 'dark' ||
@@ -975,19 +1063,30 @@ export function App() {
         </div>
         <div className="side-scroll">
           {SECTIONS.map((section) => {
-            const items = top.filter((m) => (ICONS[m.path]?.[1] ?? 'Admin') === section);
+            // The short menu is one list, in the order that fits the business.
+            const items =
+              short !== null
+                ? section === ''
+                  ? top
+                  : []
+                : top.filter((m) => (ICONS[m.path]?.[1] ?? 'Admin') === section);
             if (items.length === 0) return null;
             return (
               <div className="side-group" key={section === '' ? 'main' : section}>
                 {section === '' ? null : <p className="side-label">{section}</p>}
                 <ul>
                   {items.map((m) => {
-                    const Icon = ICONS[m.path]?.[0] ?? House;
+                    const Icon = (ICONS[m.path] ?? ICONS[m.group ?? ''])?.[0] ?? House;
                     return (
                       <li key={m.path}>
                         <a
                           href={`#/${m.path}`}
-                          aria-current={screen === m.path || group === m.path ? 'page' : undefined}
+                          aria-current={
+                            screen === m.path ||
+                            (group === m.path && !top.some((t) => t.path === screen))
+                              ? 'page'
+                              : undefined
+                          }
                         >
                           <Icon aria-hidden="true" size={17} strokeWidth={1.9} />
                           {m.label}
@@ -1004,6 +1103,28 @@ export function App() {
               </div>
             );
           })}
+          {simple === null ? null : (
+            <div className="side-group side-more">
+              {simple.pages.includes(screen) || SHOWN_ALWAYS.has(screen) ? null : (
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => void keepInMenu(simple, screen)}
+                >
+                  Keep this page in my menu
+                </button>
+              )}
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  setAllMenu(!allMenu);
+                }}
+              >
+                {allMenu ? 'Show less' : 'Show more'}
+              </button>
+            </div>
+          )}
         </div>
         <div className="me">
           <span className="avatar" aria-hidden="true">

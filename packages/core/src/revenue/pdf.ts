@@ -294,6 +294,7 @@ export class PdfWriter {
   /** The same pages for macOS, which draws them when one has other letters. */
   private readonly drawings: Drawing[][] = [];
   private needsMac = false;
+  private readonly pictures: { bytes: Buffer; width: number; height: number }[] = [];
 
   addPage(): void {
     this.pages.push([]);
@@ -397,6 +398,23 @@ export class PdfWriter {
     });
   }
 
+  /**
+   * A JPEG with its top left corner at x, y, as wide as `width`.
+   * shortcut: a file macOS draws (other alphabets) leaves it out, until macPdf.ts draws pictures.
+   */
+  picture(
+    jpeg: { bytes: Buffer; width: number; height: number },
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ): void {
+    this.pictures.push(jpeg);
+    this.on().push(
+      `q ${n2(width)} 0 0 ${n2(height)} ${n2(x)} ${n2(PAGE.height - y - height)} cm /P${String(this.pictures.length - 1)} Do Q`,
+    );
+  }
+
   private on(page = this.pages.length - 1): string[] {
     const p = this.pages[page];
     if (p === undefined) throw new Error('add a page first');
@@ -444,14 +462,31 @@ export class PdfWriter {
     add(stream('', RUPEE_GLYPH)); // 10
     add(stream('', toUnicode([[65, RUPEE]]))); // 11
     add(`<< /Title <FEFF${utf16(title)}> /Producer (SAM) >>`); // 12
+    const firstPicture = FIRST_PAGE + this.pages.length * 2;
+    const pictures = this.pictures
+      .map((_, i) => `/P${String(i)} ${String(firstPicture + i)} 0 R`)
+      .join(' ');
     this.pages.forEach((content, i) => {
       add(
         `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${n2(PAGE.width)} ${n2(PAGE.height)}] ` +
-          '/Resources << /Font << /F0 3 0 R /B0 4 0 R /F1 5 0 R /B1 6 0 R /R 9 0 R >> >> ' +
+          '/Resources << /Font << /F0 3 0 R /B0 4 0 R /F1 5 0 R /B1 6 0 R /R 9 0 R >>' +
+          `${pictures === '' ? '' : ` /XObject << ${pictures} >>`} >> ` +
           `/Contents ${String(FIRST_PAGE + i * 2 + 1)} 0 R >>`,
       );
       add(stream('', content.join('\n')));
     });
+    for (const p of this.pictures) {
+      add(
+        Buffer.concat([
+          Buffer.from(
+            `<< /Type /XObject /Subtype /Image /Width ${String(p.width)} /Height ${String(p.height)} ` +
+              `/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${String(p.bytes.length)} >>\nstream\n`,
+          ),
+          p.bytes,
+          Buffer.from('\nendstream'),
+        ]),
+      );
+    }
 
     const parts: Buffer[] = [Buffer.from('%PDF-1.4\n%\u00e2\u00e3\u00cf\u00d3\n', 'latin1')];
     let at = parts[0]?.length ?? 0;

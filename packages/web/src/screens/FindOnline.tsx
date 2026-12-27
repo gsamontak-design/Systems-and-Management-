@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { call, day } from '../api.js';
-import { ActionButton } from '../kit.js';
+import { ActionButton, copyText } from '../kit.js';
 import {
   Badge,
   Card,
@@ -272,7 +272,7 @@ function AnswerForm({
           rel="noreferrer"
           onClick={() => {
             // Not allowed to copy? Then the question is there to read, above.
-            void navigator.clipboard.writeText(question).catch(() => undefined);
+            void copyText(question).catch(() => undefined);
           }}
         >
           Copy the question and open {service}

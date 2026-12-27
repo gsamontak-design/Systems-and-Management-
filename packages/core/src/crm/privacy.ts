@@ -281,6 +281,10 @@ export function exportContactData(
     linkedFiles: of('cloud_links'),
     filesSentWithForms: of('form_files'),
     automaticCardPayments: of('card_agreements'),
+    cardsForMissedBookings: of('booking_cards'),
+    waitingForBookings: of('booking_waits'),
+    packsAndMemberships: of('offer_sales'),
+    giftCardsBought: of('gift_cards'),
     onlinePayments: of('online_payments'),
     ownSurveyAnswers: of('own_survey_answers'),
     eInvoiceDetails: of('e_invoice_buyers'),
@@ -370,6 +374,13 @@ export function eraseContact(
       id,
     );
     run('UPDATE projects SET details = NULL WHERE contact_id = ?', id);
+    // The card keeps its worth, for whoever holds the code.
+    run(
+      `UPDATE gift_cards SET to_name = NULL, to_email = NULL, message = NULL
+       WHERE contact_id = ? OR lower(to_email) IN (SELECT value FROM json_each(?))`,
+      id,
+      emails,
+    );
     // SAM's copy of a review they left somewhere no longer names them.
     if (contact.firstName !== null && contact.lastName !== null) {
       run(
@@ -388,7 +399,7 @@ export function eraseContact(
     );
     run(
       `UPDATE field_jobs SET title = '(erased)', details = NULL, address = NULL, work_done = NULL,
-         signed_name = NULL, signed_drawing = NULL
+         signed_name = NULL, signed_drawing = NULL, checks = '[]', lines = '[]', tell_error = NULL
        WHERE contact_id = ? OR ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)`,
       id,
       id,

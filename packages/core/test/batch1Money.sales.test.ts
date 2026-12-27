@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   cancelOrder,
+  choicesHtml,
   answerQuote,
   createContact,
   createCreditNote,
@@ -315,7 +316,7 @@ describe('quotes the customer picks from', () => {
     expect(q.totalCents).toBe(12000 + 20000);
     expect(email).toContain('You can also choose');
     expect(email).toContain('2 x Lights');
-    expect(quotePageOf(q)?.lines.map((l) => [l.name, l.cents, l.picked])).toEqual([
+    expect(quotePageOf(ctx, q).lines.map((l) => [l.name, l.cents, l.picked])).toEqual([
       ['Design', 12000, true],
       ['Lights', 6000, false],
       ['Silver', 20000, true],
@@ -326,7 +327,10 @@ describe('quotes the customer picks from', () => {
       title: 'P',
       lines: [{ name: 'A', quantity: 1, unitPrice: 1 }],
     });
-    expect(quotePageOf(plain)).toBeNull();
+    expect(quotePageOf(ctx, plain).lines).toMatchObject([
+      { name: 'A', cents: 100, optional: false },
+    ]);
+    expect(choicesHtml(quotePageOf(ctx, plain), [])).not.toContain('Update total');
   });
 
   it('works the total out itself and stores what was accepted', async () => {

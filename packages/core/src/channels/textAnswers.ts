@@ -123,6 +123,12 @@ export function queueText(
 
 /** A person answers from here on; the AI stays quiet until the conversation is done. */
 export function handOverText(ctx: Ctx, conversationId: string, why: TextHandover): void {
+  if (
+    ctx.db.prepare('SELECT 1 FROM mail_conversations WHERE id = ?').get(conversationId) ===
+    undefined
+  ) {
+    throw notFound('Conversation', conversationId);
+  }
   ctx.db.transaction(() => {
     ctx.db
       .prepare(

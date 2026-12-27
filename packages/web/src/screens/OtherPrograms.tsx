@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { call, saveFile, type OutgoingWebhook, type WebhookDelivery } from '../api.js';
-import { ActionButton, CopyBox } from '../kit.js';
+import { ActionButton, CopyBox, copyText } from '../kit.js';
 import { n8nWorkflow } from '../n8nFile.js';
 import { Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { SettingsTabs } from './Admin.js';
@@ -99,7 +99,7 @@ function Example({ label, text }: { label: string; text: string }) {
       <button
         type="button"
         onClick={() => {
-          void navigator.clipboard.writeText(text).then(() => {
+          void copyText(text).then(() => {
             setCopied(true);
           });
         }}

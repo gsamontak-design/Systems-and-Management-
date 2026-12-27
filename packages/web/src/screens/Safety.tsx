@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ago, call, when, type User } from '../api.js';
-import { ActionButton, CopyBox } from '../kit.js';
+import { ActionButton, CopyBox, copyText } from '../kit.js';
 import {
   atLocalhost,
   localhostAddress,
@@ -156,7 +156,7 @@ function FilePart({
           <Field label="Recovery code">
             <textarea readOnly rows={3} value={code} />
           </Field>
-          <ActionButton label="Copy it" run={() => navigator.clipboard.writeText(code)} />{' '}
+          <ActionButton label="Copy it" run={() => copyText(code)} />{' '}
           <button
             type="button"
             onClick={() => {
@@ -766,10 +766,7 @@ export function AiAppsCard() {
               <Field label="What to paste">
                 <textarea readOnly rows={app === 'claudeCode' ? 4 : 14} value={made.setup[app]} />
               </Field>
-              <ActionButton
-                label="Copy it"
-                run={() => navigator.clipboard.writeText(made.setup?.[app] ?? '')}
-              />{' '}
+              <ActionButton label="Copy it" run={() => copyText(made.setup?.[app] ?? '')} />{' '}
             </>
           )}
           <button

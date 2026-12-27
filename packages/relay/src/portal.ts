@@ -48,6 +48,8 @@ export interface PortalView {
   }[];
   /** SAM from before these sends none. */
   bookings?: { title: string; when: string; where: string | null }[];
+  /** Packs and memberships: what is left. */
+  prepaid?: { name: string; left: string }[];
   shortened?: true;
 }
 
@@ -70,6 +72,14 @@ const UPLOAD_WORDS: Record<string, string> = {
   ready: 'received',
   refused: 'could not be used. Please send a picture or PDF',
 };
+
+/** What they paid for ahead, and how much of it is left. */
+function prepaid(view: PortalView): string {
+  const rows = (view.prepaid ?? []).map(
+    (p) => `<p><strong>${escapeHtml(p.name)}</strong><br>${escapeHtml(p.left)}</p>`,
+  );
+  return rows.length === 0 ? '' : `<section><h2>Your visits</h2>${rows.join('')}</section>`;
+}
 
 /** Their bookings to come; a web address (a video link) can be pressed. */
 function bookings(view: PortalView): string {
@@ -221,6 +231,7 @@ export function portalHtml(token: string, view: PortalView): string {
       ? '<p class="m">Some older things are not shown here. Ask us if you miss something.</p>'
       : '') +
     bookings(view) +
+    prepaid(view) +
     plans(token, view) +
     money +
     files(token, view) +

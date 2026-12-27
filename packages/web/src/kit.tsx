@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { typedTime } from './api.js';
+import { simplePages } from './simple.js';
 import { ErrorNote, Field, useAction } from './ui.js';
 
 /** Links between the screens of one area (for example everything about contacts). */
@@ -10,20 +11,37 @@ export function Tabs({
   current: string;
   tabs: { path: string; label: string; show?: boolean }[];
 }) {
+  const [all, setAll] = useState(false);
+  const simple = all ? null : simplePages();
+  const mine = tabs.filter((t) => t.show !== false);
+  // In the simple view: the first tab, this one, and those in the short menu.
+  const shown =
+    simple === null
+      ? mine
+      : mine.filter((t, i) => i === 0 || t.path === current || simple.has(t.path));
   return (
     <nav className="tabs" aria-label="Sections">
-      {tabs
-        .filter((t) => t.show !== false)
-        .map((t) => (
-          <a
-            key={t.path}
-            href={`#/${t.path}`}
-            className={t.path === current ? 'tab active' : 'tab'}
-            aria-current={t.path === current ? 'page' : undefined}
-          >
-            {t.label}
-          </a>
-        ))}
+      {shown.map((t) => (
+        <a
+          key={t.path}
+          href={`#/${t.path}`}
+          className={t.path === current ? 'tab active' : 'tab'}
+          aria-current={t.path === current ? 'page' : undefined}
+        >
+          {t.label}
+        </a>
+      ))}
+      {shown.length === mine.length ? null : (
+        <button
+          type="button"
+          className="tab"
+          onClick={() => {
+            setAll(true);
+          }}
+        >
+          Show more
+        </button>
+      )}
     </nav>
   );
 }
@@ -227,6 +245,31 @@ export function ActionButton({
   );
 }
 
+/**
+ * Copies a text. Browsers only offer their own way on this computer or over https, so a computer
+ * elsewhere on the network (or a refusal) gets the older way.
+ */
+export async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const box = document.createElement('textarea');
+    box.value = text;
+    box.style.position = 'fixed';
+    box.style.opacity = '0';
+    const before = document.activeElement;
+    // Inside an open dialog only what is in the dialog can take the focus.
+    (before?.closest('dialog') ?? document.body).append(box);
+    box.select();
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- the only way without https
+    const done = document.execCommand('copy');
+    box.remove();
+    if (before instanceof HTMLElement) before.focus();
+    if (!done)
+      throw new Error('Your browser did not let SAM copy this. Select the text and copy it');
+  }
+}
+
 /** Copy-to-clipboard text box, for links and embed codes. */
 export function CopyBox({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false);
@@ -243,7 +286,7 @@ export function CopyBox({ label, value }: { label: string; value: string }) {
         <button
           type="button"
           onClick={() => {
-            void navigator.clipboard.writeText(value).then(() => {
+            void copyText(value).then(() => {
               setCopied(true);
             });
           }}

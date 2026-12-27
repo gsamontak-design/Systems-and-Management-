@@ -50,6 +50,8 @@ const releaseSchema = z.object({
   /** Proves an update is real. Empty: this copy can't check one, so it takes none. */
   publicKey: z.string(),
   news: z.array(z.string()),
+  /** Where "Get help" writes to. Empty: SAM's maker gave no address yet. */
+  support: z.string().default(''),
 });
 export type Release = z.output<typeof releaseSchema>;
 

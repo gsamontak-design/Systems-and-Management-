@@ -14,6 +14,10 @@ import {
   getEmailPicture,
   getRelayConnection,
   getReviewSettings,
+  publishReviews,
+  relayCan,
+  reviewSnippet,
+  showReview,
   getSocialPost,
   INBOX_NETWORKS,
   isSamError,
@@ -40,7 +44,7 @@ import {
 } from '@sam/core';
 import { z } from 'zod';
 import type { AppOptions } from '../api.js';
-import { as, bool, checked, modelOf, obj, optStr, str, type Operation } from '../opkit.js';
+import { as, bool, checked, goLive, modelOf, obj, optStr, str, type Operation } from '../opkit.js';
 
 const net = (options: AppOptions) => (options.fetch === undefined ? {} : { fetch: options.fetch });
 const network = (a: Record<string, unknown>) =>
@@ -169,16 +173,30 @@ export const socialOps: Record<string, Operation> = {
       reviews: listReviews(c),
       page: getReviewSettings(c)?.url ?? null,
       fromEmails: keepsReviewEmails(c),
+      snippet: reviewSnippet(c),
+      relayCan: relayCan(c, 'reviews'),
     }),
   },
   saveReview: {
     permission: 'write',
-    run: (c, a) => saveReview(c, as(obj(a, 'review')), optStr(a, 'id')),
+    run: async (c, a) => {
+      const r = saveReview(c, as(obj(a, 'review')), optStr(a, 'id'));
+      if (r.shown) await goLive(c, (x) => publishReviews(x));
+      return r;
+    },
+  },
+  showReview: {
+    permission: 'configure',
+    run: async (c, a) => {
+      showReview(c, str(a, 'id'), bool(a, 'on'));
+      await goLive(c, (x) => publishReviews(x));
+    },
   },
   deleteReview: {
     permission: 'write',
-    run: (c, a) => {
+    run: async (c, a) => {
       deleteReview(c, str(a, 'id'));
+      await goLive(c, (x) => publishReviews(x));
     },
   },
   draftReviewAnswer: {

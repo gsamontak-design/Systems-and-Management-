@@ -620,6 +620,10 @@ describe('invoices', () => {
     expect(getInvoice(ctx, inv.id).overdue).toBe(true);
     expect(listInvoices(ctx, { overdue: true })).toHaveLength(2);
     expect(listInvoices(ctx, { overdue: false })).toHaveLength(0);
+    // A long list comes in parts, the newest first, also when only the late ones show.
+    const newest = listInvoices(ctx)[0]?.id;
+    expect(listInvoices(ctx, { latest: 1 }).map((i) => i.id)).toEqual([newest]);
+    expect(listInvoices(ctx, { overdue: true, latest: 1 }).map((i) => i.id)).toEqual([newest]);
     expect(listInvoices(ctx, { contactId: ann.id, status: 'open' })).toHaveLength(1);
     expect(checkOverdueInvoices(ctx)).toBe(2);
     expect(checkOverdueInvoices(ctx)).toBe(0);

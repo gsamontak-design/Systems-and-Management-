@@ -21,7 +21,7 @@ export function formatMoney(cents: number, currency: string): string {
 }
 
 // The rest is the twin of packages/core/src/revenue/quotePages.ts, up to choicesHtml.
-/** What the customer sees of a quote with choices. Amounts are whole cents, tax included. */
+/** What the customer sees of a quote. Amounts are whole cents, tax included. */
 export interface QuotePage {
   label: string;
   currency: string;
@@ -29,6 +29,8 @@ export interface QuotePage {
     id: string;
     name: string;
     description: string | null;
+    /** A small picture of it, as a data address. */
+    picture?: string;
     quantity: number;
     cents: number;
     optional: boolean;
@@ -61,6 +63,9 @@ export const pickedCents = (page: QuotePage, picks: string[]): number =>
 /** The lines, the choices and the total, to go inside the answer form. It works without scripts. */
 export function choicesHtml(page: QuotePage, picks: string[]): string {
   const words = (l: QuotePage['lines'][number]) =>
+    (l.picture === undefined
+      ? ''
+      : `<img src="${escapeHtml(l.picture)}" alt="" style="display:block;max-width:100%;max-height:180px;border-radius:8px;margin:.4em 0">`) +
     `${l.quantity === 1 ? '' : `${String(l.quantity)} x `}${escapeHtml(l.name)}: ` +
     escapeHtml(formatMoney(l.cents, page.currency)) +
     (l.description === null
@@ -95,8 +100,11 @@ export function choicesHtml(page: QuotePage, picks: string[]): string {
           'Extras (only if you want them)',
           extras.map((l) => box(l, 'checkbox', 'pick[]')).join(''),
         )) +
-    `<p><strong>Total: ${escapeHtml(formatMoney(cents, page.currency))}</strong>, tax included ` +
-    `<button type="submit" name="decision" value="update" formnovalidate style="background:#fff;color:#222;border:1px solid #222">Update total</button></p>` +
+    `<p><strong>Total: ${escapeHtml(formatMoney(cents, page.currency))}</strong>, tax included` +
+    (page.lines.some((l) => l.optional)
+      ? ' <button type="submit" name="decision" value="update" formnovalidate style="background:#fff;color:#222;border:1px solid #222">Update total</button>'
+      : '') +
+    `</p>` +
     `<input type="hidden" name="shown" value="${String(cents)}">`
   );
 }

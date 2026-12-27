@@ -36,6 +36,7 @@ export function SettingsTabs({ current, can }: { current: string; can: Can }) {
         { path: 'browser-add-on', label: say('Browser add-on'), show: can('addonKeys') },
         { path: 'copies', label: say('Copies and old data'), show: can('awayBackup') },
         { path: 'updates', label: say('Updates'), show: can('updates') },
+        { path: 'places', label: say('Your places'), show: can('branches') },
         { path: 'pipelines', label: say('Pipelines'), show: can('createPipeline') },
         { path: 'scoring', label: say('Lead scoring'), show: can('createScoreRule') },
         { path: 'ai', label: say('AI control'), show: can('aiStopped') },

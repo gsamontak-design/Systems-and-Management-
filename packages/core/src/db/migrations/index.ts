@@ -5222,4 +5222,399 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE inbound_webhooks DROP COLUMN easy_key;
     `,
   },
+  {
+    version: 90,
+    name: 'visits_to_paid',
+    up: `
+      -- What a visit cost the customer: products, parts and time, as an invoice takes them.
+      ALTER TABLE field_jobs ADD COLUMN lines TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(lines));
+      ALTER TABLE field_jobs ADD COLUMN invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL;
+      -- What has to be ticked, read off or photographed there.
+      ALTER TABLE field_jobs ADD COLUMN checks TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(checks));
+      -- Visits planned together, every week or month.
+      ALTER TABLE field_jobs ADD COLUMN series_id TEXT;
+      -- Whether the customer is written to, and the day and time they were last told and reminded of.
+      ALTER TABLE field_jobs ADD COLUMN tell_customer INTEGER NOT NULL DEFAULT 0
+        CHECK (tell_customer IN (0, 1));
+      ALTER TABLE field_jobs ADD COLUMN told_of TEXT;
+      ALTER TABLE field_jobs ADD COLUMN reminded_of TEXT;
+      ALTER TABLE field_jobs ADD COLUMN tell_error TEXT;
+      ALTER TABLE field_jobs ADD COLUMN on_way_at TEXT;
+      CREATE INDEX field_jobs_series ON field_jobs(series_id);
+      CREATE TABLE visit_checklists (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+        items TEXT NOT NULL CHECK (json_valid(items)),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      -- When each person works, by day of the week; null follows the business.
+      ALTER TABLE users ADD COLUMN work_hours TEXT CHECK (work_hours IS NULL OR json_valid(work_hours));
+      -- A small picture for customers, as a data address.
+      ALTER TABLE users ADD COLUMN photo TEXT;
+      CREATE TABLE days_off (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        from_on TEXT NOT NULL,
+        until_on TEXT NOT NULL,
+        note TEXT,
+        CHECK (from_on <= until_on)
+      ) STRICT;
+      CREATE INDEX days_off_user ON days_off(user_id, until_on);
+      -- Customers choose who they book, and answer the questions of a form.
+      ALTER TABLE booking_pages ADD COLUMN choose_host INTEGER NOT NULL DEFAULT 0
+        CHECK (choose_host IN (0, 1));
+      ALTER TABLE booking_pages ADD COLUMN form_id TEXT REFERENCES forms(id) ON DELETE SET NULL;
+      ALTER TABLE bookings ADD COLUMN series_id TEXT;
+      ALTER TABLE bookings ADD COLUMN answers TEXT CHECK (answers IS NULL OR json_valid(answers));
+      -- A small picture for quotes, as a data address.
+      ALTER TABLE products ADD COLUMN picture TEXT;
+      -- Times nobody can book, for one person or (null) the whole business.
+      CREATE TABLE blocked_times (
+        id TEXT PRIMARY KEY,
+        user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+        starts_at TEXT NOT NULL,
+        ends_at TEXT NOT NULL,
+        note TEXT,
+        CHECK (starts_at < ends_at)
+      ) STRICT;
+      CREATE INDEX blocked_times_time ON blocked_times(starts_at);
+    `,
+    down: `
+      DROP TABLE blocked_times;
+      ALTER TABLE products DROP COLUMN picture;
+      ALTER TABLE bookings DROP COLUMN answers;
+      ALTER TABLE bookings DROP COLUMN series_id;
+      ALTER TABLE booking_pages DROP COLUMN form_id;
+      ALTER TABLE booking_pages DROP COLUMN choose_host;
+      DROP TABLE days_off;
+      ALTER TABLE users DROP COLUMN photo;
+      ALTER TABLE users DROP COLUMN work_hours;
+      DROP TABLE visit_checklists;
+      DROP INDEX field_jobs_series;
+      ALTER TABLE field_jobs DROP COLUMN on_way_at;
+      ALTER TABLE field_jobs DROP COLUMN tell_error;
+      ALTER TABLE field_jobs DROP COLUMN reminded_of;
+      ALTER TABLE field_jobs DROP COLUMN told_of;
+      ALTER TABLE field_jobs DROP COLUMN tell_customer;
+      ALTER TABLE field_jobs DROP COLUMN series_id;
+      ALTER TABLE field_jobs DROP COLUMN checks;
+      ALTER TABLE field_jobs DROP COLUMN invoice_id;
+      ALTER TABLE field_jobs DROP COLUMN lines;
+    `,
+  },
+  {
+    version: 91,
+    name: 'run_the_business',
+    up: `
+      -- Bills the business has to pay.
+      CREATE TABLE bills (
+        id TEXT PRIMARY KEY,
+        supplier_id TEXT REFERENCES suppliers(id) ON DELETE SET NULL,
+        payee TEXT NOT NULL CHECK (length(trim(payee)) > 0),
+        amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+        currency TEXT NOT NULL,
+        due_on TEXT NOT NULL,
+        reference TEXT,
+        category TEXT NOT NULL,
+        note TEXT,
+        repeats TEXT CHECK (repeats IN ('week', 'month', 'year')),
+        purchase_order_id TEXT REFERENCES purchase_orders(id) ON DELETE SET NULL,
+        paid_on TEXT,
+        expense_id TEXT REFERENCES expenses(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX bills_due ON bills(paid_on, due_on);
+      -- What a job cost: people's hours and what was spent on a visit.
+      ALTER TABLE users ADD COLUMN hour_cost_cents INTEGER CHECK (hour_cost_cents >= 0);
+      ALTER TABLE expenses ADD COLUMN job_id TEXT REFERENCES field_jobs(id) ON DELETE SET NULL;
+      CREATE TABLE clock_entries (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        -- Empty for a time that was never clocked and waits for a yes.
+        in_at TEXT NOT NULL,
+        out_at TEXT,
+        break_minutes INTEGER NOT NULL DEFAULT 0 CHECK (break_minutes >= 0),
+        break_since TEXT,
+        asked TEXT CHECK (asked IS NULL OR json_valid(asked)),
+        reminded INTEGER NOT NULL DEFAULT 0 CHECK (reminded IN (0, 1))
+      ) STRICT;
+      CREATE INDEX clock_entries_time ON clock_entries(in_at);
+      CREATE UNIQUE INDEX clock_entries_now ON clock_entries(user_id)
+        WHERE out_at IS NULL AND in_at <> '';
+      CREATE TABLE shifts (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        day TEXT NOT NULL,
+        start_at TEXT NOT NULL,
+        end_at TEXT NOT NULL,
+        note TEXT,
+        CHECK (start_at < end_at)
+      ) STRICT;
+      CREATE INDEX shifts_user ON shifts(user_id, day);
+      CREATE INDEX shifts_day ON shifts(day);
+      CREATE TABLE shift_requests (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('give', 'off')),
+        shift_id TEXT REFERENCES shifts(id) ON DELETE CASCADE,
+        to_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+        from_on TEXT,
+        until_on TEXT,
+        note TEXT
+      ) STRICT;
+      -- Tips belong to whoever did the work; they are not sales and carry no tax.
+      CREATE TABLE tips (
+        id TEXT PRIMARY KEY,
+        reference TEXT NOT NULL UNIQUE,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+        currency TEXT NOT NULL,
+        paid_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE tips;
+      DROP TABLE shift_requests;
+      DROP TABLE shifts;
+      DROP TABLE clock_entries;
+      ALTER TABLE expenses DROP COLUMN job_id;
+      ALTER TABLE users DROP COLUMN hour_cost_cents;
+      DROP TABLE bills;
+    `,
+  },
+  {
+    version: 92,
+    name: 'regular_customers',
+    up: `
+      -- What a booking page does besides: other services, a waiting list, a paper to sign, a fee.
+      CREATE TABLE booking_more (
+        page_id TEXT PRIMARY KEY REFERENCES booking_pages(id) ON DELETE CASCADE,
+        add_ons TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(add_ons)),
+        waiting INTEGER NOT NULL DEFAULT 0 CHECK (waiting IN (0, 1)),
+        template_id TEXT REFERENCES contract_templates(id) ON DELETE SET NULL,
+        no_show_cents INTEGER CHECK (no_show_cents > 0),
+        free_cancel_hours INTEGER NOT NULL DEFAULT 24 CHECK (free_cancel_hours BETWEEN 0 AND 336)
+      ) STRICT;
+      ALTER TABLE bookings ADD COLUMN add_ons TEXT CHECK (add_ons IS NULL OR json_valid(add_ons));
+      ALTER TABLE bookings ADD COLUMN no_show_at TEXT;
+      CREATE TABLE booking_waits (
+        id TEXT PRIMARY KEY,
+        page_id TEXT NOT NULL REFERENCES booking_pages(id) ON DELETE CASCADE,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        day TEXT NOT NULL,
+        part TEXT NOT NULL CHECK (part IN ('any', 'morning', 'afternoon')),
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'booked', 'gone')),
+        booking_id TEXT REFERENCES bookings(id) ON DELETE SET NULL,
+        source_ref TEXT UNIQUE,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX booking_waits_open ON booking_waits (status, day);
+      -- One signed paper can count for several bookings.
+      CREATE TABLE booking_papers (
+        booking_id TEXT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+        contract_id TEXT NOT NULL REFERENCES written_contracts(id) ON DELETE CASCADE,
+        reminded_at TEXT,
+        PRIMARY KEY (booking_id, contract_id)
+      ) STRICT;
+      -- A card saved for the fee of one booking. SAM never sees the card itself.
+      CREATE TABLE booking_cards (
+        booking_id TEXT PRIMARY KEY REFERENCES bookings(id) ON DELETE CASCADE,
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK (status IN ('asked', 'saved', 'charging', 'charged', 'failed', 'over')),
+        consent TEXT NOT NULL CHECK (length(trim(consent)) > 0),
+        cents INTEGER NOT NULL CHECK (cents > 0),
+        currency TEXT NOT NULL,
+        customer_id TEXT NOT NULL,
+        session_id TEXT NOT NULL UNIQUE,
+        payment_method TEXT,
+        card_label TEXT,
+        problem TEXT,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        asked_at TEXT NOT NULL,
+        agreed_at TEXT
+      ) STRICT;
+      -- Packs of visits and memberships.
+      CREATE TABLE offers (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('pack', 'membership', 'gift')),
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        price_cents INTEGER NOT NULL CHECK (price_cents > 0),
+        currency TEXT NOT NULL,
+        visits INTEGER NOT NULL CHECK (visits >= 0),
+        unit TEXT CHECK (unit IN ('week', 'month', 'year')),
+        valid_days INTEGER CHECK (valid_days > 0),
+        page_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(page_ids)),
+        price_list_id TEXT REFERENCES price_lists(id) ON DELETE SET NULL,
+        form_id TEXT UNIQUE REFERENCES forms(id) ON DELETE SET NULL,
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        CHECK ((kind = 'membership') = (unit IS NOT NULL))
+      ) STRICT;
+      CREATE TABLE offer_sales (
+        id TEXT PRIMARY KEY,
+        offer_id TEXT NOT NULL REFERENCES offers(id),
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        visits INTEGER NOT NULL,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        recurring_id TEXT REFERENCES recurring_invoices(id) ON DELETE SET NULL,
+        starts_on TEXT NOT NULL,
+        ends_on TEXT,
+        reminded_at TEXT,
+        source_ref TEXT UNIQUE,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX offer_sales_contact ON offer_sales (contact_id);
+      CREATE TABLE offer_uses (
+        id TEXT PRIMARY KEY,
+        sale_id TEXT NOT NULL REFERENCES offer_sales(id) ON DELETE CASCADE,
+        booking_id TEXT UNIQUE REFERENCES bookings(id) ON DELETE CASCADE,
+        -- The first day of the period it counts in.
+        period TEXT NOT NULL,
+        note TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX offer_uses_sale ON offer_uses (sale_id, period);
+      CREATE TABLE gift_cards (
+        id TEXT PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        cents INTEGER NOT NULL CHECK (cents > 0),
+        currency TEXT NOT NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+        to_name TEXT,
+        to_email TEXT,
+        message TEXT,
+        send_on TEXT NOT NULL,
+        sent_at TEXT,
+        ends_on TEXT,
+        stopped_at TEXT,
+        source_ref TEXT UNIQUE,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE gift_card_uses (
+        id TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL REFERENCES gift_cards(id),
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        cents INTEGER NOT NULL CHECK (cents > 0),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      -- A bank payment that Stripe has started but that has not landed yet.
+      CREATE TABLE payments_on_way (
+        session_id TEXT PRIMARY KEY,
+        invoice_id TEXT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+        cents INTEGER NOT NULL,
+        since TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE payments_on_way;
+      DROP TABLE gift_card_uses;
+      DROP TABLE gift_cards;
+      DROP TABLE offer_uses;
+      DROP TABLE offer_sales;
+      DROP TABLE offers;
+      DROP TABLE booking_cards;
+      DROP TABLE booking_papers;
+      DROP TABLE booking_waits;
+      ALTER TABLE bookings DROP COLUMN no_show_at;
+      ALTER TABLE bookings DROP COLUMN add_ons;
+      DROP TABLE booking_more;
+    `,
+  },
+  {
+    version: 93,
+    name: 'small_teams',
+    up: `
+      -- Shown on the business's own website, because a person picked it.
+      ALTER TABLE reviews ADD COLUMN shown INTEGER NOT NULL DEFAULT 0 CHECK (shown IN (0, 1));
+      -- Where the business works from: a salon with two addresses has two.
+      CREATE TABLE branches (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        address TEXT,
+        phone TEXT,
+        archived_at TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE branch_people (
+        branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (branch_id, user_id)
+      ) STRICT;
+      ALTER TABLE booking_pages ADD COLUMN branch_id TEXT REFERENCES branches(id);
+      ALTER TABLE bookings ADD COLUMN branch_id TEXT REFERENCES branches(id);
+      ALTER TABLE field_jobs ADD COLUMN branch_id TEXT REFERENCES branches(id);
+      ALTER TABLE invoices ADD COLUMN branch_id TEXT REFERENCES branches(id);
+      -- What comes from something of one place belongs to it, unless someone says otherwise.
+      CREATE TRIGGER booking_branch AFTER INSERT ON bookings WHEN NEW.branch_id IS NULL BEGIN
+        UPDATE bookings SET branch_id = (SELECT branch_id FROM booking_pages WHERE id = NEW.page_id)
+        WHERE id = NEW.id;
+      END;
+      CREATE TRIGGER job_branch AFTER INSERT ON field_jobs WHEN NEW.branch_id IS NULL BEGIN
+        UPDATE field_jobs SET branch_id = coalesce(
+          (SELECT branch_id FROM bookings WHERE id = NEW.booking_id),
+          (SELECT max(branch_id) FROM branch_people WHERE user_id = NEW.user_id HAVING count(*) = 1))
+        WHERE id = NEW.id;
+      END;
+      CREATE TRIGGER invoice_branch AFTER UPDATE OF invoice_id ON field_jobs
+      WHEN NEW.invoice_id IS NOT NULL BEGIN
+        UPDATE invoices SET branch_id = NEW.branch_id WHERE id = NEW.invoice_id AND branch_id IS NULL;
+      END;
+      -- A visit done by someone outside the business, who works through a link without a login.
+      CREATE TABLE job_helpers (
+        job_id TEXT PRIMARY KEY REFERENCES field_jobs(id) ON DELETE CASCADE,
+        supplier_id TEXT NOT NULL REFERENCES suppliers(id),
+        token TEXT NOT NULL UNIQUE,
+        cents INTEGER NOT NULL CHECK (cents >= 0),
+        status TEXT NOT NULL DEFAULT 'asked' CHECK (status IN ('asked', 'accepted', 'declined', 'finished')),
+        note TEXT,
+        bill_id TEXT,
+        -- Photos that still wait on the relay.
+        files TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(files)),
+        answered_at TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE job_helpers;
+      DROP TRIGGER invoice_branch;
+      DROP TRIGGER job_branch;
+      DROP TRIGGER booking_branch;
+      ALTER TABLE invoices DROP COLUMN branch_id;
+      ALTER TABLE field_jobs DROP COLUMN branch_id;
+      ALTER TABLE bookings DROP COLUMN branch_id;
+      ALTER TABLE booking_pages DROP COLUMN branch_id;
+      DROP TABLE branch_people;
+      DROP TABLE branches;
+      ALTER TABLE reviews DROP COLUMN shown;
+    `,
+  },
+  {
+    version: 94,
+    name: 'quick_when_big',
+    // Found by using SAM with 100,000 customers and a million events.
+    up: `
+      CREATE INDEX events_type_recorded ON events(type, recorded_at);
+      CREATE INDEX tickets_company ON tickets(company_id);
+      CREATE INDEX invoices_company ON invoices(company_id);
+      CREATE INDEX invoices_deal ON invoices(deal_id);
+      -- Which email someone opened, clicked or answered. Only "= +m.id" can use it: a plain
+      -- column makes SQLite convert the other side first.
+      CREATE INDEX events_message ON events(type, json_extract(properties, '$.messageId'))
+        WHERE json_extract(properties, '$.messageId') IS NOT NULL;
+      CREATE INDEX messages_template ON messages(template_id);
+      CREATE INDEX messages_ticket ON messages(ticket_id);
+    `,
+    down: `
+      DROP INDEX messages_ticket;
+      DROP INDEX messages_template;
+      DROP INDEX events_message;
+      DROP INDEX invoices_deal;
+      DROP INDEX invoices_company;
+      DROP INDEX tickets_company;
+      DROP INDEX events_type_recorded;
+    `,
+  },
 ];

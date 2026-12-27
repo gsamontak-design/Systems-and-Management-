@@ -117,6 +117,7 @@ function facts(ctx: Ctx, type: 'contact' | 'company', id: string): HealthFacts {
     type === 'contact' ? 'SELECT @id' : 'SELECT id FROM contacts WHERE company_id = @id';
   const theirs = (t: string) =>
     `(${t}.contact_id IN (${people})${type === 'company' ? ` OR ${t}.company_id = @id` : ''})`;
+  // "+e.type" makes SQLite start from the customer, not from every event of that type.
   const row = ctx.db
     .prepare(
       `SELECT
@@ -130,7 +131,7 @@ function facts(ctx: Ctx, type: 'contact' | 'company', id: string): HealthFacts {
          (SELECT count(*) FROM invoices i WHERE ${theirs('i')}
             AND i.status = 'open' AND i.due_date < @today) AS overdue,
          (SELECT max(e.occurred_at) FROM events e WHERE ${theirs('e')}
-            AND e.type IN (${IN_TOUCH.map((t) => `'${t}'`).join(', ')})) AS last`,
+            AND +e.type IN (${IN_TOUCH.map((t) => `'${t}'`).join(', ')})) AS last`,
     )
     .get({ id, today, year: new Date(ctx.now().getTime() - 365 * DAY).toISOString() }) as {
     open: number;

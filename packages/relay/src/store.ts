@@ -1,6 +1,7 @@
 import { AiStore } from './aiStore.js';
 import type { SurveyData } from './ask.js';
 import { hmacSha256Hex, randomToken } from './crypto.js';
+import type { FormPriceData } from './formPrice.js';
 import type { PopupData } from './popup.js';
 import { visitorNetwork } from './visitorNetwork.js';
 
@@ -50,8 +51,10 @@ export const ITEM_KINDS = [
   'card',
   'ask',
   'topics',
+  'helper',
   'ai',
 ] as const;
+export type PortalTable = 'portal' | 'quotes' | 'checks' | 'helpers';
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
 export interface InboxItem {
@@ -98,6 +101,10 @@ export interface BookingSlot {
   time: string;
   /** Places left at this time, for a class. */
   left?: number;
+  /** Who is free then, where customers choose. */
+  hosts?: string[];
+  /** Minutes that can be added, by who takes it; '' for anyone. */
+  rooms?: Record<string, number>;
 }
 
 export interface BookingPageData {
@@ -111,6 +118,24 @@ export interface BookingPageData {
   dayLeft?: Record<string, number>;
   /** The deposit, paid after booking. */
   pay?: PayPage;
+  /** The people a customer can choose from, with a small picture as a data address. */
+  hosts?: { id: string; name: string; photo: string | null }[];
+  /** Services to add, each with its price as text. */
+  addOns?: { name: string; minutes: number; price: string | null }[];
+  /** People can ask for a day that is full; the day it was sent. */
+  waiting?: string;
+  /** What not showing up costs, in words. */
+  fee?: string;
+  /** Questions asked besides the name and email. */
+  questions?: BookingQuestion[];
+}
+
+export interface BookingQuestion {
+  key: string;
+  label: string;
+  type: string;
+  required: boolean;
+  options?: string[];
 }
 
 /** Where a visitor pays, on a page of Stripe, and how much it says there. */
@@ -129,6 +154,8 @@ export interface FormStateData {
   files?: string[];
   /** What answering it costs. */
   pay?: PayPage;
+  /** The estimate people see once they sent it. */
+  price?: FormPriceData;
 }
 
 /**
@@ -230,7 +257,13 @@ export const LIVE_MS = 150_000;
 const MAX_LIVE = 500;
 
 type Choice =
-  'chat_ai' | 'help_language' | 'outside_phone' | 'outside_ai' | 'push_key' | 'withdraw';
+  | 'chat_ai'
+  | 'help_language'
+  | 'outside_phone'
+  | 'outside_ai'
+  | 'push_key'
+  | 'withdraw'
+  | 'reviews';
 
 export class SiteStore {
   /** What belongs to AI assistants. */
@@ -288,6 +321,10 @@ export class SiteStore {
     // Files in the customer portal, kept like documents; and ones customers sent, sealed to the app.
     sql.exec(
       `CREATE TABLE IF NOT EXISTS portal_files (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, ready INTEGER NOT NULL DEFAULT 0)`,
+    );
+    // Pages for helpers from outside the business, one per job.
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS helpers (id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, iv TEXT NOT NULL, ct TEXT NOT NULL)`,
     );
     sql.exec(`CREATE TABLE IF NOT EXISTS portal_uploads (id TEXT PRIMARY KEY, at TEXT NOT NULL)`);
     sql.exec(
@@ -499,7 +536,7 @@ export class SiteStore {
   /** Replaces every customer portal page (or quote page) with what the app published. */
   replacePortal(
     entries: PortalEntry[],
-    table: 'portal' | 'quotes' | 'checks' = 'portal',
+    table: PortalTable = 'portal',
     /** More pages next to the ones there, when they didn't fit in one go. */
     add = false,
   ): void {
@@ -515,7 +552,7 @@ export class SiteStore {
     }
   }
 
-  portalEntry(id: string, table: 'portal' | 'quotes' | 'checks' = 'portal'): PortalEntry | null {
+  portalEntry(id: string, table: PortalTable = 'portal'): PortalEntry | null {
     const r = this.sql
       .exec(`SELECT id, expires_at, iv, ct FROM ${table} WHERE id = ?`, id)
       .toArray()[0];
@@ -728,7 +765,7 @@ export class SiteStore {
    * Takes a free time (or one place in a class) so nobody else can book it before the app
    * publishes again. A day that then has all its bookings closes.
    */
-  takeSlot(slug: string, start: string): boolean {
+  takeSlot(slug: string, start: string, host?: string, addedMinutes = 0): boolean {
     const found = this.bookingPage(slug);
     if (found === null) return false;
     const taken = found.page.slots.find((s) => s.start === start);
@@ -736,10 +773,20 @@ export class SiteStore {
     const dayLeft = { ...found.page.dayLeft };
     const today = dayLeft[taken.day];
     if (today !== undefined) dayLeft[taken.day] = today - 1;
-    const left = (taken.left ?? 1) - 1;
+    // Where people are chosen, a time goes on for the others; "anyone" takes one of them.
+    const hosts = taken.hosts?.filter((h, i) => (host === undefined ? i > 0 : h !== host));
+    const left = hosts?.length ?? (taken.left ?? 1) - 1;
     const slots = found.page.slots
       .filter((s) => (s !== taken || left > 0) && (dayLeft[s.day] ?? 1) > 0)
-      .map((s) => (s === taken ? { ...s, left } : s));
+      // A longer visit also takes the times it runs into, for whoever does it.
+      .flatMap((s) => {
+        const at = Date.parse(s.start);
+        const end = Date.parse(start) + (found.page.durationMinutes + addedMinutes) * 60_000;
+        if (addedMinutes === 0 || at <= Date.parse(start) || at >= end) return [s];
+        const rest = s.hosts?.filter((h) => h !== host) ?? [];
+        return host === undefined || rest.length === 0 ? [] : [{ ...s, hosts: rest }];
+      })
+      .map((s) => (s === taken ? { ...s, ...(hosts === undefined ? { left } : { hosts }) } : s));
     this.sql.exec(
       'UPDATE booking SET data = ? WHERE slug = ?',
       JSON.stringify({

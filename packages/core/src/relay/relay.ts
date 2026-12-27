@@ -1,3 +1,4 @@
+import { receiveHelperAnswer } from '../service/jobHelpers.js';
 import {
   createDecipheriv,
   createPrivateKey,
@@ -195,6 +196,7 @@ export interface RelayItem {
     | 'ask'
     | 'topics'
     | 'withdraw'
+    | 'helper'
     | 'ai';
   data: string;
   /** What the program that opened or clicked calls itself; sent for robots only. */
@@ -293,6 +295,9 @@ export function applyRelayItem(ctx: Ctx, siteId: string, item: RelayItem): void 
       receiveRelayBooking(ctx, data, key);
       return;
     }
+    case 'helper':
+      receiveHelperAnswer(ctx, parseJson(openSealed(ctx, parseJson(item.data))), at);
+      return;
     case 'withdraw':
       receiveWithdrawal(ctx, parseJson(openSealed(ctx, parseJson(item.data))), at);
       return;

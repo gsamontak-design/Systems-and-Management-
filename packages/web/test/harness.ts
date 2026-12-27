@@ -20,7 +20,7 @@ export interface Locator {
   check: () => Promise<void>;
   uncheck: () => Promise<void>;
   getAttribute: (name: string) => Promise<string | null>;
-  selectOption: (value: string | { label: string }) => Promise<unknown>;
+  selectOption: (value: string | { label: string } | { index: number }) => Promise<unknown>;
   textContent: () => Promise<string | null>;
   inputValue: () => Promise<string>;
   waitFor: (o?: {
@@ -29,6 +29,7 @@ export interface Locator {
   }) => Promise<void>;
   count: () => Promise<number>;
   first: () => Locator;
+  last: () => Locator;
   nth: (i: number) => Locator;
   filter: (o: { hasText: string | RegExp }) => Locator;
   locator: (selector: string) => Locator;
@@ -40,6 +41,7 @@ export interface Locator {
   selectText: () => Promise<void>;
   dragTo: (target: Locator, o?: { targetPosition?: { x: number; y: number } }) => Promise<void>;
   setInputFiles: (files: InputFile | InputFile[]) => Promise<void>;
+  scrollIntoViewIfNeeded: () => Promise<void>;
   boundingBox: () => Promise<{ x: number; y: number; width: number; height: number } | null>;
 }
 export interface Page extends Locator {
@@ -58,7 +60,7 @@ export interface Page extends Locator {
   waitForEvent: (
     event: 'download',
   ) => Promise<{ suggestedFilename: () => string; path: () => Promise<string | null> }>;
-  evaluate: <T>(fn: () => T) => Promise<T>;
+  evaluate: <T, A = undefined>(fn: (arg: A) => T | Promise<T>, arg?: A) => Promise<T>;
   route: (
     url: string,
     fn: (r: { fulfill: (o: { contentType: string; body: Buffer }) => Promise<void> }) => unknown,
@@ -71,9 +73,15 @@ export interface Page extends Locator {
   };
 }
 export interface Browser {
-  newPage: (o?: { viewport?: { width: number; height: number } }) => Promise<Page>;
+  newPage: (o?: {
+    viewport?: { width: number; height: number };
+    reducedMotion?: 'reduce';
+  }) => Promise<Page>;
   close: () => Promise<void>;
 }
+
+/** SAM_STILL=1: the mascot stands still, for a computer that has to draw 3D without a graphics chip. */
+const still = process.env.SAM_STILL === '1' ? { reducedMotion: 'reduce' as const } : {};
 
 const { chromium } = createRequire(import.meta.url)('playwright') as {
   chromium: { launch: () => Promise<Browser> };
@@ -149,7 +157,7 @@ export async function startHarness(
     },
   });
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, ...still });
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`page: ${e.message ?? ''}`));
   page.on('console', (m) => {
@@ -214,7 +222,7 @@ export async function startHarness(
     shot,
     shotOf,
     asked,
-    phone: () => browser.newPage({ viewport: { width: 390, height: 800 } }),
+    phone: () => browser.newPage({ viewport: { width: 390, height: 800 }, ...still }),
     close: async () => {
       await browser.close();
       await app.stop();

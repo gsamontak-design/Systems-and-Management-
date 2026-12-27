@@ -363,13 +363,18 @@ export function deleteQuote(ctx: Ctx, id: string): void {
 
 export function listQuotes(
   ctx: Ctx,
-  options: { status?: QuoteStatus; contactId?: string; dealId?: string } = {},
+  options: {
+    status?: QuoteStatus;
+    contactId?: string;
+    dealId?: string;
+    /** Only this many, the newest first. */ latest?: number;
+  } = {},
 ): Quote[] {
   return (
     ctx.db
       .prepare(
         `SELECT * FROM quotes WHERE (? IS NULL OR status = ?) AND (? IS NULL OR contact_id = ?)
-           AND (? IS NULL OR deal_id = ?) ORDER BY number DESC`,
+           AND (? IS NULL OR deal_id = ?) ORDER BY number DESC LIMIT ?`,
       )
       .all(
         options.status ?? null,
@@ -378,6 +383,7 @@ export function listQuotes(
         options.contactId ?? null,
         options.dealId ?? null,
         options.dealId ?? null,
+        options.latest ?? -1,
       ) as QuoteRow[]
   ).map((r) => fromRow(ctx, r));
 }
@@ -459,6 +465,12 @@ export async function sendQuote(
     table: linesForEmail(q.lines, q, q.currency),
     outro,
   });
+  quoteSent(ctx, q);
+  return message;
+}
+
+/** Marks a quote as sent to its customer, however it went. */
+export function quoteSent(ctx: Ctx, q: Quote & { contactId: string }): void {
   const now = timestamp(ctx);
   ctx.db
     .prepare(
@@ -467,7 +479,7 @@ export async function sendQuote(
     .run(now, now, q.id);
   recordEvent(ctx, {
     type: 'quote.sent',
-    contactId: contact.id,
+    contactId: q.contactId,
     source: 'system',
     properties: {
       quoteId: q.id,
@@ -476,7 +488,6 @@ export async function sendQuote(
       currency: q.currency,
     },
   });
-  return message;
 }
 
 /** Marks quotes past their last day as expired. Returns how many. */

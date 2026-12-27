@@ -198,6 +198,11 @@ export const GUIDES: Guide[] = [
         title: 'Team inbox',
         text: 'Email with your customers in one place: who answers, what is new and what is done.',
       },
+      {
+        path: 'waiting',
+        title: 'Who still waits',
+        text: 'Everybody without an answer, from every channel, the longest wait first.',
+      },
       { path: 'chats', title: 'Chat', text: 'Talk to people on your website.' },
       {
         path: 'help',
@@ -210,6 +215,13 @@ export const GUIDES: Guide[] = [
         text: 'What the AI may answer by itself, and what it said.',
       },
       { path: 'bookings', title: 'Bookings', text: 'Pages where people pick a time with you.' },
+      {
+        path: 'team-week',
+        title: 'Week',
+        text: 'What everybody does this week. Drag something to another day or person.',
+      },
+      { path: 'shifts', title: 'Shifts', text: 'Who works when. Bookings follow it.' },
+      { path: 'clock', title: 'Clock', text: 'Clock in and out, and the hours for payroll.' },
       {
         path: 'targets',
         title: 'Targets',
@@ -261,6 +273,32 @@ export const GUIDES: Guide[] = [
       { path: 'products', title: 'Products', text: 'What you sell and for how much.' },
       { path: 'stock', title: 'Stock', text: 'How many you have, and when to order more.' },
       { path: 'suppliers', title: 'Suppliers', text: 'Who you buy from.' },
+      { path: 'bills', title: 'Bills to pay', text: 'What you owe, and when it is due.' },
+      {
+        path: 'prepaid',
+        title: 'Packs and memberships',
+        text: 'Visits paid ahead: sell them, and see what is left.',
+      },
+      {
+        path: 'gift-cards',
+        title: 'Gift cards',
+        text: 'Sell them, and see what is still on them.',
+      },
+      {
+        path: 'cash-flow',
+        title: 'Cash flow',
+        text: 'Money in the bank over the next 13 weeks, and the lowest point.',
+      },
+      {
+        path: 'job-profit',
+        title: 'Job profit',
+        text: 'What each visit, project or deal earned after hours, parts and expenses.',
+      },
+      {
+        path: 'quote-report',
+        title: 'Quote report',
+        text: 'Quotes sent, opened, won and lost, and which still wait.',
+      },
       {
         path: 'purchase-orders',
         title: 'Purchase orders',
@@ -390,6 +428,11 @@ export const GUIDES: Guide[] = [
         path: 'browser-add-on',
         title: 'Browser add-on',
         text: 'Saves a person from an email or a website to SAM with one click.',
+      },
+      {
+        path: 'places',
+        title: 'Your places',
+        text: 'For a business with more than one address: who works where, and how each place does.',
       },
       {
         path: 'copies',

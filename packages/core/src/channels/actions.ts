@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { invoiceFromJob } from '../service/visitWork.js';
 import { bestSubject } from '../insights/emailResults.js';
 import { RetryLater, type ActionRegistry } from '../workflows/actions.js';
 import { bestHour, nextInHour, USUAL_HOUR } from './bestTime.js';
@@ -78,6 +79,28 @@ export function registerEmailActions(
         params.dueDays === undefined ? {} : { dueDays: params.dueDays },
       );
       const invoice = issueInvoice(ctx, draft.id);
+      if (params.send !== false && invoice.sentAt === null && invoice.status === 'open') {
+        await sendInvoice(ctx, transport, invoice.id);
+      }
+      return { invoiceId: invoice.id, number: invoiceLabel(invoice) };
+    },
+  });
+  registry.register({
+    name: 'invoice_visit',
+    label: 'Invoice the finished visit',
+    description:
+      "Turn the products and time of the contact's latest finished visit into an invoice (once), issue it and, unless send is false, email it.",
+    params: z.object({ send: z.boolean().optional() }).strict(),
+    run: async ({ ctx, contactId }, params) => {
+      const visit = ctx.db
+        .prepare(
+          `SELECT id, invoice_id AS invoiceId FROM field_jobs
+           WHERE contact_id = ? AND status = 'done' AND lines <> '[]' ORDER BY done_at DESC LIMIT 1`,
+        )
+        .get(contactId) as { id: string; invoiceId: string | null } | undefined;
+      // Nothing to charge for is no mistake: some visits are free.
+      if (visit === undefined) return { invoiceId: null };
+      const invoice = issueInvoice(ctx, visit.invoiceId ?? invoiceFromJob(ctx, visit.id).id);
       if (params.send !== false && invoice.sentAt === null && invoice.status === 'open') {
         await sendInvoice(ctx, transport, invoice.id);
       }

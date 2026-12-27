@@ -41,7 +41,7 @@ export interface Practice {
 
 /** What makes no sense in a copy: connections, keys, backups and people's sign-ins. */
 export const NOT_IN_PRACTICE = new Set(
-  `savePayDetails tellPayChange setDocumentPages saveWithdrawSettings saveMailbox addMailbox updateMailbox removeMailbox setNewMailContacts saveTexts saveStripe connectRelay saveApp removeApp testApp addAppAccount removeAppAccount
+  `savePayDetails tellPayChange setDocumentPages saveWithdrawSettings saveMailbox addMailbox addMailService setBulkMailbox checkUsTexts askHelper updateMailbox removeMailbox setNewMailContacts saveTexts saveStripe connectRelay saveApp removeApp testApp addAppAccount removeAppAccount
    saveDiscordBot removeDiscordBot addDiscordChannel removeDiscordChannel addLiveLink switchLiveLink removeLiveLink
    createApiKey createInboundWebhook createOutgoingWebhook updateOutgoingWebhook testOutgoingWebhook
    saveLogTarget restartLogTarget testLogTarget

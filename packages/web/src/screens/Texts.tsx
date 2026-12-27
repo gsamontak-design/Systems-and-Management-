@@ -1,4 +1,6 @@
+import { UsTextsNote } from './UsTexts.js';
 import { useEffect, useState } from 'react';
+import { AiDraftButton } from './AiDraft.js';
 import { call, money, when } from '../api.js';
 import { ActionButton } from '../kit.js';
 import {
@@ -135,6 +137,7 @@ export function TextCampaigns({ can }: { can: Can }) {
         ) : null
       ) : (
         <>
+          <UsTextsNote />
           {data.data.connected ? null : (
             <p className="muted">
               Texts are sent through your own Twilio account. You can write one now, and connect
@@ -938,6 +941,7 @@ export function TextAnswer({
               setText(text.trim() === '' ? t : `${text.trimEnd()}\n${t}`);
             }}
           />
+          <AiDraftButton id={id} can={can} onDraft={setText} />
         </div>
       ) : null}
       {kind === 'reply' && picture !== null ? (

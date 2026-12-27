@@ -12,6 +12,8 @@ export const RELAY_SKILLS = [
   'topics',
   'checks',
   'withdraw',
+  'reviews',
+  'helpers',
 ] as const;
 export type RelaySkill = (typeof RELAY_SKILLS)[number];
 

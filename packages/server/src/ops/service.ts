@@ -32,6 +32,11 @@ import {
   availableSlots,
   bookSlot,
   cancelBooking,
+  cancelBookingAndLater,
+  repeatBooking,
+  blockTime,
+  listBlockedTimes,
+  unblockTime,
   chatMessages,
   chatWidgetSnippet,
   checkServiceTargets,
@@ -219,7 +224,11 @@ export const serviceOps: Record<string, Operation> = {
       const conn = getRelayConnection(c);
       return {
         page,
-        slots: availableSlots(c, page.id).slice(0, 40),
+        slots: availableSlots(
+          c,
+          page.id,
+          a.from === undefined ? {} : { from: new Date(checked(isoTime, a.from, 'first day')) },
+        ).slice(0, 40),
         address: conn === null ? null : `${relayPublicBaseUrl(conn)}/book/${page.slug}`,
       };
     },
@@ -292,6 +301,34 @@ export const serviceOps: Record<string, Operation> = {
   book: {
     permission: 'write',
     run: (c, a) => bookSlot(c, as(obj(a, 'booking'))),
+  },
+  blockedTimes: { permission: 'read', reads: true, run: (c) => listBlockedTimes(c) },
+  /** For whoever asks, unless they say it is for everyone. */
+  blockTime: {
+    permission: 'write',
+    run: async (c, a, { user }) => {
+      const made = blockTime(c, { userId: user.id, ...obj(a, 'time') } as never);
+      await goLive(c, (x) => publishBookingPages(x));
+      return made;
+    },
+  },
+  unblockTime: {
+    permission: 'write',
+    run: async (c, a) => {
+      unblockTime(c, str(a, 'id'));
+      await goLive(c, (x) => publishBookingPages(x));
+    },
+  },
+  repeatBooking: {
+    permission: 'write',
+    run: (c, a) => {
+      const { made, skipped } = repeatBooking(c, str(a, 'id'), as(obj(a, 'repeat')));
+      return { made: made.length, skipped };
+    },
+  },
+  cancelBookingAndLater: {
+    permission: 'write',
+    run: (c, a) => ({ cancelled: cancelBookingAndLater(c, str(a, 'id'), optStr(a, 'reason')) }),
   },
   cancelBooking: {
     permission: 'write',

@@ -36,7 +36,7 @@ export function Notifications({ onSeen }: { onSeen: () => void }) {
         <ul className="list notifications" aria-label="Notifications">
           {list.data.items.map((n) => (
             <li key={n.id} className={n.isNew ? 'new' : undefined}>
-              {n.isNew ? <span className="dot" aria-label="new" /> : null}
+              {n.isNew ? <span className="dot" role="img" aria-label="new" /> : null}
               {n.contactId === null ? (
                 <span>{n.text}</span>
               ) : (

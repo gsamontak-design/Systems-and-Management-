@@ -79,9 +79,9 @@ export function MarketingCalendar({ can }: { can: Can }) {
         </button>
       </div>
       <ErrorNote error={items.error ?? action.error} />
-      <div className="calendar" role="grid" aria-label="Marketing calendar">
+      <div className="calendar" role="list" aria-label="Marketing calendar">
         {WEEKDAYS.map((w) => (
-          <div key={w} className="calendar-head" role="columnheader">
+          <div key={w} className="calendar-head" aria-hidden="true">
             {w}
           </div>
         ))}
@@ -90,7 +90,7 @@ export function MarketingCalendar({ can }: { can: Can }) {
           return (
             <div
               key={k}
-              role="gridcell"
+              role="listitem"
               aria-label={d.toDateString()}
               className={`calendar-day${d.getMonth() === month.getMonth() ? '' : ' other'}${k === today ? ' today' : ''}`}
             >

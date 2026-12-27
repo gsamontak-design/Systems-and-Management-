@@ -1,4 +1,5 @@
 import { SamError } from '../errors.js';
+import { getMail } from '../channels/teamInbox.js';
 import { getContact, type Contact } from '../crm/contacts.js';
 import type { Ctx } from '../crm/context.js';
 import { listNotes, listTasks } from '../crm/activities.js';
@@ -238,15 +239,16 @@ export async function draftTicketArticle(
   };
 }
 
-/** Drafts a reply to a website chat. */
-export async function draftChatReply(
+/** Drafts an answer to the latest message of a conversation, from the help articles and files. */
+async function draftAnswer(
   ctx: Ctx,
   model: ChatModel,
-  chatId: string,
+  task: string,
+  visitor: string | null,
+  all: { direction: 'in' | 'out'; text: string }[],
 ): Promise<ReplyDraft> {
-  const chat = getChat(ctx, chatId);
-  const messages = chatMessages(ctx, chat.id).slice(-20);
-  const lastIn = [...messages].reverse().find((m) => m.direction === 'in');
+  const messages = all.slice(-20);
+  const lastIn = messages.findLast((m) => m.direction === 'in');
   if (lastIn === undefined)
     throw new SamError('CONFLICT', 'The visitor has not written anything yet');
   const matches = searchArticles(ctx, lastIn.text.slice(0, 500), { publishedOnly: true, limit: 3 });
@@ -254,10 +256,10 @@ export async function draftChatReply(
   const written = await write(
     ctx,
     model,
-    'Draft a short, friendly chat reply (one to three sentences) to the visitor’s latest message. Use the help articles and files if they fit.',
+    task,
     {
       business: getSettings(ctx)?.businessName ?? null,
-      visitor: chat.visitorName,
+      visitor,
       files,
       messages: messages.map((m) => ({
         from: m.direction === 'in' ? 'visitor' : 'us',
@@ -279,6 +281,42 @@ export async function draftChatReply(
     files: [...new Set(files.map((f) => f.file))],
     warnings: written.warnings,
   };
+}
+
+/** Drafts a reply to a website chat. */
+export async function draftChatReply(
+  ctx: Ctx,
+  model: ChatModel,
+  chatId: string,
+): Promise<ReplyDraft> {
+  const chat = getChat(ctx, chatId);
+  return draftAnswer(
+    ctx,
+    model,
+    'Draft a short, friendly chat reply (one to three sentences) to the visitor’s latest message. Use the help articles and files if they fit.',
+    chat.visitorName,
+    chatMessages(ctx, chat.id),
+  );
+}
+
+/** Drafts an answer to an email, a text or a message from a social network in the team inbox. */
+export async function draftMailReply(
+  ctx: Ctx,
+  model: ChatModel,
+  conversationId: string,
+): Promise<ReplyDraft> {
+  const { conversation, messages } = getMail(ctx, conversationId);
+  return draftAnswer(
+    ctx,
+    model,
+    conversation.channel === 'email'
+      ? 'Draft a friendly email answer (a greeting and up to six sentences, no subject) to the customer’s latest message. Use the help articles and files if they fit.'
+      : 'Draft a short, friendly answer (one to three sentences) to the customer’s latest message. Use the help articles and files if they fit.',
+    conversation.contactName,
+    messages
+      .filter((m) => m.kind !== 'note' && m.problem === null)
+      .map((m) => ({ direction: m.kind === 'in' ? 'in' : 'out', text: m.body.slice(0, 4000) })),
+  );
 }
 
 /** A few sentences on who the customer is and where things stand. */

@@ -9,6 +9,8 @@ import { checkOf } from './documentCodes.js';
 import { formatMoney } from './money.js';
 import { payWays, type PayWay } from './payDetails.js';
 import { drawPdf, PAGE, PdfWriter, printable, textWidth, wrapText } from './pdf.js';
+import { productPicture } from './products.js';
+import { readJpeg } from '../util/picture.js';
 import { qr } from '../util/qr.js';
 import { getQuote, quoteLabel, type Quote } from './quotes.js';
 import { stagesInWords } from './stages.js';
@@ -29,6 +31,8 @@ export interface Doc extends Totals {
   companyId: string | null;
   facts: [string, string][];
   lines: NewLine[];
+  /** Pictures of the products on the lines, by product. */
+  pictures?: Map<string, string>;
   /** Rows under the total, e.g. what was paid; the last one is bold. */
   after: [string, number][];
   notes: string[];
@@ -43,6 +47,8 @@ export const RIGHT = PAGE.width - 48;
 export const BOTTOM = PAGE.height - 64;
 /** A code of the size banks ask for: big enough for a phone, on paper too. */
 const QR_SIZE = 100;
+/** The longest side of a product's picture. */
+const PICTURE = 110;
 const percent = (bp: number) => (bp === 0 ? '' : `${String(bp / 100)}%`);
 
 /** The top of a document: who it is from, what it is, and who it is for. Returns where it ends. */
@@ -127,7 +133,15 @@ function layOut(ctx: Ctx, doc: Doc): DocumentFile {
 
   const rows = doc.lines.map((l, i) => {
     const where = `line ${String(i + 1)}`;
+    const url = l.productId === null ? undefined : doc.pictures?.get(l.productId);
+    const picture = url === undefined ? null : readJpeg(url);
+    const scale =
+      picture === null ? 0 : Math.min(PICTURE / picture.width, PICTURE / picture.height, 1);
     return {
+      picture:
+        picture === null
+          ? null
+          : { jpeg: picture, width: picture.width * scale, height: picture.height * scale },
       name: printable(l.name, where),
       about: l.description === null ? '' : printable(l.description, where),
       cells: [
@@ -173,7 +187,8 @@ function layOut(ctx: Ctx, doc: Doc): DocumentFile {
       ...(r.about === '' ? [] : wrapText(r.about, itemWidth, 8).map((t) => ({ t, gray: 0.35 }))),
     ];
     // A row stays together unless it is very long.
-    room(Math.min(text.length, 12) * 12, true);
+    const high = r.picture === null ? 0 : r.picture.height + 10;
+    room(Math.min(text.length, 12) * 12 + high, true);
     r.cells.forEach((c, k) => {
       if (used[k] === true) pdf.text(c, edges[k] ?? RIGHT, y, { size: 9, right: true });
     });
@@ -181,6 +196,11 @@ function layOut(ctx: Ctx, doc: Doc): DocumentFile {
       room(12, true);
       pdf.text(t, LEFT, y, { size: gray === 0 ? 9 : 8, gray, within: itemWidth });
       y += 12;
+    }
+    if (r.picture !== null) {
+      room(high, true);
+      pdf.picture(r.picture.jpeg, LEFT, y - 6, r.picture.width, r.picture.height);
+      y += high;
     }
     pdf.line(LEFT, RIGHT, y - 5, 0.88);
     y += 7;
@@ -249,6 +269,12 @@ function layOut(ctx: Ctx, doc: Doc): DocumentFile {
 export const quotePdf = (ctx: Ctx, id: string, toSign = false): DocumentFile =>
   build(ctx, {
     ...quoteDoc(ctx, getQuote(ctx, id), toSign),
+    pictures: new Map(
+      getQuote(ctx, id).lines.flatMap((l) => {
+        const picture = productPicture(ctx, l.productId);
+        return l.productId === null || picture === null ? [] : [[l.productId, picture]];
+      }),
+    ),
     check: toSign ? null : checkOf(ctx, 'quote', id),
   });
 

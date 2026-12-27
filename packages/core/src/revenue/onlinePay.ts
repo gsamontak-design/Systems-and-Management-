@@ -19,6 +19,8 @@ import {
   type OnlinePrice,
   type PriceTarget,
 } from './expectPayment.js';
+import { createGiftCard, giftCardEnd } from './giftCards.js';
+import { addSale, listOffers, type Offer } from './offers.js';
 import { createInvoice, issueInvoice, recordPayment } from './invoices.js';
 import { defaultCurrency, moneyInput, toCents } from './money.js';
 import { fromStripeAmount, stripeCall, stripeStatus, toStripeAmount } from './stripe.js';
@@ -234,6 +236,8 @@ interface PaymentRow {
   price_id: string | null;
   booking_id: string | null;
   gathering_id: string | null;
+  form_id: string | null;
+  created_at: string;
   what: string;
   cents: number;
   currency: string;
@@ -273,6 +277,17 @@ function settle(ctx: Ctx, s: SessionRow): boolean {
       done();
       return false;
     }
+    const offer = row.form_id === null ? undefined : listOffers(ctx).find((o) => o.formId === row.form_id); // prettier-ignore
+    if (offer?.kind === 'gift') {
+      giftFrom(ctx, offer, row, s);
+      ctx.db
+        .prepare(
+          "UPDATE online_payments SET status = 'paid', cents = ?, currency = ?, paid_at = ? WHERE id = ?",
+        )
+        .run(s.cents, s.currency, s.paid_at, row.id);
+      done();
+      return true;
+    }
     // shortcut: the invoice shows no tax of its own, add a tax rate to the price when asked for.
     const inv = issueInvoice(
       ctx,
@@ -294,6 +309,10 @@ function settle(ctx: Ctx, s: SessionRow): boolean {
          WHERE id = ?`,
       )
       .run(s.cents, s.currency, s.paid_at, inv.id, row.id);
+    // The reference is in the web address, so less may have been paid: a person looks at that.
+    if (offer !== undefined && s.currency === row.currency && s.cents >= row.cents) {
+      addSale(ctx, offer, row.contact_id, inv.id, `online:${row.ref}`);
+    }
     if (row.status !== 'waiting') {
       createTask(ctx, {
         title: `${amount} came in too late: ${row.what}`.slice(0, 200),
@@ -320,6 +339,33 @@ function settle(ctx: Ctx, s: SessionRow): boolean {
     done();
     return true;
   })();
+}
+
+/** A gift card bought online, for as much as was paid, as they filled it in on the form. */
+function giftFrom(ctx: Ctx, offer: Offer, row: PaymentRow, s: SessionRow): void {
+  const said = ctx.db
+    .prepare(
+      `SELECT json_extract(properties, '$.answers') FROM events WHERE type = 'form.submitted' AND contact_id = ?
+         AND json_extract(properties, '$.form') = ?
+       ORDER BY abs(julianday(recorded_at) - julianday(?)) LIMIT 1`,
+    )
+    .pluck()
+    .get(row.contact_id, row.form_id, row.created_at) as string | undefined;
+  const a = JSON.parse(said ?? '{}') as Record<string, unknown>;
+  const text = (k: string) => (typeof a[k] === 'string' ? a[k] : null);
+  createGiftCard(
+    ctx,
+    {
+      amount: s.cents / 100,
+      contactId: row.contact_id,
+      toName: text('gift_name'),
+      toEmail: text('gift_email'),
+      message: text('gift_message')?.slice(0, 1000) ?? null,
+      sendOn: text('gift_day'),
+      endsOn: giftCardEnd(ctx, offer.validDays),
+    },
+    `online:${row.ref}`,
+  );
 }
 
 /** Bookings nobody paid for give their time back, once Stripe is certain about the full hour. */

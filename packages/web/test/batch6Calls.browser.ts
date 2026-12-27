@@ -191,7 +191,10 @@ describe('calls', () => {
       return r.status;
     });
     expect(made).toBe(200);
-    // Whatever the time is here: called at any hour, for this test.
+    // Whatever the day and time are here: called at any hour, for this test.
+    saveSettings(ctx, {
+      businessHours: { days: [0, 1, 2, 3, 4, 5, 6], start: '09:00', end: '17:00' },
+    });
     await h.page.evaluate(async () => {
       await fetch('/api/savePhone', {
         method: 'POST',

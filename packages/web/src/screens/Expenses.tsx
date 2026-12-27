@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  boxTime,
   call,
   day,
   ownMoney,
@@ -15,15 +16,27 @@ import { useCustomerFields } from './Equipment.js';
 import { DistanceForm, JourneyNote, MileageCard } from './Mileage.js';
 import { MoneyTabs } from './Money.js';
 import { ReceiptCard, ReceiptNote } from './Receipts.js';
+import { dayAfter } from './waitWords.js';
 import { locale } from '../language.js';
 
 type Can = (op: string) => boolean;
 
 /** What the business spends; billable costs can go on a customer's invoice, once. */
-function useFields(): FieldSpec[] {
+/** `jobId`: the visit it has, which may be longer ago than the ones to choose from. */
+function useFields(jobId: string | null): FieldSpec[] {
   const company = useCustomerFields().filter((f) => f.key === 'companyId');
   const suppliers = useLoad<Supplier[]>('suppliers');
   const projects = useLoad<Project[]>('projects');
+  const today = boxTime(new Date()).slice(0, 10);
+  const week = useLoad<{ items: { kind: string; id: string; day: string; title: string }[] }>(
+    'teamWeek',
+    { from: dayAfter(today, -6) },
+  );
+  const visits = (week.data?.items ?? [])
+    .filter((i) => i.kind === 'visit')
+    .map((i) => ({ value: i.id, label: `${day(i.day)}: ${i.title}` }));
+  if (jobId !== null && !visits.some((v) => v.value === jobId))
+    visits.push({ value: jobId, label: 'The visit it has now' });
   const choices = (items: { id: string; name: string }[] | null) =>
     (items ?? []).map((i) => ({ value: i.id, label: i.name }));
   return [
@@ -34,6 +47,7 @@ function useFields(): FieldSpec[] {
     { key: 'supplierId', label: 'Supplier', type: 'select', options: choices(suppliers.data) },
     { key: 'projectId', label: 'Project', type: 'select', options: choices(projects.data) },
     ...company,
+    { key: 'jobId', label: 'Visit', type: 'select', options: visits },
     { key: 'note', label: 'Note', wide: true },
     { key: 'billable', label: 'The customer pays this back', type: 'checkbox' },
   ];
@@ -52,8 +66,8 @@ export function Expenses({ can }: { can: Can }) {
   const [editing, setEditing] = useState<Expense | 'new' | 'receipt' | 'journey' | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const action = useAction();
-  const fields = useFields();
   const e = typeof editing === 'string' ? null : editing;
+  const fields = useFields(e?.jobId ?? null);
   const totals = list.data?.totals;
   return (
     <>
@@ -168,6 +182,7 @@ export function Expenses({ can }: { can: Can }) {
                     supplierId: e.supplierId ?? '',
                     projectId: e.projectId ?? '',
                     companyId: e.companyId ?? '',
+                    jobId: e.jobId ?? '',
                     note: e.note ?? '',
                     billable: e.billable,
                   }
@@ -177,7 +192,13 @@ export function Expenses({ can }: { can: Can }) {
               setEditing(null);
             }}
             onSubmit={async (v) => {
-              const cleared = { supplierId: null, projectId: null, companyId: null, note: null };
+              const cleared = {
+                supplierId: null,
+                projectId: null,
+                companyId: null,
+                jobId: null,
+                note: null,
+              };
               await (e === null
                 ? call('createExpense', { expense: v })
                 : call('updateExpense', { id: e.id, patch: { ...cleared, ...v } }));

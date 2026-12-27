@@ -43,7 +43,12 @@ export function GuidePage({
   ).filter((g) => allowed.has(g.path));
   return (
     <>
-      <Header title="Guide">{one === undefined ? null : <a href="#/guide">All guides</a>}</Header>
+      <Header title="Guide">
+        {one === undefined ? null : <a href="#/guide">All guides</a>}
+        <a className="button" href={`#/get-help/${about ?? 'home'}`}>
+          Get help
+        </a>
+      </Header>
       <Field label="Search the guide">
         <input
           type="search"

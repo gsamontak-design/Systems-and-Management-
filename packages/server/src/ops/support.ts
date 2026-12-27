@@ -46,6 +46,16 @@ import {
   ticketMoodOn,
   ticketPresence,
   updateFieldJob,
+  deleteVisitChecklist,
+  getHourlyRate,
+  invoiceFromJob,
+  jobOfInvoice,
+  listVisitChecklists,
+  onMyWay,
+  saveVisitChecklist,
+  setJobLines,
+  tickCheck,
+  useChecklist,
   updateMajorProblem,
   visitsKm,
   type Ctx,
@@ -60,6 +70,7 @@ import {
   num,
   obj,
   optStr,
+  smsOf,
   str,
   workspaceOf,
   type Operation,
@@ -257,7 +268,55 @@ export const supportOps: Record<string, Operation> = {
   },
   updateFieldJob: {
     permission: 'write',
-    run: (c, a) => ({ id: updateFieldJob(c, str(a, 'id'), as(obj(a, 'patch'))).id }),
+    run: (c, a) => ({
+      id: updateFieldJob(c, str(a, 'id'), as(obj(a, 'patch')), {
+        following: a.following === true,
+      }).id,
+    }),
+  },
+  // Products and time, the checklist, and what the customer hears.
+  setJobLines: {
+    permission: 'write',
+    run: (c, a) => ({ id: setJobLines(c, str(a, 'id'), a.lines).id }),
+  },
+  invoiceFromJob: {
+    permission: 'write',
+    run: (c, a) => ({ id: invoiceFromJob(c, str(a, 'id')).id }),
+  },
+  jobOfInvoice: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => jobOfInvoice(c, str(a, 'invoiceId')),
+  },
+  hourlyLine: {
+    permission: 'read',
+    reads: true,
+    run: (c) => getHourlyRate(c),
+  },
+  visitChecklists: { permission: 'read', reads: true, run: (c) => listVisitChecklists(c) },
+  saveVisitChecklist: {
+    permission: 'configure',
+    run: (c, a) => saveVisitChecklist(c, as(obj(a, 'checklist')), optStr(a, 'id')),
+  },
+  deleteVisitChecklist: {
+    permission: 'configure',
+    run: (c, a) => {
+      deleteVisitChecklist(c, str(a, 'id'));
+    },
+  },
+  useChecklist: {
+    permission: 'write',
+    run: (c, a) => ({ id: useChecklist(c, str(a, 'id'), optStr(a, 'checklistId') ?? null).id }),
+  },
+  tickCheck: {
+    permission: 'write',
+    run: (c, a) => ({ id: tickCheck(c, str(a, 'id'), as(obj(a, 'check'))).id }),
+  },
+  onMyWay: {
+    permission: 'write',
+    run: async (c, a, { options }) => ({
+      id: (await onMyWay(c, smsOf(options), str(a, 'id'), num(a, 'minutes'))).id,
+    }),
   },
   deleteFieldJob: {
     permission: 'delete',

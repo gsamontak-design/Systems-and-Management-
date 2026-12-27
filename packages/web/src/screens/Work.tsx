@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { WorkHoursCard } from './WorkHours.js';
 import {
   boxTime,
   call,
@@ -715,95 +716,98 @@ export function AwayCard({ manages = false, saved }: { manages?: boolean; saved?
     saved?.();
   };
   return (
-    <Card title="Time away and time zone">
-      {manages ? (
-        <Field label="For">
-          <select
-            aria-label="Whose time away"
-            value={u.id}
-            onChange={(e) => {
-              setPicked(e.target.value);
-            }}
-          >
-            {people.map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.id === mine.id ? `${x.name} (me)` : x.name}
+    <>
+      <Card title="Time away and time zone">
+        {manages ? (
+          <Field label="For">
+            <select
+              aria-label="Whose time away"
+              value={u.id}
+              onChange={(e) => {
+                setPicked(e.target.value);
+              }}
+            >
+              {people.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.id === mine.id ? `${x.name} (me)` : x.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : null}
+        <p className="muted">
+          On these days, new leads, tickets, tasks and bookings go to the stand-in. Work already
+          given out stays where it is.
+        </p>
+        <SpecForm
+          key={`away ${u.id} ${u.awayFrom ?? ''} ${u.awayUntil ?? ''} ${u.standInId ?? ''}`}
+          specs={[
+            { key: 'from', label: 'First day away', type: 'date', required: true },
+            { key: 'until', label: 'Last day away', type: 'date', required: true },
+            {
+              key: 'standInId',
+              label: 'Who stands in',
+              type: 'select',
+              options: team.members
+                .filter((m) => m.id !== u.id)
+                .map((m) => ({ value: m.id, label: m.name })),
+            },
+          ]}
+          initial={{
+            from: u.awayFrom ?? '',
+            until: u.awayUntil ?? '',
+            standInId: u.standInId ?? '',
+          }}
+          submit="Save time away"
+          onSubmit={async (v) => {
+            await call('setAway', { userId: u.id, away: { standInId: null, ...v } });
+            await reload();
+          }}
+        />
+        {u.awayFrom == null ? null : (
+          <p className="row">
+            <AwayBadge user={u} />
+            <ActionButton
+              label="Not away after all"
+              run={async () => {
+                await call('setAway', { userId: u.id, away: null });
+                await reload();
+              }}
+            />
+          </p>
+        )}
+        <form
+          key={`zone ${u.id} ${u.timezone ?? ''}`}
+          className="row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const zone = new FormData(e.currentTarget).get('timezone');
+            void zoning.run(async () => {
+              await call('setTimeZone', { userId: u.id, timezone: zone === '' ? null : zone });
+              await reload();
+            });
+          }}
+        >
+          <select name="timezone" aria-label="Time zone" defaultValue={u.timezone ?? ''}>
+            <option value="">Same time zone as the business</option>
+            {[...new Set([...ZONES, ...(u.timezone == null ? [] : [u.timezone])])].map((z) => (
+              <option key={z} value={z}>
+                {z.replaceAll('_', ' ')}
               </option>
             ))}
           </select>
-        </Field>
-      ) : null}
-      <p className="muted">
-        On these days, new leads, tickets, tasks and bookings go to the stand-in. Work already given
-        out stays where it is.
-      </p>
-      <SpecForm
-        key={`away ${u.id} ${u.awayFrom ?? ''} ${u.awayUntil ?? ''} ${u.standInId ?? ''}`}
-        specs={[
-          { key: 'from', label: 'First day away', type: 'date', required: true },
-          { key: 'until', label: 'Last day away', type: 'date', required: true },
-          {
-            key: 'standInId',
-            label: 'Who stands in',
-            type: 'select',
-            options: team.members
-              .filter((m) => m.id !== u.id)
-              .map((m) => ({ value: m.id, label: m.name })),
-          },
-        ]}
-        initial={{
-          from: u.awayFrom ?? '',
-          until: u.awayUntil ?? '',
-          standInId: u.standInId ?? '',
-        }}
-        submit="Save time away"
-        onSubmit={async (v) => {
-          await call('setAway', { userId: u.id, away: { standInId: null, ...v } });
-          await reload();
-        }}
-      />
-      {u.awayFrom == null ? null : (
-        <p className="row">
-          <AwayBadge user={u} />
-          <ActionButton
-            label="Not away after all"
-            run={async () => {
-              await call('setAway', { userId: u.id, away: null });
-              await reload();
-            }}
-          />
+          <button type="submit" disabled={zoning.busy}>
+            Save time zone
+          </button>
+          <ErrorNote error={zoning.error} />
+        </form>
+        <p className="muted small">
+          Times on screen and in reminders use this. Dates on invoices and in money reports always
+          follow the business.
         </p>
-      )}
-      <form
-        key={`zone ${u.id} ${u.timezone ?? ''}`}
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const zone = new FormData(e.currentTarget).get('timezone');
-          void zoning.run(async () => {
-            await call('setTimeZone', { userId: u.id, timezone: zone === '' ? null : zone });
-            await reload();
-          });
-        }}
-      >
-        <select name="timezone" aria-label="Time zone" defaultValue={u.timezone ?? ''}>
-          <option value="">Same time zone as the business</option>
-          {[...new Set([...ZONES, ...(u.timezone == null ? [] : [u.timezone])])].map((z) => (
-            <option key={z} value={z}>
-              {z.replaceAll('_', ' ')}
-            </option>
-          ))}
-        </select>
-        <button type="submit" disabled={zoning.busy}>
-          Save time zone
-        </button>
-        <ErrorNote error={zoning.error} />
-      </form>
-      <p className="muted small">
-        Times on screen and in reminders use this. Dates on invoices and in money reports always
-        follow the business.
-      </p>
-    </Card>
+      </Card>
+      <WorkHoursCard people={people} meId={mine.id} />
+    </>
   );
 }
 

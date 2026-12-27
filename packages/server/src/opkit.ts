@@ -6,6 +6,7 @@ import {
   type ChatModel,
   type Ctx,
   type Permission,
+  type SmsTransport,
   type User,
   type Workspace,
 } from '@sam/core';
@@ -115,6 +116,14 @@ export function workspaceOf(options: AppOptions, what = 'Backups can only be mad
     throw new SamError('CONFLICT', `${what} in the SAM app`);
   }
   return options.workspace;
+}
+
+/** The connection texts go out by, or a plain error while there is none. */
+export function smsOf(options: AppOptions): SmsTransport {
+  if (options.channels?.sms === undefined) {
+    throw new SamError('CONFLICT', 'Connect Twilio in Settings > Connections first');
+  }
+  return options.channels.sms;
 }
 
 /** The local AI, or a plain error while there is none. */

@@ -32,7 +32,10 @@ export function notFound(what: string, id: string): SamError {
   return new SamError('NOT_FOUND', `${what} ${id} was not found`, { details: { id } });
 }
 
-/** Escapes a user search term for use in a LIKE pattern with ESCAPE '\\'. */
+/**
+ * Escapes a user search term for use in a LIKE pattern with ESCAPE '\\'. The database refuses
+ * very long patterns, so only the start of one counts.
+ */
 export function likePattern(term: string): string {
-  return `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  return `%${term.slice(0, 200).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 }

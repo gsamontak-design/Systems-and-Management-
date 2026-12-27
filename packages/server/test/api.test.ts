@@ -2,6 +2,7 @@ import type { AddressInfo } from 'node:net';
 import { request, type Server } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  addSampleData,
   listAudit,
   listInvoices,
   listTasks,
@@ -16,7 +17,7 @@ import {
   type ChatReply,
 } from '@sam/core';
 import { createSamServer } from '../src/server.js';
-import type { AppOptions } from '../src/api.js';
+import { OPERATIONS, type AppOptions } from '../src/api.js';
 import { makeCtx, type TestCtx } from '../../core/test/helpers.js';
 
 const PW = 'correct horse battery';
@@ -66,7 +67,10 @@ function client(base: string) {
     });
     const set = res.headers.get('set-cookie');
     if (set !== null) cookie = set.split(';')[0] ?? '';
-    return { status: res.status, body: (await res.json()) as Answer['body'], cookie: set };
+    // A file to save is no JSON.
+    const isJson = res.headers.get('content-type')?.includes('json') === true;
+    const body = (isJson ? await res.json() : { result: await res.text() }) as Answer['body'];
+    return { status: res.status, body, cookie: set };
   };
   /** Calls an operation that must work, and returns its result. */
   const ok = async <T = Record<string, unknown>>(
@@ -683,4 +687,98 @@ describe('the app API: the screens’ operations', () => {
     const big = await sam.call('createTask', { task: { title: 'x'.repeat(1_100_000) } });
     expect(big.status).toBe(413);
   });
+});
+
+it('answers odd input with words, never with a crash', async () => {
+  const base = await start(makeCtx());
+  const { call } = client(base);
+  await call('setup', { email: 'owner@shop.test', name: 'Owner', password: PW });
+  const odd: [string, Record<string, unknown>, number][] = [
+    ['createCompany', { company: { name: '\0' } }, 400],
+    ['createCompany', { company: { name: 'A\0B' } }, 200],
+    ['eventDetails', { eventType: 'constructor' }, 200],
+    ['shifts', { week: 'x' }, 400],
+    ['copyLastWeek', { week: '2026-99-99' }, 400],
+    ['products', { search: 'x'.repeat(70_000) }, 200],
+    ['branchOf', { kind: 'constructor', id: 'x' }, 400],
+    ['recipeToWorkflow', {}, 400],
+    ['notifications', { limit: 1.5 }, 200],
+    ['takeOverText', { id: 'x' }, 404],
+  ];
+  const said = await Promise.all(odd.map(([op, args]) => call(op, args)));
+  expect(said.map((r, i) => [odd[i]?.[0], r.status])).toEqual(odd.map(([op, , n]) => [op, n]));
+  expect(said[1]?.body.result).toMatchObject({ name: 'AB' });
+});
+
+it('reads every list and page of a business with sample data without a crash', async () => {
+  const ctx = makeCtx();
+  const { call } = client(await start(ctx, { fetch: () => Promise.reject(new Error('offline')) }));
+  await call('setup', { email: 'owner@shop.test', name: 'Owner', password: PW });
+  addSampleData(ctx);
+  const first = (table: string) =>
+    ctx.db.prepare(`SELECT id FROM ${table} LIMIT 1`).pluck().get() as string | undefined;
+  const ids = ['contacts', 'companies', 'deals', 'invoices', 'quotes', 'tickets', 'field_jobs']
+    .map(first)
+    .filter((id) => id !== undefined);
+  const crashed: string[] = [];
+  for (const [op, { reads }] of Object.entries(OPERATIONS)) {
+    if (reads !== true) continue;
+    for (const args of [{}, ...ids.map((id) => ({ id, contactId: id, kind: 'contact' }))]) {
+      const { status } = await call(op, args);
+      if (status >= 500) crashed.push(`${op} ${JSON.stringify(args)}`);
+    }
+  }
+  expect(crashed).toEqual([]);
+}, 60_000);
+
+it('sells packs and gift cards, and keeps places apart, the way the screens ask for it', async () => {
+  const ctx = makeCtx();
+  const { ok, call } = client(
+    await start(ctx, { fetch: () => Promise.reject(new Error('offline')) }),
+  );
+  await call('setup', { email: 'owner@shop.test', name: 'Owner', password: PW });
+  await ok('saveSettings', {
+    settings: {
+      businessName: 'Bloom',
+      fromName: 'Bloom',
+      fromEmail: 'hi@bloom.example',
+      postalAddress: '1 Main St',
+    },
+  });
+  const ann = await ok<{ id: string }>('createContact', { contact: { firstName: 'Ann' } });
+  const pack = await ok<{ id: string }>('saveOffer', {
+    offer: { kind: 'pack', name: '3 cuts', price: 90, visits: 3, validDays: 60 },
+  });
+  const sale = await ok<{ saleId: string }>('sellOffer', {
+    sale: { offerId: pack.id, contactId: ann.id, paidBy: 'cash' },
+  });
+  expect(await ok('changeVisits', { id: sale.saleId, back: false })).toMatchObject({ left: 2 });
+  expect(await ok('changeVisits', { id: sale.saleId, back: true })).toMatchObject({ left: 3 });
+  expect(await ok('prepaid', { contactId: ann.id })).toHaveLength(1);
+  expect((await call('changeMembership', { id: sale.saleId, what: 'eat' })).status).toBe(400);
+  expect(await ok('offers')).toMatchObject({ offers: [{ name: '3 cuts', address: null }] });
+
+  const card = await ok<{ id: string; code: string }>('createGiftCard', {
+    card: { amount: 50, contactId: ann.id },
+  });
+  const invoice = await ok<{ id: string }>('createInvoice', {
+    invoice: { contactId: ann.id, lines: [{ name: 'Cut', quantity: 1, unitPrice: 30 }] },
+  });
+  await ok('issueInvoice', { id: invoice.id });
+  expect(await ok('useGiftCard', { invoiceId: invoice.id, code: card.code })).toMatchObject({
+    status: 'paid',
+  });
+  await ok('stopGiftCard', { id: card.id, stopped: true });
+  expect(await ok('giftCards')).toMatchObject({ cards: [{ leftCents: 2000 }] });
+  await ok('savePayWays', { ways: { bank: true, later: false, laterFrom: 50, tips: [10] } });
+  expect(await ok('payWays')).toMatchObject({ ways: { tips: [10] }, stripe: false });
+
+  await ok('saveBranch', { branch: { name: 'North', address: null, phone: '', userIds: [] } });
+  const places = await ok<{ branches: { id: string }[]; people: unknown[] }>('branches');
+  const branchId = places.branches[0]?.id;
+  expect(places.people).toHaveLength(1);
+  await ok('setBranch', { kind: 'invoice', id: invoice.id, branchId });
+  expect(await ok('branchOf', { kind: 'invoice', id: invoice.id })).toEqual({ branchId });
+  await ok('setBranch', { kind: 'invoice', id: invoice.id });
+  expect(await ok('branchOf', { kind: 'invoice', id: invoice.id })).toEqual({ branchId: null });
 });

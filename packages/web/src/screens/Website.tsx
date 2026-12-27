@@ -101,7 +101,7 @@ export function WebsiteVisits({ can }: { can: Can }) {
 interface ReviewSettings {
   on: boolean;
   url: string;
-  after: 'job' | 'ticket' | 'survey';
+  after: 'job' | 'ticket' | 'survey' | 'visit';
   waitDays: number;
 }
 interface Asked {
@@ -155,6 +155,7 @@ export function Reviews({ can }: { can: Can }) {
                 wide: true,
                 options: [
                   { value: 'job', label: 'After a finished job (a project marked done)' },
+                  { value: 'visit', label: 'After a finished visit' },
                   { value: 'ticket', label: 'After a solved support ticket' },
                   { value: 'survey', label: 'After they answer a survey, whatever the score' },
                 ],

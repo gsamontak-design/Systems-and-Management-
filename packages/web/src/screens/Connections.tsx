@@ -1,3 +1,5 @@
+import { MailServiceCard } from './MailService.js';
+import { UsTextsCard } from './UsTexts.js';
 import type { OwnAccount } from './OwnAccounts.js';
 import { useEffect, useState, type ReactNode } from 'react';
 import { call, when, type OutgoingWebhook, type WebhookDelivery } from '../api.js';
@@ -499,6 +501,8 @@ export function Connections() {
         reload={reload}
         addForm={(done) => <MailboxForm add onSaved={done} />}
       />
+      {s.mailboxes.length === 0 ? null : <MailServiceCard boxes={s.mailboxes} reload={reload} />}
+      {s.texts.connected ? <UsTextsCard /> : null}
       <AppsCard />
       <DiscordInboxCard />
       <LiveLinksCard />

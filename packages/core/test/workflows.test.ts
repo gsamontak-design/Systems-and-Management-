@@ -207,6 +207,7 @@ describe('action registry', () => {
       'stop_automations',
       'add_note',
       'move_deal',
+      'plan_visit',
       'tidy_data',
       'find_row',
       'save_row',

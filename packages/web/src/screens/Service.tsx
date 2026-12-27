@@ -1,4 +1,6 @@
+import { BranchPick } from './Branches.js';
 import { CalendarAsksCard, CalendarCard, useVideoChoices, ZoomCard } from './CalendarSync.js';
+import { BlockedTimesCard } from './BlockedTimes.js';
 import { useState } from 'react';
 import { call, day, when } from '../api.js';
 import { ActionButton, CopyBox, SpecForm, Tabs, type FieldSpec } from '../kit.js';
@@ -27,6 +29,7 @@ import {
   ReplyTools,
   useChatExtras,
 } from './Answers.js';
+import { BookingBadges, BookingMoreCard, JustBeen, type BookingExtras } from './BookingMore.js';
 import { BookingResourcesCard } from './BookingResources.js';
 import { LeadCard } from './FrontDesk.js';
 import { OnlinePayCard } from './OnlinePay.js';
@@ -41,12 +44,16 @@ export function SupportTabs({ current, can }: { current: string; can: Can }) {
       current={current}
       tabs={[
         { path: 'tickets', label: 'Tickets' },
+        { path: 'waiting', label: 'Who still waits', show: can('whoWaits') },
         { path: 'inbox', label: 'Team inbox', show: can('inbox') },
         { path: 'chats', label: 'Website chat', show: can('chats') },
         { path: 'ai-answers', label: 'AI answers', show: can('aiAnswers') },
         { path: 'help', label: 'Help centre', show: can('articles') },
         { path: 'bookings', label: 'Bookings', show: can('bookingPages') },
         { path: 'visits', label: 'Visits', show: can('fieldJobs') },
+        { path: 'team-week', label: 'Week', show: can('teamWeek') },
+        { path: 'shifts', label: 'Shifts', show: can('shifts') },
+        { path: 'clock', label: 'Clock', show: can('myClock') },
         { path: 'targets', label: 'Response targets', show: can('servicePolicy') },
         { path: 'ticket-kinds', label: 'Kinds of ticket', show: can('ticketTypes') },
         { path: 'ticket-templates', label: 'Templates', show: can('ticketTemplates') },
@@ -609,6 +616,8 @@ interface BookingPage {
   capacity: number;
   remindMinutes: number | null;
   remindBy: 'email' | 'text' | 'both';
+  chooseHost: boolean;
+  formId: string | null;
 }
 
 interface Booking {
@@ -625,6 +634,8 @@ interface Booking {
   remindError: string | null;
   contactId: string | null;
   hostId: string | null;
+  seriesId: string | null;
+  answers: Record<string, string>;
 }
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -642,6 +653,8 @@ function BookingPageForm({
   const [start, setStart] = useState(initial?.availability?.start ?? '09:00');
   const [end, setEnd] = useState(initial?.availability?.end ?? '17:00');
   const [hosts, setHosts] = useState<string[]>(initial?.hostIds ?? []);
+  const [chooseHost, setChooseHost] = useState(initial?.chooseHost ?? false);
+  const forms = useLoad<{ id: string; name: string }[]>('forms');
   const team = useTeam();
   const video = useVideoChoices(initial?.video ?? null);
   return (
@@ -696,9 +709,16 @@ function BookingPageForm({
                 options: video,
               },
             ]),
+        {
+          key: 'formId',
+          label: 'Questions to ask when booking (one of your forms)',
+          type: 'select',
+          options: (forms.data ?? []).map((f) => ({ value: f.id, label: f.name })),
+        },
         { key: 'description', label: 'Description', type: 'textarea' },
       ]}
       initial={{
+        formId: initial?.formId ?? '',
         title: initial?.title ?? '',
         durationMinutes: String(initial?.durationMinutes ?? 30),
         bufferMinutes: String(initial?.bufferMinutes ?? 0),
@@ -724,6 +744,8 @@ function BookingPageForm({
           remindMinutes: v.remindMinutes === undefined ? null : Number(v.remindMinutes),
           availability: { days: [...days].sort(), start, end },
           hostIds: hosts,
+          chooseHost: chooseHost && hosts.length > 0,
+          formId: v.formId ?? null,
         })
       }
     >
@@ -748,6 +770,18 @@ function BookingPageForm({
               </label>
             ))}
           </div>
+          {hosts.length === 0 ? null : (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={chooseHost}
+                onChange={(e) => {
+                  setChooseHost(e.target.checked);
+                }}
+              />
+              Customers choose who they book
+            </label>
+          )}
         </div>
       )}
       <div className="wide">
@@ -790,6 +824,10 @@ function BookingPageForm({
 export function Bookings({ can }: { can: Can }) {
   const pages = useLoad<BookingPage[]>('bookingPages');
   const bookings = useLoad<Booking[]>('bookings', { status: 'confirmed' });
+  const extras = useLoad<BookingExtras>(can('bookingExtras') ? 'bookingExtras' : null);
+  const [repeating, setRepeating] = useState<string | null>(null);
+  const [repeated, setRepeated] = useState<string | null>(null);
+  const again = bookings.data?.find((b) => b.id === repeating);
   const withdrawn = useWithdrawnBookings(can);
   const feeds = useLoad<string[]>(can('calendarFeeds') ? 'calendarFeeds' : null);
   const [adding, setAdding] = useState(false);
@@ -849,7 +887,17 @@ export function Bookings({ can }: { can: Can }) {
                       <span className="muted"> · {ownerName(team, b.hostId)}</span>
                     )}
                     {withdrawn.has(b.id) ? <Badge tone="warn">customer withdrew</Badge> : null}
+                    <BookingBadges id={b.id} extras={extras.data} />
                     {b.clash ? <Badge tone="bad">clashes with your calendar</Badge> : null}
+                    {Object.keys(b.answers).length === 0 ? null : (
+                      <ul className="plain muted small">
+                        {Object.entries(b.answers).map(([question, answer]) => (
+                          <li key={question}>
+                            {question}: {answer}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                     {b.remindError === null ? null : (
                       <Badge tone="warn">reminder not sent: {b.remindError}</Badge>
                     )}
@@ -864,6 +912,24 @@ export function Bookings({ can }: { can: Can }) {
                           });
                           go(`/visits/${v.id}`);
                         }}
+                      />
+                    ) : null}
+                    {can('repeatBooking') && b.seriesId === null ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRepeating(repeating === b.id ? null : b.id);
+                        }}
+                      >
+                        Repeat
+                      </button>
+                    ) : null}
+                    {can('cancelBookingAndLater') && b.seriesId !== null ? (
+                      <ActionButton
+                        label="Cancel this and later"
+                        confirm={`Cancel this and all later repeats of ${b.name}'s booking? They get an email for each.`}
+                        run={() => call('cancelBookingAndLater', { id: b.id })}
+                        done={bookings.reload}
                       />
                     ) : null}
                     {can('cancelBooking') ? (
@@ -881,6 +947,50 @@ export function Bookings({ can }: { can: Can }) {
           </table>
         )}
       </Card>
+      <JustBeen extras={extras.data} can={can} changed={extras.reload} />
+      {again === undefined ? null : (
+        <Card title={`Repeat ${again.name}, ${when(again.startsAt)}`}>
+          <SpecForm
+            key={again.id}
+            specs={[
+              {
+                key: 'how',
+                label: 'How often',
+                type: 'select',
+                required: true,
+                options: [
+                  { value: 'week 1', label: 'Every week' },
+                  { value: 'week 2', label: 'Every 2 weeks' },
+                  { value: 'week 4', label: 'Every 4 weeks' },
+                  { value: 'month 1', label: 'Every month' },
+                ],
+              },
+              { key: 'until', label: 'Until', type: 'date', required: true },
+            ]}
+            initial={{ how: 'week 1' }}
+            submit="Book the repeats"
+            onCancel={() => {
+              setRepeating(null);
+            }}
+            onSubmit={async (v) => {
+              const [unit, every] = String(v.how).split(' ');
+              const r = await call<{ made: number; skipped: string[] }>('repeatBooking', {
+                id: again.id,
+                repeat: { unit, every: Number(every), until: v.until },
+              });
+              setRepeated(
+                `${String(r.made)} more booked.` +
+                  (r.skipped.length === 0
+                    ? ''
+                    : ` Not free, so not booked: ${r.skipped.map((x) => when(x)).join('; ')}.`),
+              );
+              setRepeating(null);
+              bookings.reload();
+            }}
+          />
+        </Card>
+      )}
+      {repeated === null ? null : <p role="status">{repeated}</p>}
       <Card title="Booking pages">
         {pages.data === null ? null : pages.data.length === 0 ? (
           <Empty>No booking pages yet. Customers pick a free time from one.</Empty>
@@ -900,6 +1010,7 @@ export function Bookings({ can }: { can: Can }) {
           </ul>
         )}
       </Card>
+      <BlockedTimesCard can={can} />
       {feeds.data === null ? null : (
         <Card title="Your calendars">
           <p className="muted">
@@ -1013,6 +1124,10 @@ export function BookingPageView({ id, can }: { id: string; can: Can }) {
         <CopyBox label="Booking link for customers" value={address} />
       )}
       {can('onlinePay') ? <OnlinePayCard target={{ pageId: page.id }} can={can} /> : null}
+      <BranchPick kind="page" id={page.id} can={can} done={data.reload} />
+      {can('bookingMore') ? (
+        <BookingMoreCard pageId={page.id} can={can} onChanged={data.reload} />
+      ) : null}
       {can('bookingResources') ? (
         <BookingResourcesCard pageId={page.id} can={can} onChanged={data.reload} />
       ) : null}

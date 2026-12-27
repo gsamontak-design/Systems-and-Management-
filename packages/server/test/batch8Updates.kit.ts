@@ -23,6 +23,7 @@ export const release = (change: Partial<Release> = {}): Release => ({
   address: '',
   publicKey,
   news: ['The first one'],
+  support: '',
   ...change,
 });
 

@@ -38,6 +38,8 @@ import {
   readsDiscord,
   hasFeeds,
   checkOverdueInvoices,
+  remindClockOut,
+  warnWhoWaits,
   checkServiceTargets,
   expireQuotes,
   chargeLateFees,
@@ -53,12 +55,20 @@ import {
   publishHelpCentre,
   publishLandingPages,
   publishPopups,
+  publishReviews,
+  publishHelperJobs,
+  collectHelperPhotos,
+  bulkMailbox,
+  setBulkMailbox,
+  postmarkStream,
+  takePostmarkRefusals,
   remindGuests,
   publishStatusPage,
   publishFileLinks,
   sendBookingEmails,
   sendWithdrawalReceipts,
   sendBookingReminders,
+  tellAboutVisits,
   sendReviewRequests,
   publishFormStates,
   sendOptInEmails,
@@ -73,6 +83,8 @@ import {
   getSettings,
   ownAccessToken,
   listMailboxes,
+  morningCheck,
+  noteAwake,
   logAddress,
   MAIN_MAILBOX,
   mailboxKey,
@@ -158,6 +170,11 @@ import {
   saveSmsAccount,
   saveStripeAccount,
   SamError,
+  fillWaits,
+  remindPacks,
+  runBookingCards,
+  sendBookingPapers,
+  sendGiftCards,
   runCardPayments,
   preparePayLinks,
   publishOwnSurveys,
@@ -232,6 +249,10 @@ interface StoredMailbox {
   /** The connected account whose key is used, fetched fresh each time (see withKey). */
   ownAccount?: string;
   smtp: SmtpConfig;
+  /** A mail service signs in with a user name; this is the address it sends from. */
+  from?: string;
+  /** The part of Postmark that marketing email goes through. */
+  stream?: string;
   imap: ImapConfig | null;
   newMailTickets: boolean;
   /** Whether new people who write become contacts. Not chosen yet: only when tickets are on. */
@@ -279,6 +300,45 @@ function mailboxFromAccount(ctx: Ctx, input: unknown): StoredMailbox {
     imap: reads ? how : null,
     newMailTickets: m.newMailTickets === true,
   };
+}
+
+/** A mail service for marketing email: Amazon SES or Postmark. */
+const serviceInput = z.discriminatedUnion('service', [
+  z
+    .object({
+      service: z.literal('ses'),
+      region: z.string().regex(/^[a-z]{2}(-[a-z]+)+-\d$/),
+      user: z.string().trim().min(10).max(200),
+      password: z.string().trim().min(10).max(1000),
+      from: z.email().max(320),
+    })
+    .strict(),
+  z
+    .object({
+      service: z.literal('postmark'),
+      password: z.string().trim().min(10).max(1000),
+      from: z.email().max(320),
+    })
+    .strict(),
+]);
+
+async function mailServiceFrom(input: unknown, fetchImpl: typeof fetch) {
+  const v = parseInput(serviceInput, input, 'mail service');
+  const ses = v.service === 'ses';
+  const box: StoredMailbox = {
+    smtp: {
+      host: ses ? `email-smtp.${v.region}.amazonaws.com` : 'smtp-broadcasts.postmarkapp.com',
+      port: 587,
+      // Postmark takes its token as both.
+      user: ses ? v.user : v.password,
+      auth: { type: 'password', password: v.password },
+    },
+    from: v.from,
+    ...(ses ? {} : { stream: await postmarkStream(v.password, fetchImpl) }),
+    imap: null,
+    newMailTickets: false,
+  };
+  return { box, name: ses ? 'Amazon SES' : 'Postmark' };
 }
 
 function readMailbox(ctx: Ctx, id = MAIN_MAILBOX): StoredMailbox | null {
@@ -370,6 +430,8 @@ export interface Connections {
     input: unknown,
     about: MailboxAbout,
   ) => Promise<{ id: string; email: string }>;
+  /** Connects a mail service and sends marketing email through it from now on. */
+  addMailService: (c: Ctx, input: unknown) => Promise<void>;
   removeMailbox: (ctx: Ctx, id?: string) => void;
   /** Turns "new people who email us become contacts" on or off. */
   setNewMailContacts: (ctx: Ctx, on: boolean, id?: string) => { on: boolean };
@@ -432,6 +494,7 @@ const JOBS = {
     label: 'Lead scores, stuck deals, contracts and renewals',
     everyMs: 3_600_000,
   },
+  refusals: { label: 'Who the mail service may not email', everyMs: 900_000 },
   digest: { label: 'Weekly summary and scheduled reports', everyMs: 300_000 },
   backup: { label: 'Daily backup', everyMs: 3_600_000 },
   safeCopy: { label: 'Copy to another place', everyMs: 3_600_000 },
@@ -455,6 +518,7 @@ const JOBS = {
   voicemails: { label: 'Writing down calls and voicemails', everyMs: 30_000 },
   moods: { label: 'The AI’s guess at how customers feel in tickets', everyMs: 30_000 },
   updates: { label: 'Looking for a new version of SAM', everyMs: 3_600_000 },
+  awake: { label: 'The morning check', everyMs: 60_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -536,7 +600,17 @@ export function createBackground(
         open = { key, transport: makeSmtp(account.smtp) };
         smtp.set(id, open);
       }
-      return open.transport.send(fromBox(box.about, outgoing));
+      return open.transport.send(
+        fromBox(
+          box.about,
+          account.stream === undefined
+            ? outgoing
+            : {
+                ...outgoing,
+                headers: { ...outgoing.headers, 'X-PM-Message-Stream': account.stream },
+              },
+        ),
+      );
     },
   };
   const connectedSms = () => {
@@ -628,6 +702,7 @@ export function createBackground(
 
   const active: Record<JobName, () => boolean> = {
     automations: () => true,
+    awake: () => true,
     mailbox: () => listMailboxes(ctx).some((m) => readMailbox(ctx, m.id)?.imap != null),
     relay: () => getRelayConnection(ctx) !== null,
     stripe: () => stripeStatus(ctx).connected,
@@ -640,6 +715,7 @@ export function createBackground(
       hasOutsidePlace(ctx),
     service: () => true,
     publish: () => getRelayConnection(ctx) !== null,
+    refusals: () => bulkMailbox(ctx) !== null,
     digest: () => sendingBox(ctx) !== null,
     backup: () => options.workspace !== undefined,
     safeCopy: () =>
@@ -755,7 +831,8 @@ export function createBackground(
       const mail = sendingBox(ctx) === null ? null : email;
       const cards = await runCardPayments(ctx, mail, fetchImpl);
       const online = await syncOnlinePayments(ctx, mail, fetchImpl);
-      const problems = [...cards.problems, ...online.problems];
+      const fees = await runBookingCards(ctx, mail, fetchImpl);
+      const problems = [...cards.problems, ...online.problems, ...fees.problems];
       if (problems.length > 0) throw new SamError('CONFLICT', problems.join(' '));
       return done;
     },
@@ -775,19 +852,34 @@ export function createBackground(
             (error: unknown) => error,
           );
       const mail = sendingBox(ctx) === null ? null : email;
+      // Before the emails: whoever gets a time from the waiting list hears it now.
+      const filled = fillWaits(ctx).length;
       if (mail !== null) await sendWithdrawalReceipts(ctx, mail);
       if (mail !== null) await sendBookingEmails(ctx, mail);
       await sendBookingReminders(ctx, {
         email: mail,
         sms: getSmsAccount(ctx) === null ? null : sms,
       });
+      await tellAboutVisits(ctx, {
+        email: mail,
+        sms: getSmsAccount(ctx) === null ? null : sms,
+      });
       if (mail !== null) await sendReviewRequests(ctx, mail);
+      if (mail !== null) await remindPacks(ctx, mail);
+      if (mail !== null) await sendGiftCards(ctx, mail);
+      const papers = mail === null ? null : await sendBookingPapers(ctx, mail, fetchImpl);
+      if (filled > 0) void runJob('publish');
+      if (papers !== null && papers.problems.length > 0) {
+        throw new SamError('CONFLICT', papers.problems.join(' '));
+      }
       if (away !== null) throw away as Error;
     },
     service: () => {
       openRecurringTickets(ctx);
       remindGuests(ctx);
       checkServiceTargets(ctx);
+      warnWhoWaits(ctx);
+      remindClockOut(ctx);
       takeDueReminders(ctx);
       clearOldAiQuestions(ctx);
       tidyAiVisitors(ctx);
@@ -796,6 +888,8 @@ export function createBackground(
     publish: async () => {
       await publishLandingPages(ctx, fetchImpl);
       await publishPopups(ctx, fetchImpl);
+      await publishReviews(ctx, fetchImpl);
+      await publishHelperJobs(ctx, fetchImpl);
       // Pages without a pay link still go out; what went wrong is said at the end.
       const payLinks = await preparePayLinks(ctx, fetchImpl).then(
         () => null,
@@ -827,6 +921,13 @@ export function createBackground(
       makeRenewalDeals(ctx);
       expirePoints(ctx);
       return Promise.resolve();
+    },
+    refusals: async () => {
+      const bulk = bulkMailbox(ctx);
+      const box = bulk === null ? null : readMailbox(ctx, bulk.mailboxId);
+      if (box?.stream === undefined || box.smtp.auth.type !== 'password') return;
+      const account = { token: box.smtp.auth.password, stream: box.stream };
+      await takePostmarkRefusals(ctx, account, fetchImpl);
     },
     digest: async () => {
       try {
@@ -894,6 +995,7 @@ export function createBackground(
         const { saved, refused } = await collectPortalUploads(ctx, options.workspace, fetchImpl);
         if (saved + refused > 0) await portal();
         await collectFormFiles(ctx, options.workspace, fetchImpl);
+        await collectHelperPhotos(ctx, options.workspace, fetchImpl);
       }
       if (chatModel !== null && getAiAnswers(ctx).translate && aiStopped(ctx) === null && spare()) {
         await translateChats(ctx, chatModel);
@@ -912,6 +1014,17 @@ export function createBackground(
       if (chatModel !== null) await readNextTicketMood(ctx, chatModel);
     },
     updates: () => options.updates?.daily() ?? Promise.resolve(),
+    awake: () => {
+      noteAwake(ctx);
+      const failing = (Object.keys(JOBS) as JobName[]).filter(
+        (name) => active[name]() && (state.get(name)?.lastError ?? null) !== null,
+      );
+      morningCheck(
+        ctx,
+        failing.map((name) => JOBS[name].label),
+      );
+      return Promise.resolve();
+    },
   };
 
   const report =
@@ -985,6 +1098,18 @@ export function createBackground(
     };
   }
 
+  /** Signs in first, so a wrong password is caught now and not at the first send. */
+  async function tryOut(config: SmtpConfig): Promise<void> {
+    const transport = makeSmtp(config);
+    try {
+      await transport.verify();
+    } catch (error) {
+      throw new SamError('VALIDATION', message(error), { cause: error });
+    } finally {
+      transport.close();
+    }
+  }
+
   async function signIn(c: Ctx, input: unknown, id = MAIN_MAILBOX): Promise<{ email: string }> {
     const mailbox =
       typeof input === 'object' && input !== null && 'accountId' in input
@@ -1003,15 +1128,7 @@ export function createBackground(
         throw new SamError('CONFLICT', `${user} is already connected as “${same.name}”`);
       }
     }
-    // Sign in first, so a wrong password is caught now and not at the first send.
-    const transport = makeSmtp((await withKey(c, mailbox)).smtp);
-    try {
-      await transport.verify();
-    } catch (error) {
-      throw new SamError('VALIDATION', message(error), { cause: error });
-    } finally {
-      transport.close();
-    }
+    await tryOut((await withKey(c, mailbox)).smtp);
     const chosen = readMailbox(c, id)?.newMailContacts;
     writeMailbox(c, id, {
       ...mailbox,
@@ -1081,6 +1198,21 @@ export function createBackground(
         throw error;
       }
       return { id, email: address };
+    },
+    addMailService: async (c, input) => {
+      if (listMailboxes(c).length === 0) {
+        throw new SamError('CONFLICT', 'Connect your normal mailbox first: answers come in there');
+      }
+      const { box, name } = await mailServiceFrom(input, fetchImpl);
+      await tryOut(box.smtp);
+      // Starting again with the same service replaces its sign-in and keeps how far it is.
+      const id = bulkMailbox(c)?.mailboxId ?? c.newId();
+      c.db.transaction(() => {
+        writeMailbox(c, id, box);
+        updateMailbox(c, id, { name });
+        setBulkMailbox(c, id);
+      })();
+      hangUp(id);
     },
     removeMailbox: (c, id = MAIN_MAILBOX) => {
       forgetMailbox(c, id);

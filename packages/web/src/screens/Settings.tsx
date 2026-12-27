@@ -1,3 +1,4 @@
+import { SimpleViewCard, StaysOnCard } from './Ease.js';
 import { useEffect, useState } from 'react';
 import { LateFeeRuleCard } from './MoneyExtras.js';
 import { call, setZone, when, type Backup } from '../api.js';
@@ -57,6 +58,8 @@ export function Settings({
       <Header title="Settings" />
       <SettingsTabs current="settings" can={can} />
       <LanguageCard />
+      {can('saveSimpleView') ? <SimpleViewCard /> : null}
+      {can('staysOn') ? <StaysOnCard can={can} /> : null}
       <Card title="Your business">
         <form
           className="form-grid"

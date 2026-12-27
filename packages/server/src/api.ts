@@ -48,6 +48,7 @@ import {
   usedActions,
   workflowResults,
   draftChatReply,
+  draftMailReply,
   draftEmail,
   draftTicketReply,
   forecast,
@@ -113,6 +114,7 @@ import {
   overview,
   previewWorkflow,
   readyMade,
+  recipeSchema,
   recipeToWorkflow,
   recomputeScores,
   answerTicket,
@@ -211,6 +213,8 @@ import { frontDeskOps } from './ops/frontDesk.js';
 import { officeOps } from './ops/office.js';
 import { portalOps } from './ops/portal.js';
 import { automationDataOps } from './ops/automationData.js';
+import { businessOps } from './ops/business.js';
+import { regularOps } from './ops/regulars.js';
 import { emailOps } from './ops/email.js';
 import { emailMarketingOps } from './ops/emailMarketing.js';
 import { mailOps } from './ops/mail.js';
@@ -221,6 +225,8 @@ import { safetyOps } from './ops/safety.js';
 import { automationMoreOps } from './ops/automationMore.js';
 import { stockPlaceOps } from './ops/stockPlaces.js';
 import { agentOps, mcpDeps } from './ops/agents.js';
+import { smallTeamOps } from './ops/smallTeams.js';
+import { easeOps } from './ops/ease.js';
 import { startOps } from './ops/start.js';
 import { aiChatOps } from './ops/aiChat.js';
 import { aiReachOps } from './ops/aiReach.js';
@@ -238,6 +244,7 @@ import { socialOps } from './ops/social.js';
 import { ownAccountOps } from './ops/ownAccounts.js';
 import { outsideOps } from './ops/outside.js';
 import { updateOps } from './ops/updates.js';
+import type { StaysOnSwitches } from './staysOn.js';
 import type { Updates } from './updates.js';
 import type { Outside } from './outside.js';
 import { assertNotOverwriting } from './overwrite.js';
@@ -269,6 +276,10 @@ export interface AppOptions {
   workspace?: Workspace;
   /** New versions of SAM (only in the running app). */
   updates?: Updates;
+  /** Opening at login and staying awake (only in the running app). */
+  staysOn?: StaysOnSwitches;
+  /** Which SAM this is, and where to ask for help (only in the running app). */
+  about?: { version: string; build: string; support: string | null };
   /** Asks the Mac whether FileVault is on (only in the running app). */
   fileVault?: ReadFileVault;
   /** The key that locks the data file, when it is locked. */
@@ -411,6 +422,8 @@ export const OPERATIONS: Record<string, Operation> = {
   ...callOps,
   ...phoneOps,
   ...workOps,
+  ...businessOps,
+  ...regularOps,
   ...moneyOps,
   ...gettingPaidOps,
   ...moneyExtraOps,
@@ -426,6 +439,8 @@ export const OPERATIONS: Record<string, Operation> = {
   ...adOps,
   ...agentOps,
   ...startOps,
+  ...easeOps,
+  ...smallTeamOps,
   ...logOps,
   // ---- You and the business ----
   me: {
@@ -794,7 +809,8 @@ export const OPERATIONS: Record<string, Operation> = {
   recipeToWorkflow: {
     permission: 'read',
     reads: true,
-    run: (c, a, { registry }) => recipeToWorkflow(c, as(obj(a, 'recipe')), registry),
+    run: (c, a, { registry }) =>
+      recipeToWorkflow(c, checked(recipeSchema, a.recipe, 'recipe'), registry),
   },
   contactRuns: {
     permission: 'read',
@@ -940,6 +956,11 @@ export const OPERATIONS: Record<string, Operation> = {
     reads: true,
     run: (c, a, { options }) => draftChatReply(c, model(options), str(a, 'id')),
   },
+  draftMailReply: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) => draftMailReply(c, model(options), str(a, 'id')),
+  },
   summarizeContact: {
     permission: 'read',
     reads: true,
@@ -1053,6 +1074,10 @@ export const OPERATIONS: Record<string, Operation> = {
     permission: 'configure',
     run: (c, a, { options }) =>
       connections(options).addMailbox(c, obj(a, 'mailbox'), as(obj(a, 'about'))),
+  },
+  addMailService: {
+    permission: 'configure',
+    run: (c, a, { options }) => connections(options).addMailService(c, obj(a, 'service')),
   },
   removeMailbox: {
     permission: 'configure',
@@ -1251,7 +1276,7 @@ const ONLY_HERE = new Set(
    saveDataExport exportDataNow connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText
    saveOwnApp removeOwnApp startOwnAccount ownAccountProgress disconnectOwnAccount
    startOwnLogin finishOwnLogin updates lookForUpdate downloadUpdate setAutoUpdate updateLater
-   startUpdateFile addUpdatePart installUpdate`.split(/\s+/),
+   startUpdateFile addUpdatePart installUpdate setOpenAtLogin setStayAwake`.split(/\s+/),
 );
 
 /** Handles POST /api/<operation>. */

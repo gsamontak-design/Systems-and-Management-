@@ -2,15 +2,21 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  bulkMailbox,
   createContact,
   createCtx,
   createOutgoingWebhook,
+  createTemplate,
   initWorkspace,
   isSamError,
   listBackups,
+  listMailboxes,
   openWorkspaceDatabase,
   saveRelayConnection,
+  saveSettings,
   saveStripeAccount,
+  sendEmail,
+  subscribe,
   type OutgoingEmail,
   type OutgoingSms,
   type LocalEngine,
@@ -539,4 +545,65 @@ describe('the connections part of the app API', () => {
     expect(r.status).toBe(409);
     expect(JSON.stringify(r.body)).toContain('only be set up in the SAM app');
   });
+});
+
+it('sends marketing email through a mail service, slowly at first, and the rest as before', async () => {
+  const ctx = makeCtx();
+  saveSettings(ctx, {
+    businessName: 'Shop',
+    fromName: 'Shop',
+    fromEmail: 'hi@shop.test',
+    postalAddress: '1 High St',
+  });
+  const smtp = fakeSmtp();
+  const postmark = ((url: string) =>
+    Promise.resolve(
+      Response.json(url.includes('MessageStreamType') ? { MessageStreams: [{ ID: 'news' }] } : {}),
+    )) as typeof fetch;
+  const bg = createBackground(ctx, {
+    model: null,
+    deps: { makeSmtp: smtp.make, fetch: postmark },
+  });
+  const service = { service: 'postmark', password: 'token-token-1', from: 'news@shop.test' };
+  await expect(bg.connections.addMailService(ctx, service)).rejects.toThrow('normal mailbox');
+  await bg.connections.saveMailbox(ctx, { preset: 'gmail', user: 'hi@shop.test', password: 'pw' });
+  await bg.connections.addMailService(ctx, service);
+  await bg.connections.addMailService(ctx, service);
+  expect(listMailboxes(ctx).map((m) => [m.name, m.email, m.isDefault])).toEqual([
+    ['Main mailbox', 'hi@shop.test', true],
+    ['Postmark', 'news@shop.test', false],
+  ]);
+  expect(bulkMailbox(ctx)?.limit).toBe(50);
+  const template = (kind: 'marketing' | 'transactional') =>
+    createTemplate(ctx, { name: kind, subject: 'Hi', body: 'Hello', kind }).id;
+  const ids = [template('marketing'), template('transactional')];
+  const people = Array.from({ length: 51 }, (_, i) => {
+    const c = createContact(ctx, { email: `p${String(i)}@x.com` });
+    subscribe(ctx, c.id, { channel: 'email', basis: 'consent', source: 'form' });
+    return c.id;
+  });
+  await sendEmail(ctx, bg.email, { contactId: people[0] ?? '', templateId: ids[0] ?? '' });
+  await sendEmail(ctx, bg.email, { contactId: people[0] ?? '', templateId: ids[1] ?? '' });
+  expect(smtp.sent[0]).toMatchObject({
+    user: 'token-token-1',
+    email: {
+      from: { address: 'news@shop.test' },
+      replyTo: 'hi@shop.test',
+      headers: { 'X-PM-Message-Stream': 'news' },
+    },
+  });
+  expect(smtp.sent[1]).toMatchObject({
+    user: 'hi@shop.test',
+    email: { from: { address: 'hi@shop.test' } },
+  });
+  for (const contactId of people.slice(1, 50)) {
+    await sendEmail(ctx, bg.email, { contactId, templateId: ids[0] ?? '' });
+  }
+  const last = { contactId: people[50] ?? '', templateId: ids[0] ?? '' };
+  await expect(sendEmail(ctx, bg.email, last)).rejects.toThrow();
+  ctx.advance(86_400_000);
+  expect(bulkMailbox(ctx)?.limit).toBe(100);
+  await sendEmail(ctx, bg.email, last);
+  bg.connections.removeMailbox(ctx, bulkMailbox(ctx)?.mailboxId);
+  expect(bulkMailbox(ctx)).toBeNull();
 });

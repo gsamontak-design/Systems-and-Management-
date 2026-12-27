@@ -180,6 +180,7 @@ it('opens a ticket from equipment, checks a caller and plans a visit', async () 
   await page.locator('img.visit-photo').waitFor();
   await page.getByLabel('What was done').fill('New valve');
   await page.getByLabel(/^Name of the customer who signs/).fill('Ann');
+  await page.getByRole('img', { name: 'Sheet to sign on' }).scrollIntoViewIfNeeded();
   const sheet = await page.getByRole('img', { name: 'Sheet to sign on' }).boundingBox();
   if (sheet === null) throw new Error('no sheet');
   await page.mouse.move(sheet.x + 40, sheet.y + 40);

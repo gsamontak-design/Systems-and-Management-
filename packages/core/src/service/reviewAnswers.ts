@@ -29,6 +29,8 @@ export interface Review {
   status: 'new' | 'approved' | 'answered';
   approvedByName: string | null;
   answeredAt: string | null;
+  /** On the business's own website (reviewBlock.ts). */
+  shown: boolean;
 }
 
 interface ReviewRow {
@@ -44,6 +46,7 @@ interface ReviewRow {
   status: Review['status'];
   approved_by_name: string | null;
   answered_at: string | null;
+  shown: number;
 }
 
 const SELECT = `SELECT r.*, u.name AS approved_by_name FROM reviews r
@@ -52,7 +55,12 @@ const SELECT = `SELECT r.*, u.name AS approved_by_name FROM reviews r
 const fromRow = (r: ReviewRow): Review => ({
   ...{ id: r.id, site: r.site, author: r.author, stars: r.stars, body: r.body },
   ...{ reviewedOn: r.reviewed_on, url: r.url, fromEmail: r.mail_id !== null, answer: r.answer },
-  ...{ status: r.status, approvedByName: r.approved_by_name, answeredAt: r.answered_at },
+  ...{
+    status: r.status,
+    approvedByName: r.approved_by_name,
+    answeredAt: r.answered_at,
+    shown: r.shown === 1,
+  },
 });
 
 /** Reviews still to answer first, then the newest. */

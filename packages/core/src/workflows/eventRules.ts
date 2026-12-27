@@ -111,7 +111,7 @@ const DETAILS: Record<string, string[]> = {
 
 /** The details an automation can go by for a kind of activity: the usual ones and those seen. */
 export function eventDetails(ctx: Ctx, type: string): string[] {
-  const found = new Set(DETAILS[type] ?? []);
+  const found = new Set(Object.hasOwn(DETAILS, type) ? DETAILS[type] : []);
   const rows = ctx.db
     .prepare('SELECT properties FROM events WHERE type = ? ORDER BY id DESC LIMIT 50')
     .pluck()
