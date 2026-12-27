@@ -151,6 +151,7 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `${text(p.name, 'A customer')} has waited ${typeof p.minutes === 'number' ? formatMinutes(p.minutes) : 'long'} for an answer`,
   'clock.forgotten': (_who, p) =>
     `${text(p.name, 'Someone')} is still clocked in. Forgot to clock out?`,
+  'morning.check': (_who, p) => `This morning’s check: ${text(p.says, 'look at Settings')}`,
   'schedule.changed': (_who, p) => text(p.says, 'Your plan changed'),
   'team.mentioned': (who, p) =>
     `${typeof p.by === 'string' ? p.by : 'Someone'} mentioned you${
@@ -179,7 +180,7 @@ export function listNotifications(
   // whoever asked; everything else to the contact's owner (or all).
   const mine = `(CASE WHEN e.type = 'team.mentioned'
       THEN EXISTS (SELECT 1 FROM json_each(e.properties, '$.userIds') WHERE value = @me)
-      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested', 'number.unusual', 'data.locked', 'pay_details.changed')
+      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested', 'number.unusual', 'data.locked', 'pay_details.changed', 'morning.check')
       THEN EXISTS (SELECT 1 FROM users u LEFT JOIN roles r ON r.id = u.custom_role_id
         WHERE u.id = @me AND (u.role IN ('owner', 'admin') OR r.permissions LIKE '%"configure"%'))
       WHEN e.type IN ('quote.approval_decided', 'marketing.approval_decided', 'change.approval_decided')

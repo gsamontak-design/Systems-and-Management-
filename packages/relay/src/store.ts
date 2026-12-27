@@ -1,6 +1,7 @@
 import { AiStore } from './aiStore.js';
 import type { SurveyData } from './ask.js';
 import { hmacSha256Hex, randomToken } from './crypto.js';
+import type { FormPriceData } from './formPrice.js';
 import type { PopupData } from './popup.js';
 import { visitorNetwork } from './visitorNetwork.js';
 
@@ -151,6 +152,8 @@ export interface FormStateData {
   files?: string[];
   /** What answering it costs. */
   pay?: PayPage;
+  /** The estimate people see once they sent it. */
+  price?: FormPriceData;
 }
 
 /**
@@ -252,7 +255,13 @@ export const LIVE_MS = 150_000;
 const MAX_LIVE = 500;
 
 type Choice =
-  'chat_ai' | 'help_language' | 'outside_phone' | 'outside_ai' | 'push_key' | 'withdraw';
+  | 'chat_ai'
+  | 'help_language'
+  | 'outside_phone'
+  | 'outside_ai'
+  | 'push_key'
+  | 'withdraw'
+  | 'reviews';
 
 export class SiteStore {
   /** What belongs to AI assistants. */

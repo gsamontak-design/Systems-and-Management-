@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { SimpleViewCard } from './Ease.js';
 import { say } from '../language.js';
 import { call, day } from '../api.js';
 import { ActionButton } from '../kit.js';
@@ -42,62 +43,65 @@ const STEPS: Record<Step, { title: string; why: string; button: string; to: stri
 };
 
 /** The first-run guide. It looks at what is really set up, so it picks up where people left off. */
-function FirstStepsCard() {
+function FirstStepsCard({ canSimple }: { canSimple: boolean }) {
   const loaded = useLoad<FirstSteps>('firstSteps');
   if (loaded.data === null || loaded.data.finished) return null;
   const { steps } = loaded.data;
   const next = steps.find((s) => s.state === 'todo')?.step;
   const left = steps.filter((s) => s.state === 'todo').length;
   return (
-    <Card
-      title="First steps"
-      actions={
-        <ActionButton
-          label="Skip all"
-          run={() => call('skipFirstStep', { step: 'all' })}
-          done={loaded.reload}
-        />
-      }
-    >
-      <p className="muted">
-        {String(left)} left. Leave any time: SAM remembers where you were. The{' '}
-        <a href="#/guide">guide</a> explains every screen.
-      </p>
-      <ol className="list">
-        {steps.map(({ step, state }) => (
-          <li key={step} className="row between">
-            <span>
-              {state === 'done' ? '✓ ' : ''}
-              {step === next ? <strong>{STEPS[step].title}</strong> : STEPS[step].title}
-              {state === 'todo' ? (
-                <>
-                  <br />
-                  <span className="muted small">{STEPS[step].why}</span>
-                </>
-              ) : null}
-            </span>
-            {state === 'todo' ? (
-              <span className="row">
-                <a
-                  className={step === next ? 'button primary' : 'button'}
-                  href={`#/${STEPS[step].to}`}
-                >
-                  {STEPS[step].button}
-                </a>
-                <ActionButton
-                  label="Skip"
-                  run={() => call('skipFirstStep', { step })}
-                  done={loaded.reload}
-                />
+    <>
+      <Card
+        title="First steps"
+        actions={
+          <ActionButton
+            label="Skip all"
+            run={() => call('skipFirstStep', { step: 'all' })}
+            done={loaded.reload}
+          />
+        }
+      >
+        <p className="muted">
+          {String(left)} left. Leave any time: SAM remembers where you were. The{' '}
+          <a href="#/guide">guide</a> explains every screen.
+        </p>
+        <ol className="list">
+          {steps.map(({ step, state }) => (
+            <li key={step} className="row between">
+              <span>
+                {state === 'done' ? '✓ ' : ''}
+                {step === next ? <strong>{STEPS[step].title}</strong> : STEPS[step].title}
+                {state === 'todo' ? (
+                  <>
+                    <br />
+                    <span className="muted small">{STEPS[step].why}</span>
+                  </>
+                ) : null}
               </span>
-            ) : (
-              <Badge tone={state === 'done' ? 'good' : 'plain'}>{say(state)}</Badge>
-            )}
-          </li>
-        ))}
-      </ol>
-      <SampleOffer />
-    </Card>
+              {state === 'todo' ? (
+                <span className="row">
+                  <a
+                    className={step === next ? 'button primary' : 'button'}
+                    href={`#/${STEPS[step].to}`}
+                  >
+                    {STEPS[step].button}
+                  </a>
+                  <ActionButton
+                    label="Skip"
+                    run={() => call('skipFirstStep', { step })}
+                    done={loaded.reload}
+                  />
+                </span>
+              ) : (
+                <Badge tone={state === 'done' ? 'good' : 'plain'}>{say(state)}</Badge>
+              )}
+            </li>
+          ))}
+        </ol>
+        <SampleOffer />
+      </Card>
+      {canSimple ? <SimpleViewCard /> : null}
+    </>
   );
 }
 
@@ -270,7 +274,7 @@ export function HomeStart({ can }: { can: Can }) {
     <>
       {can('awayBackup') && can('saveAwayBackup') ? <CopyWarning /> : null}
       <SampleData can={can} />
-      {can('firstSteps') ? <FirstStepsCard /> : null}
+      {can('firstSteps') ? <FirstStepsCard canSimple={can('saveSimpleView')} /> : null}
       <NextActions canSetAside={can('setAsideAction')} />
     </>
   );

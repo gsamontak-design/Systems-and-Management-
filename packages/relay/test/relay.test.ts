@@ -31,7 +31,12 @@ import {
   findContactByEmail,
   openSealed,
   createBookingPage,
+  listQuotes,
   listWaits,
+  publishFormStates,
+  publishReviews,
+  saveReview,
+  showReview,
   publishBookingPages,
   saveBookingMore,
   listBookings,
@@ -1067,6 +1072,57 @@ describe('booking pages on the relay', () => {
       [kimId, { 'Any <pets>?': 'Cat' }],
       [samId, { 'Any <pets>?': 'Dog' }],
     ]);
+  });
+
+  it('shows an instant price and the picked reviews', async () => {
+    const { ctx, env, base, fetchImpl } = await connected();
+    saveSettings(ctx, { publicBaseUrl: base });
+    createForm(ctx, {
+      id: 'clean',
+      name: 'Cleaning',
+      fields: [
+        { key: 'email', label: 'Email', type: 'email', required: true, saveTo: 'email' },
+        { key: 'rooms', label: 'Rooms', type: 'number' },
+        { key: 'extras', label: 'Extras', type: 'choices', options: ['Oven', 'Fridge'] },
+      ],
+      price: {
+        start: 40,
+        spreadPercent: 10,
+        parts: [
+          { field: 'rooms', is: null, amount: 20 },
+          { field: 'extras', is: 'Oven', amount: 25 },
+        ],
+        bookingSlug: null,
+      },
+    });
+    await publishFormStates(ctx, fetchImpl);
+    const path = base.slice(RELAY.length);
+    const res = await call(env, `${path}/f/clean`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'email=ann%40mail.example&rooms=4&extras%5B%5D=Oven&extras%5B%5D=Fridge',
+    });
+    expect(await res.text()).toContain('Your estimate: $131 to $160');
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(1);
+    // The same sum in the app.
+    expect(listQuotes(ctx, {})).toMatchObject([{ status: 'draft', totalCents: 14_500 }]);
+
+    const r = saveReview(ctx, {
+      site: 'google',
+      author: 'Ann',
+      stars: 4,
+      body: 'Nice </script> work',
+      reviewedOn: '2026-12-01',
+      url: 'https://g.page/r/1',
+    });
+    const script = async () => (await call(env, `${path}/reviews.js`)).text();
+    expect(await script()).toContain('var R = [];');
+    showReview(ctx, r.id, true);
+    await publishReviews(ctx, fetchImpl);
+    const shown = await script();
+    expect(shown).toContain('https://g.page/r/1');
+    expect(shown).not.toContain('</script>');
+    expect(shown).not.toContain(r.id);
   });
 
   it('adds services to a visit and puts people on the waiting list', async () => {

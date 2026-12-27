@@ -7,6 +7,7 @@
 # All of these may be left out (docs/releasing.md explains them):
 #   SAM_ARCH=x86_64          makes the app for Intel Macs, in dist-mac-intel/
 #   SAM_UPDATE_URL=https://  where the app looks for new versions
+#   SAM_SUPPORT_EMAIL=help@…  where "Get help" in the app writes to
 #   SAM_SIGN_NAME="Developer ID Application: ..."   signs with the owner's Apple certificate
 #   SAM_NOTARY_PROFILE=name  has Apple check it, with a profile saved by xcrun notarytool
 set -euo pipefail
@@ -76,6 +77,7 @@ SAM_V="$VERSION" SAM_B="$BUILD" SAM_A="$ARCH" node -e '
     address: process.env.SAM_UPDATE_URL ?? "",
     publicKey: lines("packaging/update-key.pub").join(""),
     news: lines("packaging/whats-new.txt"),
+    support: process.env.SAM_SUPPORT_EMAIL ?? "",
   }));' "$APP/Contents/Resources/app/release.json"
 
 if [ "$ARCH" = "$(uname -m)" ]; then

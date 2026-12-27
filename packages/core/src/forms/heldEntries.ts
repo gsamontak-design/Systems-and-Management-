@@ -7,6 +7,7 @@ import { notFound, parseInput } from '../crm/validation.js';
 import type { SamEvent } from '../events/events.js';
 import { receiveFormSubmission } from '../inbound/inbound.js';
 import { getRelayConnection } from '../relay/relay.js';
+import { defaultCurrency } from '../revenue/money.js';
 import { formPay } from '../revenue/expectPayment.js';
 import { noteRelayCan } from '../relay/relayCan.js';
 import { zonedTime } from '../service/calendar.js';
@@ -88,7 +89,24 @@ export async function publishFormStates(
     const s = formState(ctx, form);
     const files = s.closed ? [] : form.fields.filter((f) => f.type === 'file').map((f) => f.key);
     const pay = s.closed ? null : formPay(ctx, form.id);
-    if (!s.closed && s.left === null && s.closesAt === null && files.length === 0 && pay === null)
+    const price =
+      s.closed || form.price === null
+        ? null
+        : {
+            start: form.price.start,
+            spreadPercent: form.price.spreadPercent,
+            parts: form.price.parts,
+            currency: defaultCurrency(ctx),
+            book: form.price.bookingSlug,
+          };
+    if (
+      !s.closed &&
+      s.left === null &&
+      s.closesAt === null &&
+      files.length === 0 &&
+      pay === null &&
+      price === null
+    )
       return [];
     return [
       {
@@ -98,6 +116,7 @@ export async function publishFormStates(
         message: s.message,
         ...(files.length === 0 ? {} : { files }),
         ...(pay === null ? {} : { pay }),
+        ...(price === null ? {} : { price }),
       },
     ];
   });

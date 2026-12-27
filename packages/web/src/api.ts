@@ -28,10 +28,28 @@ function setPending(n: number): void {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('sam:busy'));
 }
 
+let problem: string | null = null;
+/** The last thing that failed, for a report to SAM's makers: no names, no words people typed. */
+export const lastProblem = () => problem;
+function noteProblem(what: string): void {
+  problem = `${what}, ${new Date().toISOString()}`;
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('error', (e) => {
+    const error: unknown = e.error;
+    noteProblem(
+      `${error instanceof Error ? error.name : 'Error'} at ${e.filename.split('/').at(-1) ?? ''}:${String(e.lineno)}:${String(e.colno)}`,
+    );
+  });
+}
+
 export async function call<T>(op: string, args: Record<string, unknown> = {}): Promise<T> {
   setPending(pending + 1);
   try {
     return await send<T>(op, withShowIn(op, args));
+  } catch (e) {
+    noteProblem(`${op} answered ${e instanceof ApiError ? String(e.status) : 'nothing'}`);
+    throw e;
   } finally {
     setPending(pending - 1);
   }

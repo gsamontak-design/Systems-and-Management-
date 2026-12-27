@@ -63,6 +63,8 @@ import {
   signHtml,
 } from './signing.js';
 import { documentHtml, portalHtml, type PortalView } from './portal.js';
+import { estimateText, isFormPrice } from './formPrice.js';
+import { isReview, reviewScript, type ReviewData } from './reviewBlock.js';
 import { isPopup, popupScript } from './popup.js';
 import { cleanVisit, trackScript } from './track.js';
 import { chatWidgetScript } from './widget.js';
@@ -1244,14 +1246,32 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         }
         store.countEntry(formId);
       }
+      const price = store.formState(formId)?.price;
+      const estimate = price === undefined ? null : estimateText(price, fields);
+      const says =
+        estimate === null
+          ? ''
+          : `<p style="font-size:22px"><strong>Your estimate: ${escapeHtml(estimate)}</strong></p><p>This is an estimate, not an offer. We look at your answers and send you the real price.</p>${
+              price?.book == null
+                ? ''
+                : `<p><a href="${escapeHtml(`../book/${price.book}`)}">Book a time</a></p>`
+            }`;
       return wantsJson(request)
-        ? json(202, { ok: true, ...(pay === undefined ? {} : { pay: payUrl(pay, ref) }) }, CORS)
+        ? json(
+            202,
+            {
+              ok: true,
+              ...(pay === undefined ? {} : { pay: payUrl(pay, ref) }),
+              ...(estimate === null ? {} : { estimate }),
+            },
+            CORS,
+          )
         : page(
             200,
             'Thank you',
             pay === undefined
-              ? '<h1>Thank you!</h1><p>We got your details.</p>'
-              : `<h1>Thank you!</h1><p>We got your details. One step is left:</p>${payButton(pay, ref)}`,
+              ? `<h1>Thank you!</h1><p>We got your details.</p>${says}`
+              : `<h1>Thank you!</h1><p>We got your details.</p>${says}<p>One step is left:</p>${payButton(pay, ref)}`,
           );
     },
   },
@@ -1337,6 +1357,22 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
         }),
       );
     },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/reviews\.js$/,
+    run: ({ store }) =>
+      Promise.resolve(
+        new Response(reviewScript(JSON.parse(store.choice('reviews') ?? '[]') as ReviewData[]), {
+          status: 200,
+          headers: {
+            ...BASE_HEADERS,
+            'Content-Type': 'text/javascript; charset=utf-8',
+            'Cache-Control': 'public, max-age=300',
+            'Access-Control-Allow-Origin': '*',
+          },
+        }),
+      ),
   },
   {
     method: 'GET',
@@ -2872,6 +2908,15 @@ async function ownerRoute(
     store.replacePopups(popups);
     return json(200, { ok: true, popups: popups.length });
   }
+  if (request.method === 'PUT' && path === '/reviews') {
+    const body = (await request.json().catch(() => null)) as { reviews?: unknown } | null;
+    const reviews = Array.isArray(body?.reviews) ? (body.reviews as unknown[]) : null;
+    if (reviews === null || reviews.length > 50 || !reviews.every(isReview)) {
+      return fail(400, 'Needs up to 50 reviews');
+    }
+    store.setChoice('reviews', JSON.stringify(reviews));
+    return json(200, { ok: true, reviews: reviews.length });
+  }
   if (request.method === 'PUT' && path === '/forms') {
     const body = (await request.json().catch(() => null)) as { forms?: unknown } | null;
     const forms = Array.isArray(body?.forms) ? (body.forms as unknown[]) : null;
@@ -2892,7 +2937,8 @@ async function ownerRoute(
             (Array.isArray(x.files) &&
               x.files.length <= MAX_FORM_FILES &&
               x.files.every((k) => typeof k === 'string' && /^[a-z][a-z0-9_]{0,39}$/.test(k)))) &&
-          (x.pay === undefined || isPayPage(x.pay))
+          (x.pay === undefined || isPayPage(x.pay)) &&
+          (x.price === undefined || isFormPrice(x.price))
         );
       });
     if (!valid)
@@ -2905,13 +2951,14 @@ async function ownerRoute(
         message: f.message,
         ...(f.files === undefined ? {} : { files: f.files }),
         ...(f.pay === undefined ? {} : { pay: { url: f.pay.url, label: f.pay.label } }),
+        ...(f.price === undefined ? {} : { price: f.price }),
       })),
     );
     // Tells the app what this relay can do (core/relay/relayCan.ts).
     return json(200, {
       ok: true,
       forms: forms.length,
-      can: ['files', 'pays', 'cards', 'surveys', 'topics', 'checks', 'withdraw'],
+      can: ['files', 'pays', 'cards', 'surveys', 'topics', 'checks', 'withdraw', 'reviews'],
     });
   }
   if (request.method === 'PUT' && path === '/booking') {

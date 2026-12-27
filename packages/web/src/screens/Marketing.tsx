@@ -22,6 +22,7 @@ import {
   type FormRules,
   type FormState,
 } from './FormExtras.js';
+import { cleanPrice, FormPriceFields, type FormPrice } from './FormPrice.js';
 import { EmailDesigner, EmailView } from './EmailDesigner.js';
 import {
   BestTime,
@@ -1018,6 +1019,7 @@ interface Form extends FormRules {
   updatedAt: string;
   archivedAt: string | null;
   popup: FormPopup | null;
+  price: FormPrice | null;
 }
 
 const FORM_TYPES = Object.keys(ANSWER_NAMES);
@@ -1103,9 +1105,17 @@ function FormEditor({
     closedMessage: initial?.closedMessage ?? null,
     deal: initial?.deal ?? null,
   });
+  const [price, setPrice] = useState(initial?.price ?? null);
   const { busy, error, run } = useAction();
   const change = (i: number, patch: Partial<FormField>) => {
     const was = fields[i]?.key;
+    const { key } = patch;
+    if (key !== undefined && price !== null) {
+      setPrice({
+        ...price,
+        parts: price.parts.map((p) => (p.field === was ? { ...p, field: key } : p)),
+      });
+    }
     setFields(
       fields.map((f, j) =>
         j === i
@@ -1144,6 +1154,7 @@ function FormEditor({
             submitLabel: submit,
             thankYou: thanks,
             ...rules,
+            price: cleanPrice(price, fields),
           }),
         );
       }}
@@ -1340,6 +1351,7 @@ function FormEditor({
         />
       </Field>
       <FormRulesFields value={rules} onChange={setRules} />
+      <FormPriceFields value={price} fields={fields} onChange={setPrice} />
       <ErrorNote error={error} />
       <div className="row">
         <button type="submit" className="primary" disabled={busy}>

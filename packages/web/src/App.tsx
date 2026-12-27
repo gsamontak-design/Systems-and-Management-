@@ -147,6 +147,8 @@ import { Settings } from './screens/Settings.js';
 import { PracticeBanner, SafeCopies } from './screens/SafeCopies.js';
 import { MoveNote, UpdateBanner, Updates } from './screens/Updates.js';
 import { GuidePage } from './screens/Guide.js';
+import { GetHelp, keepInMenu, type SimpleView } from './screens/Ease.js';
+import { setSimplePages } from './simple.js';
 import { Activity } from './screens/Activity.js';
 import { ApiGuidePage } from './screens/ApiGuide.js';
 import { rememberLanguage, savedLanguage } from './language.js';
@@ -188,6 +190,9 @@ const ICONS: Record<string, [LucideIcon, string]> = {
   settings: [SettingsIcon, 'Admin'],
   activity: [History, 'Admin'],
 };
+
+/** Pages that are always one click away, so nobody has to keep them. */
+const SHOWN_ALWAYS = new Set(['home', 'settings', 'guide', 'get-help', 'notifications', 'ask']);
 
 type Theme = 'light' | 'dark' | 'system';
 
@@ -563,6 +568,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'logs', label: 'Send logs', needs: 'logTargets', hidden: true, group: 'settings' },
   { path: 'activity', label: 'Activity', needs: 'activity' },
   { path: 'guide', label: 'Guide', needs: 'overview', hidden: true },
+  { path: 'get-help', label: 'Get help', needs: 'aboutThisSam', hidden: true },
 ];
 
 function useHash(): string[] {
@@ -585,6 +591,9 @@ export function App() {
   const [state, setState] = useState<'loading' | 'setup' | 'login' | 'in'>('loading');
   const parts = useHash();
   const [theme, toggleTheme] = useTheme();
+  const [simple, setSimple] = useState<SimpleView | null>(null);
+  // The simple view's "Show more": the whole menu, until SAM is opened again.
+  const [allMenu, setAllMenu] = useState(false);
   const [helperOpen, setHelperOpen] = useState(false);
   // Bumped when "Show amounts in" changes, so the page reloads its amounts in the new currency.
   const [shown, setShown] = useState(0);
@@ -605,6 +614,11 @@ export function App() {
         }
       }
       setZone(signedIn.zone);
+      const view = signedIn.operations.includes('simpleView')
+        ? await call<SimpleView | null>('simpleView')
+        : null;
+      setSimplePages(view?.pages ?? null);
+      setSimple(view);
       setMe(signedIn);
       setState('in');
     } catch (e) {
@@ -615,6 +629,11 @@ export function App() {
   }, []);
   useEffect(() => {
     void refresh();
+    const on = () => void refresh();
+    window.addEventListener('sam:menu', on);
+    return () => {
+      window.removeEventListener('sam:menu', on);
+    };
   }, [refresh]);
   // The count of new notifications in the menu, checked again on each move.
   const notes = useLoad<NotificationList>(
@@ -1004,6 +1023,9 @@ export function App() {
     case 'guide':
       page = <GuidePage about={id} allowed={new Set(allowed.map((m) => m.path))} key={id} />;
       break;
+    case 'get-help':
+      page = <GetHelp screen={id ?? 'home'} />;
+      break;
     case 'activity':
       page = <Activity />;
       break;
@@ -1015,7 +1037,11 @@ export function App() {
   }
 
   const newCount = notes.data?.newCount ?? 0;
-  const top = allowed.filter((m) => m.hidden !== true);
+  const short = allMenu ? null : simple;
+  const top =
+    short === null
+      ? allowed.filter((m) => m.hidden !== true)
+      : ['home', ...short.pages, 'settings'].flatMap((p) => allowed.filter((m) => m.path === p));
   const helper = can('ask') && screen !== 'home' && screen !== 'ask' && !mustSetUp;
   const dark =
     theme === 'dark' ||
@@ -1032,19 +1058,30 @@ export function App() {
         </div>
         <div className="side-scroll">
           {SECTIONS.map((section) => {
-            const items = top.filter((m) => (ICONS[m.path]?.[1] ?? 'Admin') === section);
+            // The short menu is one list, in the order that fits the business.
+            const items =
+              short !== null
+                ? section === ''
+                  ? top
+                  : []
+                : top.filter((m) => (ICONS[m.path]?.[1] ?? 'Admin') === section);
             if (items.length === 0) return null;
             return (
               <div className="side-group" key={section === '' ? 'main' : section}>
                 {section === '' ? null : <p className="side-label">{section}</p>}
                 <ul>
                   {items.map((m) => {
-                    const Icon = ICONS[m.path]?.[0] ?? House;
+                    const Icon = (ICONS[m.path] ?? ICONS[m.group ?? ''])?.[0] ?? House;
                     return (
                       <li key={m.path}>
                         <a
                           href={`#/${m.path}`}
-                          aria-current={screen === m.path || group === m.path ? 'page' : undefined}
+                          aria-current={
+                            screen === m.path ||
+                            (group === m.path && !top.some((t) => t.path === screen))
+                              ? 'page'
+                              : undefined
+                          }
                         >
                           <Icon aria-hidden="true" size={17} strokeWidth={1.9} />
                           {m.label}
@@ -1061,6 +1098,28 @@ export function App() {
               </div>
             );
           })}
+          {simple === null ? null : (
+            <div className="side-group side-more">
+              {simple.pages.includes(screen) || SHOWN_ALWAYS.has(screen) ? null : (
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => void keepInMenu(simple, screen)}
+                >
+                  Keep this page in my menu
+                </button>
+              )}
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  setAllMenu(!allMenu);
+                }}
+              >
+                {allMenu ? 'Show less' : 'Show more'}
+              </button>
+            </div>
+          )}
         </div>
         <div className="me">
           <span className="avatar" aria-hidden="true">

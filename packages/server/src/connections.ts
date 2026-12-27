@@ -55,6 +55,7 @@ import {
   publishHelpCentre,
   publishLandingPages,
   publishPopups,
+  publishReviews,
   remindGuests,
   publishStatusPage,
   publishFileLinks,
@@ -76,6 +77,8 @@ import {
   getSettings,
   ownAccessToken,
   listMailboxes,
+  morningCheck,
+  noteAwake,
   logAddress,
   MAIN_MAILBOX,
   mailboxKey,
@@ -463,6 +466,7 @@ const JOBS = {
   voicemails: { label: 'Writing down calls and voicemails', everyMs: 30_000 },
   moods: { label: 'The AI’s guess at how customers feel in tickets', everyMs: 30_000 },
   updates: { label: 'Looking for a new version of SAM', everyMs: 3_600_000 },
+  awake: { label: 'The morning check', everyMs: 60_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -636,6 +640,7 @@ export function createBackground(
 
   const active: Record<JobName, () => boolean> = {
     automations: () => true,
+    awake: () => true,
     mailbox: () => listMailboxes(ctx).some((m) => readMailbox(ctx, m.id)?.imap != null),
     relay: () => getRelayConnection(ctx) !== null,
     stripe: () => stripeStatus(ctx).connected,
@@ -820,6 +825,7 @@ export function createBackground(
     publish: async () => {
       await publishLandingPages(ctx, fetchImpl);
       await publishPopups(ctx, fetchImpl);
+      await publishReviews(ctx, fetchImpl);
       // Pages without a pay link still go out; what went wrong is said at the end.
       const payLinks = await preparePayLinks(ctx, fetchImpl).then(
         () => null,
@@ -936,6 +942,17 @@ export function createBackground(
       if (chatModel !== null) await readNextTicketMood(ctx, chatModel);
     },
     updates: () => options.updates?.daily() ?? Promise.resolve(),
+    awake: () => {
+      noteAwake(ctx);
+      const failing = (Object.keys(JOBS) as JobName[]).filter(
+        (name) => active[name]() && (state.get(name)?.lastError ?? null) !== null,
+      );
+      morningCheck(
+        ctx,
+        failing.map((name) => JOBS[name].label),
+      );
+      return Promise.resolve();
+    },
   };
 
   const report =

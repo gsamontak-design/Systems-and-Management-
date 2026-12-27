@@ -186,9 +186,11 @@ const SCRIPT = String.raw`(function () {
           return r.json().then(function (j) { throw new Error(j.error.message); });
         }
         if (!r.ok) throw new Error('That was not sent. Please try again.');
-        rest();
-        form.replaceWith(el('p', { role: 'status', text: P.thankYou }));
-        close.focus();
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          rest();
+          form.replaceWith(el('p', { role: 'status', text: P.thankYou + (j.estimate ? ' Your estimate: ' + j.estimate + '.' : '') }));
+          close.focus();
+        });
       }).catch(function (e) {
         send.disabled = false;
         error.textContent = e instanceof TypeError ? 'That was not sent. Please try again.' : e.message;

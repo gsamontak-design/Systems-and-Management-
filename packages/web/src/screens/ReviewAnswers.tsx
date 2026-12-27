@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { call, day } from '../api.js';
-import { ActionButton, SpecForm } from '../kit.js';
+import { ActionButton, CopyBox, SpecForm } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Field, useAction, useLoad } from '../ui.js';
 
 type Can = (op: string) => boolean;
@@ -18,6 +18,7 @@ interface Review {
   status: 'new' | 'approved' | 'answered';
   approvedByName: string | null;
   answeredAt: string | null;
+  shown: boolean;
 }
 
 const SITES: Record<Review['site'], { label: string; open: string | null }> = {
@@ -131,7 +132,8 @@ function ReviewRow({ review: r, can, reload }: { review: Review; can: Can; reloa
           <Badge tone="good">answered</Badge>
         ) : r.status === 'approved' ? (
           <Badge tone="warn">approved, not up yet</Badge>
-        ) : null}
+        ) : null}{' '}
+        {r.shown ? <Badge tone="good">on your website</Badge> : null}
       </p>
       {r.fromEmail ? (
         <p className="muted small">
@@ -229,6 +231,13 @@ function ReviewRow({ review: r, can, reload }: { review: Review; can: Can; reloa
             >
               Correct the review
             </button>
+            {can('showReview') && !r.fromEmail ? (
+              <ActionButton
+                label={r.shown ? 'Take off my website' : 'Show on my website'}
+                run={() => call('showReview', { id: r.id, on: !r.shown })}
+                done={reload}
+              />
+            ) : null}
             <ActionButton
               label="Remove"
               confirm="Remove this review from SAM? It stays on the review site."
@@ -247,12 +256,17 @@ function ReviewRow({ review: r, can, reload }: { review: Review; can: Can; reloa
 
 /** Reviews people left, and answering them: SAM drafts, a person approves and puts it up. */
 export function ReviewAnswers({ can }: { can: Can }) {
-  const data = useLoad<{ reviews: Review[]; fromEmails: boolean }>('reviews');
+  const data = useLoad<{
+    reviews: Review[];
+    fromEmails: boolean;
+    snippet: string | null;
+    relayCan: boolean;
+  }>('reviews');
   const [adding, setAdding] = useState(false);
   const [keeps, setKeeps] = useState<boolean | null>(null);
   const { busy, error, run } = useAction();
   if (data.data === null) return <ErrorNote error={data.error} />;
-  const { reviews, fromEmails } = data.data;
+  const { reviews, fromEmails, snippet, relayCan } = data.data;
   return (
     <Card title="Answer reviews">
       <p className="muted">
@@ -303,6 +317,24 @@ export function ReviewAnswers({ can }: { can: Can }) {
             <ReviewRow key={r.id} review={r} can={can} reload={data.reload} />
           ))}
         </ul>
+      )}
+      {!reviews.some((r) => r.shown) ? null : (
+        <>
+          <h3>Reviews on your website</h3>
+          {snippet === null || !relayCan ? (
+            <p className="muted">
+              {snippet === null
+                ? 'Connect the website relay in Settings first.'
+                : 'Your website relay is from an older SAM. Update it in Settings first.'}
+            </p>
+          ) : (
+            <CopyBox label="Paste this where the reviews should be" value={snippet} />
+          )}
+          <p className="muted small">
+            They change by themselves when you pick others. Show good and less good ones: hiding bad
+            reviews can be against the law.
+          </p>
+        </>
       )}
     </Card>
   );

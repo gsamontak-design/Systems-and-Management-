@@ -32,6 +32,7 @@ import { createBackground, type Background, type ConnectionDeps } from './connec
 import type { ReadFileVault } from './diskEncryption.js';
 import { listen } from './listen.js';
 import { askAboutNewerData, askForKey } from './unlockPage.js';
+import { createStaysOn } from './staysOn.js';
 import { createUpdates, type UpdateParts } from './updates.js';
 import { createPractice, type Practice } from './practice.js';
 import type { AppOptions } from './api.js';
@@ -207,6 +208,11 @@ export async function startApp(
     (options.speechHelper === undefined ? undefined : macListener(options.speechHelper));
   const updates =
     options.updates === undefined ? undefined : createUpdates(ctx, workspace, options.updates);
+  const staysOn = createStaysOn(ctx, {
+    app: options.updates?.app?.path ?? null,
+    mac: options.updates !== undefined && process.platform === 'darwin',
+  });
+  const release = options.updates?.app?.release;
   const background = createBackground(ctx, {
     ...(updates === undefined ? {} : { updates }),
     model: options.model,
@@ -235,6 +241,16 @@ export async function startApp(
       connections: background.connections,
       workspace,
       ...(updates === undefined ? {} : { updates }),
+      staysOn,
+      ...(release === undefined
+        ? {}
+        : {
+            about: {
+              version: release.version,
+              build: release.build,
+              support: release.support === '' ? null : release.support,
+            },
+          }),
       ...(options.webDir === undefined ? {} : { webDir: options.webDir }),
       ...(dataKey === null ? {} : { dataKey }),
       ...(options.fileVault === undefined ? {} : { fileVault: options.fileVault }),
@@ -287,6 +303,7 @@ export async function startApp(
       new Promise<void>((resolve) => {
         if (retry !== null) clearInterval(retry);
         background.stop();
+        staysOn.stop();
         practice.close();
         void outside.stop();
         server.closeAllConnections();

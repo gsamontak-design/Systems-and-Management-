@@ -5523,4 +5523,52 @@ export const migrations: readonly Migration[] = [
       DROP TABLE booking_more;
     `,
   },
+  {
+    version: 93,
+    name: 'small_teams',
+    up: `
+      -- Shown on the business's own website, because a person picked it.
+      ALTER TABLE reviews ADD COLUMN shown INTEGER NOT NULL DEFAULT 0 CHECK (shown IN (0, 1));
+      -- Where the business works from: a salon with two addresses has two.
+      CREATE TABLE branches (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        address TEXT,
+        phone TEXT,
+        archived_at TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE branch_people (
+        branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (branch_id, user_id)
+      ) STRICT;
+      ALTER TABLE booking_pages ADD COLUMN branch_id TEXT REFERENCES branches(id);
+      ALTER TABLE bookings ADD COLUMN branch_id TEXT REFERENCES branches(id);
+      ALTER TABLE field_jobs ADD COLUMN branch_id TEXT REFERENCES branches(id);
+      ALTER TABLE invoices ADD COLUMN branch_id TEXT REFERENCES branches(id);
+      -- A visit done by someone outside the business, who works through a link without a login.
+      CREATE TABLE job_helpers (
+        job_id TEXT PRIMARY KEY REFERENCES field_jobs(id) ON DELETE CASCADE,
+        supplier_id TEXT NOT NULL REFERENCES suppliers(id),
+        token TEXT NOT NULL UNIQUE,
+        cents INTEGER NOT NULL CHECK (cents >= 0),
+        status TEXT NOT NULL DEFAULT 'asked' CHECK (status IN ('asked', 'accepted', 'declined', 'finished')),
+        note TEXT,
+        bill_id TEXT,
+        answered_at TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE job_helpers;
+      ALTER TABLE invoices DROP COLUMN branch_id;
+      ALTER TABLE field_jobs DROP COLUMN branch_id;
+      ALTER TABLE bookings DROP COLUMN branch_id;
+      ALTER TABLE booking_pages DROP COLUMN branch_id;
+      DROP TABLE branch_people;
+      DROP TABLE branches;
+      ALTER TABLE reviews DROP COLUMN shown;
+    `,
+  },
 ];

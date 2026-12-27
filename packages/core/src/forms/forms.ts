@@ -16,6 +16,7 @@ import { addToList } from './addToList.js';
 import { DEAL_TARGET, checkDealSettings, dealFromForm } from './formDeal.js';
 import { eventPrice, expectPayment, onlinePrice } from '../revenue/expectPayment.js';
 import { relayCan } from '../relay/relayCan.js';
+import { checkFormPrice, formPriceSchema, quoteFromForm, type FormPrice } from './formPrice.js';
 import { FORM_LOGIC } from './formScript.js';
 import { requestOptIn } from './optIn.js';
 import { referralFromForm } from '../revenue/referrals.js';
@@ -115,6 +116,8 @@ const formSchema = z
       .strict()
       .nullable()
       .optional(),
+    /** Shows a range right after sending, and makes a draft quote. */
+    price: formPriceSchema.nullable().optional(),
   })
   .strict();
 export type FormInput = z.input<typeof formSchema>;
@@ -132,6 +135,7 @@ export interface Form {
   closeOn: string | null;
   closedMessage: string | null;
   deal: { pipelineId: string } | null;
+  price: FormPrice | null;
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
@@ -161,6 +165,7 @@ function fromRow(r: FormRow): Form {
     closeOn: d.closeOn ?? null,
     closedMessage: d.closedMessage ?? null,
     deal: d.deal ?? null,
+    price: d.price ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     archivedAt: r.archived_at,
@@ -231,6 +236,7 @@ function checkForm(ctx: Ctx, form: z.infer<typeof formSchema>): void {
   }
   if (files > 0 && form.popup != null) problems.push("a pop-up form can't ask for a file");
   problems.push(...checkDealSettings(ctx, form));
+  problems.push(...checkFormPrice(ctx, form.price, form.fields));
   if (problems.length > 0) {
     throw new SamError('VALIDATION', `Invalid form: ${problems.join('; ')}`, {
       details: { issues: problems.map((message) => ({ path: 'fields', message })) },
@@ -294,6 +300,7 @@ export function updateForm(ctx: Ctx, id: string, patch: Partial<Omit<FormInput, 
       closeOn: current.closeOn,
       closedMessage: current.closedMessage,
       deal: current.deal,
+      price: current.price,
       ...patch,
     },
     'form',
@@ -626,6 +633,11 @@ export function submitForm(
           { ...form, deal: form.deal },
           contact.id,
           new Map([...values].map(([f, v]) => [f.saveTo ?? '', v])),
+        );
+      }
+      if (form.price !== null) {
+        quoteFromForm(ctx, { ...form, price: form.price }, contact.id, (key) =>
+          shown.has(key) ? (raw[key] ?? '') : '',
         );
       }
       linkVisitor(ctx, raw._visitor, contact.id);

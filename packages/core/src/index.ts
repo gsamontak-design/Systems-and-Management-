@@ -532,3 +532,8 @@ export * from './revenue/offers.js';
 export * from './revenue/giftCards.js';
 export * from './revenue/sellOnline.js';
 export * from './revenue/payWays.js';
+export * from './start/awake.js';
+export * from './team/simpleView.js';
+export { readMeta, writeMeta } from './util/meta.js';
+export { priceOfAnswers, type FormPrice } from './forms/formPrice.js';
+export * from './service/reviewBlock.js';

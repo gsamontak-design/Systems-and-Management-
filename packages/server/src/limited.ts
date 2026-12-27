@@ -41,7 +41,7 @@ const CHANGES = new Set(
    replyToChat markChatRead setChatStatus ticketFromChat sendChatFile sendAiSuggestion
    dismissAiSuggestion markAiAnswer takeOverChat giveChatToAi markTextAnswer takeOverText giveTextToAi book cancelBooking rescheduleBooking
    repeatBooking cancelBookingAndLater blockTime unblockTime
-   logTime updateTimeEntry deleteTimeEntry setAsideAction
+   logTime updateTimeEntry deleteTimeEntry setAsideAction saveSimpleView
    applyChanges decideChange
    linkContacts unlinkContacts setPlace lookUpCompany takeCompanyFacts watchCompany
    startCall hangUp leaveVoicemail saveCallResult saveCallChoice markCalledBack skipOnCallList saveMyPhone
