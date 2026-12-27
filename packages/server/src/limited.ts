@@ -40,7 +40,7 @@ const CHANGES = new Set(
    issueInvoice sendInvoice sendPaymentReminder recordPayment
    replyToChat markChatRead setChatStatus ticketFromChat sendChatFile sendAiSuggestion
    dismissAiSuggestion markAiAnswer takeOverChat giveChatToAi markTextAnswer takeOverText giveTextToAi book cancelBooking rescheduleBooking
-   repeatBooking cancelBookingAndLater
+   repeatBooking cancelBookingAndLater blockTime unblockTime
    logTime updateTimeEntry deleteTimeEntry setAsideAction
    applyChanges decideChange
    linkContacts unlinkContacts setPlace lookUpCompany takeCompanyFacts watchCompany

@@ -55,6 +55,7 @@ import {
   voidInvoice,
   onlinePayView,
   preparePayLinks,
+  productPicture,
   publishBookingPages,
   publishFormStates,
   publishDocumentPages,
@@ -107,6 +108,11 @@ export const moneyOps: Record<string, Operation> = {
         includeInactive: a.includeInactive === true,
         ...(typeof a.search === 'string' ? { search: a.search } : {}),
       }),
+  },
+  productPicture: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => ({ picture: productPicture(c, str(a, 'id')) }),
   },
   createProduct: { permission: 'write', run: (c, a) => createProduct(c, as(obj(a, 'product'))) },
   updateProduct: {

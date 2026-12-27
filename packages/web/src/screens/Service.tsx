@@ -1,4 +1,5 @@
 import { CalendarAsksCard, CalendarCard, useVideoChoices, ZoomCard } from './CalendarSync.js';
+import { BlockedTimesCard } from './BlockedTimes.js';
 import { useState } from 'react';
 import { call, day, when } from '../api.js';
 import { ActionButton, CopyBox, SpecForm, Tabs, type FieldSpec } from '../kit.js';
@@ -1000,6 +1001,7 @@ export function Bookings({ can }: { can: Can }) {
           </ul>
         )}
       </Card>
+      <BlockedTimesCard can={can} />
       {feeds.data === null ? null : (
         <Card title="Your calendars">
           <p className="muted">

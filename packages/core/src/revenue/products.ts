@@ -27,8 +27,8 @@ export interface Product {
   /** What one costs to buy, in the same currency; null when not known. */
   costCents: number | null;
   active: boolean;
-  /** A small picture for quotes, as a data address. */
-  picture: string | null;
+  /** Whether quotes show a picture of it (see productPicture; lists leave it out for its size). */
+  hasPicture: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -44,10 +44,13 @@ interface ProductRow {
   tax_rate_bp: number;
   cost_cents: number | null;
   active: number;
-  picture: string | null;
+  has_picture: number;
   created_at: string;
   updated_at: string;
 }
+
+const COLUMNS = `id, sku, barcode, name, description, unit_price_cents, currency, tax_rate_bp,
+  cost_cents, active, picture IS NOT NULL AS has_picture, created_at, updated_at`;
 
 const fromRow = (r: ProductRow): Product => ({
   id: r.id,
@@ -60,7 +63,7 @@ const fromRow = (r: ProductRow): Product => ({
   taxRateBp: r.tax_rate_bp,
   costCents: r.cost_cents,
   active: r.active === 1,
-  picture: r.picture,
+  hasPicture: r.has_picture === 1,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -88,7 +91,7 @@ export type ProductInput = z.input<typeof productSchema>;
 
 export function getProduct(ctx: Ctx, idOrSku: string): Product {
   const row = ctx.db
-    .prepare('SELECT * FROM products WHERE id = ? OR sku = ?')
+    .prepare(`SELECT ${COLUMNS} FROM products WHERE id = ? OR sku = ?`)
     .get(idOrSku, idOrSku) as ProductRow | undefined;
   if (row === undefined) throw notFound('Product', idOrSku);
   return fromRow(row);
@@ -121,7 +124,7 @@ export function productByCode(ctx: Ctx, raw: string): Product | null {
   const [code = '', other = ''] = sameCode(raw.trim());
   const row = ctx.db
     .prepare(
-      `SELECT * FROM products WHERE barcode IN (@code, @other) OR sku = @code COLLATE NOCASE
+      `SELECT ${COLUMNS} FROM products WHERE barcode IN (@code, @other) OR sku = @code COLLATE NOCASE
        ORDER BY barcode IN (@code, @other) DESC LIMIT 1`,
     )
     .get({ code, other }) as ProductRow | undefined;
@@ -195,7 +198,7 @@ export function updateProduct(
       v.currency ?? p.currency,
       v.taxPercent === undefined ? p.taxRateBp : toBasisPoints(v.taxPercent),
       v.cost === undefined ? p.costCents : v.cost === null ? null : toCents(v.cost),
-      v.picture === undefined ? p.picture : v.picture,
+      v.picture === undefined ? productPicture(ctx, p.id) : v.picture,
       (active ?? p.active) ? 1 : 0,
       timestamp(ctx),
       p.id,
@@ -211,7 +214,7 @@ export function listProducts(
   return (
     ctx.db
       .prepare(
-        `SELECT * FROM products WHERE (? = 1 OR active = 1)
+        `SELECT ${COLUMNS} FROM products WHERE (? = 1 OR active = 1)
            AND (? = '' OR name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\' OR barcode = ?)
          ORDER BY name`,
       )

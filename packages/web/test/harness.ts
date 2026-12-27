@@ -20,7 +20,7 @@ export interface Locator {
   check: () => Promise<void>;
   uncheck: () => Promise<void>;
   getAttribute: (name: string) => Promise<string | null>;
-  selectOption: (value: string | { label: string }) => Promise<unknown>;
+  selectOption: (value: string | { label: string } | { index: number }) => Promise<unknown>;
   textContent: () => Promise<string | null>;
   inputValue: () => Promise<string>;
   waitFor: (o?: {
@@ -29,6 +29,7 @@ export interface Locator {
   }) => Promise<void>;
   count: () => Promise<number>;
   first: () => Locator;
+  last: () => Locator;
   nth: (i: number) => Locator;
   filter: (o: { hasText: string | RegExp }) => Locator;
   locator: (selector: string) => Locator;
@@ -40,6 +41,7 @@ export interface Locator {
   selectText: () => Promise<void>;
   dragTo: (target: Locator, o?: { targetPosition?: { x: number; y: number } }) => Promise<void>;
   setInputFiles: (files: InputFile | InputFile[]) => Promise<void>;
+  scrollIntoViewIfNeeded: () => Promise<void>;
   boundingBox: () => Promise<{ x: number; y: number; width: number; height: number } | null>;
 }
 export interface Page extends Locator {
@@ -58,7 +60,7 @@ export interface Page extends Locator {
   waitForEvent: (
     event: 'download',
   ) => Promise<{ suggestedFilename: () => string; path: () => Promise<string | null> }>;
-  evaluate: <T>(fn: () => T) => Promise<T>;
+  evaluate: <T, A = undefined>(fn: (arg: A) => T | Promise<T>, arg?: A) => Promise<T>;
   route: (
     url: string,
     fn: (r: { fulfill: (o: { contentType: string; body: Buffer }) => Promise<void> }) => unknown,

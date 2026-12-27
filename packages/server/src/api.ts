@@ -48,6 +48,7 @@ import {
   usedActions,
   workflowResults,
   draftChatReply,
+  draftMailReply,
   draftEmail,
   draftTicketReply,
   forecast,
@@ -939,6 +940,11 @@ export const OPERATIONS: Record<string, Operation> = {
     permission: 'read',
     reads: true,
     run: (c, a, { options }) => draftChatReply(c, model(options), str(a, 'id')),
+  },
+  draftMailReply: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) => draftMailReply(c, model(options), str(a, 'id')),
   },
   summarizeContact: {
     permission: 'read',

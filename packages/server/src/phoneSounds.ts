@@ -22,7 +22,7 @@ export function takeSoundPart(phoneId: string, at: unknown, data: unknown): { si
   const part = typeof data === 'string' ? Buffer.from(data, 'base64url') : Buffer.alloc(0);
   if (part.length === 0 || at !== (had?.size ?? 0)) {
     drop(phoneId);
-    throw new SamError('CONFLICT', 'Sending broke off. Choose the recording again.');
+    throw new SamError('CONFLICT', 'Sending broke off. Choose the file again.');
   }
   const size = part.length + (had?.size ?? 0);
   if (size > MAX_PHONE_SOUND) {
@@ -44,7 +44,7 @@ export function wholeSound(phoneId: string, size: unknown): Buffer {
   const had = coming.get(phoneId);
   drop(phoneId);
   if (had === undefined || had.size !== size) {
-    throw new SamError('CONFLICT', 'Sending broke off. Choose the recording again.');
+    throw new SamError('CONFLICT', 'Sending broke off. Choose the file again.');
   }
   return Buffer.concat(had.parts);
 }

@@ -137,7 +137,7 @@ interface Product {
   taxRateBp: number;
   costCents: number | null;
   active: boolean;
-  picture: string | null;
+  hasPicture: boolean;
 }
 
 interface Payment {
@@ -1454,25 +1454,34 @@ const PRODUCT_FIELDS: FieldSpec[] = [
 /** A product's fields and its picture. */
 function ProductForm({
   initial,
-  picture: first = null,
+  productId,
   onSave,
   onCancel,
 }: {
   initial?: FormValues;
-  picture?: string | null;
+  productId?: string;
   onSave: (values: Record<string, unknown>) => Promise<unknown>;
   onCancel: () => void;
 }) {
-  const [picture, setPicture] = useState(first);
+  const saved = useLoad<{ picture: string | null }>(
+    productId === undefined ? null : 'productPicture',
+    { id: productId },
+  );
+  // Undefined until a person changes it, so saving never loses one that is still loading.
+  const [picture, setPicture] = useState<string | null>();
   return (
     <SpecForm
       specs={PRODUCT_FIELDS}
       {...(initial === undefined ? {} : { initial })}
       submit="Save product"
       onCancel={onCancel}
-      onSubmit={(v) => onSave({ ...v, picture })}
+      onSubmit={(v) => onSave({ ...v, ...(picture === undefined ? {} : { picture }) })}
     >
-      <SmallPictureInput label="Picture, shown on quotes" value={picture} onChange={setPicture} />
+      <SmallPictureInput
+        label="Picture, shown on quotes"
+        value={picture === undefined ? (saved.data?.picture ?? null) : picture}
+        onChange={setPicture}
+      />
     </SpecForm>
   );
 }
@@ -1526,7 +1535,7 @@ export function Products({ can }: { can: Can }) {
         <Card title={`Edit ${editing.name}`}>
           <ProductForm
             key={editing.id}
-            picture={editing.picture}
+            productId={editing.id}
             initial={{
               name: editing.name,
               sku: editing.sku ?? '',

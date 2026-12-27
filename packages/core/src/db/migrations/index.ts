@@ -5268,8 +5268,19 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE bookings ADD COLUMN answers TEXT CHECK (answers IS NULL OR json_valid(answers));
       -- A small picture for quotes, as a data address.
       ALTER TABLE products ADD COLUMN picture TEXT;
+      -- Times nobody can book, for one person or (null) the whole business.
+      CREATE TABLE blocked_times (
+        id TEXT PRIMARY KEY,
+        user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+        starts_at TEXT NOT NULL,
+        ends_at TEXT NOT NULL,
+        note TEXT,
+        CHECK (starts_at < ends_at)
+      ) STRICT;
+      CREATE INDEX blocked_times_time ON blocked_times(starts_at);
     `,
     down: `
+      DROP TABLE blocked_times;
       ALTER TABLE products DROP COLUMN picture;
       ALTER TABLE bookings DROP COLUMN answers;
       ALTER TABLE bookings DROP COLUMN series_id;

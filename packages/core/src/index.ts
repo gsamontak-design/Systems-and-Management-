@@ -229,6 +229,7 @@ export {
   type SocialAnswering,
 } from './channels/socialInbox.js';
 export { fileKind } from './util/fileKind.js';
+export * from './service/blockedTimes.js';
 export { readJpeg, smallPicture } from './util/picture.js';
 export * from './channels/mailLog.js';
 export * from './service/hours.js';

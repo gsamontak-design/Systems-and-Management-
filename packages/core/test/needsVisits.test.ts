@@ -3,6 +3,7 @@ import {
   actorFor,
   addDayOff,
   availableSlots,
+  blockTime,
   bookSlot,
   builtInActions,
   cancelBooking,
@@ -27,6 +28,7 @@ import {
   addJobPhoto,
   invoiceFromJob,
   jobOfInvoice,
+  listBlockedTimes,
   listBookings,
   listDaysOff,
   listFieldJobs,
@@ -53,6 +55,7 @@ import {
   useChecklist,
   whoCovers,
   worksOn,
+  unblockTime,
 } from '../src/index.js';
 import { makeCtx, tempDir } from './helpers.js';
 
@@ -327,6 +330,29 @@ describe('booking someone in particular', () => {
     expect(() =>
       createBookingPage(ctx, { title: 'Class', durationMinutes: 60, chooseHost: true }),
     ).toThrow('Choose who');
+  });
+
+  it('offers nothing in a time that is blocked, for one person or for everyone', () => {
+    const { ctx, kim, p } = page();
+    const free = (hostId?: string) => availableSlots(ctx, p.id, hostId ? { hostId } : {}).length;
+    const [kims, all] = [free(kim.id), free()];
+    const [first] = availableSlots(ctx, p.id, { hostId: kim.id });
+    if (first === undefined) throw new Error('no free time');
+    const time = {
+      start: first.start,
+      end: new Date(Date.parse(first.start) + 60_000).toISOString(),
+    };
+    const one = blockTime(ctx, { ...time, userId: kim.id, note: 'Dentist' });
+    expect(one).toMatchObject({ userName: kim.name, note: 'Dentist' });
+    expect(free(kim.id)).toBeLessThan(kims);
+    expect(free()).toBe(all);
+    const every = blockTime(ctx, { ...time, userId: null });
+    expect(free()).toBeLessThan(all);
+    expect(listBlockedTimes(ctx)).toHaveLength(2);
+    unblockTime(ctx, one.id);
+    unblockTime(ctx, every.id);
+    expect(free(kim.id)).toBe(kims);
+    expect(() => blockTime(ctx, { ...time, end: time.start, userId: null })).toThrow('end after');
   });
 
   it('repeats a booking and cancels the later ones', () => {

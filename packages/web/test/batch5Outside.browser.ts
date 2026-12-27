@@ -86,11 +86,13 @@ describe('phones and other computers', () => {
     await phone.getByRole('heading', { name: 'Zoe Hart' }).waitFor();
     expect(await phone.getByText('null').count()).toBe(0);
     await h.shotOf(phone, 'phone-contact');
+    await phone.getByRole('button', { name: 'More' }).click();
     await phone.getByRole('button', { name: 'Approvals' }).click();
     await phone.getByRole('button', { name: 'Approve', exact: true }).first().waitFor();
     await h.shotOf(phone, 'phone-approvals');
     await phone.getByRole('button', { name: 'Approve', exact: true }).first().click();
     await phone.getByText('Approved.').waitFor();
+    await phone.getByRole('button', { name: 'More' }).click();
     await phone.getByRole('button', { name: 'This phone' }).click();
     await phone.getByRole('button', { name: 'Lock now' }).click();
     await phone.getByLabel('PIN').fill('111111');

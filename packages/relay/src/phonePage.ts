@@ -1,3 +1,5 @@
+import { WORK } from './phoneWork.js';
+
 /**
  * SAM on a phone: one small page that is paired with the client's own SAM. Everything it says
  * and hears is sealed with a key that only this phone and that computer have (the twin of
@@ -13,7 +15,7 @@ const SCRIPT = String.raw`(function () {
   var DB = 'sam-phone:' + location.pathname;
   var saved = null, tab = 'today';
   // The person being called with this phone, and whether another app may open over this page.
-  var calling = null, sending = false;
+  var calling = null, sending = false, detail = false;
 
   // ---- Kept on this phone: its key, its number and nothing about customers ----
   function idb(mode, work) {
@@ -140,7 +142,7 @@ const SCRIPT = String.raw`(function () {
   }
   function form(work) {
     var f = h('form', { onsubmit: function (e) { e.preventDefault(); attempt(work); } });
-    for (var i = 1; i < arguments.length; i++) f.append(arguments[i]);
+    for (var i = 1; i < arguments.length; i++) if (arguments[i]) f.append(arguments[i]);
     return f;
   }
   function field(label, props) {
@@ -176,12 +178,15 @@ const SCRIPT = String.raw`(function () {
       }, a.row, b.row, h('button', { className: 'main' }, 'Save')));
   }
   function showUnlock() {
-    nav.hidden = true;
+    // What someone was writing comes back once the PIN is right.
+    var kept = detail ? Array.from(main.childNodes) : null;
+    detail = false; main.hidden = false; nav.hidden = true;
     var pin = pinField('PIN');
     show(h('h1', {}, 'SAM is locked'),
       form(async function () {
         var r = await ask('unlock', { pin: pin.input.value });
         pin.input.value = '';
+        if (r.ok && kept && !calling) { detail = true; nav.hidden = false; show.apply(null, kept); return; }
         if (r.ok) return calling ? result(calling) : go(tab);
         if (r.left === 0) throw new Problem('That was the fifth wrong PIN. Connect this phone again from your computer.', true);
         throw new Problem('Wrong PIN. ' + r.left + (r.left === 1 ? ' try' : ' tries') + ' left.');
@@ -195,14 +200,15 @@ const SCRIPT = String.raw`(function () {
       var tasks = (await ask('tasks', { status: 'open', dueBefore: end.toISOString(), limit: 50 })).items;
       var news = (await ask('notifications')).items.slice(0, 10);
       var missed = await ask('missedCalls').catch(function (e) { if (!e.message) throw e; return null; });
-      return [h('h1', {}, 'Today'),
+      var visits = await visitsPart();
+      return [h('h1', {}, 'Today'), visits,
         missed && missed.waiting.length ? h('h2', {}, 'Calls to return') : null,
         missed && missed.waiting.length ? list(missed.waiting.slice(0, 20).map(function (m) {
           var who = m.contactId && { id: m.contactId, name: m.name || m.number };
           return h('li', {}, h('strong', {}, m.name || m.number || 'Number not shown'), h('small', {}, 'Called ' + when(m.lastAt)), who && m.number ? callLink(who, m.number) : null);
         })) : null,
         missed ? button('Add a recording', async function () { recording(null); }) : null,
-        h('h2', {}, 'To do'),
+        h('h2', {}, 'To do'), button('Add a task', async function () { task(null, toTab); }),
         tasks.length === 0 ? none('Nothing is due today.') : h.apply(null, ['ul', {}].concat(tasks.map(function (t) {
           var li = h('li', {}, h('strong', {}, t.title), h('small', {}, t.dueAt ? 'Due ' + when(t.dueAt) : ''),
             button('Done', async function () { await ask('setTaskDone', { id: t.id, done: true }); li.remove(); }));
@@ -223,7 +229,7 @@ const SCRIPT = String.raw`(function () {
       }
       var some = (await ask('contacts', { limit: 25 })).items;
       fill(some.map(function (c) { return { id: c.id, title: nameOf(c), detail: c.email }; }));
-      return [h('h1', {}, 'Contacts'), form(async function () {
+      return [h('h1', {}, 'Contacts'), button('New contact', async function () { person(null); }), form(async function () {
         var groups = await ask('search', { text: text.input.value });
         var g = groups.find(function (x) { return x.kind === 'contact'; });
         fill(g ? g.hits : []);
@@ -303,10 +309,7 @@ const SCRIPT = String.raw`(function () {
       form(async function () {
         var f = file.files[0];
         if (f.size > MOST) throw new Problem('The recording is larger than 30 MB. Add it at your computer.');
-        for (var at = 0; at < f.size; at += PIECE) {
-          say('Sending: ' + Math.floor(at * 100 / f.size) + '%. Keep this page open.');
-          await ask('soundPart', { at: at, data: b64(await f.slice(at, at + PIECE).arrayBuffer()) });
-        }
+        await pieces(f);
         await ask('soundDone', { size: f.size, name: f.name, title: title.input.value.trim(), contactId: who ? who.id : null });
         show(h('h1', {}, 'The recording is at your computer'), h('p', {}, 'SAM writes it down there. You find it under Call notes.'), button('Done', function () { return who ? contact(who.id) : go(tab); }, 'main'));
         say('');
@@ -318,15 +321,20 @@ const SCRIPT = String.raw`(function () {
     var d = await ask('contact', { id: id }), c = d.contact, who = { id: id, name: nameOf(c) };
     // An older SAM at the computer does not know these yet.
     var i = await ask('callInfo', { contactId: id }).catch(function (e) { if (!e.message) throw e; return null; });
+    var deals = await dealsPart(id), again = function () { return contact(id); };
+    detail = true; nav.hidden = false;
     show(button('Back', function () { return go(tab); }), h('h1', {}, nameOf(c)),
       d.company ? h('p', {}, d.company.name) : null,
       c.phone && i && i.blocked ? h('p', {}, i.blocked + '.') : c.phone ? h('p', {}, callLink(who, i && i.dial ? i.dial : c.phone)) : null,
       i ? h('div', { className: 'row' }, button('Save how a call went', async function () { result(who); }), button('Add a recording', async function () { recording(who); })) : null,
       c.email ? h('p', {}, h('a', { href: 'mailto:' + encodeURIComponent(c.email) }, c.email)) : null,
-      h('h2', {}, 'Notes'),
+      h('div', { className: 'row' }, button('Add a note', async function () { note(who, again); }), button('Add a task', async function () { task(who, again); }), button('New quote', function () { return newQuote(who); }),
+        button('Plan a visit', async function () { planVisit(who); }), button('Add a booking', function () { return newBooking({ name: who.name, email: c.email }); }), button('Change', async function () { person(c); })),
+      deals, h('h2', {}, 'Notes'),
       d.notes && d.notes.length ? h.apply(null, ['ul', {}].concat(d.notes.slice(0, 10).map(function (n) { return h('li', { className: 'pre' }, n.body, h('small', {}, when(n.createdAt))); }))) : none('No notes.'));
     scrollTo(0, 0);
   }
+${WORK}
   async function notify(details) {
     if (await Notification.requestPermission() !== 'granted') throw new Problem('The phone does not allow it. Change that in its settings for this page.');
     var reg = await navigator.serviceWorker.register('sw.js');
@@ -338,10 +346,12 @@ const SCRIPT = String.raw`(function () {
     say('Notifications are on.');
   }
   async function go(name) {
-    tab = name; sending = false;
+    tab = name; sending = false; detail = false; main.hidden = false;
     var parts = await tabs[name]();
+    // Someone who tapped on in the meantime stays where they went.
+    if (tab !== name || detail) return;
     nav.hidden = false;
-    nav.querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-current', b.dataset.tab === name ? 'page' : 'false'); });
+    nav.querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-current', b.dataset.tab === name || (b.dataset.tab === 'more' && ['money', 'approvals', 'phone'].includes(name)) ? 'page' : 'false'); });
     show.apply(null, parts.filter(Boolean));
     scrollTo(0, 0);
   }
@@ -355,8 +365,9 @@ const SCRIPT = String.raw`(function () {
   document.addEventListener('visibilitychange', function () {
     // Nothing about customers stays on screen for whoever picks the phone up next.
     if (sending) return;
-    if (document.hidden) { if (!nav.hidden) show(); }
+    if (document.hidden) { if (detail) main.hidden = true; else if (!nav.hidden) show(); }
     else if (saved && !nav.hidden && calling) attempt(async function () { if ((await ask('hello')).unlocked) result(calling); else showUnlock(); });
+    else if (saved && detail) attempt(async function () { if ((await ask('hello')).unlocked) main.hidden = false; else showUnlock(); });
     else if (saved && !nav.hidden) attempt(function () { return go(tab); });
   });
   idb('readonly', function (s) { return s.get('me'); }).then(function (v) {
@@ -390,15 +401,17 @@ label{display:block;margin:12px 0}input:not([type=checkbox]),select,textarea{bac
 .check{display:flex;gap:10px;align-items:center}.check input{width:22px;height:22px}
 button{font:inherit;min-height:44px;padding:8px 16px;border-radius:10px;border:1px solid var(--line);background:none;color:inherit}button.main{background:var(--main);border-color:var(--main);color:Canvas}button:disabled{opacity:.5}
 a{color:var(--main);display:inline-block;padding:4px 0}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid var(--line);white-space:pre-wrap}
+.sign{display:block;width:100%;border:1px solid var(--line);border-radius:10px;touch-action:none}.sign polyline{fill:none;stroke:currentColor;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.talk .mine{padding-left:15%;text-align:right}.bad{color:#d93025}.menu button{display:block;width:100%;margin:10px 0;text-align:left}fieldset{border:1px solid var(--line);border-radius:10px;margin:12px 0}[hidden]{display:none!important}
 .row{display:flex;gap:10px;margin-top:8px;flex-wrap:wrap}
 nav{position:fixed;inset:auto 0 0;display:flex;background:Canvas;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}nav[hidden]{display:none}
-nav button{flex:1;border:0;border-radius:0;min-height:56px;padding:4px;font-size:15px}nav button[aria-current=page]{color:var(--main);font-weight:600}`;
+nav button{flex:1;border:0;border-radius:0;min-height:56px;padding:4px;font-size:14px}nav button[aria-current=page]{color:var(--main);font-weight:600}`;
 
 const HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SAM</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon.svg"><link rel="stylesheet" href="app.css"></head>
 <body><p id="status" role="status"></p><main></main>
-<nav hidden aria-label="Parts of SAM"><button type="button" data-tab="today">Today</button><button type="button" data-tab="contacts">Contacts</button><button type="button" data-tab="approvals">Approvals</button><button type="button" data-tab="phone">This phone</button></nav>
+<nav hidden aria-label="Parts of SAM"><button type="button" data-tab="today">Today</button><button type="button" data-tab="messages">Messages</button><button type="button" data-tab="calendar">Calendar</button><button type="button" data-tab="contacts">Contacts</button><button type="button" data-tab="more">More</button></nav>
 <script src="app.js"></script></body></html>`;
 
 const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#1d4ed8"/><text x="32" y="42" font-family="system-ui,sans-serif" font-size="26" font-weight="700" text-anchor="middle" fill="#fff">SAM</text></svg>`;

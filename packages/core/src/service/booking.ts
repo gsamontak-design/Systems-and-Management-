@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { blockedBetween } from './blockedTimes.js';
 import { SamError, isSamError } from '../errors.js';
 import { createTask } from '../crm/activities.js';
 import { updateContact } from '../crm/contacts.js';
@@ -576,6 +577,10 @@ function busyBetween(ctx: Ctx, from: Date, to: Date, exceptBookingId: string | n
   }[];
   return [
     ...calendar.map((r) => ({ start: new Date(r.starts_at), end: new Date(r.ends_at) })),
+    ...blockedBetween(ctx, null, from, to).map((r) => ({
+      start: new Date(r.start),
+      end: new Date(r.end),
+    })),
     ...booked.map((r) => ({
       start: new Date(Date.parse(r.starts_at) - r.buffer_minutes * 60_000),
       end: new Date(Date.parse(r.ends_at) + r.buffer_minutes * 60_000),
@@ -617,6 +622,7 @@ function hostFree(
     return begins < until && begins + v.minutes * 60_000 > from;
   });
   if (visiting) return false;
+  if (blockedBetween(ctx, userId, new Date(from), new Date(until)).length > 0) return false;
   if (!page.chooseHost) return true;
   const others = hot(
     ctx,

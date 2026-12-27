@@ -13,6 +13,8 @@ import {
   type PhoneMessage,
   type PushPhone,
 } from '@sam/core';
+import { z } from 'zod';
+import { checked } from './opkit.js';
 import { performOperation, type AppOptions } from './api.js';
 import { HttpError } from './http.js';
 import { takeSoundPart, wholeSound } from './phoneSounds.js';
@@ -35,6 +37,68 @@ const PHONE_OPS = new Set([
   'missedCalls',
   'callInfo',
   'saveCallResult',
+  // Visits.
+  'fieldJob',
+  'tickCheck',
+  'finishFieldJob',
+  'updateFieldJob',
+  'createFieldJob',
+  'onMyWay',
+  'invoiceFromJob',
+  // Messages.
+  'chats',
+  'chat',
+  'chatExtras',
+  'replyToChat',
+  'sendAiSuggestion',
+  'draftChatReply',
+  'markChatRead',
+  'setChatStatus',
+  'inbox',
+  'mailConversation',
+  'replyToMail',
+  'replyToText',
+  'replyToSocial',
+  'draftMailReply',
+  'markMail',
+  'setMailStatus',
+  'snippets',
+  'fillSnippet',
+  // The calendar.
+  'bookings',
+  'bookingPages',
+  'bookingPage',
+  'book',
+  'rescheduleBooking',
+  'cancelBooking',
+  'blockedTimes',
+  'blockTime',
+  'unblockTime',
+  // Quotes and invoices.
+  'products',
+  'quotes',
+  'quote',
+  'quoteTemplates',
+  'quoteFromTemplate',
+  'createQuote',
+  'sendQuote',
+  'textQuote',
+  'decideQuote',
+  'invoiceFromQuote',
+  'invoices',
+  'invoice',
+  'sendInvoice',
+  'textInvoice',
+  'sendPaymentReminder',
+  'recordPayment',
+  // Contacts.
+  'createContact',
+  'updateContact',
+  'addNote',
+  'createTask',
+  'contactDeals',
+  'pipelines',
+  'moveDeal',
 ]);
 
 /** Answers one sealed message. `to` is a code's id ("pair-...") or a phone's channel. */
@@ -75,6 +139,23 @@ async function perform(ctx: Ctx, options: AppOptions, m: PhoneMessage): Promise<
   if (m.op === 'push') {
     setPhonePush(ctx, id, args.target ?? null, args.details === true);
     return null;
+  }
+  if (m.op === 'myVisits') {
+    const days = checked(z.array(z.iso.date()).min(1).max(31), args.days, 'days');
+    const all = await Promise.all(
+      days.map((day) =>
+        performOperation(ctx, m.user, 'fieldJobs', { day, userId: m.user.id }, options),
+      ),
+    );
+    return (all as { jobs: unknown[] }[]).flatMap((d) => d.jobs);
+  }
+  if (m.op === 'photoDone') {
+    const photo = {
+      id: args.id,
+      name: args.name,
+      data: wholeSound(id, args.size).toString('base64'),
+    };
+    return performOperation(ctx, m.user, 'addJobPhoto', photo, options);
   }
   if (m.op === 'soundPart') return takeSoundPart(id, args.at, args.data);
   if (m.op === 'soundDone') {

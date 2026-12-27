@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AiDraftButton } from './AiDraft.js';
 import { call, when } from '../api.js';
 import { ActionButton } from '../kit.js';
 import { OwnerFilter, ownerName, OwnerSelect, useTeam } from '../owners.js';
@@ -548,6 +549,7 @@ function Answer({
               setText(text.trim() === '' ? t : `${text.trimEnd()}\n${t}`);
             }}
           />
+          <AiDraftButton id={id} can={can} onDraft={setText} />
         </div>
       ) : null}
       <ErrorNote error={error} />

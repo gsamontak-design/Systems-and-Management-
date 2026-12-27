@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AiDraftButton } from './AiDraft.js';
 import { call, money, when } from '../api.js';
 import { ActionButton } from '../kit.js';
 import {
@@ -938,6 +939,7 @@ export function TextAnswer({
               setText(text.trim() === '' ? t : `${text.trimEnd()}\n${t}`);
             }}
           />
+          <AiDraftButton id={id} can={can} onDraft={setText} />
         </div>
       ) : null}
       {kind === 'reply' && picture !== null ? (

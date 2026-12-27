@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   draftChatReply,
   draftEmail,
+  draftMailReply,
   draftTicketReply,
   nextBestActions,
   summarizeContact,
@@ -11,6 +12,7 @@ import { addNote, createTask } from '../src/crm/activities.js';
 import { createContact, updateContact } from '../src/crm/contacts.js';
 import { createDeal } from '../src/crm/deals.js';
 import { receiveChatMessage, replyToChat } from '../src/channels/chat.js';
+import { addMailNote, listMail, saveMail } from '../src/channels/teamInbox.js';
 import { isSamError } from '../src/errors.js';
 import { createInvoice, issueInvoice } from '../src/revenue/invoices.js';
 import { createQuote, sendQuote } from '../src/revenue/quotes.js';
@@ -107,6 +109,32 @@ describe('AI helpers', () => {
     expect(prompt()).toContain('"from":"us"');
     ctx.db.prepare("DELETE FROM chat_messages WHERE direction = 'in'").run();
     await expect(draftChatReply(ctx, m, 'c1')).rejects.toThrow('not written anything');
+  });
+
+  it('drafts an answer to an email from the conversation, without the team notes', async () => {
+    const { ctx } = setup();
+    const from = 'tia@x.example';
+    createContact(ctx, { firstName: 'Tia', email: from });
+    saveMail(
+      ctx,
+      {
+        messageId: '<1@x.example>',
+        refs: [],
+        from,
+        to: ['hi@bloom.example'],
+        cc: [],
+        subject: 'Refund',
+        text: 'Do you refund?',
+        at: ctx.now(),
+      },
+      { sent: false, fresh: true, mailboxId: 'main' },
+    );
+    const id = listMail(ctx).items[0]?.id ?? '';
+    addMailNote(ctx, id, 'Difficult customer');
+    const { m, prompt } = model('Hello Tia, yes.');
+    expect((await draftMailReply(ctx, m, id)).draft).toBe('Hello Tia, yes.');
+    expect(prompt()).toContain('Do you refund?');
+    expect(prompt()).not.toContain('Difficult');
   });
 
   it('sums up a customer from everything SAM knows', async () => {
