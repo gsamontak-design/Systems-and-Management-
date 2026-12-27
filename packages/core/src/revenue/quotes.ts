@@ -459,6 +459,12 @@ export async function sendQuote(
     table: linesForEmail(q.lines, q, q.currency),
     outro,
   });
+  quoteSent(ctx, q);
+  return message;
+}
+
+/** Marks a quote as sent to its customer, however it went. */
+export function quoteSent(ctx: Ctx, q: Quote & { contactId: string }): void {
   const now = timestamp(ctx);
   ctx.db
     .prepare(
@@ -467,7 +473,7 @@ export async function sendQuote(
     .run(now, now, q.id);
   recordEvent(ctx, {
     type: 'quote.sent',
-    contactId: contact.id,
+    contactId: q.contactId,
     source: 'system',
     properties: {
       quoteId: q.id,
@@ -476,7 +482,6 @@ export async function sendQuote(
       currency: q.currency,
     },
   });
-  return message;
 }
 
 /** Marks quotes past their last day as expired. Returns how many. */

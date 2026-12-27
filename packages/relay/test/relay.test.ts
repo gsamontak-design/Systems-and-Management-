@@ -40,6 +40,8 @@ import {
   sendQuote,
   getQuote,
   createForm,
+  createUser,
+  setWorkWeek,
   setFormArchived,
   createLandingPage,
   setLandingPagePublished,
@@ -1008,6 +1010,63 @@ describe('the customer portal on the relay', () => {
 });
 
 describe('booking pages on the relay', () => {
+  it('lets a customer choose who they book and answer questions', async () => {
+    const { ctx, env, base, fetchImpl } = await connected();
+    saveSettings(ctx, { publicBaseUrl: base, timezone: 'Europe/London' });
+    const path = base.slice(RELAY.length);
+    const [sam, kim] = ['Sam <S>', 'Kim'].map((name) =>
+      createUser(ctx, {
+        email: `${name.slice(0, 3)}@x.com`,
+        name,
+        role: 'owner',
+        password: 'correct horse battery',
+      }),
+    );
+    const [samId, kimId] = [sam?.id ?? '', kim?.id ?? ''];
+    const nine = { start: '09:00', end: '17:00' };
+    setWorkWeek(ctx, kimId, [null, nine, null, null, null, null, null]);
+    createForm(ctx, {
+      id: 'about-job',
+      name: 'About the job',
+      fields: [
+        { key: 'email', label: 'Email', type: 'email', required: true, saveTo: 'email' },
+        { key: 'pet', label: 'Any <pets>?', type: 'text', required: true },
+      ],
+    });
+    createBookingPage(ctx, {
+      title: 'Haircut',
+      slug: 'haircut',
+      durationMinutes: 60,
+      hostIds: [samId, kimId],
+      chooseHost: true,
+      formId: 'about-job',
+    });
+    await publishBookingPages(ctx, fetchImpl);
+    const all = await (await call(env, `${path}/book/haircut`)).text();
+    expect(all).toContain('Sam &lt;S&gt;');
+    expect(all).toContain('Any &lt;pets&gt;?');
+    expect(all).toContain('Thursday 3 December');
+    const kims = await (await call(env, `${path}/book/haircut?with=${kimId}`)).text();
+    expect(kims).not.toContain('Thursday 3 December');
+    const at = '2026-12-07T09:00:00.000Z';
+    const post = (who: string, more = '') =>
+      call(env, `${path}/book/haircut?with=${who}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: `start=${encodeURIComponent(at)}&name=Ann&email=ann%40mail.example${more}`,
+      });
+    expect((await post(kimId)).status).toBe(400);
+    expect((await post(kimId, '&q_pet=Cat')).status).toBe(200);
+    // Kim is taken at once; Sam is still free at the same time.
+    expect((await post(kimId, '&q_pet=Cat')).status).not.toBe(200);
+    expect((await post(samId, '&q_pet=Dog')).status).toBe(200);
+    expect((await pullRelay(ctx, fetchImpl)).saved).toBe(2);
+    expect(listBookings(ctx).map((b) => [b.hostId, b.answers])).toEqual([
+      [kimId, { 'Any <pets>?': 'Cat' }],
+      [samId, { 'Any <pets>?': 'Dog' }],
+    ]);
+  });
+
   it('shows free times, takes bookings and cancellations, and the app saves them', async () => {
     const { ctx, env, base, fetchImpl, siteId, pullKey } = await connected();
     saveSettings(ctx, { publicBaseUrl: base, timezone: 'Europe/London' });

@@ -98,6 +98,8 @@ export interface BookingSlot {
   time: string;
   /** Places left at this time, for a class. */
   left?: number;
+  /** Who is free then, where customers choose. */
+  hosts?: string[];
 }
 
 export interface BookingPageData {
@@ -111,6 +113,18 @@ export interface BookingPageData {
   dayLeft?: Record<string, number>;
   /** The deposit, paid after booking. */
   pay?: PayPage;
+  /** The people a customer can choose from, with a small picture as a data address. */
+  hosts?: { id: string; name: string; photo: string | null }[];
+  /** Questions asked besides the name and email. */
+  questions?: BookingQuestion[];
+}
+
+export interface BookingQuestion {
+  key: string;
+  label: string;
+  type: string;
+  required: boolean;
+  options?: string[];
 }
 
 /** Where a visitor pays, on a page of Stripe, and how much it says there. */
@@ -728,7 +742,7 @@ export class SiteStore {
    * Takes a free time (or one place in a class) so nobody else can book it before the app
    * publishes again. A day that then has all its bookings closes.
    */
-  takeSlot(slug: string, start: string): boolean {
+  takeSlot(slug: string, start: string, host?: string): boolean {
     const found = this.bookingPage(slug);
     if (found === null) return false;
     const taken = found.page.slots.find((s) => s.start === start);
@@ -736,10 +750,12 @@ export class SiteStore {
     const dayLeft = { ...found.page.dayLeft };
     const today = dayLeft[taken.day];
     if (today !== undefined) dayLeft[taken.day] = today - 1;
-    const left = (taken.left ?? 1) - 1;
+    // Where people are chosen, a time goes on for the others; "anyone" takes one of them.
+    const hosts = taken.hosts?.filter((h, i) => (host === undefined ? i > 0 : h !== host));
+    const left = hosts?.length ?? (taken.left ?? 1) - 1;
     const slots = found.page.slots
       .filter((s) => (s !== taken || left > 0) && (dayLeft[s.day] ?? 1) > 0)
-      .map((s) => (s === taken ? { ...s, left } : s));
+      .map((s) => (s === taken ? { ...s, ...(hosts === undefined ? { left } : { hosts }) } : s));
     this.sql.exec(
       'UPDATE booking SET data = ? WHERE slug = ?',
       JSON.stringify({

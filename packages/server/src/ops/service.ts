@@ -32,6 +32,8 @@ import {
   availableSlots,
   bookSlot,
   cancelBooking,
+  cancelBookingAndLater,
+  repeatBooking,
   chatMessages,
   chatWidgetSnippet,
   checkServiceTargets,
@@ -292,6 +294,17 @@ export const serviceOps: Record<string, Operation> = {
   book: {
     permission: 'write',
     run: (c, a) => bookSlot(c, as(obj(a, 'booking'))),
+  },
+  repeatBooking: {
+    permission: 'write',
+    run: (c, a) => {
+      const { made, skipped } = repeatBooking(c, str(a, 'id'), as(obj(a, 'repeat')));
+      return { made: made.length, skipped };
+    },
+  },
+  cancelBookingAndLater: {
+    permission: 'write',
+    run: (c, a) => ({ cancelled: cancelBookingAndLater(c, str(a, 'id'), optStr(a, 'reason')) }),
   },
   cancelBooking: {
     permission: 'write',

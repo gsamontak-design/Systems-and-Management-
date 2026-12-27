@@ -19,13 +19,14 @@ const EVENTS = {
   job: 'project.done',
   ticket: 'ticket.solved',
   survey: 'survey.answered',
+  visit: 'visit.done',
 } as const;
 
 const settingsSchema = z
   .object({
     on: z.boolean(),
     url: z.url({ protocol: /^https$/ }).max(1000),
-    after: z.enum(['job', 'ticket', 'survey']),
+    after: z.enum(['job', 'ticket', 'survey', 'visit']),
     waitDays: z.number().int().min(0).max(30),
   })
   .strict();

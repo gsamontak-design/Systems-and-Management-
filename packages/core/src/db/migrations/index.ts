@@ -5222,4 +5222,73 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE inbound_webhooks DROP COLUMN easy_key;
     `,
   },
+  {
+    version: 90,
+    name: 'visits_to_paid',
+    up: `
+      -- What a visit cost the customer: products, parts and time, as an invoice takes them.
+      ALTER TABLE field_jobs ADD COLUMN lines TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(lines));
+      ALTER TABLE field_jobs ADD COLUMN invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL;
+      -- What has to be ticked, read off or photographed there.
+      ALTER TABLE field_jobs ADD COLUMN checks TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(checks));
+      -- Visits planned together, every week or month.
+      ALTER TABLE field_jobs ADD COLUMN series_id TEXT;
+      -- Whether the customer is written to, and the day and time they were last told and reminded of.
+      ALTER TABLE field_jobs ADD COLUMN tell_customer INTEGER NOT NULL DEFAULT 0
+        CHECK (tell_customer IN (0, 1));
+      ALTER TABLE field_jobs ADD COLUMN told_of TEXT;
+      ALTER TABLE field_jobs ADD COLUMN reminded_of TEXT;
+      ALTER TABLE field_jobs ADD COLUMN tell_error TEXT;
+      ALTER TABLE field_jobs ADD COLUMN on_way_at TEXT;
+      CREATE INDEX field_jobs_series ON field_jobs(series_id);
+      CREATE TABLE visit_checklists (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
+        items TEXT NOT NULL CHECK (json_valid(items)),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      -- When each person works, by day of the week; null follows the business.
+      ALTER TABLE users ADD COLUMN work_hours TEXT CHECK (work_hours IS NULL OR json_valid(work_hours));
+      -- A small picture for customers, as a data address.
+      ALTER TABLE users ADD COLUMN photo TEXT;
+      CREATE TABLE days_off (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        from_on TEXT NOT NULL,
+        until_on TEXT NOT NULL,
+        note TEXT,
+        CHECK (from_on <= until_on)
+      ) STRICT;
+      CREATE INDEX days_off_user ON days_off(user_id, until_on);
+      -- Customers choose who they book, and answer the questions of a form.
+      ALTER TABLE booking_pages ADD COLUMN choose_host INTEGER NOT NULL DEFAULT 0
+        CHECK (choose_host IN (0, 1));
+      ALTER TABLE booking_pages ADD COLUMN form_id TEXT REFERENCES forms(id) ON DELETE SET NULL;
+      ALTER TABLE bookings ADD COLUMN series_id TEXT;
+      ALTER TABLE bookings ADD COLUMN answers TEXT CHECK (answers IS NULL OR json_valid(answers));
+      -- A small picture for quotes, as a data address.
+      ALTER TABLE products ADD COLUMN picture TEXT;
+    `,
+    down: `
+      ALTER TABLE products DROP COLUMN picture;
+      ALTER TABLE bookings DROP COLUMN answers;
+      ALTER TABLE bookings DROP COLUMN series_id;
+      ALTER TABLE booking_pages DROP COLUMN form_id;
+      ALTER TABLE booking_pages DROP COLUMN choose_host;
+      DROP TABLE days_off;
+      ALTER TABLE users DROP COLUMN photo;
+      ALTER TABLE users DROP COLUMN work_hours;
+      DROP TABLE visit_checklists;
+      DROP INDEX field_jobs_series;
+      ALTER TABLE field_jobs DROP COLUMN on_way_at;
+      ALTER TABLE field_jobs DROP COLUMN tell_error;
+      ALTER TABLE field_jobs DROP COLUMN reminded_of;
+      ALTER TABLE field_jobs DROP COLUMN told_of;
+      ALTER TABLE field_jobs DROP COLUMN tell_customer;
+      ALTER TABLE field_jobs DROP COLUMN series_id;
+      ALTER TABLE field_jobs DROP COLUMN checks;
+      ALTER TABLE field_jobs DROP COLUMN invoice_id;
+      ALTER TABLE field_jobs DROP COLUMN lines;
+    `,
+  },
 ];

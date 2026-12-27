@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
+import { smallPicture } from '../util/picture.js';
 import { likePattern, notFound, parseInput } from '../crm/validation.js';
 import {
   currencyInput,
@@ -26,6 +27,8 @@ export interface Product {
   /** What one costs to buy, in the same currency; null when not known. */
   costCents: number | null;
   active: boolean;
+  /** A small picture for quotes, as a data address. */
+  picture: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -41,6 +44,7 @@ interface ProductRow {
   tax_rate_bp: number;
   cost_cents: number | null;
   active: number;
+  picture: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -56,6 +60,7 @@ const fromRow = (r: ProductRow): Product => ({
   taxRateBp: r.tax_rate_bp,
   costCents: r.cost_cents,
   active: r.active === 1,
+  picture: r.picture,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -76,6 +81,7 @@ const productSchema = z
     taxPercent: percentInput.optional(),
     /** Buying cost of one, before tax. */
     cost: moneyInput.nullable().optional(),
+    picture: smallPicture.nullable().optional(),
   })
   .strict();
 export type ProductInput = z.input<typeof productSchema>;
@@ -87,6 +93,11 @@ export function getProduct(ctx: Ctx, idOrSku: string): Product {
   if (row === undefined) throw notFound('Product', idOrSku);
   return fromRow(row);
 }
+
+/** The picture of a product on a line, if it has one. */
+export const productPicture = (ctx: Ctx, id: string | null): string | null =>
+  (ctx.db.prepare('SELECT picture FROM products WHERE id = ?').pluck().get(id) as
+    string | null | undefined) ?? null;
 
 function checkSku(ctx: Ctx, sku: string | null | undefined, selfId: string | null): void {
   if (sku === null || sku === undefined) return;
@@ -136,8 +147,8 @@ export function createProduct(ctx: Ctx, input: ProductInput): Product {
   const now = timestamp(ctx);
   ctx.db
     .prepare(
-      `INSERT INTO products (id, sku, barcode, name, description, unit_price_cents, currency, tax_rate_bp, cost_cents, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO products (id, sku, barcode, name, description, unit_price_cents, currency, tax_rate_bp, cost_cents, picture, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -149,6 +160,7 @@ export function createProduct(ctx: Ctx, input: ProductInput): Product {
       v.currency ?? defaultCurrency(ctx),
       toBasisPoints(v.taxPercent ?? 0),
       v.cost == null ? null : toCents(v.cost),
+      v.picture ?? null,
       now,
       now,
     );
@@ -172,7 +184,7 @@ export function updateProduct(
   ctx.db
     .prepare(
       `UPDATE products SET sku = ?, barcode = ?, name = ?, description = ?, unit_price_cents = ?, currency = ?,
-         tax_rate_bp = ?, cost_cents = ?, active = ?, updated_at = ? WHERE id = ?`,
+         tax_rate_bp = ?, cost_cents = ?, picture = ?, active = ?, updated_at = ? WHERE id = ?`,
     )
     .run(
       v.sku === undefined ? p.sku : v.sku,
@@ -183,6 +195,7 @@ export function updateProduct(
       v.currency ?? p.currency,
       v.taxPercent === undefined ? p.taxRateBp : toBasisPoints(v.taxPercent),
       v.cost === undefined ? p.costCents : v.cost === null ? null : toCents(v.cost),
+      v.picture === undefined ? p.picture : v.picture,
       (active ?? p.active) ? 1 : 0,
       timestamp(ctx),
       p.id,

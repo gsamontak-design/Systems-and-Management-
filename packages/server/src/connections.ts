@@ -59,6 +59,7 @@ import {
   sendBookingEmails,
   sendWithdrawalReceipts,
   sendBookingReminders,
+  tellAboutVisits,
   sendReviewRequests,
   publishFormStates,
   sendOptInEmails,
@@ -778,6 +779,10 @@ export function createBackground(
       if (mail !== null) await sendWithdrawalReceipts(ctx, mail);
       if (mail !== null) await sendBookingEmails(ctx, mail);
       await sendBookingReminders(ctx, {
+        email: mail,
+        sms: getSmsAccount(ctx) === null ? null : sms,
+      });
+      await tellAboutVisits(ctx, {
         email: mail,
         sms: getSmsAccount(ctx) === null ? null : sms,
       });

@@ -31,7 +31,8 @@ const CHANGES = new Set(
    removeTicketStep saveTicketFields linkTicketAsset setCallerQuestion sendCallerCode
    askCallerQuestion answerCallerCheck readTicketMood dismissTicketHint createFieldJob
    fieldJobFromBooking updateFieldJob setVisitOrder planVisitOrder addJobPhoto finishFieldJob
-   reopenFieldJob setTaskDates createProject updateProject createAsset updateAsset
+   reopenFieldJob setJobLines invoiceFromJob useChecklist tickCheck onMyWay textQuote textInvoice
+   setTaskDates createProject updateProject createAsset updateAsset
    attachFile deleteFile sharePortalFile savePlanStep deletePlanStep tickPlanStep setPlanSharing
    createPlanLink stopPlanLink addContactEmail setMainEmail setMarketingEmail labelContactEmail
    removeContactEmail saveContactTopics subscribe unsubscribe
@@ -39,6 +40,7 @@ const CHANGES = new Set(
    issueInvoice sendInvoice sendPaymentReminder recordPayment
    replyToChat markChatRead setChatStatus ticketFromChat sendChatFile sendAiSuggestion
    dismissAiSuggestion markAiAnswer takeOverChat giveChatToAi markTextAnswer takeOverText giveTextToAi book cancelBooking rescheduleBooking
+   repeatBooking cancelBookingAndLater
    logTime updateTimeEntry deleteTimeEntry setAsideAction
    applyChanges decideChange
    linkContacts unlinkContacts setPlace lookUpCompany takeCompanyFacts watchCompany
@@ -48,6 +50,7 @@ const CHANGES = new Set(
    replyToMail replyToText replyToSocial setAdConsent recordAge removeAgeCheck adjustPoints spendPoints
    addMailNote setMailOwner setMailStatus markMail ticketFromMail
    changePassword startTwoStep confirmTwoStep turnOffTwoStep seenNotifications setAway
+   setWorkWeek addDayOff removeDayOff setPhoto
    setTimeZone setLanguage saveSignature startPasskey addPasskey removePasskey connectAiApp
    stopAiConnection createWrittenContract updateWrittenContract deleteWrittenContract
    startReachPhone confirmReachPhone startReachSlack removeReachPerson
@@ -109,7 +112,7 @@ export const SENDS = new Set(
    sendPaymentReminder sendStatement sendSurvey sendOwnSurvey sendPortalLink sharePortalFile setPlanSharing
    createPlanLink sendToSign replyToTicket replyToChat replyToMail replyToText replyToSocial letSamPost startTextCampaign
    sendChatFile sendAiSuggestion sendFirstMessage
-   startCall leaveVoicemail
+   startCall leaveVoicemail onMyWay textQuote textInvoice
    solveLinkedTickets updateMajorProblem sendCallerCode inviteGuests enroll enrollList
    runWorkflow decideHeldEntry decideAssistantAsk`.split(/\s+/),
 );

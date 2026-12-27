@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { SamError, isSamError } from '../errors.js';
 import { createTask } from '../crm/activities.js';
 import { updateContact } from '../crm/contacts.js';
-import { timestamp, type Ctx } from '../crm/context.js';
+import { hot, timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { sendBlocker } from '../channels/consent.js';
 import type { EmailTransport } from '../channels/email.js';
@@ -11,11 +11,14 @@ import { recordEvent } from '../events/events.js';
 import { contactForEmail } from '../inbound/inbound.js';
 import { getRelayConnection } from '../relay/relay.js';
 import { readSecret, saveSecret } from '../security/secretBox.js';
+import { periodDate } from '../revenue/recurring.js';
 import { endPayments, expectPayment, payPage } from '../revenue/expectPayment.js';
+import { findForm, getForm, submitForm } from '../forms/forms.js';
 import { signTrackingToken, verifyTrackingToken } from '../security/tracking.js';
 import { getSettings } from '../settings/settings.js';
 import { whoCovers } from '../team/away.js';
 import { listUsers } from '../team/users.js';
+import { getPhoto, worksBetween } from '../team/workHours.js';
 import { openPublic } from '../workflows/webRequest.js';
 import { busyTimes, invitation, wallTime, zonedTime, type BusyBlock } from './calendar.js';
 import { pageResources, resourceRoom } from './bookingResources.js';
@@ -58,6 +61,10 @@ export interface BookingPage {
   active: boolean;
   /** Team members who take its bookings, in turn; empty means the business as a whole. */
   hostIds: string[];
+  /** The customer picks who of them they book; otherwise they take turns. */
+  chooseHost: boolean;
+  /** The form whose questions are asked on the page. */
+  formId: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -86,6 +93,10 @@ export interface Booking {
   notifyError: string | null;
   /** Why the reminder could not be sent, if it could not. */
   remindError: string | null;
+  /** What they answered on the page, by question. */
+  answers: Record<string, string>;
+  /** Bookings made together, every week or month, have the same one. */
+  seriesId: string | null;
   cancelledAt: string | null;
   createdAt: string;
 }
@@ -104,6 +115,8 @@ interface PageRow {
   video: BookingPage['video'];
   active: number;
   host_ids: string | null;
+  choose_host: number;
+  form_id: string | null;
   daily_limit: number | null;
   capacity: number;
   remind_minutes: number | null;
@@ -133,6 +146,8 @@ interface BookingRow {
   notified_sequence: number;
   notify_error: string | null;
   remind_error: string | null;
+  answers: string | null;
+  series_id: string | null;
   cancelled_at: string | null;
   created_at: string;
 }
@@ -155,6 +170,8 @@ const pageFromRow = (r: PageRow): BookingPage => ({
   video: r.video,
   active: r.active === 1,
   hostIds: r.host_ids === null ? [] : (JSON.parse(r.host_ids) as string[]),
+  chooseHost: r.choose_host === 1,
+  formId: r.form_id,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -177,6 +194,8 @@ const bookingFromRow = (r: BookingRow): Booking => ({
   clash: r.clash === 1,
   notifyError: r.notify_error,
   remindError: r.remind_error,
+  answers: JSON.parse(r.answers ?? '{}') as Record<string, string>,
+  seriesId: r.series_id,
   cancelledAt: r.cancelled_at,
   createdAt: r.created_at,
 });
@@ -214,6 +233,8 @@ const pageSchema = z
     video: z.enum(['calendar', 'zoom']).nullable().optional(),
     /** Team members who take its bookings, shared out in turn. */
     hostIds: z.array(z.string().min(1)).max(20).optional(),
+    chooseHost: z.boolean().optional(),
+    formId: z.string().min(1).nullable().optional(),
     dailyLimit: z.number().int().min(1).max(500).nullable().optional(),
     capacity: z.number().int().min(1).max(500).optional(),
     remindMinutes: z.number().int().min(15).max(20_160).nullable().optional(),
@@ -253,8 +274,37 @@ function hostsJson(ctx: Ctx, ids: string[] | undefined): string | null {
   return JSON.stringify([...new Set(ids)]);
 }
 
+/** Someone picked by name needs a time to themselves, and questions a plain form. */
+function checkPage(
+  ctx: Ctx,
+  p: Pick<BookingPage, 'chooseHost' | 'hostIds' | 'capacity' | 'formId'>,
+) {
+  if (p.chooseHost && p.hostIds.length === 0) {
+    throw new SamError('VALIDATION', 'Choose who can be booked on this page first');
+  }
+  if (p.chooseHost && p.capacity > 1) {
+    throw new SamError('VALIDATION', 'In a class, customers can not choose who they book');
+  }
+  if (p.formId === null) return;
+  const form = getForm(ctx, p.formId);
+  if (form.fields.some((f) => f.type === 'file' || f.showIf !== undefined)) {
+    throw new SamError(
+      'VALIDATION',
+      'Questions on a booking page can not ask for a file or depend on another answer. Choose a simpler form.',
+    );
+  }
+}
+
+/** The questions a booking page asks: those of its form, without who the customer is. */
+function pageQuestions(ctx: Ctx, page: BookingPage) {
+  const form = page.formId === null ? null : findForm(ctx, page.formId);
+  return form?.archivedAt !== null
+    ? []
+    : form.fields.filter((f) => !['email', 'firstName', 'lastName'].includes(f.saveTo ?? ''));
+}
+
 /** The next host in turn: the one after whoever took the page's last booking. */
-function nextHost(ctx: Ctx, page: BookingPage): string | null {
+function nextHost(ctx: Ctx, page: BookingPage, start: Date, end: Date): string | null {
   const active = new Set(
     listUsers(ctx)
       .filter((u) => u.disabledAt === null)
@@ -262,8 +312,10 @@ function nextHost(ctx: Ctx, page: BookingPage): string | null {
   );
   const working = page.hostIds.filter((id) => active.has(id));
   // Someone away is covered by their stand-in; with nobody in at all, it stays with the hosts.
-  const covering = working.map((id) => whoCovers(ctx, id)).filter((id) => id !== null);
-  const hosts = covering.length === 0 ? working : [...new Set(covering)];
+  const covering = working.map((id) => whoCovers(ctx, id, start)).filter((id) => id !== null);
+  const open = covering.length === 0 ? working : [...new Set(covering)];
+  const free = open.filter((id) => hostFree(ctx, page, id, start, end));
+  const hosts = free.length === 0 ? open : free;
   if (hosts.length === 0) return null;
   const last = ctx.db
     .prepare(
@@ -283,6 +335,12 @@ function slugTaken(ctx: Ctx, slug: string, selfId: string | null): boolean {
 export function createBookingPage(ctx: Ctx, input: BookingPageInput): BookingPage {
   const v = parseInput(pageSchema, input, 'booking page');
   needVideo(ctx, v.video);
+  checkPage(ctx, {
+    chooseHost: v.chooseHost ?? false,
+    hostIds: v.hostIds ?? [],
+    capacity: v.capacity ?? 1,
+    formId: v.formId ?? null,
+  });
   let slug = v.slug ?? slugify(v.title).slice(0, 50).replace(/-+$/, '');
   if (v.slug !== undefined && slugTaken(ctx, slug, null)) {
     throw new SamError('CONFLICT', `A booking page already uses the address "${slug}"`);
@@ -295,8 +353,9 @@ export function createBookingPage(ctx: Ctx, input: BookingPageInput): BookingPag
     .prepare(
       `INSERT INTO booking_pages (id, slug, title, description, duration_minutes, buffer_minutes,
          notice_minutes, days_ahead, availability, location, active, host_ids,
-         daily_limit, capacity, remind_minutes, remind_by, video, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         daily_limit, capacity, remind_minutes, remind_by, video, choose_host, form_id,
+         created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -315,6 +374,8 @@ export function createBookingPage(ctx: Ctx, input: BookingPageInput): BookingPag
       v.remindMinutes ?? null,
       v.remindBy ?? 'email',
       v.video ?? null,
+      v.chooseHost === true ? 1 : 0,
+      v.formId ?? null,
       now,
       now,
     );
@@ -336,12 +397,21 @@ export function updateBookingPage(
   if (v.slug !== undefined && slugTaken(ctx, v.slug, p.id)) {
     throw new SamError('CONFLICT', `A booking page already uses the address "${v.slug}"`);
   }
+  const chooseHost = v.chooseHost ?? p.chooseHost;
+  const formId = v.formId === undefined ? p.formId : v.formId;
+  checkPage(ctx, {
+    chooseHost,
+    formId,
+    hostIds: v.hostIds ?? p.hostIds,
+    capacity: v.capacity ?? p.capacity,
+  });
   const availability = v.availability === undefined ? p.availability : v.availability;
   ctx.db
     .prepare(
       `UPDATE booking_pages SET slug = ?, title = ?, description = ?, duration_minutes = ?, buffer_minutes = ?,
          notice_minutes = ?, days_ahead = ?, availability = ?, location = ?, active = ?, host_ids = ?,
-         daily_limit = ?, capacity = ?, remind_minutes = ?, remind_by = ?, video = ?, updated_at = ?
+         daily_limit = ?, capacity = ?, remind_minutes = ?, remind_by = ?, video = ?,
+         choose_host = ?, form_id = ?, updated_at = ?
        WHERE id = ?`,
     )
     .run(
@@ -361,6 +431,8 @@ export function updateBookingPage(
       v.remindMinutes === undefined ? p.remindMinutes : v.remindMinutes,
       v.remindBy ?? p.remindBy,
       v.video === undefined ? p.video : v.video,
+      chooseHost ? 1 : 0,
+      formId,
       timestamp(ctx),
       p.id,
     );
@@ -471,6 +543,8 @@ export interface Slot {
   end: string;
   /** Places still free, for a class. */
   left?: number;
+  /** Who is free then, on a page where the customer chooses. */
+  hosts?: string[];
 }
 
 const minutesOf = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
@@ -512,6 +586,55 @@ function busyBetween(ctx: Ctx, from: Date, to: Date, exceptBookingId: string | n
   ];
 }
 
+/**
+ * Whether one person can take a time: they work then and have no visit at an agreed time. On a
+ * page where people are chosen, their own other bookings are in the way too (elsewhere every
+ * booking already is, see availableSlots).
+ */
+function hostFree(
+  ctx: Ctx,
+  page: BookingPage,
+  userId: string,
+  start: Date,
+  end: Date,
+  exceptBookingId: string | null = null,
+): boolean {
+  if (!worksBetween(ctx, userId, start, end)) return false;
+  const pad = page.bufferMinutes * 60_000;
+  const [from, until] = [start.getTime() - pad, end.getTime() + pad];
+  const zone = getSettings(ctx)?.timezone ?? 'UTC';
+  const w = wallTime(start, zone);
+  const day = new Date(Date.UTC(w.y, w.m - 1, w.d)).toISOString().slice(0, 10);
+  const visits = hot(
+    ctx,
+    `SELECT at_time, minutes FROM field_jobs WHERE user_id = ? AND day = ? AND status = 'planned'
+       AND at_time IS NOT NULL AND (booking_id IS NULL OR booking_id != ?)`,
+  ).all(userId, day, exceptBookingId ?? '') as { at_time: string; minutes: number }[];
+  const [y, m, d] = [w.y, w.m, w.d];
+  const visiting = visits.some((v) => {
+    const at = minutesOf(v.at_time);
+    const begins = zonedTime({ y, m, d, h: Math.floor(at / 60), mi: at % 60 }, zone).getTime();
+    return begins < until && begins + v.minutes * 60_000 > from;
+  });
+  if (visiting) return false;
+  if (!page.chooseHost) return true;
+  const others = hot(
+    ctx,
+    `SELECT starts_at, ends_at, buffer_minutes FROM bookings
+     WHERE host_id = ? AND status = 'confirmed' AND id != ? AND starts_at < ? AND ends_at > ?`,
+  ).all(
+    userId,
+    exceptBookingId ?? '',
+    new Date(until + 240 * 60_000).toISOString(),
+    new Date(from - 240 * 60_000).toISOString(),
+  ) as { starts_at: string; ends_at: string; buffer_minutes: number }[];
+  return !others.some(
+    (b) =>
+      Date.parse(b.starts_at) - b.buffer_minutes * 60_000 < until &&
+      Date.parse(b.ends_at) + b.buffer_minutes * 60_000 > from,
+  );
+}
+
 /** Bookings a page already has on each day of the business's calendar. */
 function bookedPerDay(ctx: Ctx, pageId: string, zone: string, except: string | null) {
   const rows = ctx.db
@@ -538,17 +661,26 @@ const dayKey = (w: { y: number; m: number; d: number }) =>
 export function availableSlots(
   ctx: Ctx,
   pageIdOrSlug: string,
-  options: { from?: Date; to?: Date; ignoreBookingId?: string } = {},
+  options: {
+    from?: Date;
+    to?: Date;
+    ignoreBookingId?: string;
+    /** Only times this person can take. */
+    hostId?: string;
+  } = {},
+  /** How far ahead to look, when it is not up to a customer. */
+  daysAhead?: number,
 ): Slot[] {
   const page = getBookingPage(ctx, pageIdOrSlug);
   const settings = getSettings(ctx);
   const zone = settings?.timezone ?? 'UTC';
   const hours = page.availability ?? settings?.businessHours ?? DEFAULT_HOURS;
   const now = ctx.now();
+  const ahead = daysAhead ?? page.daysAhead;
   const earliest = new Date(
     Math.max(now.getTime() + page.noticeMinutes * 60_000, options.from?.getTime() ?? 0),
   );
-  const lastDay = new Date(now.getTime() + page.daysAhead * 86_400_000);
+  const lastDay = new Date(now.getTime() + ahead * 86_400_000);
   const latest = options.to !== undefined && options.to < lastDay ? options.to : lastDay;
   if (earliest >= latest) return [];
   const busy = busyBetween(ctx, earliest, latest, options.ignoreBookingId ?? null);
@@ -566,14 +698,24 @@ export function availableSlots(
   // Pages that both name their rooms and equipment only get in each other's way over those, or
   // over a person. Anything else keeps the whole business busy.
   // shortcut: a stand-in for someone away is not counted as shared, add it if that bites.
+  const able = new Set(
+    listUsers(ctx)
+      .filter((u) => u.disabledAt === null)
+      .map((u) => u.id),
+  );
+  const people = (options.hostId === undefined ? page.hostIds : [options.hostId]).filter((id) =>
+    able.has(id),
+  );
   const inTheWay = (b: Busy) =>
-    mine.length === 0 ||
-    b.pageId === page.id ||
-    !things.has(b.pageId ?? '') ||
-    (b.hostId != null && page.hostIds.includes(b.hostId));
+    // Someone else's booking leaves this person free (see hostFree).
+    !(page.chooseHost && b.hostId != null) &&
+    (mine.length === 0 ||
+      b.pageId === page.id ||
+      !things.has(b.pageId ?? '') ||
+      (b.hostId != null && page.hostIds.includes(b.hostId)));
   const slots: Slot[] = [];
   const today = wallTime(earliest, zone);
-  for (let i = 0; i <= page.daysAhead + 1; i++) {
+  for (let i = 0; i <= ahead + 1; i++) {
     const day = new Date(Date.UTC(today.y, today.m - 1, today.d + i));
     if (!hours.days.includes(day.getUTCDay()) || closed.has(day.toISOString().slice(0, 10))) {
       continue;
@@ -592,16 +734,22 @@ export function availableSlots(
         (b) => b.start.getTime() < end.getTime() + pad && b.end.getTime() > start.getTime() - pad,
       );
       const left = Math.min(
-        page.capacity - near.filter((b) => b.place === place).length,
+        page.chooseHost ? 1 : page.capacity - near.filter((b) => b.place === place).length,
         resourceRoom(mine, things, near, { place, from: start.getTime() - pad }),
       );
       // Others in the same class are not in the way.
       const clash = near.some((b) => b.place !== place && inTheWay(b));
-      if (!clash && left > 0) {
+      if (clash || left <= 0) continue;
+      const hosts = people.filter((id) =>
+        hostFree(ctx, page, id, start, end, options.ignoreBookingId),
+      );
+      // With nobody of the page's people there, there is no time either.
+      if (hosts.length > 0 || (page.hostIds.length === 0 && options.hostId === undefined)) {
         slots.push({
           start: start.toISOString(),
           end: end.toISOString(),
           ...(page.capacity > 1 ? { left } : {}),
+          ...(page.chooseHost ? { hosts } : {}),
         });
       }
     }
@@ -649,6 +797,10 @@ const bookSchema = z
     name: z.string().trim().min(1).max(200),
     email: z.email().max(254),
     note: z.string().trim().max(2000).optional(),
+    /** Who they chose, on a page where they can; left out for anyone. */
+    hostId: z.string().min(1).optional(),
+    /** Answers to the page's questions, as its form takes them. */
+    answers: z.record(z.string().max(100), z.string().max(5000)).optional(),
     /** Where the booking came from (e.g. a relay item), so it's saved once. */
     sourceRef: z.string().min(1).max(200).optional(),
     /**
@@ -672,6 +824,18 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
     if (existing !== undefined) return getBooking(ctx, existing.id);
   }
   const page = getBookingPage(ctx, v.page);
+  const wanted = page.chooseHost ? v.hostId : undefined;
+  if (wanted !== undefined && !page.hostIds.includes(wanted) && v.acceptClash !== true) {
+    throw new SamError('VALIDATION', 'Choose one of the people on this page');
+  }
+  const questions = pageQuestions(ctx, page);
+  const given = Object.entries(v.answers ?? {});
+  const answers = Object.fromEntries(
+    questions.flatMap((q) => {
+      const said = given.find(([k]) => k === q.key || k === `${q.key}[]`)?.[1].trim() ?? '';
+      return said === '' ? [] : [[q.label, said.replaceAll('\n', ', ')]];
+    }),
+  );
   const start = new Date(v.start);
   const end = new Date(start.getTime() + page.durationMinutes * 60_000);
   const [firstName, ...rest] = v.name.split(/\s+/);
@@ -690,9 +854,11 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
       if (page.capacity > 1 && same !== undefined) return same;
       const free =
         page.active &&
-        availableSlots(ctx, page.id, { from: start, to: end }).some(
-          (s) => s.start === start.toISOString(),
-        );
+        availableSlots(ctx, page.id, {
+          from: start,
+          to: end,
+          ...(wanted === undefined ? {} : { hostId: wanted }),
+        }).some((s) => s.start === start.toISOString());
       if (!free && v.acceptClash !== true) {
         throw new SamError('CONFLICT', 'That time is no longer free. Please pick another.');
       }
@@ -705,12 +871,15 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
       const id = ctx.newId();
       const now = timestamp(ctx);
       // A class has one host.
-      const host = (page.capacity > 1 ? together[0]?.hostId : null) ?? nextHost(ctx, page);
+      const host =
+        wanted ??
+        (page.capacity > 1 ? together[0]?.hostId : null) ??
+        nextHost(ctx, page, start, end);
       ctx.db
         .prepare(
           `INSERT INTO bookings (id, page_id, title, contact_id, name, email, note, location, starts_at, ends_at,
-           buffer_minutes, status, clash, host_id, source_ref, video, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?)`,
+           buffer_minutes, status, clash, host_id, source_ref, video, answers, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -728,6 +897,7 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
           host,
           v.sourceRef ?? null,
           page.video,
+          Object.keys(answers).length === 0 ? null : JSON.stringify(answers),
           now,
           now,
         );
@@ -756,6 +926,14 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
           ...(host === null ? {} : { hostId: host }),
         },
       });
+      // The form does the rest: fields on the contact, consent, its own automations. The booking
+      // stands even when an answer does not fit.
+      if (page.formId !== null && given.length > 0 && findForm(ctx, page.formId) !== null) {
+        submitForm(ctx, page.formId, withPerson(ctx, page.formId, v), {
+          key: `booking:${id}`,
+          accept: true,
+        });
+      }
       if (!free) {
         createTask(ctx, {
           title: `Booking clash: ${v.name} booked ${page.title} at a time that is no longer free`,
@@ -767,6 +945,126 @@ export function bookSlot(ctx: Ctx, input: BookInput): Booking {
       return getBooking(ctx, id);
     })
     .immediate();
+}
+
+/** The answers with the name and email the booking page asked for itself. */
+function withPerson(
+  ctx: Ctx,
+  formId: string,
+  v: { name: string; email: string; answers?: Record<string, string> | undefined },
+): Record<string, string> {
+  const [first = '', ...rest] = v.name.split(/\s+/);
+  const known: Record<string, string> = {
+    email: v.email,
+    firstName: first,
+    lastName: rest.join(' '),
+  };
+  const about = getForm(ctx, formId).fields.flatMap((f) =>
+    f.saveTo !== undefined && f.saveTo in known ? [[f.key, known[f.saveTo] ?? '']] : [],
+  );
+  return { ...v.answers, ...(Object.fromEntries(about) as Record<string, string>) };
+}
+
+/**
+ * Books the same time again every so many weeks or months, up to a last day. Days on which that
+ * time is not free are left out and named, for a person to sort out.
+ */
+export function repeatBooking(
+  ctx: Ctx,
+  id: string,
+  input: { unit: 'week' | 'month'; every: number; until: string },
+): { made: Booking[]; skipped: string[] } {
+  const v = parseInput(
+    z
+      .object({
+        unit: z.enum(['week', 'month']),
+        every: z.number().int().min(1).max(52),
+        until: z.iso.date(),
+      })
+      .strict(),
+    input,
+    'repeat',
+  );
+  const b = getBooking(ctx, id);
+  if (b.status !== 'confirmed') throw new SamError('CONFLICT', 'This booking was cancelled');
+  if (b.pageId === null) throw new SamError('CONFLICT', 'The booking page was deleted');
+  if (b.seriesId !== null) throw new SamError('CONFLICT', 'This booking repeats already');
+  const page = getBookingPage(ctx, b.pageId);
+  const zone = getSettings(ctx)?.timezone ?? 'UTC';
+  const w = wallTime(new Date(b.startsAt), zone);
+  const first = new Date(Date.UTC(w.y, w.m - 1, w.d)).toISOString().slice(0, 10);
+  const made: Booking[] = [];
+  const skipped: string[] = [];
+  ctx.db.transaction(() => {
+    ctx.db.prepare('UPDATE bookings SET series_id = ? WHERE id = ?').run(b.id, b.id);
+    for (let k = 1; ; k++) {
+      const day = periodDate(first, v.unit, v.every, k);
+      if (day > v.until) break;
+      if (k > 104) throw new SamError('VALIDATION', 'Plan 104 bookings at most');
+      const [y = 0, m = 1, d = 1] = day.split('-').map(Number);
+      const start = zonedTime({ y, m, d, h: w.h, mi: w.mi }, zone);
+      const end = new Date(start.getTime() + Date.parse(b.endsAt) - Date.parse(b.startsAt));
+      // Further ahead than customers may book: only what is really in the way counts.
+      const free = availableSlots(
+        ctx,
+        page.id,
+        { from: start, to: end, ...(b.hostId === null ? {} : { hostId: b.hostId }) },
+        366 * 2,
+      ).some((s) => s.start === start.toISOString());
+      if (!free) {
+        skipped.push(day);
+        continue;
+      }
+      const copyId = ctx.newId();
+      const now = timestamp(ctx);
+      ctx.db
+        .prepare(
+          `INSERT INTO bookings (id, page_id, title, contact_id, name, email, note, location,
+             starts_at, ends_at, buffer_minutes, status, clash, host_id, video, series_id, created_at, updated_at)
+           SELECT ?, page_id, title, contact_id, name, email, note, location, ?, ?, buffer_minutes,
+             'confirmed', 0, host_id, video, ?, ?, ? FROM bookings WHERE id = ?`,
+        )
+        .run(copyId, start.toISOString(), end.toISOString(), b.id, now, now, b.id);
+      made.push(getBooking(ctx, copyId));
+    }
+  })();
+  return { made, skipped };
+}
+
+/** Cancels a booking and the later ones that repeat with it. Returns how many. */
+export function cancelBookingAndLater(ctx: Ctx, id: string, reason?: string): number {
+  const b = getBooking(ctx, id);
+  const ids =
+    b.seriesId === null
+      ? [b.id]
+      : (ctx.db
+          .prepare(
+            "SELECT id FROM bookings WHERE series_id = ? AND starts_at >= ? AND status = 'confirmed'",
+          )
+          .pluck()
+          .all(b.seriesId, b.startsAt) as string[]);
+  ctx.db.transaction(() => {
+    for (const x of ids) cancelBooking(ctx, x, reason === undefined ? {} : { reason });
+  })();
+  return ids.length;
+}
+
+/** A planned visit made from a booking goes where the booking goes. */
+function moveItsVisit(ctx: Ctx, b: Booking): void {
+  const w = wallTime(new Date(b.startsAt), getSettings(ctx)?.timezone ?? 'UTC');
+  const pad = (n: number) => String(n).padStart(2, '0');
+  ctx.db
+    .prepare(
+      `UPDATE field_jobs SET day = ?, at_time = ?, status = ?, updated_at = ?
+       WHERE booking_id = ? AND status = 'planned'`,
+    )
+    .run(
+      `${String(w.y)}-${pad(w.m)}-${pad(w.d)}`,
+      `${pad(w.h)}:${pad(w.mi)}`,
+      b.status === 'cancelled' ? 'cancelled' : 'planned',
+      timestamp(ctx),
+      b.id,
+    );
 }
 
 /** Moves a booking to another free time on its page; the customer gets an updated invitation. */
@@ -787,7 +1085,13 @@ export function rescheduleBooking(
   const page = getBookingPage(ctx, b.pageId);
   ctx.db
     .transaction(() => {
-      const free = availableSlots(ctx, page.id, { from: start, to: end, ignoreBookingId: b.id });
+      const free = availableSlots(ctx, page.id, {
+        from: start,
+        to: end,
+        ignoreBookingId: b.id,
+        // Whoever they chose stays the one they see.
+        ...(page.chooseHost && b.hostId !== null ? { hostId: b.hostId } : {}),
+      });
       if (input.agreed !== true && !free.some((s) => s.start === start.toISOString())) {
         throw new SamError('CONFLICT', 'That time is not free');
       }
@@ -804,6 +1108,7 @@ export function rescheduleBooking(
           page.capacity > 1 && input.agreed !== true ? 1 : 0,
           b.id,
         );
+      moveItsVisit(ctx, getBooking(ctx, b.id));
       if (b.contactId !== null) {
         recordEvent(ctx, {
           type: 'booking.rescheduled',
@@ -837,6 +1142,7 @@ export function cancelBooking(
         "UPDATE bookings SET status = 'cancelled', cancelled_at = ?, sequence = sequence + 1, updated_at = ? WHERE id = ?",
       )
       .run(now, now, b.id);
+    moveItsVisit(ctx, getBooking(ctx, b.id));
     if (b.contactId !== null) {
       recordEvent(ctx, {
         type: 'booking.cancelled',
@@ -875,9 +1181,13 @@ export function bookingToChange(ctx: Ctx, token: string): Booking | null {
 
 /** Times a customer can move their booking to, by day. Empty once its page is switched off. */
 export function timesToMoveTo(ctx: Ctx, booking: Booking): BookingTime[] {
-  if (booking.pageId === null || !getBookingPage(ctx, booking.pageId).active) return [];
+  const page = booking.pageId === null ? null : getBookingPage(ctx, booking.pageId);
+  if (page?.active !== true) return [];
   const zone = getSettings(ctx)?.timezone ?? 'UTC';
-  return availableSlots(ctx, booking.pageId, { ignoreBookingId: booking.id })
+  return availableSlots(ctx, page.id, {
+    ignoreBookingId: booking.id,
+    ...(page.chooseHost && booking.hostId !== null ? { hostId: booking.hostId } : {}),
+  })
     .filter((s) => s.start !== booking.startsAt)
     .slice(0, 1000)
     .map((s) => {
@@ -914,6 +1224,8 @@ export function bookingCancelLink(ctx: Ctx, booking: Booking): string | null {
     messageId: booking.id,
     // The relay shows this page's free times next to the cancel button.
     ...(booking.pageId === null ? {} : { page: getBookingPage(ctx, booking.pageId).slug }),
+    // And only those of the person they chose.
+    ...(booking.hostId === null ? {} : { host: booking.hostId }),
   });
   return `${base}/b/${token}`;
 }
@@ -1124,10 +1436,12 @@ export async function publishBookingPages(
             day: l.day,
             time: l.time,
             ...(s.left === undefined ? {} : { left: s.left }),
+            ...(s.hosts === undefined ? {} : { hosts: s.hosts }),
           };
         });
       total += slots.length;
       const pay = payPage(ctx, { pageId: p.id });
+      const questions = pageQuestions(ctx, p);
       const perDay = p.dailyLimit === null ? null : bookedPerDay(ctx, p.id, zone, null);
       return {
         slug: p.slug,
@@ -1137,6 +1451,24 @@ export async function publishBookingPages(
         location: p.location,
         slots,
         ...(pay === null ? {} : { pay }),
+        ...(p.chooseHost
+          ? {
+              hosts: listUsers(ctx)
+                .filter((u) => p.hostIds.includes(u.id) && u.disabledAt === null)
+                .map((u) => ({ id: u.id, name: u.name, photo: getPhoto(ctx, u.id) })),
+            }
+          : {}),
+        ...(questions.length === 0
+          ? {}
+          : {
+              questions: questions.map((q) => ({
+                key: q.key,
+                label: q.label,
+                type: q.type,
+                required: q.required === true,
+                ...(q.options === undefined ? {} : { options: q.options }),
+              })),
+            }),
         // How many more bookings each day takes, so the relay closes a day by itself.
         ...(perDay === null
           ? {}
@@ -1208,5 +1540,9 @@ export function receiveRelayBooking(ctx: Ctx, data: unknown, key: string): void 
     sourceRef: key,
     acceptClash: true,
     ...(typeof o.payRef === 'string' ? { payRef: o.payRef } : {}),
+    ...(typeof o.host === 'string' ? { hostId: o.host } : {}),
+    ...(typeof o.answers === 'object' && o.answers !== null
+      ? { answers: o.answers as Record<string, string> }
+      : {}),
   });
 }

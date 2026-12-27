@@ -29,16 +29,23 @@ interface DueRow {
 
 const oneLine = (s: string) => s.replace(/[\r\n]+/g, ' ').trim();
 
-async function textReminder(ctx: Ctx, sms: SmsTransport | null, b: Booking, text: string) {
-  if (sms === null || b.contactId === null || quietHoursEnd(ctx) !== null) return false;
-  if (sendBlocker(ctx, b.contactId, 'sms', 'transactional') !== null) return false;
-  if (getSubscription(ctx, b.contactId, 'sms')?.status !== 'subscribed') return false;
+/** Texts someone who agreed to texts, by day. False when it did not go, so an email can. */
+export async function textIfAgreed(
+  ctx: Ctx,
+  sms: SmsTransport | null,
+  contactId: string | null,
+  text: string,
+  idempotencyKey: string,
+): Promise<boolean> {
+  if (sms === null || contactId === null || quietHoursEnd(ctx) !== null) return false;
+  if (sendBlocker(ctx, contactId, 'sms', 'transactional') !== null) return false;
+  if (getSubscription(ctx, contactId, 'sms')?.status !== 'subscribed') return false;
   try {
     const sent = await sendSms(ctx, sms, {
-      contactId: b.contactId,
+      contactId,
       text,
       kind: 'transactional',
-      idempotencyKey: `booking-reminder:${b.id}:${b.startsAt}`,
+      idempotencyKey,
     });
     return sent.status === 'sent';
   } catch {
@@ -107,7 +114,13 @@ async function remind(
   const when = formatBookingTime(b.startsAt, settings.timezone ?? 'UTC');
   const line = `Reminder: ${b.title} with ${settings.businessName} on ${when}.`;
   if (by !== 'email') {
-    const texted = await textReminder(ctx, sms, b, line);
+    const texted = await textIfAgreed(
+      ctx,
+      sms,
+      b.contactId,
+      line,
+      `booking-reminder:${b.id}:${b.startsAt}`,
+    );
     if (texted && by === 'text') return;
     if (texted && email === null) return;
   }

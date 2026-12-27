@@ -71,9 +71,15 @@ export interface Page extends Locator {
   };
 }
 export interface Browser {
-  newPage: (o?: { viewport?: { width: number; height: number } }) => Promise<Page>;
+  newPage: (o?: {
+    viewport?: { width: number; height: number };
+    reducedMotion?: 'reduce';
+  }) => Promise<Page>;
   close: () => Promise<void>;
 }
+
+/** SAM_STILL=1: the mascot stands still, for a computer that has to draw 3D without a graphics chip. */
+const still = process.env.SAM_STILL === '1' ? { reducedMotion: 'reduce' as const } : {};
 
 const { chromium } = createRequire(import.meta.url)('playwright') as {
   chromium: { launch: () => Promise<Browser> };
@@ -149,7 +155,7 @@ export async function startHarness(
     },
   });
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, ...still });
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`page: ${e.message ?? ''}`));
   page.on('console', (m) => {
@@ -214,7 +220,7 @@ export async function startHarness(
     shot,
     shotOf,
     asked,
-    phone: () => browser.newPage({ viewport: { width: 390, height: 800 } }),
+    phone: () => browser.newPage({ viewport: { width: 390, height: 800 }, ...still }),
     close: async () => {
       await browser.close();
       await app.stop();

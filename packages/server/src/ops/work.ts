@@ -24,6 +24,13 @@ import {
   saveProjectTemplate,
   saveTaskTypes,
   setAway,
+  addDayOff,
+  getPhoto,
+  getWorkWeek,
+  listDaysOff,
+  removeDayOff,
+  setPhoto,
+  setWorkWeek,
   setLanguage,
   setTimeZone,
   templateFromProject,
@@ -62,6 +69,35 @@ export const workOps: Record<string, Operation> = {
   setAway: {
     permission: 'read',
     run: (c, a) => setAway(c, str(a, 'userId'), a.away == null ? null : as(obj(a, 'away'))),
+  },
+  workHours: {
+    permission: 'read',
+    reads: true,
+    run: (c, a) => {
+      const userId = str(a, 'userId');
+      return {
+        week: getWorkWeek(c, userId),
+        daysOff: listDaysOff(c, userId),
+        photo: getPhoto(c, userId),
+      };
+    },
+  },
+  setWorkWeek: { permission: 'read', run: (c, a) => setWorkWeek(c, str(a, 'userId'), a.week) },
+  addDayOff: {
+    permission: 'read',
+    run: (c, a) => addDayOff(c, str(a, 'userId'), as(obj(a, 'days'))),
+  },
+  removeDayOff: {
+    permission: 'read',
+    run: (c, a) => {
+      removeDayOff(c, str(a, 'id'));
+    },
+  },
+  setPhoto: {
+    permission: 'read',
+    run: (c, a) => {
+      setPhoto(c, str(a, 'userId'), optStr(a, 'photo') ?? null);
+    },
   },
   setLanguage: {
     permission: 'read',

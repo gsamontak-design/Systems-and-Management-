@@ -5,7 +5,8 @@ import { parseInput } from '../crm/validation.js';
 import { SamError } from '../errors.js';
 import { wallTime } from '../service/calendar.js';
 import { getSettings } from '../settings/settings.js';
-import { getUser, requireTeamManager, type User } from './users.js';
+import { getUser, type User } from './users.js';
+import { selfOrManager, worksOn } from './workHours.js';
 
 /**
  * Out of office and time zones. While someone is away, new leads, tickets, tasks and
@@ -21,12 +22,6 @@ const awaySchema = z
     path: ['until'],
   });
 export type AwayInput = z.input<typeof awaySchema>;
-
-/** People change their own; for someone else it takes a team manager. */
-function selfOrManager(ctx: Ctx, userId: string): User {
-  if (ctx.actor?.kind !== 'user' || ctx.actor.id !== userId) requireTeamManager(ctx);
-  return getUser(ctx, userId);
-}
 
 /** Sets the days (both included) someone is away and who covers for them; null: they are in. */
 export function setAway(ctx: Ctx, userId: string, input: AwayInput | null): User {
@@ -99,31 +94,34 @@ export function zoneOf(ctx: Ctx, userId: string): string {
   return find(ctx, userId)?.timezone ?? getSettings(ctx)?.timezone ?? 'UTC';
 }
 
-function awayNow(ctx: Ctx, u: Row): boolean {
-  if (u.away_from === null || u.away_until === null) return false;
-  const w = wallTime(ctx.now(), zoneOf(ctx, u.id));
+/** Away for some days, on a day off, or on a weekday they do not work. */
+function awayAt(ctx: Ctx, u: Row, at: Date): boolean {
+  const w = wallTime(at, zoneOf(ctx, u.id));
   const today = new Date(Date.UTC(w.y, w.m - 1, w.d)).toISOString().slice(0, 10);
+  if (!worksOn(ctx, u.id, today)) return true;
+  if (u.away_from === null || u.away_until === null) return false;
   return u.away_from <= today && today <= u.away_until;
 }
 
 /** Whether someone is away today (where they are). */
 export function isAway(ctx: Ctx, userId: string): boolean {
   const u = find(ctx, userId);
-  return u !== undefined && awayNow(ctx, u);
+  return u !== undefined && awayAt(ctx, u, ctx.now());
 }
 
 /**
  * Who takes new work for this person now: themselves, or the first of their stand-ins who is
- * in. Null when nobody is (no stand-in, all away, or they cover for each other).
+ * in. Null when nobody is (no stand-in, all away, or they cover for each other). With `at`,
+ * who takes it at that moment.
  */
-export function whoCovers(ctx: Ctx, userId: string): string | null {
+export function whoCovers(ctx: Ctx, userId: string, at: Date = ctx.now()): string | null {
   const seen = new Set<string>();
   let id: string | null = userId;
   while (id !== null && !seen.has(id)) {
     seen.add(id);
     const u = find(ctx, id);
     if (u === undefined) return null;
-    if (u.disabled_at === null && !awayNow(ctx, u)) return id;
+    if (u.disabled_at === null && !awayAt(ctx, u, at)) return id;
     id = u.stand_in_id;
   }
   return null;

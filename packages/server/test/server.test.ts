@@ -599,7 +599,9 @@ describe('quote answers', () => {
     ctx.db.prepare("UPDATE quotes SET status = 'sent' WHERE id = ?").run(q.id);
     const token = signTrackingToken(ctx, { kind: 'quote', contactId: c.id, messageId: q.id });
     const base = await start(ctx);
-    expect(await (await fetch(`${base}/q/${token}`)).text()).toContain('Q-1001: Flowers, $10.00');
+    const shown = await (await fetch(`${base}/q/${token}`)).text();
+    expect(shown).toContain('Q-1001: Flowers');
+    expect(shown).toContain('Total: $10.00');
     expect((await fetch(`${base}/q/abc.def`)).status).toBe(400);
     expect((await fetch(`${base}/q/abc.def`, { method: 'POST' })).status).toBe(400);
     const post = (body: string) =>

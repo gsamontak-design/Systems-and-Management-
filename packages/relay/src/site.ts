@@ -23,6 +23,7 @@ import {
   FORM_FILE,
   MAX_CHAT_MESSAGES,
   type BookingPageData,
+  type BookingQuestion,
   type PayPage,
   type BookingSlot,
   type FormStateData,
@@ -545,6 +546,33 @@ const askPage = (
       surveyForm(survey, escapeHtml, typed),
   );
 
+const isShort = (v: unknown, max: number): v is string =>
+  typeof v === 'string' && v.trim() !== '' && v.length <= max;
+const isBookingHost = (v: unknown): boolean => {
+  const x = (v ?? {}) as Record<string, unknown>;
+  return (
+    isShort(x.id, 60) &&
+    isShort(x.name, 200) &&
+    (x.photo === null ||
+      (isShort(x.photo, 40_000) &&
+        /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(x.photo)))
+  );
+};
+const isBookingQuestion = (v: unknown): boolean => {
+  const x = (v ?? {}) as Record<string, unknown>;
+  return (
+    isShort(x.key, 40) &&
+    /^[a-z][a-z0-9_]*$/.test(x.key) &&
+    isShort(x.label, 200) &&
+    isShort(x.type, 20) &&
+    typeof x.required === 'boolean' &&
+    (x.options === undefined ||
+      (Array.isArray(x.options) &&
+        x.options.length <= 50 &&
+        x.options.every((o) => isShort(o, 100))))
+  );
+};
+
 const isPayPage = (v: unknown): v is PayPage => {
   const x = (v ?? {}) as Record<string, unknown>;
   return (
@@ -600,6 +628,74 @@ function bookingData(
   return `<script type="application/ld+json">${JSON.stringify(data).replaceAll('<', '\\u003c')}</script>`;
 }
 
+/** The person named in the page's address, when they are on it. */
+const hostIn = (p: BookingPageData, url: string): string | undefined => {
+  const id = new URL(url).searchParams.get('with');
+  return p.hosts?.find((h) => h.id === id)?.id;
+};
+/** Only the times this person can take; everything when nobody was chosen. */
+const timesOf = (slots: BookingSlot[], who: string | undefined): BookingSlot[] =>
+  who === undefined ? slots : slots.filter((s) => s.hosts?.includes(who) !== false);
+
+/** Links to see the times of one person, or of anyone. Works without scripts. */
+function hostsHtml(p: BookingPageData, who: string | undefined): string {
+  if (p.hosts === undefined) return '';
+  const link = (id: string | undefined, name: string, photo: string | null) =>
+    `<a href="${id === undefined ? '?' : `?with=${encodeURIComponent(id)}`}"${id === who ? ' aria-current="true"' : ''}>` +
+    (photo === null ? '' : `<img src="${escapeHtml(photo)}" alt="" width="40" height="40">`) +
+    `${escapeHtml(name)}</a>`;
+  return (
+    '<h2>Who would you like to see?</h2><p class="who">' +
+    [link(undefined, 'Anyone', null), ...p.hosts.map((h) => link(h.id, h.name, h.photo))].join('') +
+    '</p>'
+  );
+}
+
+/** One question of a booking page, with what was typed before. */
+function questionHtml(q: BookingQuestion, typed: Record<string, string>): string {
+  const name = `q_${q.key}`;
+  const was = typed[q.type === 'choices' ? `${name}[]` : name] ?? '';
+  const need = q.required ? ' required' : '';
+  const label = `${escapeHtml(q.label)}${q.required ? '' : ' (optional)'}`;
+  const boxes = (type: string, options: string[]) =>
+    `<fieldset><legend>${label}</legend>${options
+      .map(
+        (o) =>
+          `<label><input type="${type}" name="${name}[]" value="${escapeHtml(o)}"${was.split('\n').includes(o) ? ' checked' : ''}> ${escapeHtml(o)}</label><br>`,
+      )
+      .join('')}</fieldset>`;
+  if (q.type === 'choices') return boxes('checkbox', q.options ?? []);
+  if (q.type === 'checkbox') {
+    return `<p><label><input type="checkbox" name="${name}" value="yes"${was === 'yes' ? ' checked' : ''}${need}> ${label}</label></p>`;
+  }
+  if (q.type === 'select') {
+    const options = (q.options ?? [])
+      .map((o) => `<option${o === was ? ' selected' : ''}>${escapeHtml(o)}</option>`)
+      .join('');
+    return `<p><label>${label}<br><select name="${name}"${need}><option value="">Choose…</option>${options}</select></label></p>`;
+  }
+  if (q.type === 'textarea') {
+    return `<p><label>${label}<br><textarea name="${name}" maxlength="5000" rows="3"${need}>${escapeHtml(was)}</textarea></label></p>`;
+  }
+  const type = { phone: 'tel', number: 'number', date: 'date', email: 'email' }[q.type] ?? 'text';
+  return `<p><label>${label}<br><input type="${type}" name="${name}" value="${escapeHtml(was)}" maxlength="500"${type === 'number' ? ' step="any"' : ''}${need}></label></p>`;
+}
+
+/** The answers by question, or the label of a required one that has none. */
+function answersOf(
+  p: BookingPageData,
+  fields: Record<string, string>,
+): { answers: Record<string, string> } | { missing: string } {
+  const answers: Record<string, string> = {};
+  for (const q of p.questions ?? []) {
+    const key = q.type === 'choices' ? `${q.key}[]` : q.key;
+    const said = fields[`q_${key}`]?.trim() ?? '';
+    if (said !== '') answers[key] = said;
+    else if (q.required) return { missing: q.label };
+  }
+  return { answers };
+}
+
 /** The booking page: free times grouped by day, then name, email and a note. */
 function bookingPage(
   status: number,
@@ -613,12 +709,15 @@ function bookingPage(
   typed: Record<string, string> = {},
   /** For programs that read the page (see bookingData). */
   data = '',
+  /** The person whose times are shown. */
+  who?: string,
 ): Response {
+  const slots = timesOf(p.slots, who);
   const was = (key: string) => escapeHtml(typed[key] ?? '');
   const times =
-    p.slots.length === 0
+    slots.length === 0
       ? '<p>There are no free times right now. Please check back soon.</p>'
-      : timesHtml(p.slots, typed.start);
+      : timesHtml(slots, typed.start);
   const meta = [
     `${String(p.durationMinutes)} minutes`,
     ...(p.location === null ? [] : [p.location]),
@@ -630,18 +729,21 @@ function bookingPage(
     p.title,
     data +
       TIMES_STYLE +
-      `input[type=text],input[type=email],textarea{font:inherit;width:100%;padding:.4em;border:1px solid #bbb;border-radius:6px;box-sizing:border-box}</style>` +
+      `input:not([type=radio]):not([type=checkbox]),select,textarea{font:inherit;width:100%;padding:.4em;border:1px solid #bbb;border-radius:6px;box-sizing:border-box}fieldset{border:0;padding:0;margin:0 0 1em}.who a{display:inline-block;margin:3px;padding:.4em .7em;border:1px solid #ccc;border-radius:6px;color:#222;text-decoration:none}.who a[aria-current]{border-color:#222;font-weight:600}.who img{border-radius:50%;object-fit:cover;vertical-align:middle;margin-right:.5em}</style>` +
       `<p style="color:#666">${escapeHtml(business)}</p><h1>${escapeHtml(p.title)}</h1>` +
       (p.description === null ? '' : `<p>${escapeHtml(p.description)}</p>`) +
       `<p style="color:#666;font-size:15px">${escapeHtml(meta.join(' · '))}</p>` +
       (notice === '' ? '' : `<p role="alert"><strong>${escapeHtml(notice)}</strong></p>`) +
-      (p.slots.length === 0
+      hostsHtml(p, who) +
+      (slots.length === 0
         ? times
         : `<form method="post">${times}` +
           `<p><label>Your name<br><input type="text" name="name" value="${was('name')}" maxlength="200" required autocomplete="name"></label></p>` +
           `<p><label>Your email<br><input type="email" name="email" value="${was('email')}" maxlength="254" required autocomplete="email"></label></p>` +
+          (p.questions ?? []).map((q) => questionHtml(q, typed)).join('') +
           `<p><label>Anything we should know? (optional)<br><textarea name="note" maxlength="2000" rows="3">${was('note')}</textarea></label></p>` +
           `<input type="hidden" name="_at" value="${shown}"><button type="submit">Book</button></form>`),
+    p.hosts === undefined ? '' : 'img-src data:; ',
   );
 }
 
@@ -650,11 +752,11 @@ function changeBookingPage(
   status: number,
   store: SiteStore,
   config: SiteConfig,
-  slug: string | undefined,
+  { page: slug, host }: { page?: string; host?: string },
   notice = '',
 ): Response {
   const found = slug === undefined ? null : store.bookingPage(slug);
-  const times = found?.page.slots ?? [];
+  const times = timesOf(found?.page.slots ?? [], host);
   return page(
     status,
     'Change your booking',
@@ -708,7 +810,7 @@ function quotePage(
           `<p><button type="submit" name="decision" value="accept">Accept quote</button> ` +
           `<button type="submit" name="decision" value="decline" style="background:#fff;color:#222;border:1px solid #222">Decline</button></p></form>`) +
       (o.seen === undefined ? '' : `<img src="${escapeHtml(o.seen)}" alt="" width="1" height="1">`),
-    o.seen === undefined ? '' : "img-src 'self'; ",
+    "img-src 'self' data:; ",
   );
 }
 
@@ -724,7 +826,7 @@ export type TokenPayload =
   | { kind: 'click'; contactId: string; messageId: string; url: string }
   | { kind: 'unsubscribe'; contactId: string; messageId: string; topics?: LinkTopic[] }
   | { kind: 'survey'; contactId: string; messageId: string; survey: 'csat' | 'nps' }
-  | { kind: 'booking'; contactId: string; messageId: string; page?: string }
+  | { kind: 'booking'; contactId: string; messageId: string; page?: string; host?: string }
   | { kind: 'quote'; contactId: string; messageId: string; label: string }
   | { kind: 'confirm'; contactId: string; messageId: string; expiresAt: string }
   | { kind: 'card'; contactId: string; messageId: string }
@@ -766,7 +868,12 @@ export async function verifyToken(
     return { kind: o.kind, ...base };
   if (o.kind === 'ask' && isText(o.survey)) return { kind: 'ask', ...base, survey: o.survey };
   if (o.kind === 'booking')
-    return { kind: 'booking', ...base, ...(isText(o.page) ? { page: o.page } : {}) };
+    return {
+      kind: 'booking',
+      ...base,
+      ...(isText(o.page) ? { page: o.page } : {}),
+      ...(isText(o.host) ? { host: o.host } : {}),
+    };
   if (o.kind === 'confirm' && isText(o.expiresAt))
     return { kind: 'confirm', ...base, expiresAt: o.expiresAt };
   if (o.kind === 'survey' && (o.survey === 'csat' || o.survey === 'nps'))
@@ -1466,7 +1573,17 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       const door = store.ai.open();
       const facts = door?.can.facts === true ? (door.facts?.jsonLd ?? null) : null;
       const data = bookingData(found.page, config.businessName, origin + pathname, facts);
-      return bookingPage(200, found.page, found.timeZone, config.businessName, shown, '', {}, data);
+      return bookingPage(
+        200,
+        found.page,
+        found.timeZone,
+        config.businessName,
+        shown,
+        '',
+        {},
+        data,
+        hostIn(found.page, request.url),
+      );
     },
   },
   {
@@ -1479,7 +1596,8 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       if (found === null) {
         return page(404, 'Not found', '<h1>This booking page isn’t here</h1>');
       }
-      const raw = await readLimited(request, 16 * 1024);
+      const who = hostIn(found.page, request.url);
+      const raw = await readLimited(request, 64 * 1024);
       const fields =
         raw === null ? null : parseFormFields(request.headers.get('content-type') ?? '', raw);
       const took = fields?._at === undefined ? null : await tookSince(config, fields._at, now());
@@ -1494,15 +1612,19 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
           since,
           notice,
           fields ?? {},
+          '',
+          who,
         );
       const name = fields?.name?.trim() ?? '';
       const email = fields?.email?.trim() ?? '';
       const note = fields?.note?.trim().slice(0, 2000) ?? '';
-      const slot = found.page.slots.find((x) => x.start === fields?.start);
+      const slot = timesOf(found.page.slots, who).find((x) => x.start === fields?.start);
       if (fields === null || name === '' || name.length > 200)
         return again('Please add your name.');
       if (email.length > 254 || !EMAIL.test(email))
         return again('Please check your email address.');
+      const said = answersOf(found.page, fields);
+      if ('missing' in said) return again(`Please answer: ${said.missing}`);
       if (slot === undefined) return again('That time was just taken. Please pick another.');
       if (took !== null && took < TOO_FAST_MS) {
         return again('That was very quick. Please check your details and press Book again.');
@@ -1519,10 +1641,12 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
           email,
           note,
           ...(pay === undefined ? {} : { payRef: ref }),
+          ...(who === undefined ? {} : { host: who }),
+          ...(found.page.questions === undefined ? {} : { answers: said.answers }),
         }),
       );
       // Taken only now, after the last wait, so two people can't both get the time.
-      if (!store.takeSlot(slug, slot.start)) {
+      if (!store.takeSlot(slug, slot.start, who)) {
         return again('That time was just taken. Please pick another.');
       }
       if (!store.push('booking', JSON.stringify(sealed), now().toISOString())) {
@@ -1554,7 +1678,7 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
     run: async ({ store }, config, token) => {
       const p = await verifyToken(config.trackingKey, token);
       if (p?.kind !== 'booking') return page(400, 'Link not valid', BAD_BOOKING);
-      return changeBookingPage(200, store, config, p.page);
+      return changeBookingPage(200, store, config, p);
     },
   },
   {
@@ -1568,14 +1692,18 @@ const publicRoutes: { method: string; pattern: RegExp; run: Route }[] = [
       const form = new URLSearchParams(raw ?? '');
       if (form.get('do') === 'move') {
         if (!(await allowed(req, 'booking'))) {
-          return changeBookingPage(429, store, config, p.page, TOO_MANY);
+          return changeBookingPage(429, store, config, p, TOO_MANY);
         }
         const start = form.get('start') ?? '';
         const found = p.page === undefined ? null : store.bookingPage(p.page);
-        const slot = found?.page.slots.find((s) => s.start === start);
-        if (found === null || slot === undefined || !store.takeSlot(found.page.slug, start)) {
+        const slot = timesOf(found?.page.slots ?? [], p.host).find((s) => s.start === start);
+        if (
+          found === null ||
+          slot === undefined ||
+          !store.takeSlot(found.page.slug, start, p.host)
+        ) {
           const gone = 'That time was just taken. Please pick another.';
-          return changeBookingPage(409, store, config, p.page, gone);
+          return changeBookingPage(409, store, config, p, gone);
         }
         if (!store.push('booking', JSON.stringify({ move: token, start }), now().toISOString())) {
           return page(503, 'Try again', '<h1>Please try again later</h1>');
@@ -2730,14 +2858,21 @@ async function ownerRoute(
               !Number.isNaN(Date.parse(String(y.start))) &&
               text(y.day, 60) &&
               text(y.time, 20) &&
-              (y.left === undefined || (Number.isInteger(y.left) && Number(y.left) > 0))
+              (y.left === undefined || (Number.isInteger(y.left) && Number(y.left) > 0)) &&
+              (y.hosts === undefined ||
+                (Array.isArray(y.hosts) && y.hosts.every((h) => text(h, 60))))
             );
           }) &&
           (x.dayLeft === undefined ||
             (typeof x.dayLeft === 'object' &&
               x.dayLeft !== null &&
               Object.values(x.dayLeft).every((n) => Number.isInteger(n) && Number(n) > 0))) &&
-          (x.pay === undefined || isPayPage(x.pay))
+          (x.pay === undefined || isPayPage(x.pay)) &&
+          (x.hosts === undefined || (Array.isArray(x.hosts) && x.hosts.every(isBookingHost))) &&
+          (x.questions === undefined ||
+            (Array.isArray(x.questions) &&
+              x.questions.length <= 30 &&
+              x.questions.every(isBookingQuestion)))
         );
       });
     if (!valid) return fail(400, 'Needs a timeZone and up to 50 pages of up to 1000 times');
@@ -2752,7 +2887,22 @@ async function ownerRoute(
         day: t.day,
         time: t.time,
         ...(t.left === undefined ? {} : { left: t.left }),
+        ...(t.hosts === undefined ? {} : { hosts: t.hosts }),
       })),
+      ...(p.hosts === undefined
+        ? {}
+        : { hosts: p.hosts.map((h) => ({ id: h.id, name: h.name, photo: h.photo })) }),
+      ...(p.questions === undefined
+        ? {}
+        : {
+            questions: p.questions.map((q) => ({
+              key: q.key,
+              label: q.label,
+              type: q.type,
+              required: q.required,
+              ...(q.options === undefined ? {} : { options: q.options }),
+            })),
+          }),
       ...(p.dayLeft === undefined ? {} : { dayLeft: p.dayLeft }),
       ...(p.pay === undefined ? {} : { pay: { url: p.pay.url, label: p.pay.label } }),
     }));

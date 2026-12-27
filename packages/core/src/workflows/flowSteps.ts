@@ -3,6 +3,8 @@ import { addNote } from '../crm/activities.js';
 import { listDeals, moveDeal } from '../crm/deals.js';
 import { getPipeline } from '../crm/pipelines.js';
 import { fillFields } from '../channels/templates.js';
+import { addDays, businessToday } from '../revenue/documents.js';
+import { createFieldJob } from '../service/fieldJobs.js';
 import { SamError, isSamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import type { ActionRegistry } from './actions.js';
@@ -99,6 +101,31 @@ export function registerFlowSteps(registry: ActionRegistry): ActionRegistry {
           );
         }
         return { dealId: moveDeal(ctx, deal.id, stage.id).id, stageId: stage.id };
+      },
+    })
+    .register({
+      name: 'plan_visit',
+      label: 'Plan a visit',
+      description:
+        'Plan a visit to the contact in so many days, for a person to give a time, e.g. "Yearly boiler service" in 365 days.',
+      params: z
+        .object({
+          title: z.string().trim().min(1).max(200),
+          inDays: z.number().int().min(0).max(730),
+          minutes: z.number().int().min(5).max(1440).optional(),
+          tellCustomer: z.boolean().optional(),
+        })
+        .strict(),
+      run: (ac, params) => {
+        const { ctx, contactId } = ac;
+        const visit = createFieldJob(ctx, {
+          title: fillFields(params.title, stepValues(ac)).slice(0, 200) || params.title,
+          day: addDays(businessToday(ctx), params.inDays),
+          contactId,
+          ...(params.minutes === undefined ? {} : { minutes: params.minutes }),
+          tellCustomer: params.tellCustomer === true,
+        });
+        return { visitId: visit.id };
       },
     });
 }

@@ -7,13 +7,19 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { attachFile } from '../crm/files.js';
 import { getPlace } from '../crm/places.js';
 import { given, notFound, parseInput } from '../crm/validation.js';
-import { businessDate } from '../revenue/documents.js';
+import { recordEvent } from '../events/events.js';
+import { addDays, businessDate, formatDate } from '../revenue/documents.js';
+import type { linesInput } from '../revenue/lines.js';
+import { periodDate } from '../revenue/recurring.js';
 import { getSettings } from '../settings/settings.js';
 import { getUser } from '../team/users.js';
+import { worksOn } from '../team/workHours.js';
 import { distanceKm } from '../util/distanceKm.js';
 import { routeLength, visitOrder } from '../util/visitOrder.js';
 import { getBooking } from './booking.js';
 import { wallTime } from './calendar.js';
+import { closedDates } from './hours.js';
+import type { VisitCheck } from './visitWork.js';
 import { getTicket } from './tickets.js';
 
 /**
@@ -48,6 +54,17 @@ export interface FieldJob {
   /** Where the customer is on the map, if known. */
   place: { lat: number; lng: number } | null;
   photos: { fileId: string; name: string }[];
+  /** Products, parts and time to invoice, and the invoice once there is one (see visitWork.ts). */
+  lines: z.output<typeof linesInput>;
+  invoiceId: string | null;
+  checks: VisitCheck[];
+  /** Visits planned together have the same one. */
+  seriesId: string | null;
+  /** The customer gets a message when it is planned and the day before. */
+  tellCustomer: boolean;
+  /** Why that message did not go. */
+  tellError: string | null;
+  onWayAt: string | null;
 }
 
 interface JobRow {
@@ -73,6 +90,13 @@ interface JobRow {
   signed_drawing: string | null;
   signed_at: string | null;
   done_at: string | null;
+  lines: string;
+  invoice_id: string | null;
+  checks: string;
+  series_id: string | null;
+  tell_customer: number;
+  tell_error: string | null;
+  on_way_at: string | null;
 }
 
 const SELECT = `SELECT j.*, co.name AS company_name, u.name AS user_name, c.phone AS contact_phone,
@@ -115,6 +139,13 @@ function fromRow(ctx: Ctx, r: JobRow): FieldJob {
          WHERE p.job_id = ? ORDER BY f.created_at, f.id`,
       )
       .all(r.id) as FieldJob['photos'],
+    lines: JSON.parse(r.lines) as FieldJob['lines'],
+    invoiceId: r.invoice_id,
+    checks: JSON.parse(r.checks) as VisitCheck[],
+    seriesId: r.series_id,
+    tellCustomer: r.tell_customer === 1,
+    tellError: r.tell_error,
+    onWayAt: r.on_way_at,
   };
 }
 
@@ -178,12 +209,24 @@ const updateSchema = z
       .nullable(),
     minutes: z.number().int().min(5).max(1440),
     status: z.enum(['planned', 'cancelled']),
+    tellCustomer: z.boolean(),
   })
   .partial()
   .strict();
 const createSchema = updateSchema
   .omit({ status: true })
-  .extend({ ticketId: id.optional() })
+  .extend({
+    ticketId: id.optional(),
+    /** The same visit again, every so many weeks or months, up to a last day. */
+    repeat: z
+      .object({
+        unit: z.enum(['day', 'week', 'month']),
+        every: z.number().int().min(1).max(52),
+        until: day,
+      })
+      .strict()
+      .nullish(),
+  })
   .required({ title: true, day: true });
 export type FieldJobInput = z.input<typeof createSchema>;
 export type FieldJobPatch = z.input<typeof updateSchema>;
@@ -192,6 +235,60 @@ function check(ctx: Ctx, v: FieldJobPatch): void {
   if (v.contactId != null) getContact(ctx, v.contactId);
   if (v.companyId != null) getCompany(ctx, v.companyId);
   if (v.userId != null) getUser(ctx, v.userId);
+}
+
+/** Whether they work then: the whole visit when it has a time, or that day. */
+function worksThen(
+  ctx: Ctx,
+  userId: string,
+  j: { day: string; atTime?: string | null | undefined; minutes?: number | undefined },
+): boolean {
+  if (j.atTime == null) return worksOn(ctx, userId, j.day);
+  const from = Number(j.atTime.slice(0, 2)) * 60 + Number(j.atTime.slice(3));
+  return worksOn(ctx, userId, j.day, { from, until: from + (j.minutes ?? 60) });
+}
+function mustWork(ctx: Ctx, userId: string | null, j: Parameters<typeof worksThen>[2]): void {
+  if (userId === null || worksThen(ctx, userId, j)) return;
+  throw new SamError(
+    'CONFLICT',
+    `${getUser(ctx, userId).name} does not work on ${formatDate(j.day)}${j.atTime == null ? '' : ' at that time'}. Choose another day or person.`,
+  );
+}
+
+/** The most visits planned in one go: two years of weekly ones. */
+const MAX_REPEATS = 104;
+
+/** The days of a repeat after the first, without the days the business is closed. */
+function repeatDays(
+  ctx: Ctx,
+  first: string,
+  r: { unit: 'day' | 'week' | 'month'; every: number; until: string },
+): string[] {
+  const closed = closedDates(getSettings(ctx));
+  const days: string[] = [];
+  for (let k = 1; ; k++) {
+    const on =
+      r.unit === 'day' ? addDays(first, r.every * k) : periodDate(first, r.unit, r.every, k);
+    if (on > r.until) return days;
+    if (days.length + 1 >= MAX_REPEATS) {
+      throw new SamError(
+        'VALIDATION',
+        `Plan ${String(MAX_REPEATS)} visits at most: choose an earlier last day`,
+      );
+    }
+    if (!closed.has(on)) days.push(on);
+  }
+}
+
+/** Tells the timeline and automations. A visit for a company alone has nobody to follow. */
+function recordVisit(ctx: Ctx, type: 'planned' | 'done' | 'cancelled', j: FieldJob): void {
+  if (j.contactId === null) return;
+  recordEvent(ctx, {
+    type: `visit.${type}`,
+    contactId: j.contactId,
+    source: 'system',
+    properties: { visitId: j.id, title: j.title, day: j.day, who: j.userName },
+  });
 }
 
 const last = (ctx: Ctx, onDay: string): number =>
@@ -215,32 +312,47 @@ export function createFieldJob(
   const from =
     contact?.postcode != null || companyId === null ? contact : getCompany(ctx, companyId);
   const known = [from?.postcode, from?.region].filter((x) => x != null && x !== '').join(', ');
-  const newId = ctx.newId();
   const at = timestamp(ctx);
-  ctx.db
-    .prepare(
-      `INSERT INTO field_jobs (id, title, details, address, contact_id, company_id, ticket_id,
-         booking_id, user_id, day, at_time, minutes, position, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?, ?)`,
-    )
-    .run(
-      newId,
-      v.title,
-      v.details ?? null,
-      v.address ?? (known === '' ? null : known),
-      contactId,
-      companyId,
-      ticket?.id ?? null,
-      bookingId,
-      v.userId ?? null,
-      v.day,
-      v.atTime ?? null,
-      v.minutes ?? 60,
-      last(ctx, v.day),
-      at,
-      at,
-    );
-  return getFieldJob(ctx, newId);
+  const userId = v.userId ?? null;
+  mustWork(ctx, userId, v);
+  const more = v.repeat == null ? [] : repeatDays(ctx, v.day, v.repeat);
+  const seriesId = more.length === 0 ? null : ctx.newId();
+  const insert = ctx.db.prepare(
+    `INSERT INTO field_jobs (id, title, details, address, contact_id, company_id, ticket_id,
+       booking_id, user_id, day, at_time, minutes, position, status, tell_customer, series_id,
+       created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?, ?, ?, ?)`,
+  );
+  return ctx.db.transaction(() => {
+    const ids = [v.day, ...more].map((on) => {
+      const newId = ctx.newId();
+      insert.run(
+        newId,
+        v.title,
+        v.details ?? null,
+        v.address ?? (known === '' ? null : known),
+        contactId,
+        companyId,
+        ticket?.id ?? null,
+        bookingId,
+        // On a later day they do not work, it waits for someone else.
+        userId !== null && worksThen(ctx, userId, { ...v, day: on }) ? userId : null,
+        on,
+        v.atTime ?? null,
+        v.minutes ?? 60,
+        last(ctx, on),
+        v.tellCustomer === true ? 1 : 0,
+        seriesId,
+        at,
+        at,
+      );
+      return newId;
+    });
+    const first = getFieldJob(ctx, ids[0] ?? '');
+    // One start for an automation, however many times it repeats.
+    recordVisit(ctx, 'planned', first);
+    return first;
+  })();
 }
 
 /** Makes a booking a visit: its time, customer, place and host. Each makes one. */
@@ -271,36 +383,83 @@ export function fieldJobFromBooking(ctx: Ctx, bookingId: string): FieldJob {
   );
 }
 
-export function updateFieldJob(ctx: Ctx, jobId: string, patch: FieldJobPatch): FieldJob {
-  const v = parseInput(updateSchema, patch, 'visit');
-  const before = getFieldJob(ctx, jobId);
-  if (before.status === 'done') {
+/** A visit that can still change. */
+export function changeableJob(ctx: Ctx, jobId: string): FieldJob {
+  const j = getFieldJob(ctx, jobId);
+  if (j.status === 'done') {
     throw new SamError('CONFLICT', 'This visit is done. Open it again before changing it.');
   }
+  return j;
+}
+
+/**
+ * Changes a visit. With `following`, the later planned ones that repeat with it change too: a
+ * new day moves each by as many days, and a new time or person holds for all.
+ */
+export function updateFieldJob(
+  ctx: Ctx,
+  jobId: string,
+  patch: FieldJobPatch,
+  options: { following?: boolean } = {},
+): FieldJob {
+  const v = parseInput(updateSchema, patch, 'visit');
+  const before = changeableJob(ctx, jobId);
   check(ctx, v);
-  const next = { ...before, ...given(v) };
-  ctx.db
-    .prepare(
-      `UPDATE field_jobs SET title = ?, details = ?, address = ?, contact_id = ?, company_id = ?,
-         user_id = ?, day = ?, at_time = ?, minutes = ?, status = ?, updated_at = ?,
-         position = CASE WHEN day = ? THEN position ELSE ? END WHERE id = ?`,
-    )
-    .run(
-      next.title,
-      next.details,
-      next.address,
-      next.contactId,
-      next.companyId,
-      next.userId,
-      next.day,
-      next.atTime,
-      next.minutes,
-      next.status,
-      timestamp(ctx),
-      next.day,
-      last(ctx, next.day),
-      jobId,
-    );
+  const change = (j: FieldJob, day: string, strict: boolean): void => {
+    const next = { ...j, ...given(v), day };
+    const moved =
+      next.userId !== j.userId ||
+      day !== j.day ||
+      next.atTime !== j.atTime ||
+      next.minutes !== j.minutes;
+    if (moved && next.status === 'planned' && next.userId !== null) {
+      if (strict) mustWork(ctx, next.userId, next);
+      else if (!worksThen(ctx, next.userId, next)) next.userId = null;
+    }
+    ctx.db
+      .prepare(
+        `UPDATE field_jobs SET title = ?, details = ?, address = ?, contact_id = ?, company_id = ?,
+           user_id = ?, day = ?, at_time = ?, minutes = ?, status = ?, tell_customer = ?,
+           tell_error = NULL, updated_at = ?,
+           position = CASE WHEN day = ? THEN position ELSE ? END WHERE id = ?`,
+      )
+      .run(
+        next.title,
+        next.details,
+        next.address,
+        next.contactId,
+        next.companyId,
+        next.userId,
+        day,
+        next.atTime,
+        next.minutes,
+        next.status,
+        next.tellCustomer ? 1 : 0,
+        timestamp(ctx),
+        day,
+        last(ctx, day),
+        j.id,
+      );
+    if (next.status === 'cancelled' && j.status === 'planned') recordVisit(ctx, 'cancelled', j);
+  };
+  ctx.db.transaction(() => {
+    const later =
+      options.following !== true || before.seriesId === null
+        ? []
+        : (ctx.db
+            .prepare(
+              `SELECT id FROM field_jobs WHERE series_id = ? AND day > ? AND status = 'planned' ORDER BY day`,
+            )
+            .pluck()
+            .all(before.seriesId, before.day) as string[]);
+    const day = v.day ?? before.day;
+    const shift = Math.round((Date.parse(day) - Date.parse(before.day)) / 86_400_000);
+    change(before, day, true);
+    for (const id of later) {
+      const j = getFieldJob(ctx, id);
+      change(j, addDays(j.day, shift), false);
+    }
+  })();
   return getFieldJob(ctx, jobId);
 }
 
@@ -406,6 +565,13 @@ export function finishFieldJob(
       j.status === 'done' ? 'This visit is done already' : 'This visit was cancelled',
     );
   }
+  const open = j.checks.filter((c) => c.required && !c.done);
+  if (open.length > 0) {
+    throw new SamError(
+      'CONFLICT',
+      `Still open on the checklist: ${open.map((c) => c.text).join(', ')}`,
+    );
+  }
   const at = timestamp(ctx);
   ctx.db
     .prepare(
@@ -421,7 +587,9 @@ export function finishFieldJob(
       at,
       jobId,
     );
-  return getFieldJob(ctx, jobId);
+  const done = getFieldJob(ctx, jobId);
+  recordVisit(ctx, 'done', done);
+  return done;
 }
 
 /** Opens a finished visit again. What the customer signed no longer holds, so it goes. */

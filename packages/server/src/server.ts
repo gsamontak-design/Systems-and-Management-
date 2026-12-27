@@ -20,7 +20,6 @@ import {
   confirmOptIn,
   answerQuote,
   quoteForToken,
-  quoteSummary,
   recordQuoteOpened,
   quotePageOf,
   choicesHtml,
@@ -253,16 +252,20 @@ const BAD_BOOKING =
 const BAD_QUOTE =
   '<h1>This link doesn’t work</h1><p>It may have been copied wrongly. You can reply to the quote email instead.</p>';
 
+/** The pictures of the products, and the one that tells it was opened. */
+const QUOTE_IMAGES = "img-src 'self' data:; ";
+
 function quoteForm(
+  ctx: Ctx,
   quote: Quote,
   notice: string,
   o: { picks?: string[]; name?: string; note?: string; seen?: string; preview?: boolean } = {},
 ): string {
-  const q = quotePageOf(quote);
+  const q = quotePageOf(ctx, quote);
   return (
-    `<h1>Your quote</h1><p><strong>${escapeHtml(q?.label ?? quoteSummary(quote))}</strong></p>` +
+    `<h1>Your quote</h1><p><strong>${escapeHtml(q.label)}</strong></p>` +
     (notice === '' ? '' : `<p role="alert"><strong>${escapeHtml(notice)}</strong></p>`) +
-    `<form method="post">${q === null ? '' : choicesHtml(q, o.picks ?? pickedIds(q, null))}` +
+    `<form method="post">${choicesHtml(q, o.picks ?? pickedIds(q, null))}` +
     (o.preview === true
       ? `<p><strong>This is a preview.</strong> Your customer types their name here, and accepts or declines.</p></form>`
       : `<p><label>Your name<br><input type="text" name="name" value="${escapeHtml(o.name ?? '')}" maxlength="200" required></label></p>` +
@@ -573,8 +576,8 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
         res,
         200,
         'Your quote',
-        quoteForm(quote, '', preview ? { preview } : { seen: `${token}/seen` }),
-        "img-src 'self'; ",
+        quoteForm(ctx, quote, '', preview ? { preview } : { seen: `${token}/seen` }),
+        QUOTE_IMAGES,
       );
     },
   },
@@ -603,13 +606,19 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
       const name = form.get('name')?.trim() ?? '';
       const note = form.get('note')?.trim().slice(0, 2000) ?? '';
       const choice = form.get('decision');
-      const q = quotePageOf(quote);
+      const q = quotePageOf(ctx, quote);
       const fields = Object.fromEntries(
         [...form.keys()].map((k) => [k, form.getAll(k).join('\n')]),
       );
-      const picks = q === null ? [] : pickedIds(q, fields);
-      if (q !== null && choice === 'update') {
-        sendPage(res, 200, 'Your quote', quoteForm(quote, '', { picks, name, note }));
+      const picks = pickedIds(q, fields);
+      if (choice === 'update') {
+        sendPage(
+          res,
+          200,
+          'Your quote',
+          quoteForm(ctx, quote, '', { picks, name, note }),
+          QUOTE_IMAGES,
+        );
         return;
       }
       const decision = choice === 'accept' ? 'accepted' : choice === 'decline' ? 'declined' : null;
@@ -618,14 +627,25 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
           res,
           400,
           'Your quote',
-          quoteForm(quote, 'Please type your name, then choose.', { picks, name, note }),
+          quoteForm(ctx, quote, 'Please type your name, then choose.', { picks, name, note }),
+          QUOTE_IMAGES,
         );
         return;
       }
-      const totalCents = q === null ? 0 : pickedCents(q, picks);
-      if (q !== null && decision === 'accepted' && form.get('shown') !== String(totalCents)) {
+      const totalCents = pickedCents(q, picks);
+      if (
+        decision === 'accepted' &&
+        q.lines.some((l) => l.optional) &&
+        form.get('shown') !== String(totalCents)
+      ) {
         const notice = 'The total has changed with your choices. Check it, then accept again.';
-        sendPage(res, 200, 'Your quote', quoteForm(quote, notice, { picks, name, note }));
+        sendPage(
+          res,
+          200,
+          'Your quote',
+          quoteForm(ctx, quote, notice, { picks, name, note }),
+          QUOTE_IMAGES,
+        );
         return;
       }
       try {
@@ -633,7 +653,7 @@ const routes: { method: string; pattern: RegExp; handler: Handler }[] = [
           decision,
           name,
           note,
-          ...(q === null || decision !== 'accepted' ? {} : { picks, totalCents }),
+          ...(decision !== 'accepted' ? {} : { picks, totalCents }),
         });
       } catch (error) {
         if (!isSamError(error, 'CONFLICT')) throw error;

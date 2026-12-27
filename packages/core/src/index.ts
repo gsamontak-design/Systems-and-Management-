@@ -72,6 +72,10 @@ export * from './service/ticketTogether.js';
 export * from './service/callerChecks.js';
 export * from './service/majorProblems.js';
 export * from './service/fieldJobs.js';
+export * from './service/visitWork.js';
+export * from './service/visitMessages.js';
+export * from './revenue/textDocuments.js';
+export * from './team/workHours.js';
 export * from './ai/ticketMood.js';
 export * from './ai/ticketGroups.js';
 export * from './revenue/mileage.js';
@@ -225,6 +229,7 @@ export {
   type SocialAnswering,
 } from './channels/socialInbox.js';
 export { fileKind } from './util/fileKind.js';
+export { readJpeg, smallPicture } from './util/picture.js';
 export * from './channels/mailLog.js';
 export * from './service/hours.js';
 export * from './service/tickets.js';

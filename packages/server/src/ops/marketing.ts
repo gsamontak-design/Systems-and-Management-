@@ -116,7 +116,18 @@ import {
   type EmailTransport,
 } from '@sam/core';
 import type { AppOptions } from '../api.js';
-import { as, bool, checked, goLive, modelOf, obj, optStr, str, type Operation } from '../opkit.js';
+import {
+  as,
+  bool,
+  checked,
+  goLive,
+  modelOf,
+  obj,
+  optStr,
+  smsOf,
+  str,
+  type Operation,
+} from '../opkit.js';
 import { aboutArg, aboutFor } from './emailMarketing.js';
 
 export function emailTransport(options: AppOptions): EmailTransport {
@@ -395,10 +406,7 @@ const textInput = z
 
 /** A text or WhatsApp message to one person, typed by someone on the team. */
 async function sendText(c: Ctx, a: Record<string, unknown>, env: Parameters<Operation['run']>[2]) {
-  const sms = env.options.channels?.sms;
-  if (sms === undefined) {
-    throw new SamError('CONFLICT', 'Connect Twilio in Settings > Connections first');
-  }
+  const sms = smsOf(env.options);
   const v = checked(textInput, a, 'text');
   try {
     const sent = await sendSms(c, sms, {

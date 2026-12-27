@@ -370,4 +370,32 @@ export const MORE_READY_MADE: readonly ReadyMade[] = [
       task('Ask {{firstName}} if the order was right'),
     ],
   ),
+  make(
+    'visit-invoice',
+    'Visits',
+    'Invoice finished visits',
+    'When a visit is finished, its products and time become an invoice and are emailed to the customer.',
+    'visit.done',
+    [{ do: 'invoice_visit', with: { send: true } }],
+  ),
+  make(
+    'visit-again',
+    'Visits',
+    'Plan the yearly visit',
+    'A year after a finished visit the next one is on the calendar, and you get a task a month before to agree a time.',
+    'visit.done',
+    [
+      { do: 'plan_visit', with: { title: 'Yearly visit to {{fullName}}', inDays: 365 } },
+      days(335),
+      task('Agree a time with {{fullName}} for the yearly visit'),
+    ],
+  ),
+  make(
+    'visit-check',
+    'Visits',
+    'Check that all is well after a visit',
+    'Two days after a visit you get a task to ask the customer if everything works.',
+    'visit.done',
+    [days(2), task('Ask {{firstName}} if everything is well after the visit')],
+  ),
 ];

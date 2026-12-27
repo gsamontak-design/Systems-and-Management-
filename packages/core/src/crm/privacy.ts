@@ -388,7 +388,7 @@ export function eraseContact(
     );
     run(
       `UPDATE field_jobs SET title = '(erased)', details = NULL, address = NULL, work_done = NULL,
-         signed_name = NULL, signed_drawing = NULL
+         signed_name = NULL, signed_drawing = NULL, checks = '[]', lines = '[]', tell_error = NULL
        WHERE contact_id = ? OR ticket_id IN (SELECT id FROM tickets WHERE contact_id = ?)`,
       id,
       id,

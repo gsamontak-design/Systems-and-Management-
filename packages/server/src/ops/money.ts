@@ -53,18 +53,20 @@ import {
   updateQuote,
   updateRecurringInvoice,
   voidInvoice,
-  hasChoices,
   onlinePayView,
   preparePayLinks,
   publishBookingPages,
   publishFormStates,
+  publishDocumentPages,
   publishQuotePages,
   sendPayRequest,
   setOnlinePrice,
+  textInvoice,
+  textQuote,
   type EmailTransport,
 } from '@sam/core';
 import type { AppOptions } from '../api.js';
-import { as, bool, checked, goLive, obj, optStr, str, type Operation } from '../opkit.js';
+import { as, bool, checked, goLive, obj, optStr, smsOf, str, type Operation } from '../opkit.js';
 
 const id = z.string().min(1).max(100);
 const invoiceFilter = z
@@ -82,6 +84,8 @@ const quoteFilter = z
   })
   .strict();
 const decision = z.enum(['accepted', 'declined']);
+const viaOf = (a: Record<string, unknown>) =>
+  checked(z.enum(['sms', 'whatsapp']).default('sms'), a.via, 'way to send');
 const repeatStatus = z.enum(['active', 'paused', 'cancelled', 'ended']);
 
 export function mailbox(options: AppOptions): EmailTransport {
@@ -140,10 +144,16 @@ export const moneyOps: Record<string, Operation> = {
     permission: 'write',
     run: async (c, a, { options }) => {
       const message = await sendQuote(c, mailbox(options), str(a, 'id'));
-      // Put the choices online now; the publish job tries again if this fails.
-      if (hasChoices(getQuote(c, str(a, 'id')).lines)) {
-        await goLive(c, (x) => publishQuotePages(x, options.fetch ?? globalThis.fetch));
-      }
+      // Put its page online now; the publish job tries again if this fails.
+      await goLive(c, (x) => publishQuotePages(x, options.fetch ?? globalThis.fetch));
+      return message;
+    },
+  },
+  textQuote: {
+    permission: 'write',
+    run: async (c, a, { options }) => {
+      const message = await textQuote(c, smsOf(options), str(a, 'id'), viaOf(a));
+      await goLive(c, (x) => publishQuotePages(x, options.fetch ?? globalThis.fetch));
       return message;
     },
   },
@@ -205,6 +215,14 @@ export const moneyOps: Record<string, Operation> = {
   sendInvoice: {
     permission: 'write',
     run: (c, a, { options }) => sendInvoice(c, mailbox(options), str(a, 'id')),
+  },
+  textInvoice: {
+    permission: 'write',
+    run: async (c, a, { options }) => {
+      const message = await textInvoice(c, smsOf(options), str(a, 'id'), viaOf(a));
+      await goLive(c, (x) => publishDocumentPages(x, options.fetch ?? globalThis.fetch));
+      return message;
+    },
   },
   sendPaymentReminder: {
     permission: 'write',
