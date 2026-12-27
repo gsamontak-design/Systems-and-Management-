@@ -260,6 +260,8 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
   let busy = 0;
   /** The first answer after a start reads SAM's long instructions from scratch. */
   let cold = true;
+  /** Which instructions the engine read last; another job's push SAM's own out of its memory. */
+  let lastRead = '';
   let idleTimer: NodeJS.Timeout | null = null;
   let download: LocalEngineStatus['download'] = null;
   const memory = options.memoryBytes ?? totalmem();
@@ -348,6 +350,7 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
       if (child === proc) {
         child = null;
         cold = true;
+        lastRead = '';
         starting = null;
         rmSync(pidFile, { force: true });
       }
@@ -407,12 +410,15 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
       .digest('hex')
       .slice(0, 24)}.bin`;
 
-  /** Saves or brings back what the engine has read. Only ever a shortcut: false if it fails. */
+  /**
+   * Saves or brings back what the engine has read. Only ever a shortcut: false when it
+   * fails, null when the engine gives no answer in time (it may be busy with a long one).
+   */
   async function slot(
     at: { baseUrl: string; key: string },
     action: 'save' | 'restore',
     filename: string,
-  ): Promise<boolean> {
+  ): Promise<boolean | null> {
     try {
       const res = await fetchImpl(`${at.baseUrl}/slots/0?action=${action}`, {
         method: 'POST',
@@ -421,8 +427,8 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
         signal: AbortSignal.timeout(60_000),
       });
       return res.ok;
-    } catch {
-      return false;
+    } catch (error) {
+      return (error as Error).name === 'TimeoutError' ? null : false;
     }
   }
 
@@ -440,13 +446,22 @@ export function createLocalEngine(options: LocalEngineOptions): LocalEngine {
   const chatModel: ChatModel = {
     name: options.model,
     chat: async (messages, chatOptions) => {
+      const read = readFile(messages, chatOptions?.tools);
+      if (chatOptions?.ifUnread === true && existsSync(join(readDir, read))) {
+        return { content: '', toolCalls: [] };
+      }
       busy += 1;
       if (idleTimer !== null) clearTimeout(idleTimer);
       try {
         const at = await ensure();
         const { baseUrl, key } = at;
-        const read = readFile(messages, chatOptions?.tools);
-        if (cold && existsSync(join(readDir, read)) && !(await slot(at, 'restore', read))) {
+        const other = read !== lastRead;
+        lastRead = read;
+        if (
+          other &&
+          existsSync(join(readDir, read)) &&
+          (await slot(at, 'restore', read)) === false
+        ) {
           rmSync(join(readDir, read), { force: true });
         }
         const reply = await createOpenAiCompatibleModel({

@@ -1,7 +1,7 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { isSamError } from '@sam/core';
+import { isSamError, MODEL_FILES } from '@sam/core';
 import { parseAppArgs, startApp } from '../src/app.js';
 import { tempDir } from '../../core/test/helpers.js';
 
@@ -63,6 +63,56 @@ describe('the sam-app command', () => {
       await app.stop();
     }
   });
+
+  it('reads new instructions into the AI once after an update, not at every start', async () => {
+    const dir = tempDir('ready-ai');
+    mkdirSync(join(dir, 'models'));
+    writeFileSync(join(dir, 'models', MODEL_FILES['granite4.2:3b']?.file ?? ''), 'x');
+    // Answers like llama-server, and notes what it was asked.
+    const serverPath = join(dir, 'engine.mjs');
+    const log = join(dir, 'asked.txt');
+    writeFileSync(
+      serverPath,
+      `#!/usr/bin/env node
+import { createServer } from 'node:http';
+import { appendFileSync, writeFileSync } from 'node:fs';
+const arg = (n) => process.argv[process.argv.indexOf(n) + 1];
+createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => (body += d)).on('end', () => {
+    if (req.url !== '/health') appendFileSync(${JSON.stringify(log)}, req.url + '\\n');
+    if (req.url.includes('action=save'))
+      writeFileSync(arg('--slot-save-path') + '/' + JSON.parse(body).filename, 'x');
+    res.end(JSON.stringify({ choices: [{ message: { content: 'Hi' } }] }));
+  });
+}).listen(Number(arg('--port')), '127.0.0.1');
+`,
+      { mode: 0o755 },
+    );
+    const open = (firstRunMs?: number) =>
+      startApp({
+        workspace: join(dir, 'ws'),
+        port: 0,
+        model: 'granite4.2:3b',
+        localAi: { serverPath, dir, memoryBytes: 16 * 1024 ** 3 },
+        ...(firstRunMs === undefined ? {} : { firstRunMs }),
+      });
+    const asked = () => readFileSync(log, 'utf8').trim().split('\n');
+    const wanted = ['/v1/chat/completions', '/slots/0?action=save'];
+    const first = await open(1);
+    await vi.waitFor(
+      () => {
+        expect(asked()).toEqual(wanted);
+      },
+      { timeout: 10_000 },
+    );
+    await first.stop();
+    const second = await open(1);
+    await new Promise((done) => setTimeout(done, 300));
+    expect((await second.background.connections.aiStatus()).ready).toBe(true);
+    await second.stop();
+    expect(asked()).toEqual(wanted);
+  }, 20_000);
 
   it('serves the screens on this computer only, with a strict content policy', async () => {
     const web = tempDir('web');
