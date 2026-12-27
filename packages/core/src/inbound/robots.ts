@@ -127,8 +127,8 @@ export function robotCounts(ctx: Ctx, templateId: string): RobotCounts {
         .prepare(
           `SELECT count(*) AS n FROM messages m
            WHERE m.template_id = ? AND m.channel = 'email' AND m.status = 'sent'
-             AND EXISTS (SELECT 1 FROM events e WHERE e.type = ? AND json_extract(e.properties, '$.messageId') = m.id)
-             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.type = ? AND json_extract(e.properties, '$.messageId') = m.id)`,
+             AND EXISTS (SELECT 1 FROM events e WHERE e.type = ? AND json_extract(e.properties, '$.messageId') = +m.id)
+             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.type = ? AND json_extract(e.properties, '$.messageId') = +m.id)`,
         )
         .get(templateId, robot, person) as { n: number }
     ).n;

@@ -243,7 +243,7 @@ export function campaignResults(ctx: Ctx, id: string): CampaignResults {
   const reacted = (type: string) =>
     n(
       `SELECT count(*) AS n ${sent} AND EXISTS (SELECT 1 FROM events e WHERE e.type = ?
-         AND json_extract(e.properties, '$.messageId') = m.id)`,
+         AND json_extract(e.properties, '$.messageId') = +m.id)`,
       c.id,
       type,
     );

@@ -28,7 +28,11 @@ export async function readBody(req: IncomingMessage, maxBytes: number): Promise<
 export function parseJsonObject(raw: Buffer): Record<string, unknown> {
   let value: unknown;
   try {
-    value = JSON.parse(raw.toString('utf8'));
+    const text = raw.toString('utf8');
+    // Nobody types this invisible character, and the database can not search or compare past it.
+    value = text.includes('\\u0000')
+      ? JSON.parse(text, (_, v: unknown) => (typeof v === 'string' ? v.replaceAll('\0', '') : v))
+      : JSON.parse(text);
   } catch {
     throw new HttpError(400, 'Body must be valid JSON');
   }

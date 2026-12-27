@@ -363,13 +363,18 @@ export function deleteQuote(ctx: Ctx, id: string): void {
 
 export function listQuotes(
   ctx: Ctx,
-  options: { status?: QuoteStatus; contactId?: string; dealId?: string } = {},
+  options: {
+    status?: QuoteStatus;
+    contactId?: string;
+    dealId?: string;
+    /** Only this many, the newest first. */ latest?: number;
+  } = {},
 ): Quote[] {
   return (
     ctx.db
       .prepare(
         `SELECT * FROM quotes WHERE (? IS NULL OR status = ?) AND (? IS NULL OR contact_id = ?)
-           AND (? IS NULL OR deal_id = ?) ORDER BY number DESC`,
+           AND (? IS NULL OR deal_id = ?) ORDER BY number DESC LIMIT ?`,
       )
       .all(
         options.status ?? null,
@@ -378,6 +383,7 @@ export function listQuotes(
         options.contactId ?? null,
         options.dealId ?? null,
         options.dealId ?? null,
+        options.latest ?? -1,
       ) as QuoteRow[]
   ).map((r) => fromRow(ctx, r));
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { call, type User } from '../api.js';
-import { CopyBox } from '../kit.js';
+import { CopyBox, copyText } from '../kit.js';
 import { Card, ErrorNote, Field, Header, Loading, useAction, useLoad } from '../ui.js';
 import { SettingsTabs } from './Admin.js';
 
@@ -173,7 +173,7 @@ function CopyCommand({ title, text }: { title: string; text: string }) {
       type="button"
       aria-label={`Copy: ${title}`}
       onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
+        void copyText(text).then(() => {
           setCopied(true);
         });
       }}

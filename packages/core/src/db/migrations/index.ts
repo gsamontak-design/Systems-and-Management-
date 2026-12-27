@@ -5591,4 +5591,30 @@ export const migrations: readonly Migration[] = [
       ALTER TABLE reviews DROP COLUMN shown;
     `,
   },
+  {
+    version: 94,
+    name: 'quick_when_big',
+    // Found by using SAM with 100,000 customers and a million events.
+    up: `
+      CREATE INDEX events_type_recorded ON events(type, recorded_at);
+      CREATE INDEX tickets_company ON tickets(company_id);
+      CREATE INDEX invoices_company ON invoices(company_id);
+      CREATE INDEX invoices_deal ON invoices(deal_id);
+      -- Which email someone opened, clicked or answered. Only "= +m.id" can use it: a plain
+      -- column makes SQLite convert the other side first.
+      CREATE INDEX events_message ON events(type, json_extract(properties, '$.messageId'))
+        WHERE json_extract(properties, '$.messageId') IS NOT NULL;
+      CREATE INDEX messages_template ON messages(template_id);
+      CREATE INDEX messages_ticket ON messages(ticket_id);
+    `,
+    down: `
+      DROP INDEX messages_ticket;
+      DROP INDEX messages_template;
+      DROP INDEX events_message;
+      DROP INDEX invoices_deal;
+      DROP INDEX invoices_company;
+      DROP INDEX tickets_company;
+      DROP INDEX events_type_recorded;
+    `,
+  },
 ];

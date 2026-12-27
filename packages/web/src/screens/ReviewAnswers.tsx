@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { call, day } from '../api.js';
-import { ActionButton, CopyBox, SpecForm } from '../kit.js';
+import { ActionButton, CopyBox, SpecForm, copyText } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Field, useAction, useLoad } from '../ui.js';
 
 type Can = (op: string) => boolean;
@@ -185,7 +185,7 @@ function ReviewRow({ review: r, can, reload }: { review: Review; can: Can; reloa
                   type="button"
                   className="primary"
                   onClick={() => {
-                    void navigator.clipboard.writeText(r.answer ?? '').then(() => {
+                    void copyText(r.answer ?? '').then(() => {
                       setCopied(true);
                     });
                   }}

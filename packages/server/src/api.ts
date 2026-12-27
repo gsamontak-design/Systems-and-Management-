@@ -114,6 +114,7 @@ import {
   overview,
   previewWorkflow,
   readyMade,
+  recipeSchema,
   recipeToWorkflow,
   recomputeScores,
   answerTicket,
@@ -808,7 +809,8 @@ export const OPERATIONS: Record<string, Operation> = {
   recipeToWorkflow: {
     permission: 'read',
     reads: true,
-    run: (c, a, { registry }) => recipeToWorkflow(c, as(obj(a, 'recipe')), registry),
+    run: (c, a, { registry }) =>
+      recipeToWorkflow(c, checked(recipeSchema, a.recipe, 'recipe'), registry),
   },
   contactRuns: {
     permission: 'read',

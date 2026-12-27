@@ -33,8 +33,10 @@ export interface ShiftRequest {
   note: string | null;
 }
 
-export const mondayOf = (day: string): string =>
-  addDays(day, -((new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7));
+export const mondayOf = (on: string): string => {
+  const day = parseInput(z.iso.date(), on, 'day');
+  return addDays(day, -((new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7));
+};
 
 const SELECT = `SELECT s.id, s.user_id AS userId, u.name AS userName, s.day, s.start_at AS start,
   s.end_at AS "end", s.note FROM shifts s JOIN users u ON u.id = s.user_id`;

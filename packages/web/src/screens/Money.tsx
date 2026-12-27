@@ -661,12 +661,37 @@ function DocForm({
 
 // ---------------------------------------------------------------- Invoices
 
+const PAGE = 200;
+
+/** Under a long list: loads the next ones. */
+function ShowMore({
+  list,
+  latest,
+  more,
+}: {
+  list: unknown[];
+  latest: number;
+  more: (latest: number) => void;
+}) {
+  return list.length < latest ? null : (
+    <button
+      type="button"
+      onClick={() => {
+        more(latest + PAGE);
+      }}
+    >
+      Show older ones
+    </button>
+  );
+}
+
 export function Money({ can }: { can: Can }) {
   const [status, setStatus] = useState('');
-  const invoices = useLoad<Invoice[]>(
-    'invoices',
-    status === 'overdue' ? { overdue: true } : status === '' ? {} : { status },
-  );
+  const [latest, setLatest] = useState(PAGE);
+  const invoices = useLoad<Invoice[]>('invoices', {
+    latest,
+    ...(status === 'overdue' ? { overdue: true } : status === '' ? {} : { status }),
+  });
   const owed =
     useLoad<{ currency: string; openCents: number; overdueCents: number }[]>('receivables');
   const [adding, setAdding] = useState(false);
@@ -765,6 +790,7 @@ export function Money({ can }: { can: Can }) {
                 ))}
               </tbody>
             </table>
+            <ShowMore list={invoices.data} latest={latest} more={setLatest} />
           </div>
         )}
       </Card>
@@ -1069,7 +1095,8 @@ function RecordPayment({ invoice, onDone }: { invoice: Invoice; onDone: () => vo
 
 export function Quotes({ can }: { can: Can }) {
   const [status, setStatus] = useState('');
-  const quotes = useLoad<Quote[]>('quotes', status === '' ? {} : { status });
+  const [latest, setLatest] = useState(PAGE);
+  const quotes = useLoad<Quote[]>('quotes', { latest, ...(status === '' ? {} : { status }) });
   const [adding, setAdding] = useState(false);
   const [reading, setReading] = useState(false);
   return (
@@ -1167,6 +1194,7 @@ export function Quotes({ can }: { can: Can }) {
               ))}
             </tbody>
           </table>
+          <ShowMore list={quotes.data} latest={latest} more={setLatest} />
         </div>
       )}
     </>

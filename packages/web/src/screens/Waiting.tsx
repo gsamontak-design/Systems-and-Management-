@@ -16,6 +16,9 @@ const CHANNELS: Record<string, string> = {
   call: 'Missed call',
 };
 
+/** shortcut: only the longest waits show, which move up as they are answered. */
+const MOST = 200;
+
 interface Waits {
   waiting: {
     path: string;
@@ -54,7 +57,7 @@ export function WhoWaits({ can }: { can: (op: string) => boolean }) {
             <Empty>Everybody has an answer.</Empty>
           ) : (
             <ol className="list" aria-label="Waiting for an answer">
-              {d.waiting.map((w) => (
+              {d.waiting.slice(0, MOST).map((w) => (
                 <li key={`${w.path} ${w.since}`}>
                   <a href={`#/${w.path}`}>{w.name}</a>{' '}
                   <Badge tone={late(w.waitedMinutes) ? 'bad' : 'plain'}>
@@ -67,6 +70,12 @@ export function WhoWaits({ can }: { can: (op: string) => boolean }) {
                 </li>
               ))}
             </ol>
+          )}
+          {d.waiting.length <= MOST ? null : (
+            <p className="muted">
+              These are the {String(MOST)} who wait longest. {String(d.waiting.length - MOST)} more
+              come after them.
+            </p>
           )}
           <Card title={`Time to the first answer, last ${String(d.answers.days)} days`}>
             {d.answers.channels.length === 0 ? (

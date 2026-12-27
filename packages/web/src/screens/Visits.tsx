@@ -495,10 +495,6 @@ export function VisitPage({ id, can }: { id: string; can: Can }) {
           {v.details === null ? null : <p className="pre">{v.details}</p>}
         </Card>
       )}
-      {can('jobHelper') && v.status !== 'cancelled' ? (
-        <HelperCard key={v.status} id={id} planned={planned} can={can} />
-      ) : null}
-      <BranchPick kind="visit" id={id} can={can} />
       <OnMyWay visit={v} can={can} done={data.reload} />
       <VisitChecks visit={v} can={can} done={data.reload} />
       <Card title={`Photos (${String(v.photos.length)})`}>
@@ -566,6 +562,10 @@ export function VisitPage({ id, can }: { id: string; can: Can }) {
       ) : planned && can('finishFieldJob') ? (
         <Finish visit={v} done={data.reload} />
       ) : null}
+      {can('jobHelper') && v.status !== 'cancelled' ? (
+        <HelperCard key={v.status} id={id} planned={planned} can={can} />
+      ) : null}
+      <BranchPick kind="visit" id={id} can={can} />
       <VisitCost key={`cost ${v.invoiceId ?? ''}`} visit={v} can={can} done={data.reload} />
     </>
   );

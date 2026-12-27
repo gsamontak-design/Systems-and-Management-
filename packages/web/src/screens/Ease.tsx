@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { call, lastProblem, when } from '../api.js';
 import { say } from '../language.js';
-import { ActionButton } from '../kit.js';
+import { ActionButton, copyText } from '../kit.js';
 import { Badge, Card, Field, Header, useLoad } from '../ui.js';
 
 type Can = (op: string) => boolean;
@@ -166,7 +166,7 @@ export function GetHelp({ screen }: { screen: string }) {
         </pre>
         <ActionButton
           label={copied ? 'Copied' : 'Copy the report'}
-          run={() => navigator.clipboard.writeText(report)}
+          run={() => copyText(report)}
           done={() => {
             setCopied(true);
           }}

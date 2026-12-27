@@ -200,7 +200,7 @@ export function subjectResults(
     .prepare(
       `SELECT coalesce(m.variant, @subject) AS subject, COUNT(*) AS sent,
               SUM(EXISTS (SELECT 1 FROM events e WHERE e.type = 'email.opened'
-                           AND json_extract(e.properties, '$.messageId') = m.id)) AS opened
+                           AND json_extract(e.properties, '$.messageId') = +m.id)) AS opened
        FROM messages m
        WHERE m.template_id = @templateId AND m.channel = 'email' AND m.status = 'sent' ${scope}
        GROUP BY coalesce(m.variant, @subject) ORDER BY MIN(m.created_at)`,

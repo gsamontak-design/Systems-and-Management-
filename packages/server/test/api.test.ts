@@ -684,3 +684,24 @@ describe('the app API: the screens’ operations', () => {
     expect(big.status).toBe(413);
   });
 });
+
+it('answers odd input with words, never with a crash', async () => {
+  const base = await start(makeCtx());
+  const { call } = client(base);
+  await call('setup', { email: 'owner@shop.test', name: 'Owner', password: PW });
+  const odd: [string, Record<string, unknown>, number][] = [
+    ['createCompany', { company: { name: '\0' } }, 400],
+    ['createCompany', { company: { name: 'A\0B' } }, 200],
+    ['eventDetails', { eventType: 'constructor' }, 200],
+    ['shifts', { week: 'x' }, 400],
+    ['copyLastWeek', { week: '2026-99-99' }, 400],
+    ['products', { search: 'x'.repeat(70_000) }, 200],
+    ['branchOf', { kind: 'constructor', id: 'x' }, 400],
+    ['recipeToWorkflow', {}, 400],
+    ['notifications', { limit: 1.5 }, 200],
+    ['takeOverText', { id: 'x' }, 404],
+  ];
+  const said = await Promise.all(odd.map(([op, args]) => call(op, args)));
+  expect(said.map((r, i) => [odd[i]?.[0], r.status])).toEqual(odd.map(([op, , n]) => [op, n]));
+  expect(said[1]?.body.result).toMatchObject({ name: 'AB' });
+});

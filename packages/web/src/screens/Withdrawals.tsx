@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { call, day, when } from '../api.js';
-import { ActionButton } from '../kit.js';
+import { ActionButton, copyText } from '../kit.js';
 import {
   Badge,
   Card,
@@ -242,10 +242,7 @@ function ButtonSettings({ data, saved }: { data: Loaded; saved: () => void }) {
           <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
             <code>{snippet}</code>
           </pre>
-          <ActionButton
-            label="Copy the button"
-            run={() => navigator.clipboard.writeText(snippet)}
-          />
+          <ActionButton label="Copy the button" run={() => copyText(snippet)} />
         </>
       )}
     </Card>

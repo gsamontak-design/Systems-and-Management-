@@ -88,16 +88,21 @@ const TABLES = {
 } as const;
 export type BranchThing = keyof typeof TABLES;
 
+const tableOf = (kind: BranchThing): string => {
+  if (!Object.hasOwn(TABLES, kind)) throw new SamError('VALIDATION', 'Not something with a place');
+  return TABLES[kind];
+};
+
 export const branchOf = (ctx: Ctx, kind: BranchThing, id: string): string | null =>
-  (ctx.db.prepare(`SELECT branch_id FROM ${TABLES[kind]} WHERE id = ?`).pluck().get(id) ?? null) as
-    string | null;
+  (ctx.db
+    .prepare(`SELECT branch_id FROM ${tableOf(kind)} WHERE id = ?`)
+    .pluck()
+    .get(id) ?? null) as string | null;
 
 export function setBranch(ctx: Ctx, kind: BranchThing, id: string, branchId: string | null): void {
-  if (!Object.hasOwn(TABLES, kind)) throw new SamError('VALIDATION', 'Not something with a place');
+  const table = tableOf(kind);
   if (branchId !== null) getBranch(ctx, branchId);
-  const done = ctx.db
-    .prepare(`UPDATE ${TABLES[kind]} SET branch_id = ? WHERE id = ?`)
-    .run(branchId, id);
+  const done = ctx.db.prepare(`UPDATE ${table} SET branch_id = ? WHERE id = ?`).run(branchId, id);
   if (done.changes === 0) throw notFound('Record', id);
   // Customers who book need to know where to go.
   if (kind === 'page' && branchId !== null) {

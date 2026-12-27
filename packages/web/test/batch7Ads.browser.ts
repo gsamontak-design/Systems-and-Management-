@@ -212,7 +212,7 @@ describe('a design from Canva', () => {
       .prepare("SELECT body FROM email_templates WHERE name = 'Flyer'")
       .pluck()
       .get();
-    expect(body).toMatch(/\[!\[Sale until Friday\]\(sam:\w+\)\]\(https:\/\/shop\.example\/b\)/);
+    expect(body).toMatch(/\[!\[Sale until Friday\]\(sam:[\w-]+\)\]\(https:\/\/shop\.example\/b\)/);
   }, 60_000);
 
   it('left nothing in the console', () => {

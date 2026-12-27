@@ -75,6 +75,7 @@ const invoiceFilter = z
     status: z.enum(['draft', 'open', 'paid', 'void']).optional(),
     contactId: id.optional(),
     overdue: z.boolean().optional(),
+    latest: z.number().int().min(1).optional(),
   })
   .strict();
 const quoteFilter = z
@@ -82,6 +83,7 @@ const quoteFilter = z
     status: z.enum(['draft', 'sent', 'accepted', 'declined', 'expired']).optional(),
     contactId: id.optional(),
     dealId: id.optional(),
+    latest: z.number().int().min(1).optional(),
   })
   .strict();
 const decision = z.enum(['accepted', 'declined']);
