@@ -230,7 +230,7 @@ it('times the AI for one person and for ten, and says which computer it was', as
   const { go, page, see, shot } = h;
   await go('ai-chat', 'AI chat');
   await page.getByRole('button', { name: 'Measure now' }).click();
-  await see('First words on the screen after that');
+  await see('First words on the screen');
   await page.getByRole('button', { name: 'Measure with ten people' }).click();
   await see('This computer answers 10 or more people who ask in the same minute.');
   await shot('usp-speed');

@@ -45,7 +45,7 @@ const net = fakeNet({
 const model: ChatModel = {
   name: 'fake',
   chat: () =>
-    Promise.resolve({ content: 'Thank you, Kim. We are glad the tulips lasted.' } as never),
+    Promise.resolve({ content: 'Thank you, Kim. We are glad the tulips lasted.', toolCalls: [] }),
 };
 
 let h: Harness;

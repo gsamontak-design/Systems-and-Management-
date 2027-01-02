@@ -101,11 +101,11 @@ export function SpeedCard() {
                 <td>{time(v.last.readyMs)}</td>
               </tr>
               <tr>
-                <th scope="row">First words on the screen after that</th>
+                <th scope="row">First words on the screen</th>
                 <td>{v.last.firstWordMs === undefined ? '' : time(v.last.firstWordMs)}</td>
               </tr>
               <tr>
-                <th scope="row">One whole short answer</th>
+                <th scope="row">One short answer after that</th>
                 <td>{time(v.last.answerMs)}</td>
               </tr>
               <tr>

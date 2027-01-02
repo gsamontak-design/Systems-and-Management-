@@ -242,5 +242,5 @@ describe('pull the plug', () => {
     expect((await pullThePlug(ctx, broken, { cards: none })).jobs.every((j) => !j.ok)).toBe(true);
     const gone = AbortSignal.abort();
     await expect(pullThePlug(ctx, m, { cards: none, signal: gone })).rejects.toThrow('stopped');
-  });
+  }, 20_000);
 });

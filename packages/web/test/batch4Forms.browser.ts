@@ -161,7 +161,8 @@ beforeAll(async () => {
             points: [],
             products: [],
           }),
-        } as never),
+          toolCalls: [],
+        }),
     },
     deps: {
       fetch: some,
