@@ -548,3 +548,7 @@ export * from './security/whatLeft.js';
 export * from './security/sealed.js';
 export * from './ai/strictAi.js';
 export * from './ai/pullThePlug.js';
+export * from './revenue/payShield.js';
+export * from './channels/fraudCheck.js';
+export { addReceipt, doing } from './ai/receiptLog.js';
+export * from './ai/receipts.js';

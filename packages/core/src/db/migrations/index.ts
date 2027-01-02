@@ -5651,4 +5651,70 @@ export const migrations: readonly Migration[] = [
       DROP TABLE outside_calls;
     `,
   },
+  {
+    version: 96,
+    name: 'payment_shield_and_ai_receipts',
+    up: `
+      -- Which bank account each payee is paid into, and who checked a new one by phone.
+      CREATE TABLE payee_accounts (
+        id TEXT PRIMARY KEY,
+        who TEXT NOT NULL,
+        payee TEXT NOT NULL,
+        account TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('trusted', 'waiting', 'refused')),
+        call_number TEXT,
+        checked_by TEXT,
+        spoke_to TEXT,
+        checked_at TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (who, account)
+      ) STRICT;
+      ALTER TABLE bills ADD COLUMN pay_to TEXT;
+      ALTER TABLE suppliers ADD COLUMN phone_before TEXT;
+      ALTER TABLE suppliers ADD COLUMN phone_changed_at TEXT;
+      -- Email that pretends to come from somebody the business knows.
+      CREATE TABLE mail_warnings (
+        id TEXT PRIMARY KEY,
+        mail_key TEXT NOT NULL UNIQUE,
+        sender TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        why TEXT NOT NULL,
+        at TEXT NOT NULL,
+        verdict TEXT CHECK (verdict IN ('fraud', 'fine')),
+        decided_by TEXT
+      ) STRICT;
+      CREATE INDEX mail_warnings_sender ON mail_warnings(sender);
+      -- What the AI did and who agreed, each line sealed to the one before. A line can't be
+      -- changed or taken out; only its words can go, when a person is erased.
+      CREATE TABLE ai_receipts (
+        seq INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        body TEXT,
+        body_hash TEXT NOT NULL,
+        hash TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX ai_receipts_at ON ai_receipts(at);
+      CREATE TRIGGER ai_receipts_no_update BEFORE UPDATE ON ai_receipts
+        WHEN NEW.body IS NOT NULL OR NEW.seq <> OLD.seq OR NEW.at <> OLD.at
+          OR NEW.body_hash <> OLD.body_hash OR NEW.hash <> OLD.hash
+        BEGIN SELECT RAISE(ABORT, 'ai_receipts can only grow'); END;
+      CREATE TRIGGER ai_receipts_no_delete BEFORE DELETE ON ai_receipts
+        BEGIN SELECT RAISE(ABORT, 'ai_receipts can only grow'); END;
+      CREATE TABLE ai_receipt_seals (
+        seq INTEGER PRIMARY KEY REFERENCES ai_receipts(seq),
+        at TEXT NOT NULL,
+        public_key TEXT NOT NULL,
+        signature TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE ai_receipt_seals;
+      DROP TABLE ai_receipts;
+      DROP TABLE mail_warnings;
+      ALTER TABLE suppliers DROP COLUMN phone_changed_at;
+      ALTER TABLE suppliers DROP COLUMN phone_before;
+      ALTER TABLE bills DROP COLUMN pay_to;
+      DROP TABLE payee_accounts;
+    `,
+  },
 ];

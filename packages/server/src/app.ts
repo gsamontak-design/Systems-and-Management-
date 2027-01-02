@@ -24,6 +24,7 @@ import {
   recordWhatLeaves,
   stoppable,
   withOtherEngine,
+  withReceipts,
   type ActionRegistry,
   type ChatModel,
   type Ctx,
@@ -198,12 +199,15 @@ export async function startApp(
       ? null
       : stoppable(
           ctx,
-          privately(
+          withReceipts(
             ctx,
-            withOtherEngine(
+            privately(
               ctx,
-              localModel,
-              options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch },
+              withOtherEngine(
+                ctx,
+                localModel,
+                options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch },
+              ),
             ),
           ),
         );

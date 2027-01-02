@@ -440,6 +440,8 @@ export async function checkMailbox(
               replyTo: [...ids(parsed.inReplyTo), ...ids(parsed.references)],
               text: parsed.text ?? '',
               headers: headersOf(parsed),
+              name: parsed.from?.value[0]?.name ?? null,
+              answerTo: parsed.replyTo?.value[0]?.address ?? null,
               to: [...everyAddress(parsed.to), ...everyAddress(parsed.cc)],
               ...(parsed.date === undefined ? {} : { at: parsed.date }),
             },

@@ -275,6 +275,11 @@ export const GUIDES: Guide[] = [
       { path: 'suppliers', title: 'Suppliers', text: 'Who you buy from.' },
       { path: 'bills', title: 'Bills to pay', text: 'What you owe, and when it is due.' },
       {
+        path: 'payment-shield',
+        title: 'Payment shield',
+        text: 'New bank accounts on bills that somebody must check by phone, and emails that pretend to come from people you know.',
+      },
+      {
         path: 'prepaid',
         title: 'Packs and memberships',
         text: 'Visits paid ahead: sell them, and see what is left.',
@@ -433,6 +438,11 @@ export const GUIDES: Guide[] = [
         path: 'what-left',
         title: 'What left this Mac',
         text: 'Every connection SAM made, by day: to whom, why and how much. One switch lets nothing leave for AI, and “Prove it” runs the AI with the Wi-Fi off.',
+      },
+      {
+        path: 'ai-receipts',
+        title: 'AI receipts',
+        text: 'Everything the AI did and who agreed, in a log that can’t be changed, with a report for a customer who complains.',
       },
       {
         path: 'sealed',

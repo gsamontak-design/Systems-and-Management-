@@ -152,6 +152,17 @@ export function hideNumbers(text: string): string {
 
 const escaped = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** The bank accounts written in a text: IBANs, sort code with number, and labelled numbers. */
+export function accountsIn(text: string): string[] {
+  const ibans = [...text.matchAll(IBAN)].flatMap((m) => longest(m[0], isIban) ?? []);
+  const uk = [...text.matchAll(SORT_CODE)].map((m) => m[0]);
+  const labelled = [...text.matchAll(LABELLED)]
+    .filter((m) => BANK.test(m[1] ?? '') && !/^(sort|iban|routing)/i.test(m[1] ?? ''))
+    .map((m) => m[3] ?? '')
+    .filter((v) => v.replace(/\D/g, '').length >= 6 && !DATE.test(v) && !isIban(v));
+  return [...new Set([...ibans, ...uk, ...labelled])];
+}
+
 /** A text as an AI may read it: private numbers and private fields blanked out. */
 export function hidePrivate(ctx: Ctx, text: string): string {
   let out = hideNumbers(text);

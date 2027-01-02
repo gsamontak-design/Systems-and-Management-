@@ -12,6 +12,8 @@ import {
   type SmtpTransport,
 } from '@sam/channels';
 import {
+  doing,
+  signReceipts,
   ratesAutoUpdate,
   refreshRatesIfDue,
   autoBackup,
@@ -519,6 +521,7 @@ const JOBS = {
   moods: { label: 'The AI’s guess at how customers feel in tickets', everyMs: 30_000 },
   updates: { label: 'Looking for a new version of SAM', everyMs: 3_600_000 },
   awake: { label: 'The morning check', everyMs: 60_000 },
+  receipts: { label: 'Signing the log of what the AI did', everyMs: 3_600_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -703,6 +706,7 @@ export function createBackground(
   const active: Record<JobName, () => boolean> = {
     automations: () => true,
     awake: () => true,
+    receipts: () => true,
     mailbox: () => listMailboxes(ctx).some((m) => readMailbox(ctx, m.id)?.imap != null),
     relay: () => getRelayConnection(ctx) !== null,
     stripe: () => stripeStatus(ctx).connected,
@@ -1014,6 +1018,10 @@ export function createBackground(
       if (chatModel !== null) await readNextTicketMood(ctx, chatModel);
     },
     updates: () => options.updates?.daily() ?? Promise.resolve(),
+    receipts: () => {
+      signReceipts(ctx, { daily: true });
+      return Promise.resolve();
+    },
     awake: () => {
       noteAwake(ctx);
       const failing = (Object.keys(JOBS) as JobName[]).filter(
@@ -1038,7 +1046,7 @@ export function createBackground(
     if (s === undefined || s.busy || !active[name]()) return;
     s.busy = true;
     try {
-      await work[name]();
+      await doing(name, null, () => work[name]());
       s.lastError = null;
     } catch (error) {
       s.lastError = message(error);

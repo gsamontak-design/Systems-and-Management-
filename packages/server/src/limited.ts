@@ -1,6 +1,7 @@
 import {
   assertMayTouch,
   assertSameChange,
+  doing,
   can,
   getPendingChange,
   isLimited,
@@ -136,7 +137,7 @@ const ASKS_AI = new Set(['ask', 'askForReport']);
 /** Takes out, or puts back, everything at once: sealed clients would go with it. */
 const ALL_DATA = new Set(
   `backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy startPractice
-   saveDataExport exportDataNow mergeMany`.split(/\s+/),
+   saveDataExport exportDataNow mergeMany exportAiReceipts`.split(/\s+/),
 );
 
 export async function runFor(
@@ -146,8 +147,10 @@ export async function runFor(
   op: Operation,
   args: Args,
   registry: ActionRegistry,
-  run: (ctx: Ctx, args: Args) => unknown,
+  work: (ctx: Ctx, args: Args) => unknown,
 ): Promise<unknown> {
+  // So a receipt of the AI says what it was for, and for whom.
+  const run = (c: Ctx, a: Args) => doing(name, user.name, () => work(c, a));
   if (op.reads === true) {
     return seenBy(ctx, ASKS_AI.has(name) ? asSeenBy(ctx, user, 'ai') : user, (c) => run(c, args));
   }

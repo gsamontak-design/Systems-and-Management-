@@ -918,6 +918,8 @@ export interface ReadReceipt {
   taxCents: Seen<number> | null;
   currency: Seen<string> | null;
   supplierId: string | null;
+  /** The bank account on it. */
+  account: string | null;
 }
 
 /** core's DealPlan: steps shared with the buyer of a deal. */

@@ -145,6 +145,8 @@ import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
 import { OtherPrograms } from './screens/OtherPrograms.js';
 import { Outside } from './screens/Outside.js';
 import { Settings } from './screens/Settings.js';
+import { AiReceipts } from './screens/AiReceipts.js';
+import { PaymentShield } from './screens/PaymentShield.js';
 import { SealedClients, WhatLeft } from './screens/Trust.js';
 import { PracticeBanner, SafeCopies } from './screens/SafeCopies.js';
 import { MoveNote, UpdateBanner, Updates } from './screens/Updates.js';
@@ -400,6 +402,20 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'money',
   },
   { path: 'bills', label: 'Bills to pay', needs: 'bills', hidden: true, group: 'money' },
+  {
+    path: 'payment-shield',
+    label: 'Payment shield',
+    needs: 'paymentChecks',
+    hidden: true,
+    group: 'money',
+  },
+  {
+    path: 'ai-receipts',
+    label: 'AI receipts',
+    needs: 'aiReceipts',
+    hidden: true,
+    group: 'settings',
+  },
   {
     path: 'prepaid',
     label: 'Packs and memberships',
@@ -1033,6 +1049,12 @@ export function App() {
       break;
     case 'updates':
       page = <Updates can={can} />;
+      break;
+    case 'payment-shield':
+      page = <PaymentShield can={can} />;
+      break;
+    case 'ai-receipts':
+      page = <AiReceipts can={can} />;
       break;
     case 'what-left':
       page = <WhatLeft can={can} />;

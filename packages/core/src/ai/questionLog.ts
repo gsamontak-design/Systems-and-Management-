@@ -6,6 +6,7 @@ import { isSamError } from '../errors.js';
 import { askAssistant, type AssistantAnswer, type AssistantOptions } from './assistant.js';
 import type { ChatModel } from './model.js';
 import { hidePrivate } from './private.js';
+import { eraseFromReceipts } from './receiptLog.js';
 import type { WorkStep } from './working.js';
 
 /**
@@ -186,6 +187,7 @@ export function aiRecordsAbout(ctx: Ctx, needles: readonly string[]): Record<str
 /** Removes everything the AI kept that names an erased person. */
 export function eraseAiRecordsAbout(ctx: Ctx, needles: readonly string[]): void {
   if (needles.length === 0) return;
+  eraseFromReceipts(ctx, needles);
   for (const [table, columns] of PLACES) {
     ctx.db
       .prepare(`DELETE FROM ${table} WHERE ${naming(columns, needles)}`)

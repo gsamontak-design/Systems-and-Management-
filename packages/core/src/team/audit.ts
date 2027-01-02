@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ActorKind, Ctx } from '../crm/context.js';
+import { addReceipt, namedIn } from '../ai/receiptLog.js';
 import { parseInput } from '../crm/validation.js';
 import type { Page } from '../crm/pagination.js';
 
@@ -81,6 +82,14 @@ export function audit(ctx: Ctx, input: AuditInput): AuditEntry {
          @object_id, @summary, @details)`,
     )
     .run(row);
+  // What was decided about the AI also goes on its sealed log.
+  if (/^ai[._]/.test(row.action)) {
+    addReceipt(ctx, {
+      kind: 'decision',
+      about: namedIn(ctx, `${row.summary} ${row.details}`),
+      said: row.summary,
+    });
+  }
   return fromRow(row);
 }
 

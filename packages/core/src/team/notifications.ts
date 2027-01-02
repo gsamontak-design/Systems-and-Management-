@@ -39,6 +39,8 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `${who} filled in ${typeof p.formName === 'string' ? `“${p.formName}”` : 'a form'}`,
   'email.replied': (who) => `${who} replied to an email`,
   'mail.assigned': (_who, p) => `${text(p.by, 'Someone')} gave you an email conversation to answer`,
+  'mail.suspicious': (_who, p) =>
+    `Be careful with an email from ${text(p.from, 'somebody')}. ${text(p.why, '')}`,
   'chat.received': (who) => `${who} sent a chat message`,
   'sms.received': (who) => `${who} sent a text`,
   'whatsapp.received': (who) => `${who} sent a WhatsApp message`,

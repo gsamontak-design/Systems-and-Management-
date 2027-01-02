@@ -25,6 +25,8 @@ interface Bill {
   purchaseOrderId: string | null;
   purchaseOrderNumber: number | null;
   paidOn: string | null;
+  payTo: string | null;
+  account: { state: 'trusted' | 'waiting' | 'refused' } | null;
 }
 
 export function Bills({ can }: { can: Can }) {
@@ -53,6 +55,7 @@ export function Bills({ can }: { can: Can }) {
       setSeen({
         payee: r.shop?.value ?? '',
         supplierId: r.supplierId ?? '',
+        payTo: r.account ?? '',
         amount: r.totalCents === null ? '' : (r.totalCents.value / 100).toFixed(2),
       });
     });
@@ -67,6 +70,13 @@ export function Bills({ can }: { can: Can }) {
           <Badge tone="bad">Late</Badge>
         ) : x.dueOn <= dayAfter(today, 7) ? (
           <Badge tone="warn">This week</Badge>
+        ) : null}{' '}
+        {x.paidOn !== null ? null : x.account?.state === 'waiting' ? (
+          <a href="#/payment-shield">
+            <Badge tone="bad">New bank account: call first</Badge>
+          </a>
+        ) : x.account?.state === 'refused' ? (
+          <Badge tone="bad">Don’t pay: not their account</Badge>
         ) : null}
         <div className="muted small">
           {[
@@ -76,6 +86,7 @@ export function Bills({ can }: { can: Can }) {
               ? null
               : `purchase order ${String(x.purchaseOrderNumber)}`,
             x.repeats === null ? null : `every ${x.repeats}`,
+            x.payTo === null ? null : `into ${x.payTo}`,
             x.note,
           ]
             .filter((w) => w !== null)
@@ -84,7 +95,7 @@ export function Bills({ can }: { can: Can }) {
       </span>
       {x.paidOn !== null ? null : (
         <span className="row">
-          {can('payBill') ? (
+          {can('payBill') && (x.account === null || x.account.state === 'trusted') ? (
             <ActionButton
               label="Mark as paid"
               run={() => call('payBill', { id: x.id })}
@@ -160,6 +171,11 @@ export function Bills({ can }: { can: Can }) {
               { key: 'payee', label: 'Or who else gets the money' },
               { key: 'amount', label: 'Amount', type: 'number', required: true },
               { key: 'dueOn', label: 'Due on', type: 'date', required: true },
+              {
+                key: 'payTo',
+                label: 'Bank account on the bill',
+                placeholder: 'IBAN or account number',
+              },
               { key: 'reference', label: 'Their reference' },
               { key: 'category', label: 'Kind of cost', placeholder: 'Rent' },
               {
@@ -190,6 +206,7 @@ export function Bills({ can }: { can: Can }) {
                     payee: b.payee,
                     amount: (b.amountCents / 100).toFixed(2),
                     dueOn: b.dueOn,
+                    payTo: b.payTo ?? '',
                     reference: b.reference ?? '',
                     category: b.category,
                     repeats: b.repeats ?? '',
@@ -202,6 +219,7 @@ export function Bills({ can }: { can: Can }) {
             onSubmit={async (v) => {
               const empty = {
                 supplierId: null,
+                payTo: null,
                 reference: null,
                 repeats: null,
                 purchaseOrderId: null,

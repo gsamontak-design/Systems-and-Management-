@@ -1,15 +1,28 @@
 import {
+  checkAccount,
+  decideMailWarning,
+  exportReceipts,
   lastPlugTest,
+  listAccountChecks,
+  listMailWarnings,
+  listReceipts,
   listSealed,
   nothingLeaves,
   onANetwork,
   pullThePlug,
+  receiptState,
+  SamError,
   sealClient,
   setNothingLeaves,
   unsealClient,
   whatLeft,
+  type User,
 } from '@sam/core';
-import { bool, modelOf, obj, optStr, str, type Operation } from '../opkit.js';
+import { as, bool, Download, modelOf, obj, optStr, str, type Operation } from '../opkit.js';
+
+const onlyOwner = (user: User) => {
+  if (user.role !== 'owner') throw new SamError('FORBIDDEN', 'Only the owner can see this');
+};
 
 /** Proof for what SAM promises: what left this computer, and what never may. */
 export const trustOps: Record<string, Operation> = {
@@ -44,6 +57,38 @@ export const trustOps: Record<string, Operation> = {
         ...(progress === undefined ? {} : { onJob: progress }),
         ...(signal === undefined ? {} : { signal }),
       }),
+  },
+  /** What the AI did and who agreed: only for the owner, since it names every customer. */
+  aiReceipts: {
+    permission: 'manage_team',
+    reads: true,
+    run: (c, a, { user }) => {
+      onlyOwner(user);
+      return { lines: listReceipts(c, as(obj(a, 'period'))), state: receiptState(c) };
+    },
+  },
+  exportAiReceipts: {
+    permission: 'manage_team',
+    run: (c, a, { user }) => {
+      onlyOwner(user);
+      return new Download('ai-receipts.zip', exportReceipts(c, as(obj(a, 'period'))));
+    },
+  },
+
+  // ---- Payment shield ----
+  paymentChecks: {
+    permission: 'configure',
+    reads: true,
+    run: (c) => ({ accounts: listAccountChecks(c), mails: listMailWarnings(c) }),
+  },
+  checkAccount: {
+    permission: 'configure',
+    run: (c, a, { user }) => checkAccount(c, user, str(a, 'id'), obj(a, 'check')),
+  },
+  decideMailWarning: {
+    permission: 'write',
+    run: (c, a, { user }) =>
+      decideMailWarning(c, user.name, str(a, 'id'), bool(a, 'fraud') ? 'fraud' : 'fine'),
   },
   sealedClients: {
     permission: 'manage_team',

@@ -6,12 +6,10 @@ import {
   applyChanges,
   askAssistant,
   assignOwner,
-  audit,
   builtInActions,
   changeLabels,
   createCompany,
   createContact,
-  createCtx,
   createDeal,
   createSegment,
   createTask,
@@ -98,16 +96,15 @@ describe('migration 58', () => {
     );
     contact.run('c1', 'a@x.example', 'assistant', at, at);
     contact.run('c2', 'b@x.example', 'form', at, at);
-    const ctx = createCtx(db);
     db.prepare(
       `INSERT INTO tasks (id, title, status, priority, created_at, updated_at)
        VALUES ('t1', 'Call', 'open', 'normal', ?, ?), ('t2', 'Mine', 'open', 'normal', ?, ?)`,
     ).run(at, at, at, at);
-    audit(ctx, {
-      action: 'ai_change.applied',
-      summary: 'x',
-      details: { tool: 'create_task', result: 't1' },
-    });
+    // As a SAM of that time wrote it.
+    db.prepare(
+      `INSERT INTO audit_log (id, at, actor_kind, action, summary, details)
+       VALUES ('a1', ?, 'system', 'ai_change.applied', 'x', ?)`,
+    ).run(at, JSON.stringify({ tool: 'create_task', result: 't1' }));
     migrateUp(
       db,
       migrations.filter((m) => m.version <= 58),
