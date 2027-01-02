@@ -2,6 +2,7 @@ import { listConnectedApps } from '../ai/connectedApps.js';
 import { otherEngineStatus } from '../ai/otherEngine.js';
 import { slackChatStatus } from '../ai/slackChat.js';
 import { hasHouseKey } from '../companies/registers.js';
+import { hasMapKey } from '../service/visitDrives.js';
 import { hasMailbox } from '../channels/mailboxes.js';
 import { getSmsAccount } from '../channels/smsAccount.js';
 import type { Ctx } from '../crm/context.js';
@@ -362,6 +363,15 @@ const LINES: readonly Line[] = [
     needs: 'A free account with Companies House, and the key it gives you.',
     path: 'new-business',
     on: hasHouseKey,
+  },
+  {
+    id: 'geoapify',
+    name: 'Geoapify',
+    area: 'Your website and other programs',
+    text: 'Works out real driving times between visits. Only where they are goes out.',
+    needs: 'A free account with Geoapify, and the key it gives you.',
+    path: 'visits',
+    on: hasMapKey,
   },
   {
     id: 'live-links',

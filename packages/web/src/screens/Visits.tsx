@@ -141,6 +141,14 @@ export function Visits({ can }: { can: Can }) {
     day: on,
     ...(person === '' ? {} : { userId: person === 'nobody' ? null : person }),
   });
+  const driving = useLoad<Drives | null>('visitDrives', {
+    day: on,
+    ...(person === '' ? {} : { userId: person === 'nobody' ? null : person }),
+  });
+  const reload = () => {
+    list.reload();
+    driving.reload();
+  };
   const fields = useFields(team);
   const action = useAction();
   const jobs = list.data?.jobs ?? [];
@@ -157,7 +165,7 @@ export function Visits({ can }: { can: Can }) {
               : `Order saved. ${String(r.withoutPlace)} without a place on the map come last: set the place on the customer.`,
         );
       })
-      .then(list.reload);
+      .then(reload);
   };
   const swap = (i: number, by: number) => {
     const ids = jobs.map((j) => j.id);
@@ -221,7 +229,7 @@ export function Visits({ can }: { can: Can }) {
                 job: { userId: null, ...v, ...repeatOf(repeat, repeatUntil) },
               });
               setAdding(false);
-              list.reload();
+              reload();
             }}
           />
         </Card>
@@ -244,6 +252,7 @@ export function Visits({ can }: { can: Can }) {
                       .filter((x) => x !== null && x !== '')
                       .join(' · ')}
                   </div>
+                  <DriveNote drive={driving.data?.drives.find((d) => d.id === j.id)} visit={j} />
                 </span>
                 {can('setVisitOrder') ? (
                   <span className="row">
@@ -290,16 +299,169 @@ export function Visits({ can }: { can: Can }) {
           {placed.length < 2 ? null : (
             <>
               <Route visits={placed} />
-              <p className="muted">
-                {distanceText(list.data.km)} from the first to the last, in straight lines. Roads
-                are longer. SAM works this out on this computer and asks no map service.
-              </p>
+              <ErrorNote error={driving.error} />
+              {driving.data === null ? (
+                <p className="muted">
+                  {distanceText(list.data.km)} from the first to the last, in straight lines. Roads
+                  are longer. SAM works this out on this computer and asks no map service.
+                </p>
+              ) : (
+                <p className="muted">
+                  {lengthText(driving.data.minutes)} of driving, {distanceText(driving.data.km)},
+                  with the usual traffic. Powered by{' '}
+                  <a href="https://www.geoapify.com/" target="_blank" rel="noreferrer">
+                    Geoapify
+                  </a>
+                  .
+                </p>
+              )}
             </>
           )}
         </>
       )}
+      {can('saveMapKey') ? <MapKeyCard saved={driving.reload} /> : null}
       <VisitChecklistsCard can={can} />
     </>
+  );
+}
+
+interface Drives {
+  drives: { id: string; minutes: number; km: number; arrives: string | null; late: number }[];
+  minutes: number;
+  km: number;
+}
+const lengthText = (minutes: number) =>
+  minutes < 60
+    ? `${String(minutes)} min`
+    : `${String(Math.floor(minutes / 60))} h ${String(minutes % 60)} min`;
+
+/** The drive to a visit, and whether they make it in time. */
+function DriveNote({
+  drive: d,
+  visit,
+}: {
+  drive: Drives['drives'][number] | undefined;
+  visit: Visit;
+}) {
+  if (d === undefined) return null;
+  return (
+    <div className="small">
+      <span className="muted">
+        {lengthText(d.minutes)} drive from the visit before
+        {d.arrives === null ? '' : `, there at ${d.arrives}`}
+      </span>{' '}
+      {d.late === 0 ? null : (
+        <Badge tone="bad">
+          {lengthText(d.late)} late for {visit.atTime}
+        </Badge>
+      )}
+    </div>
+  );
+}
+
+/** The owner's own key for real driving times. */
+function MapKeyCard({ saved }: { saved: () => void }) {
+  const key = useLoad<{ hasKey: boolean }>('mapKey');
+  const done = () => {
+    key.reload();
+    saved();
+  };
+  return (
+    <Card title="Real driving times">
+      <ErrorNote error={key.error} />
+      {key.data?.hasKey === true ? (
+        <div className="row spread">
+          <span>
+            Your key is saved. Only where the visits are goes to Geoapify, never who is there.
+          </span>
+          <ActionButton label="Forget the key" run={() => call('saveMapKey')} done={done} />
+        </div>
+      ) : (
+        <details>
+          <summary>Use a map service with a free key of your own</summary>
+          <p>
+            SAM then shows the drive to each visit, orders the day by driving time, and finds times
+            someone can really be there. Only where the visits are on the map goes to Geoapify:
+            never a name, an address or what the visit is for. Their free account is enough for
+            about 80 days of six visits, every day.
+          </p>
+          <ol>
+            <li>
+              Open{' '}
+              <a href="https://myprojects.geoapify.com/" target="_blank" rel="noreferrer">
+                Geoapify
+              </a>{' '}
+              and make a free account. It asks for no card.
+            </li>
+            <li>Make a project there, and copy its API key.</li>
+            <li>Paste the key here.</li>
+          </ol>
+          <SpecForm
+            specs={[{ key: 'key', label: 'Geoapify key', type: 'password', required: true }]}
+            submit="Save the key"
+            onSubmit={async (v) => {
+              await call('saveMapKey', v);
+              done();
+            }}
+          />
+        </details>
+      )}
+    </Card>
+  );
+}
+
+/** Times this person can be there that day, to pick from. */
+function FindTime({ visit: v, done }: { visit: Visit; done: () => void }) {
+  const [found, setFound] = useState<{ times: string[]; drives: boolean } | null>(null);
+  const action = useAction();
+  return (
+    <Card title="Find a time">
+      <button
+        type="button"
+        disabled={action.busy}
+        onClick={() => {
+          void action.run(async () => {
+            setFound(
+              await call('visitTimes', {
+                day: v.day,
+                userId: v.userId,
+                minutes: v.minutes,
+                contactId: v.contactId,
+                companyId: v.companyId,
+                exceptId: v.id,
+              }),
+            );
+          });
+        }}
+      >
+        Show when {v.userName ?? 'they'} can be there
+      </button>
+      <ErrorNote error={action.error} />
+      {found === null ? null : found.times.length === 0 ? (
+        <p role="status">No time that day. Choose another day or person.</p>
+      ) : (
+        <>
+          <p className="muted">
+            {found.drives
+              ? 'With the drive from the visit before and to the next one.'
+              : 'Without driving time: SAM needs a place on the map for these visits, and a key for a map service.'}
+          </p>
+          <div className="row wrap">
+            {found.times.map((t) => (
+              <ActionButton
+                key={t}
+                label={t}
+                run={() => call('updateFieldJob', { id: v.id, patch: { atTime: t } })}
+                done={() => {
+                  setFound(null);
+                  done();
+                }}
+              />
+            ))}
+          </div>
+        </>
+      )}
+    </Card>
   );
 }
 
@@ -495,6 +657,9 @@ export function VisitPage({ id, can }: { id: string; can: Can }) {
           {v.details === null ? null : <p className="pre">{v.details}</p>}
         </Card>
       )}
+      {can('updateFieldJob') && v.status === 'planned' && v.userId !== null ? (
+        <FindTime visit={v} done={data.reload} />
+      ) : null}
       <OnMyWay visit={v} can={can} done={data.reload} />
       <VisitChecks visit={v} can={can} done={data.reload} />
       <Card title={`Photos (${String(v.photos.length)})`}>

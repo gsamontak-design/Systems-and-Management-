@@ -14,6 +14,7 @@ const KNOWN: [RegExp, string, string][] = [
   [/(^|\.)stripe\.com$/, 'Stripe', 'Card payments'],
   [/(^|\.)twilio\.com$/, 'Twilio', 'Texts, WhatsApp and calls'],
   [/(^|\.)openstreetmap\.org$|^overpass-api\.de$/, 'OpenStreetMap', 'Finding an address or businesses on the map'],
+  [/(^|\.)geoapify\.com$/, 'Geoapify', 'Driving times between visits'],
   [/(^|\.)frankfurter\.dev$/, 'Frankfurter', 'Exchange rates'],
   [/company-information\.service\.gov\.uk$/, 'Companies House', 'Looking up a company'],
   [/^recherche-entreprises\.api\.gouv\.fr$/, 'The French register', 'Looking for companies in France'],

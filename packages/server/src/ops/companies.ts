@@ -18,11 +18,8 @@ import {
   updateProspect,
   watchCompany,
 } from '@sam/core';
-import { num, optStr, str, type Operation } from '../opkit.js';
+import { num, optStr, str, type Operation, network } from '../opkit.js';
 import { emailTransport } from './marketing.js';
-
-const network = (options: { fetch?: typeof fetch }) =>
-  options.fetch === undefined ? {} : { fetch: options.fetch };
 
 /** Facts about companies from open sources, watching them, finding new ones, and who visited. */
 export const companyOps: Record<string, Operation> = {

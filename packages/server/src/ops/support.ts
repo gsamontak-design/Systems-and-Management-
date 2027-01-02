@@ -18,13 +18,14 @@ import {
   findTicketGroups,
   finishFieldJob,
   getFieldJob,
+  hasMapKey,
   getMileageRate,
   linkTicketGroup,
   listFieldJobs,
   listMajorProblems,
   listPlanRules,
   listTicketTypes,
-  planVisitOrder,
+  planVisitDrives,
   projectTimeline,
   publishStatusPage,
   readTicketMood,
@@ -58,6 +59,9 @@ import {
   useChecklist,
   updateMajorProblem,
   visitsKm,
+  visitDrives,
+  visitTimes,
+  saveMapKey,
   type Ctx,
   type User,
 } from '@sam/core';
@@ -67,6 +71,7 @@ import {
   checked,
   goLive,
   modelOf,
+  network,
   num,
   obj,
   optStr,
@@ -332,10 +337,33 @@ export const supportOps: Record<string, Operation> = {
   },
   planVisitOrder: {
     permission: 'write',
-    run: (c, a) => {
-      const { km, kmBefore, withoutPlace } = planVisitOrder(c, checked(ids, a.ids, 'visits'));
-      return { km, kmBefore, withoutPlace };
+    run: async (c, a, { options }) => {
+      const wanted = checked(ids, a.ids, 'visits');
+      const jobs = wanted.map((id) => getFieldJob(c, id)).filter((j) => j.status !== 'cancelled');
+      const r = await planVisitDrives(c, wanted, jobs, network(options));
+      return { km: r.km, kmBefore: r.kmBefore, withoutPlace: r.withoutPlace };
     },
+  },
+  // Driving times, with the owner's own key for a map service.
+  mapKey: { permission: 'read', reads: true, run: (c) => ({ hasKey: hasMapKey(c) }) },
+  saveMapKey: { permission: 'configure', run: (c, a) => saveMapKey(c, a.key ?? '') },
+  visitDrives: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) =>
+      visitDrives(
+        c,
+        {
+          day: str(a, 'day'),
+          ...(a.userId === undefined ? {} : { userId: optStr(a, 'userId') ?? null }),
+        },
+        network(options),
+      ),
+  },
+  visitTimes: {
+    permission: 'read',
+    reads: true,
+    run: (c, a, { options }) => visitTimes(c, as(a), network(options)),
   },
   addJobPhoto: {
     permission: 'write',

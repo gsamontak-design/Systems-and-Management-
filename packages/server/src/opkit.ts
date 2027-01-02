@@ -141,3 +141,7 @@ export class Download {
     readonly bytes: Buffer,
   ) {}
 }
+
+/** How the app reaches the internet; tests give their own. */
+export const network = (options: { fetch?: typeof fetch }) =>
+  options.fetch === undefined ? {} : { fetch: options.fetch };

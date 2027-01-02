@@ -72,6 +72,14 @@ export * from './service/ticketTogether.js';
 export * from './service/callerChecks.js';
 export * from './service/majorProblems.js';
 export * from './service/fieldJobs.js';
+export {
+  hasMapKey,
+  planVisitDrives,
+  saveMapKey,
+  visitDrives,
+  visitTimes,
+  type VisitDrive,
+} from './service/visitDrives.js';
 export * from './service/visitWork.js';
 export * from './service/visitMessages.js';
 export * from './revenue/textDocuments.js';
