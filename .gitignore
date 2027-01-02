@@ -12,4 +12,5 @@ workspace/
 dist-app/
 dist-mac/
 dist-mac-intel/
+dist-website/
 .engine-cache/

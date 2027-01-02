@@ -6,3 +6,4 @@ package-lock.json
 dist-app
 dist-mac
 dist-mac-intel
+dist-website
