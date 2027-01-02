@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
-import { createContact, createUser, listAudit, type ChatModel } from '@sam/core';
+import { createContact, createUser, initWorkspace, listAudit, type ChatModel } from '@sam/core';
 import { createBackground } from '../src/connections.js';
 import { createNightWatch } from '../src/nightWatch.js';
+import { tempDir } from '../../core/test/helpers.js';
 import { owner } from './kit.js';
 
 it('shows what left, keeps the strict switch for the owner, and seals a client', async () => {
@@ -181,4 +182,37 @@ it('works at night, in the morning, and for the phone', async () => {
   expect(await ok('ourWays')).toMatchObject({ ways: [{ name: 'Open the shop' }], repeated: [] });
   await ok('useOurWay', { id: way.id });
   await ok('deleteOurWay', { id: way.id });
+});
+
+it('hands out the client letter, the customer page, the yearly copy and the buyer file', async () => {
+  const workspace = initWorkspace(tempDir('your data'), { name: 'T' });
+  const { ctx, ok, call, raw } = await owner({ workspace });
+  const size = async (op: string, args: Record<string, unknown>) =>
+    (await (await raw(op, args)).arrayBuffer()).byteLength;
+  const ann = createContact(ctx, { firstName: 'Ann', email: 'a@x.example' });
+  expect(await ok('clientLetter')).toMatchObject({ version: 1, versions: [] });
+  expect(await size('clientLetterPdf', {})).toBeGreaterThan(500);
+  expect(await ok('clientLetter')).toMatchObject({ versions: [{ version: 1 }] });
+
+  expect(await ok('portalOpenFields')).toBeNull();
+  expect(await ok('portalAbout')).toMatchObject({ settings: { on: false }, relayOld: false });
+  expect(await ok('portalAboutOf', { contactId: ann.id, fields: [] })).toMatchObject({ ai: [] });
+  expect(await ok('portalAboutOf', { contactId: ann.id })).toMatchObject({ ai: [] });
+  await ok('savePortalAbout', { settings: { on: true, fields: [] } });
+  expect(await ok('portalOpenFields')).toContain('Email');
+
+  expect(await ok('openCopy')).toMatchObject({ last: null });
+  const made = await ok('makeOpenCopy', { folder: tempDir('out') });
+  expect(made).toMatchObject({ problems: [] });
+  expect(await ok('handover', {})).toMatchObject({ currency: expect.any(String) as string });
+  expect(await size('handoverPdf', { names: false })).toBeGreaterThan(500);
+  expect(await ok('shareHandover', { share: { contactId: ann.id } })).toMatchObject({
+    live: false,
+  });
+
+  createUser(ctx, { email: 'adam@x.example', name: 'Adam', password: 'a long password', role: 'admin' }); // prettier-ignore
+  await ok('login', { email: 'adam@x.example', password: 'a long password' });
+  for (const op of ['handover', 'handoverPdf', 'makeOpenCopy', 'shareHandover']) {
+    expect((await call(op, { names: false, share: {}, folder: '/' })).status).toBe(403);
+  }
 });

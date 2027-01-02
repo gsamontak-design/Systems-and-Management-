@@ -1646,6 +1646,7 @@ function PortalUploads({ contactId, can }: { contactId: string; can: Can }) {
 
 export function PortalCard({ contactId, can }: { contactId: string; can: Can }) {
   const links = useLoad<PortalLink[]>('portalLinks', { contactId });
+  const open = useLoad<string[] | null>(can('portalOpenFields') ? 'portalOpenFields' : null);
   const [note, setNote] = useState<string | null>(null);
   if (links.error !== null) return <ErrorNote error={links.error} />;
   const live = (links.data ?? []).filter(
@@ -1657,6 +1658,11 @@ export function PortalCard({ contactId, can }: { contactId: string; can: Can }) 
         A private link where this customer sees only their own tickets, invoices, quotes, plans and
         the files you tick “In their portal”. They can pay, accept, write to you and send you files.
       </p>
+      {open.data === null ? null : (
+        <p className="muted">
+          They can also read these fields: {open.data.join(', ')}. Your notes are never shown.
+        </p>
+      )}
       <PortalUploads contactId={contactId} can={can} />
       {live.map((l) => (
         <div key={l.id} className="row">

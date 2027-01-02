@@ -73,6 +73,7 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
         { path: 'accounting', label: 'Accounting files', show: can('accounting') },
         { path: 'withdrawals', label: 'Withdrawals', show: can('withdrawals') },
         { path: 'ways-to-pay', label: 'Ways to pay', show: can('payDetails') },
+        { path: 'for-a-buyer', label: 'For a buyer', show: can('shareHandover') },
         { path: 'money-reports', label: 'Tax and profit', show: can('taxReport') },
       ]}
     />

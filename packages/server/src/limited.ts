@@ -137,7 +137,7 @@ const ASKS_AI = new Set(['ask', 'askForReport']);
 /** Takes out, or puts back, everything at once: sealed clients would go with it. */
 const ALL_DATA = new Set(
   `backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy startPractice
-   saveDataExport exportDataNow mergeMany exportAiReceipts`.split(/\s+/),
+   saveDataExport exportDataNow mergeMany exportAiReceipts makeOpenCopy shareHandover`.split(/\s+/),
 );
 
 export async function runFor(

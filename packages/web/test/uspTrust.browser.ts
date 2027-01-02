@@ -1,7 +1,16 @@
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import {
   createBill,
   createContact,
+  createInvoice,
+  defineCustomField,
+  issueInvoice,
+  openCopyState,
+  portalAboutSettings,
+  recordPayment,
+  saveSettings,
   aiTopics,
   createArticle,
   createTicket,
@@ -20,6 +29,7 @@ import {
   noteWayOut,
   type ChatModel,
 } from '@sam/core';
+import { tempDir } from '../../core/test/helpers.js';
 import { startHarness, type Harness } from './harness.js';
 
 /** Proof of what left this computer, the strict switch and sealed clients. */
@@ -168,4 +178,50 @@ it('shows what matters most, asks about promises, and sets up night work', async
   await see(/It starts tonight|It waits|It works now/);
   await shot('usp-night');
   await page.getByLabel('Work at night').click();
+});
+
+it('shows what clients read, makes the yearly copy and the file for a buyer', async () => {
+  const { app, go, page, see, shot } = h;
+  saveSettings(app.ctx, { businessName: 'Bloom', fromName: 'Bloom', fromEmail: 'hi@bloom.example', postalAddress: '1 Market St', defaultCurrency: 'GBP' }); // prettier-ignore
+  defineCustomField(app.ctx, { objectType: 'contact', key: 'size', label: 'Shoe size', type: 'text' }); // prettier-ignore
+  const c = createContact(app.ctx, { firstName: 'Olive', lastName: 'Park', email: 'o@x.example', custom: { size: '42' } }); // prettier-ignore
+  const inv = issueInvoice(app.ctx, createInvoice(app.ctx, { contactId: c.id, lines: [{ name: 'Roses', quantity: 1, unitPrice: 90 }] }).id); // prettier-ignore
+  recordPayment(app.ctx, inv.id, { amount: 90, method: 'cash' });
+
+  await go('clients-see', 'What clients see');
+  await see(/uses AI to find things in our records/);
+  await page.getByLabel('Shoe size').click();
+  await page.getByLabel('Customer', { exact: true }).selectOption({ label: 'Olive Park <o@x.example>' }); // prettier-ignore
+  await see('42');
+  await shot('usp-clients-see');
+  await page.getByRole('button', { name: 'Let customers see this' }).click();
+  await see('customers can see it');
+  expect(portalAboutSettings(app.ctx)).toEqual({ on: true, fields: ['size'] });
+  await go(`contacts/${c.id}`, 'Olive Park');
+  await see(/They can also read these fields: .*Shoe size/);
+
+  await go('copies', 'Copies and old data');
+  const where = page.getByLabel('Where the yearly copy goes');
+  await where.selectOption('other');
+  await page.getByLabel('Folder address').last().fill(tempDir('yearly'));
+  await page.getByRole('button', { name: 'Make the copy' }).click();
+  await see('made and checked');
+  await shot('usp-yearly-copy');
+  const made = openCopyState(app.ctx).last?.into ?? '';
+  // Somebody without SAM: from the first page to the old invoice.
+  const other = await h.phone();
+  await other.goto(pathToFileURL(join(made, '1 Open this first.html')).href);
+  await other.getByRole('link', { name: 'Invoices, quotes and contracts' }).click();
+  await other.getByLabel(/Find a name/).fill('olive 90');
+  await expect.poll(() => other.locator('tbody tr:visible').count()).toBe(1);
+  expect(await other.getByRole('link', { name: `INV-${String(inv.number)}` }).getAttribute('href')).toContain('papers/'); // prettier-ignore
+
+  await go('for-a-buyer', 'For a buyer');
+  await see('Customer A');
+  await page.getByLabel('Show the names of customers').click();
+  await see('Olive Park');
+  await shot('usp-for-a-buyer');
+  await page.getByLabel('Buyer or broker', { exact: true }).selectOption({ label: 'Olive Park <o@x.example>' }); // prettier-ignore
+  await page.getByRole('button', { name: 'Make a private link' }).click();
+  await see(/The PDF is saved/);
 });

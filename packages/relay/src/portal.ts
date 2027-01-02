@@ -50,6 +50,14 @@ export interface PortalView {
   bookings?: { title: string; when: string; where: string | null }[];
   /** Packs and memberships: what is left. */
   prepaid?: { name: string; left: string }[];
+  /** What the business knows about them; only when it lets customers see that. */
+  about?: {
+    details: [string, string][];
+    consents: [string, string][];
+    messages: { from: string; text: string; at: string }[];
+    ai: { on: string; what: string }[];
+    letter: { title: string; parts: { kind?: string; text: string }[] };
+  };
   shortened?: true;
 }
 
@@ -202,6 +210,47 @@ function plans(token: string, view: PortalView): string {
     .join('');
 }
 
+/** What is known about them, and how to have it corrected, removed or sent. */
+function about(token: string, view: PortalView): string {
+  const a = view.about;
+  if (a === undefined) return '';
+  const facts = (rows: [string, string][]) =>
+    `<dl>${rows.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join('')}</dl>`;
+  const who = (from: string) =>
+    from === 'you' ? 'You' : `${escapeHtml(view.businessName)}${from === 'ai' ? ' (AI)' : ''}`;
+  const messages = a.messages
+    .map(
+      (m) =>
+        `<div class="msg${m.from === 'you' ? '' : ' team'}"><span class="m">${who(m.from)}, ${escapeHtml(day(m.at))}</span>\n${escapeHtml(m.text)}</div>`,
+    )
+    .join('');
+  const letter = a.letter.parts
+    .map((p) =>
+      p.kind === 'heading'
+        ? `<h3>${escapeHtml(p.text)}</h3>`
+        : `<p${p.kind === 'note' ? ' class="m"' : ''}>${escapeHtml(p.text)}</p>`,
+    )
+    .join('');
+  return (
+    `<section><h2>What we know about you</h2>${facts(a.details)}` +
+    `<h3>What you agreed to</h3>${facts(a.consents)}` +
+    `<h3>When our AI read about you</h3>` +
+    (a.ai.length === 0
+      ? '<p>It has not.</p>'
+      : `<ul>${a.ai.map((l) => `<li>${escapeHtml(l.on)}: ${escapeHtml(l.what)}</li>`).join('')}</ul>`) +
+    (messages === ''
+      ? ''
+      : `<details><summary>What we wrote to each other</summary>${messages}</details>`) +
+    `<details><summary>${escapeHtml(a.letter.title)}</summary>${letter}</details>` +
+    // Goes the same way as any other request, so it reaches the team as one.
+    `<h3>Ask us to change this</h3><form method="post" action="${token}/new">` +
+    `<label>What should we do?<select name="subject"><option>Please correct what you know about me</option>` +
+    `<option>Please remove what you know about me</option><option>Please send me a copy of what you know about me</option></select></label>` +
+    `<label>Tell us more<textarea name="text" rows="3" maxlength="5000" required></textarea></label>` +
+    `<button type="submit">Send this</button></form></section>`
+  );
+}
+
 /** The whole page (what goes in its body), for a link that was opened. */
 export function portalHtml(token: string, view: PortalView): string {
   const updated = `<p class="m">${escapeHtml(view.businessName)}. Last updated ${escapeHtml(day(view.updatedAt))}. ${view.kind === 'plan' ? 'Changes' : 'New answers'} appear here within a few minutes.</p>`;
@@ -236,6 +285,7 @@ export function portalHtml(token: string, view: PortalView): string {
     money +
     files(token, view) +
     (tickets === '' ? '<p>You have no requests yet.</p>' : tickets) +
+    about(token, view) +
     `<section><h2>Ask something new</h2><form method="post" action="${token}/new">` +
     `<label>Subject<input name="subject" maxlength="300" required></label>` +
     `<label>Your message<textarea name="text" rows="4" maxlength="5000" required></textarea></label>` +

@@ -219,6 +219,7 @@ import { answerOps } from './ops/answers.js';
 import { frontDeskOps } from './ops/frontDesk.js';
 import { officeOps } from './ops/office.js';
 import { portalOps } from './ops/portal.js';
+import { yourDataOps } from './ops/yourData.js';
 import { automationDataOps } from './ops/automationData.js';
 import { businessOps } from './ops/business.js';
 import { regularOps } from './ops/regulars.js';
@@ -435,6 +436,7 @@ export const OPERATIONS: Record<string, Operation> = {
   ...frontDeskOps,
   ...officeOps,
   ...portalOps,
+  ...yourDataOps,
   ...automationDataOps,
   ...automationMoreOps,
   ...emailOps,
@@ -1321,7 +1323,7 @@ export function signedInAt(ctx: Ctx, req: IncomingMessage, door: CameBy['door'])
 const ONLY_HERE = new Set(
   `setup openOutsideDoor connectAiApp setNothingLeaves createApiKey makeAddonKey startPasskey addPasskey startPasskeyLogin passkeyLogin
    backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy startPractice endPractice
-   saveDataExport exportDataNow connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText
+   saveDataExport exportDataNow makeOpenCopy connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText
    saveOwnApp removeOwnApp startOwnAccount ownAccountProgress disconnectOwnAccount
    startOwnLogin finishOwnLogin updates lookForUpdate downloadUpdate setAutoUpdate updateLater
    startUpdateFile addUpdatePart installUpdate setOpenAtLogin setStayAwake`.split(/\s+/),

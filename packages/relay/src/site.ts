@@ -3046,6 +3046,7 @@ async function ownerRoute(
         'withdraw',
         'reviews',
         'helpers',
+        'about',
       ],
     });
   }

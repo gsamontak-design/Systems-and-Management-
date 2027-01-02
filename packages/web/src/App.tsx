@@ -146,6 +146,7 @@ import { OtherPrograms } from './screens/OtherPrograms.js';
 import { Outside } from './screens/Outside.js';
 import { Settings } from './screens/Settings.js';
 import { NightWork, OurWays, Promises } from './screens/Night.js';
+import { ForABuyer, WhatClientsSee } from './screens/YourData.js';
 import { Rehearsal } from './screens/Rehearsal.js';
 import { AiLessons } from './screens/AiLessons.js';
 import { AiReceipts } from './screens/AiReceipts.js';
@@ -419,6 +420,20 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     needs: 'paymentChecks',
     hidden: true,
     group: 'money',
+  },
+  {
+    path: 'for-a-buyer',
+    label: 'For a buyer',
+    needs: 'shareHandover',
+    hidden: true,
+    group: 'money',
+  },
+  {
+    path: 'clients-see',
+    label: 'What clients see',
+    needs: 'portalAbout',
+    hidden: true,
+    group: 'settings',
   },
   { path: 'night', label: 'Night work', needs: 'nightWork', hidden: true, group: 'settings' },
   {
@@ -1084,6 +1099,12 @@ export function App() {
       break;
     case 'payment-shield':
       page = <PaymentShield can={can} />;
+      break;
+    case 'for-a-buyer':
+      page = <ForABuyer can={can} />;
+      break;
+    case 'clients-see':
+      page = <WhatClientsSee can={can} />;
       break;
     case 'night':
       page = <NightWork can={can} />;

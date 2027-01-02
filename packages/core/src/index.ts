@@ -561,3 +561,7 @@ export * from './service/promises.js';
 export * from './ai/topics.js';
 export * from './ai/rehearsal.js';
 export * from './ai/takeAway.js';
+export * from './ai/clientLetter.js';
+export * from './service/portalAbout.js';
+export * from './config/openCopy.js';
+export * from './insights/handover.js';

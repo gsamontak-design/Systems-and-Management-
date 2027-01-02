@@ -23,6 +23,7 @@ import {
   type Receipt,
   type ReceiptBody,
 } from './receiptLog.js';
+import { jobWords } from './jobWords.js';
 
 /**
  * Receipts for what the AI did: every answer of the AI and every yes or no of a person, one
@@ -255,20 +256,6 @@ function sealedFile(ctx: Ctx, c: Chosen, contactId?: string): string {
     1,
   );
 }
-
-/** Words for the jobs people ask about most; any other is said as it is called. */
-const JOBS: Record<string, string> = {
-  ask: 'a question to SAM',
-  answers: 'a website chat',
-  automations: 'an automation',
-  moods: 'reading how a customer feels',
-  details: 'looking for new details in an email',
-  agents: 'an AI agent',
-  applyChanges: 'saving what the AI prepared',
-  decideChange: 'saying yes or no to the AI',
-};
-const jobWords = (job: string) =>
-  JOBS[job] ?? job.replace(/([A-Z])/g, (l) => ` ${l.toLowerCase()}`).trim();
 
 /** A report for a complaint: what the AI did and who agreed, in plain words, as a PDF. */
 function reportPdf(ctx: Ctx, c: Chosen, v: ReceiptPeriod): Buffer {

@@ -299,7 +299,7 @@ export const dataExportDue = (ctx: Ctx): boolean => {
 };
 
 /** The folder, when SAM can save in it; otherwise what is wrong with it. */
-async function checkFolder(folder: string, workspace: Workspace): Promise<void> {
+export async function checkFolder(folder: string, workspace: Workspace): Promise<void> {
   if (!isAbsolute(folder)) {
     throw new SamError('VALIDATION', 'Give the whole address of the folder, starting with /');
   }
@@ -417,6 +417,14 @@ function aboutText(ctx: Ctx, s: Stored, at: string): string {
     '',
   ].join('\n');
 }
+
+/** Every kind of record as one table, for the yearly copy (openCopy.ts). */
+export const recordTables = (ctx: Ctx): { file: string; label: string; csv: string }[] =>
+  kindKeys.map((kind) => ({
+    file: `${kind}.csv`,
+    label: KINDS[kind].label,
+    csv: csv([columnsOf(ctx, kind).map((c) => c.name).join(','), ...rowsOf(ctx, kind).map((r) => r.line)]),
+  })); // prettier-ignore
 
 const busy = new WeakSet();
 

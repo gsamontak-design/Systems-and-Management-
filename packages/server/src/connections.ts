@@ -127,6 +127,7 @@ import {
   collectFormFiles,
   collectPortalUploads,
   latestPortalNews,
+  offerOpenCopy,
   registerReadDocument,
   type Listener,
   type BarcodeReader,
@@ -938,6 +939,7 @@ export function createBackground(
       checkNumbers(ctx);
       makeRenewalDeals(ctx);
       expirePoints(ctx);
+      offerOpenCopy(ctx);
       return Promise.resolve();
     },
     refusals: async () => {
