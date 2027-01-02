@@ -62,7 +62,7 @@ const STATES: Record<State, string> = {
 
 /** Orders and bills that go from one SAM to another, with no typing. */
 export function Partners({ can }: { can: Can }) {
-  const { data, error, reload } = useLoad<Work>('partners');
+  const { data, error, reload } = useLoad<Work>('partnerWork');
   return (
     <>
       <Header title="Firms with SAM" />

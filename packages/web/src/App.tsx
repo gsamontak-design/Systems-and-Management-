@@ -418,7 +418,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   {
     path: 'firms-with-sam',
     label: 'Firms with SAM',
-    needs: 'partners',
+    needs: 'partnerWork',
     hidden: true,
     group: 'money',
   },

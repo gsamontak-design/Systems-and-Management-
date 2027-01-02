@@ -27,7 +27,7 @@ it('another SAM reaches this one through its relay, sealed on the way', async ()
   expect(k.seen.at(-1)?.body).not.toContain('Rosen');
   await pullRelay(k.ctx, k.net);
   const work = await k.call<{ partners: { id: string; status: string; check: string }[] }>(
-    'partners',
+    'partnerWork',
   );
   expect(work.partners).toMatchObject([{ name: 'Rosen', status: 'asked', check: mine.check }]);
   const id = work.partners[0]?.id ?? '';

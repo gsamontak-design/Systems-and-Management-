@@ -85,6 +85,7 @@ export const TRANSLATED = {
   ],
   /** Words these screens take from a list or the server, asked for by hand with say(). */
   also: [
+    'Customer health',
     ...STAGES.map((s) => s.replaceAll('_', ' ')),
     ...['Money in', 'Emails sent', 'Email open rate', 'Email click rate'],
     ...['done', 'skipped'],

@@ -13,7 +13,7 @@ import { obj, str, type Operation } from '../opkit.js';
 
 /** Orders, deliveries and bills from one SAM to another (core/revenue/partners.ts). */
 export const partnerOps: Record<string, Operation> = {
-  partners: { permission: 'read', reads: true, run: (c) => partnerWork(c) },
+  partnerWork: { permission: 'read', reads: true, run: (c) => partnerWork(c) },
   readPartnerCode: {
     permission: 'configure',
     reads: true,
