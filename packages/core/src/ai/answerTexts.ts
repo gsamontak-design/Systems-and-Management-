@@ -1,3 +1,4 @@
+import { sealedFor } from '../security/sealed.js';
 import { asksForPerson, handoverWords, saysThanks } from '../channels/chatAnswers.js';
 import { suppressionReason } from '../channels/consent.js';
 import { MAX_TEXT, sendSms, type SmsTransport } from '../channels/sms.js';
@@ -22,7 +23,9 @@ import { getSettings } from '../settings/settings.js';
 import { guessLanguage } from '../util/languages.js';
 import { aiStopped } from './aiSwitch.js';
 import { answerInWords, type Written } from './answerChats.js';
+import { noteUnsure } from './lessons.js';
 import type { ChatModel } from './model.js';
+import { mayAnswerAlone } from './topics.js';
 import { soundsUpset, translateText, within } from './visitorTalk.js';
 
 /**
@@ -112,7 +115,11 @@ export async function answerTexts(
   let ai = model;
   let problem: unknown;
   for (const a of waitingTexts(ctx)) {
-    if (settled(ctx, a) || ai === null) {
+    if (
+      settled(ctx, a) ||
+      ai === null ||
+      sealedFor(ctx, 'ai', { contactId: conversationRow(ctx, a.conversationId).contact_id })
+    ) {
       finishTextAnswer(ctx, a.id, { status: 'skipped' });
       result.left++;
       continue;
@@ -139,9 +146,12 @@ export async function answerTexts(
       noteSentText(ctx, sent);
       return sent.status === 'sent';
     };
-    const toPerson = async (why: TextHandover) => {
-      handOverText(ctx, a.conversationId, why);
-      if (why === 'unknown') finishTextAnswer(ctx, a.id, { status: 'no_article' });
+    const toPerson = async (why: TextHandover | 'topic') => {
+      handOverText(ctx, a.conversationId, why === 'topic' ? 'unknown' : why);
+      if (why === 'unknown') {
+        noteUnsure(ctx, a.question);
+        finishTextAnswer(ctx, a.id, { status: 'no_article' });
+      }
       result.handedOver++;
       const { contact_id: contactId } = conversationRow(ctx, a.conversationId);
       const business = getSettings(ctx)?.businessName ?? 'the team';
@@ -174,6 +184,8 @@ export async function answerTexts(
           result.left++;
         } else if (written === null || written.answer.includes('{{')) {
           await toPerson('unknown');
+        } else if (!mayAnswerAlone(ctx, written.sources)) {
+          await toPerson('topic');
         } else if (await send(written.answer)) {
           finishTextAnswer(ctx, a.id, {
             status: 'sent',
@@ -196,7 +208,8 @@ export async function answerTexts(
   return result;
 }
 
-const REASONS: Record<TextHandover, string> = {
+const REASONS: Record<TextHandover | 'topic', string> = {
+  topic: 'A customer texted about something you keep for people to answer.',
   customer: 'A customer who texted asks for a person.',
   upset: 'A customer who texted sounds unhappy, so the AI left it to you.',
   unknown: 'A customer texted a question your articles don’t answer.',

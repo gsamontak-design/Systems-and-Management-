@@ -67,6 +67,8 @@ export async function owner(app: AppOptions = {}) {
     name: 'Sam',
     password: 'correct horse battery',
   });
+  // A new business starts with the strict switch on. Most tests here are about what it refuses.
+  await call('setNothingLeaves', { on: false });
   return { ctx, ids, call, ok, base, raw };
 }
 

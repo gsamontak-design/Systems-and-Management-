@@ -4,6 +4,7 @@ import { LateFeeRuleCard } from './MoneyExtras.js';
 import { call, setZone, when, type Backup } from '../api.js';
 import { ActionButton } from '../kit.js';
 import { CurrenciesCard } from '../currency.js';
+import { SpeedCard } from './AiSpeed.js';
 import { Connections, LocalAi } from './Connections.js';
 import { SenderCheckCard } from './EmailExtras.js';
 import { AiStopCard } from './AiControl.js';
@@ -150,6 +151,7 @@ export function Settings({
       {can('safetyCheck') ? <SafetyCard /> : null}
       {can('backups') ? <BackupsCard canRestore={can('restoreBackup')} /> : null}
       <LocalAi />
+      {can('aiSpeed') ? <SpeedCard /> : null}
       <AiStopCard can={can} changed={aiChanged} />
     </>
   );

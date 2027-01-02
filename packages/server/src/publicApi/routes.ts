@@ -399,7 +399,7 @@ export const ONLY_A_PERSON = new Set(
    removeOtherEngine removeSlackChat awayBackup connectables shops ownApps
    socialAccounts letSamPost leadForms updateLeadForm removeLeadForm approveReviewAnswer
    setKeepReviewEmails setConsentCoversAds exportAdList exportAdCustomers
-   dataExport saveDataExport exportDataNow
+   dataExport saveDataExport exportDataNow savePortalAbout clientLetterPdf
    calendarConnection decideCalendarAsk cloudDrives cloudFilesForTeam
    logTargets saveLogTarget deleteLogTarget testLogTarget restartLogTarget sendFirstMessage`.split(
     /\s+/,

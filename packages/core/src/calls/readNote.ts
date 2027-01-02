@@ -1,3 +1,4 @@
+import { assertAiMayRead } from '../security/sealed.js';
 import { z } from 'zod';
 import { assertAiOn } from '../ai/aiSwitch.js';
 import { asData } from '../ai/assistant.js';
@@ -187,6 +188,7 @@ export async function readCallNote(
 ): Promise<CallNote> {
   assertAiOn(ctx);
   const note = getCallNote(ctx, id);
+  assertAiMayRead(ctx, note.contactId);
   if (note.transcript === null) {
     throw new SamError('CONFLICT', 'Write the recording down first, or type what was said');
   }

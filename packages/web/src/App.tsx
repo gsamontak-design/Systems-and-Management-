@@ -145,6 +145,13 @@ import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
 import { OtherPrograms } from './screens/OtherPrograms.js';
 import { Outside } from './screens/Outside.js';
 import { Settings } from './screens/Settings.js';
+import { NightWork, OurWays, Promises } from './screens/Night.js';
+import { ForABuyer, WhatClientsSee } from './screens/YourData.js';
+import { Rehearsal } from './screens/Rehearsal.js';
+import { AiLessons } from './screens/AiLessons.js';
+import { AiReceipts } from './screens/AiReceipts.js';
+import { PaymentShield } from './screens/PaymentShield.js';
+import { SealedClients, WhatLeft } from './screens/Trust.js';
 import { PracticeBanner, SafeCopies } from './screens/SafeCopies.js';
 import { MoveNote, UpdateBanner, Updates } from './screens/Updates.js';
 import { GuidePage } from './screens/Guide.js';
@@ -328,6 +335,14 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'deals', label: 'Deals', needs: 'deals' },
   { path: 'renewals', label: 'Renewals', needs: 'renewals', hidden: true, group: 'deals' },
   { path: 'tasks', label: 'Tasks', needs: 'tasks' },
+  { path: 'promises', label: 'Promises', needs: 'promises', hidden: true, group: 'tasks' },
+  {
+    path: 'our-ways',
+    label: 'How we do things here',
+    needs: 'ourWays',
+    hidden: true,
+    group: 'tasks',
+  },
   { path: 'projects', label: 'Projects', needs: 'projects' },
   { path: 'tickets', label: 'Support', needs: 'tickets' },
   { path: 'inbox', label: 'Team inbox', needs: 'inbox', hidden: true, group: 'tickets' },
@@ -399,6 +414,49 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'money',
   },
   { path: 'bills', label: 'Bills to pay', needs: 'bills', hidden: true, group: 'money' },
+  {
+    path: 'payment-shield',
+    label: 'Payment shield',
+    needs: 'paymentChecks',
+    hidden: true,
+    group: 'money',
+  },
+  {
+    path: 'for-a-buyer',
+    label: 'For a buyer',
+    needs: 'shareHandover',
+    hidden: true,
+    group: 'money',
+  },
+  {
+    path: 'clients-see',
+    label: 'What clients see',
+    needs: 'portalAbout',
+    hidden: true,
+    group: 'settings',
+  },
+  { path: 'night', label: 'Night work', needs: 'nightWork', hidden: true, group: 'settings' },
+  {
+    path: 'rehearsal',
+    label: 'Rehearsal',
+    needs: 'startRehearsal',
+    hidden: true,
+    group: 'settings',
+  },
+  {
+    path: 'ai-lessons',
+    label: 'What the AI learned',
+    needs: 'aiLessons',
+    hidden: true,
+    group: 'settings',
+  },
+  {
+    path: 'ai-receipts',
+    label: 'AI receipts',
+    needs: 'aiReceipts',
+    hidden: true,
+    group: 'settings',
+  },
   {
     path: 'prepaid',
     label: 'Packs and memberships',
@@ -509,6 +567,20 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     path: 'copies',
     label: 'Copies and old data',
     needs: 'awayBackup',
+    hidden: true,
+    group: 'settings',
+  },
+  {
+    path: 'what-left',
+    label: 'What left this Mac',
+    needs: 'whatLeft',
+    hidden: true,
+    group: 'settings',
+  },
+  {
+    path: 'sealed',
+    label: 'Sealed clients',
+    needs: 'sealedClients',
     hidden: true,
     group: 'settings',
   },
@@ -808,6 +880,12 @@ export function App() {
     case 'tasks':
       page = <Tasks can={can} focus={id} />;
       break;
+    case 'promises':
+      page = <Promises can={can} />;
+      break;
+    case 'our-ways':
+      page = <OurWays can={can} />;
+      break;
     case 'projects':
       page = id === undefined ? <Projects can={can} /> : <ProjectPage id={id} can={can} />;
       break;
@@ -1019,6 +1097,33 @@ export function App() {
     case 'updates':
       page = <Updates can={can} />;
       break;
+    case 'payment-shield':
+      page = <PaymentShield can={can} />;
+      break;
+    case 'for-a-buyer':
+      page = <ForABuyer can={can} />;
+      break;
+    case 'clients-see':
+      page = <WhatClientsSee can={can} />;
+      break;
+    case 'night':
+      page = <NightWork can={can} />;
+      break;
+    case 'rehearsal':
+      page = <Rehearsal can={can} />;
+      break;
+    case 'ai-lessons':
+      page = <AiLessons can={can} />;
+      break;
+    case 'ai-receipts':
+      page = <AiReceipts can={can} />;
+      break;
+    case 'what-left':
+      page = <WhatLeft can={can} />;
+      break;
+    case 'sealed':
+      page = <SealedClients can={can} />;
+      break;
     case 'copies':
       page = <SafeCopies can={can} />;
       break;
@@ -1208,6 +1313,15 @@ export function App() {
   );
 }
 
+/** The pages in public/legal, which open without signing in. */
+const LEGAL = [
+  ['terms', 'Terms of use'],
+  ['privacy', 'Privacy notice'],
+  ['your-data', 'What stays and what leaves'],
+  ['data-agreement', 'Data agreement'],
+  ['services', 'Outside services'],
+] as const;
+
 function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -1299,6 +1413,16 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
         </button>
         {setup ? null : <PasskeySignIn onDone={onDone} />}
         {setup ? null : <OwnSignInButtons onDone={onDone} />}
+        <p className="muted small">
+          {LEGAL.map(([page, name], i) => (
+            <span key={page}>
+              {i === 0 ? '' : ' · '}
+              <a href={`/legal/${page}.html`} target="_blank" rel="noreferrer">
+                {name}
+              </a>
+            </span>
+          ))}
+        </p>
       </form>
     </div>
   );

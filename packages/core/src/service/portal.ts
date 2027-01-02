@@ -12,6 +12,12 @@ import { leftWords, listPrepaid } from '../revenue/prepaid.js';
 import { getSettings } from '../settings/settings.js';
 import { formatBookingTime } from './booking.js';
 import { linkedPlans, portalPlans, tickFromBuyer, type PortalPlan } from './dealPlans.js';
+import {
+  keepPortalLetter,
+  portalAbout,
+  portalAboutSettings,
+  type PortalAbout,
+} from './portalAbout.js';
 import { portalInvoices, portalQuotes, type PortalDocument } from './portalDocuments.js';
 import {
   expectPortalUpload,
@@ -151,6 +157,8 @@ export interface PortalView {
   bookings: { title: string; when: string; where: string | null }[];
   /** Packs and memberships: what is left. Relays from before these were added leave them out. */
   prepaid: { name: string; left: string }[];
+  /** What the business knows about them, once the owner lets customers see it. */
+  about?: PortalAbout;
   /** Older things were left out, because the page would be too big. */
   shortened?: true;
 }
@@ -169,9 +177,15 @@ export function fitPortalView(view: PortalView): PortalView {
     quotes: [...view.quotes],
     invoices: [...view.invoices],
     files: [...view.files],
+    ...(view.about === undefined
+      ? {}
+      : { about: { ...view.about, messages: [...view.about.messages] } }),
   };
   while (size(v) > MAX_VIEW_BYTES) {
-    const lists: unknown[][] = [v.tickets, v.quotes, v.invoices, v.files];
+    const lists: unknown[][] = [
+      ...[v.tickets, v.quotes, v.invoices, v.files],
+      v.about?.messages ?? [],
+    ];
     const biggest = lists.reduce((a, b) => (size(b) > size(a) ? b : a));
     if (biggest.length === 0) break;
     biggest.pop();
@@ -222,6 +236,7 @@ export function portalView(ctx: Ctx, contactId: string): PortalView {
     prepaid: listPrepaid(ctx, contact.id)
       .filter((p) => p.status !== 'ended' && p.visits > 0)
       .map((p) => ({ name: p.name, left: leftWords(p) })),
+    ...(portalAboutSettings(ctx).on ? { about: portalAbout(ctx, contact.id) } : {}),
   });
 }
 
@@ -288,6 +303,7 @@ export async function publishPortal(
   const rows = (
     ctx.db.prepare('SELECT * FROM portal_links ORDER BY created_at DESC').all() as Row[]
   ).filter((r) => live(ctx, r));
+  keepPortalLetter(ctx);
   const views = new Map<string, PortalView>();
   const entries: Entry[] = rows.slice(0, 2000).map((r) => {
     const view = views.get(r.contact_id) ?? portalView(ctx, r.contact_id);

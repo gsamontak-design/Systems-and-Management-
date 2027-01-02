@@ -74,6 +74,17 @@ export function sameMeaning(text: string): string[] {
   ];
 }
 
+/** How much of what a text is about (0 to 1) another text also names, in the same or other words. */
+export function sharesMeaning(text: string, other: string): number {
+  const main = mainWords(text).filter((w) => w.length > 2);
+  if (main.length === 0) return 0;
+  const low = other.toLowerCase();
+  return (
+    main.filter((w) => uses(low, w) || sameMeaning(w).some((s) => uses(low, s))).length /
+    main.length
+  );
+}
+
 /** The known word someone meant, or the word itself. `known` holds the index's word stems. */
 function meant(word: string, known: readonly string[]): string {
   const r = root(word);

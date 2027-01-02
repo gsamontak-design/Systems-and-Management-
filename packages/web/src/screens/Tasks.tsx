@@ -1,3 +1,4 @@
+import { TaskTabs } from './Night.js';
 import { useEffect, useState } from 'react';
 import { say } from '../language.js';
 import { call, day, typedTime, type Page, type Task } from '../api.js';
@@ -52,6 +53,7 @@ export function Tasks({
         </select>
         <OwnerFilter team={team} value={whose} onChange={setWhose} />
       </Header>
+      <TaskTabs current="tasks" can={can} />
       {can('createTask') ? (
         <form
           className="row add-row"

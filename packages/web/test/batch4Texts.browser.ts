@@ -57,7 +57,7 @@ const sms: SmsTransport = {
 let answer: unknown = {};
 const model: ChatModel = {
   name: 'fake',
-  chat: () => Promise.resolve({ content: JSON.stringify(answer) } as never),
+  chat: () => Promise.resolve({ content: JSON.stringify(answer), toolCalls: [] }),
 };
 
 let h: Harness;

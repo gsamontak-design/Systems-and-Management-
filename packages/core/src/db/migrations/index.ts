@@ -5617,4 +5617,255 @@ export const migrations: readonly Migration[] = [
       DROP INDEX events_type_recorded;
     `,
   },
+  {
+    version: 95,
+    name: 'what_left_and_sealed',
+    up: `
+      -- What went out of this computer, to whom and how much, added up for each hour.
+      CREATE TABLE outside_calls (
+        hour TEXT NOT NULL,
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        ai INTEGER NOT NULL CHECK (ai IN (0, 1)),
+        times INTEGER NOT NULL DEFAULT 0,
+        sent INTEGER NOT NULL DEFAULT 0,
+        received INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (hour, host, port, reason, ai)
+      ) STRICT;
+      -- Clients whose records only some people, and no outside AI, may see.
+      CREATE TABLE sealed_clients (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT UNIQUE REFERENCES contacts(id) ON DELETE CASCADE,
+        company_id TEXT UNIQUE REFERENCES companies(id) ON DELETE CASCADE,
+        project_id TEXT UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+        ai_may_read INTEGER NOT NULL DEFAULT 0 CHECK (ai_may_read IN (0, 1)),
+        people TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(people)),
+        sealed_by TEXT,
+        created_at TEXT NOT NULL,
+        CHECK ((contact_id IS NOT NULL) + (company_id IS NOT NULL) + (project_id IS NOT NULL) = 1)
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE sealed_clients;
+      DROP TABLE outside_calls;
+    `,
+  },
+  {
+    version: 96,
+    name: 'payment_shield_and_ai_receipts',
+    up: `
+      -- Which bank account each payee is paid into, and who checked a new one by phone.
+      CREATE TABLE payee_accounts (
+        id TEXT PRIMARY KEY,
+        who TEXT NOT NULL,
+        payee TEXT NOT NULL,
+        account TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('trusted', 'waiting', 'refused')),
+        call_number TEXT,
+        checked_by TEXT,
+        spoke_to TEXT,
+        checked_at TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (who, account)
+      ) STRICT;
+      ALTER TABLE bills ADD COLUMN pay_to TEXT;
+      ALTER TABLE suppliers ADD COLUMN phone_before TEXT;
+      ALTER TABLE suppliers ADD COLUMN phone_changed_at TEXT;
+      -- Email that pretends to come from somebody the business knows.
+      CREATE TABLE mail_warnings (
+        id TEXT PRIMARY KEY,
+        mail_key TEXT NOT NULL UNIQUE,
+        sender TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        why TEXT NOT NULL,
+        at TEXT NOT NULL,
+        verdict TEXT CHECK (verdict IN ('fraud', 'fine')),
+        decided_by TEXT
+      ) STRICT;
+      CREATE INDEX mail_warnings_sender ON mail_warnings(sender);
+      -- What the AI did and who agreed, each line sealed to the one before. A line can't be
+      -- changed or taken out; only its words can go, when a person is erased.
+      CREATE TABLE ai_receipts (
+        seq INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        body TEXT,
+        body_hash TEXT NOT NULL,
+        hash TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX ai_receipts_at ON ai_receipts(at);
+      CREATE TRIGGER ai_receipts_no_update BEFORE UPDATE ON ai_receipts
+        WHEN NEW.body IS NOT NULL OR NEW.seq <> OLD.seq OR NEW.at <> OLD.at
+          OR NEW.body_hash <> OLD.body_hash OR NEW.hash <> OLD.hash
+        BEGIN SELECT RAISE(ABORT, 'ai_receipts can only grow'); END;
+      CREATE TRIGGER ai_receipts_no_delete BEFORE DELETE ON ai_receipts
+        BEGIN SELECT RAISE(ABORT, 'ai_receipts can only grow'); END;
+      CREATE TABLE ai_receipt_seals (
+        seq INTEGER PRIMARY KEY REFERENCES ai_receipts(seq),
+        at TEXT NOT NULL,
+        public_key TEXT NOT NULL,
+        signature TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE ai_receipt_seals;
+      DROP TABLE ai_receipts;
+      DROP TABLE mail_warnings;
+      ALTER TABLE suppliers DROP COLUMN phone_changed_at;
+      ALTER TABLE suppliers DROP COLUMN phone_before;
+      ALTER TABLE bills DROP COLUMN pay_to;
+      DROP TABLE payee_accounts;
+    `,
+  },
+  {
+    version: 97,
+    name: 'what_the_ai_learns',
+    up: `
+      -- What the AI drafted next to what a person sent, without names, numbers and addresses.
+      CREATE TABLE ai_drafts (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('ticket', 'chat', 'mail')),
+        record_id TEXT,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        question TEXT NOT NULL,
+        draft TEXT,
+        sent TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX ai_drafts_record ON ai_drafts(kind, record_id);
+      CREATE INDEX ai_drafts_contact ON ai_drafts(contact_id);
+      CREATE INDEX ai_drafts_at ON ai_drafts(created_at);
+      -- How a person changed a draft, to notice when it is the same each time.
+      CREATE TABLE ai_changes (
+        draft_id TEXT NOT NULL REFERENCES ai_drafts(id) ON DELETE CASCADE,
+        what TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        PRIMARY KEY (what, draft_id)
+      ) STRICT;
+      CREATE INDEX ai_changes_draft ON ai_changes(draft_id);
+      -- Rules a person said yes to. One that is changed or deleted keeps its dates. An empty
+      -- rule is a no to "always do this?".
+      CREATE TABLE ai_lessons (
+        id TEXT PRIMARY KEY,
+        rule TEXT NOT NULL,
+        what TEXT,
+        by_name TEXT,
+        created_at TEXT NOT NULL,
+        ended_at TEXT
+      ) STRICT;
+      -- Questions the business's own texts and records don't answer.
+      CREATE TABLE ai_unsure (
+        id TEXT PRIMARY KEY,
+        question TEXT NOT NULL,
+        at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE ai_unsure;
+      DROP TABLE ai_lessons;
+      DROP TABLE ai_changes;
+      DROP TABLE ai_drafts;
+    `,
+  },
+  {
+    version: 98,
+    name: 'rehearsal',
+    up: `
+      -- Questions customers really asked, answered again by the AI to compare. Never sent.
+      CREATE TABLE rehearsal_items (
+        id TEXT PRIMARY KEY,
+        record TEXT NOT NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        asked_at TEXT NOT NULL,
+        question TEXT NOT NULL,
+        before TEXT NOT NULL CHECK (json_valid(before)),
+        real_answer TEXT NOT NULL,
+        answer TEXT,
+        sources TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(sources)),
+        topic TEXT,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'done')),
+        mark TEXT CHECK (mark IN ('same', 'better', 'worse', 'wrong'))
+      ) STRICT;
+      CREATE INDEX rehearsal_items_contact ON rehearsal_items(contact_id);
+    `,
+    down: `DROP TABLE rehearsal_items;`,
+  },
+  {
+    version: 99,
+    name: 'night_and_morning',
+    up: `
+      -- What the business promised customers, and what they promised.
+      CREATE TABLE promises (
+        id TEXT PRIMARY KEY,
+        by TEXT NOT NULL CHECK (by IN ('us', 'them')),
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        record TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        sentence TEXT NOT NULL,
+        what TEXT NOT NULL CHECK (what IN ('quote', 'invoice', 'file', 'call', 'pay', 'other')),
+        said_at TEXT NOT NULL,
+        due_on TEXT,
+        status TEXT NOT NULL CHECK (status IN ('asked', 'open', 'kept', 'no')),
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        closed_by TEXT,
+        closed_at TEXT,
+        UNIQUE (message_id, sentence)
+      ) STRICT;
+      CREATE INDEX promises_contact ON promises(contact_id);
+      CREATE INDEX promises_status ON promises(status, due_on);
+      CREATE INDEX promises_task ON promises(task_id);
+
+      -- Which customers the AI still has to read at night: 1 changed, 2 the others, 0 read.
+      CREATE TABLE night_reads (
+        contact_id TEXT PRIMARY KEY REFERENCES contacts(id) ON DELETE CASCADE,
+        waiting INTEGER NOT NULL DEFAULT 0 CHECK (waiting IN (0, 1, 2)),
+        read_at TEXT
+      ) STRICT;
+      CREATE INDEX night_reads_waiting ON night_reads(waiting) WHERE waiting > 0;
+
+      -- What night work found, with its proof. The key keeps one put away from coming back.
+      CREATE TABLE night_findings (
+        id TEXT PRIMARY KEY,
+        key TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        proof TEXT NOT NULL,
+        path TEXT NOT NULL,
+        cents INTEGER NOT NULL DEFAULT 0,
+        currency TEXT,
+        record_id TEXT,
+        found_at TEXT NOT NULL,
+        put_away_at TEXT
+      ) STRICT;
+      CREATE INDEX night_findings_contact ON night_findings(contact_id);
+      CREATE INDEX night_findings_open ON night_findings(found_at) WHERE put_away_at IS NULL;
+
+      -- What people did with a line of the morning list, so the next one is ordered better.
+      CREATE TABLE morning_marks (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        line TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        useful INTEGER NOT NULL CHECK (useful IN (0, 1)),
+        at TEXT NOT NULL,
+        PRIMARY KEY (user_id, line)
+      ) STRICT;
+
+      -- How things are done here, written down from work that repeats.
+      CREATE TABLE our_ways (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        steps TEXT NOT NULL CHECK (json_valid(steps)),
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE UNIQUE INDEX our_ways_name ON our_ways(lower(name));
+    `,
+    down: `
+      DROP TABLE our_ways;
+      DROP TABLE morning_marks;
+      DROP TABLE night_findings;
+      DROP TABLE night_reads;
+      DROP TABLE promises;
+    `,
+  },
 ];

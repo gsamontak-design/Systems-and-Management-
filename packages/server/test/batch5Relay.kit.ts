@@ -89,6 +89,8 @@ export async function appWithRelay(o: { old?: boolean; newsMs?: number } = {}) {
     return body.result as T;
   };
   await call('setup', { email: 'ann@b.example', name: 'Ann', password: PASSWORD });
+  // A new business starts with the strict switch on. Most tests here are about what it refuses.
+  await call('setNothingLeaves', { on: false });
   const business = {
     businessName: 'Bloom',
     fromName: 'Bloom',

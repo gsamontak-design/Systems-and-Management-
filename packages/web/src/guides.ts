@@ -173,6 +173,26 @@ export const GUIDES: Guide[] = [
     ],
   },
   {
+    path: 'promises',
+    title: 'Promises',
+    about: 'What you said you would do, and what customers said they would do.',
+    steps: [
+      'SAM finds promises in emails, texts and chats by itself.',
+      'Press Yes to make a task with that day, or No promise.',
+      'When a customer is late, press Write a friendly note, read it and send it.',
+    ],
+  },
+  {
+    path: 'our-ways',
+    title: 'How we do things here',
+    about: 'The steps of work you do often, for everybody and for new people.',
+    steps: [
+      'SAM shows what you did three times or more. Press Draft the steps.',
+      'Correct them and save.',
+      'Press Make a task of it to have the steps to tick off.',
+    ],
+  },
+  {
     path: 'projects',
     title: 'Projects',
     about: 'Work with several steps for one customer, such as a job you won.',
@@ -274,6 +294,16 @@ export const GUIDES: Guide[] = [
       { path: 'stock', title: 'Stock', text: 'How many you have, and when to order more.' },
       { path: 'suppliers', title: 'Suppliers', text: 'Who you buy from.' },
       { path: 'bills', title: 'Bills to pay', text: 'What you owe, and when it is due.' },
+      {
+        path: 'payment-shield',
+        title: 'Payment shield',
+        text: 'New bank accounts on bills that somebody must check by phone, and emails that pretend to come from people you know.',
+      },
+      {
+        path: 'for-a-buyer',
+        title: 'For a buyer',
+        text: 'What somebody asks before they buy a business: income, customers without names, contracts and what is missing.',
+      },
       {
         path: 'prepaid',
         title: 'Packs and memberships',
@@ -428,6 +458,41 @@ export const GUIDES: Guide[] = [
         path: 'browser-add-on',
         title: 'Browser add-on',
         text: 'Saves a person from an email or a website to SAM with one click.',
+      },
+      {
+        path: 'what-left',
+        title: 'What left this Mac',
+        text: 'Every connection SAM made, by day: to whom, why and how much. One switch lets nothing leave for AI, and “Prove it” runs the AI with the Wi-Fi off.',
+      },
+      {
+        path: 'clients-see',
+        title: 'What clients see',
+        text: 'A page for clients on how you use AI, and “What we know about you” in their portal.',
+      },
+      {
+        path: 'night',
+        title: 'Night work',
+        text: 'What SAM reads and prepares while nobody works, and what it found.',
+      },
+      {
+        path: 'rehearsal',
+        title: 'Rehearsal',
+        text: 'The AI answers questions you already answered, next to your own answers. Nothing is sent.',
+      },
+      {
+        path: 'ai-lessons',
+        title: 'What the AI learned',
+        text: 'The corrections your team makes, turned into rules you say yes to, and the questions the AI was not sure about.',
+      },
+      {
+        path: 'ai-receipts',
+        title: 'AI receipts',
+        text: 'Everything the AI did and who agreed, in a log that can’t be changed, with a report for a customer who complains.',
+      },
+      {
+        path: 'sealed',
+        title: 'Sealed clients',
+        text: 'Clients no AI and no outside app may read, and whom only the people you choose can find.',
       },
       {
         path: 'places',

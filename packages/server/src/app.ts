@@ -21,8 +21,11 @@ import {
   isSamError,
   privately,
   reachSettings,
+  recordWhatLeaves,
   stoppable,
   withOtherEngine,
+  withLine,
+  withReceipts,
   type ActionRegistry,
   type ChatModel,
   type Ctx,
@@ -34,6 +37,7 @@ import type { ReadFileVault } from './diskEncryption.js';
 import { listen } from './listen.js';
 import { askAboutNewerData, askForKey } from './unlockPage.js';
 import { createStaysOn } from './staysOn.js';
+import { createNightWatch } from './nightWatch.js';
 import { createUpdates, type UpdateParts } from './updates.js';
 import { createPractice, type Practice } from './practice.js';
 import type { AppOptions } from './api.js';
@@ -159,6 +163,8 @@ export async function startApp(
   }
   if (store !== undefined) protectSecrets(db, store);
   const ctx = createCtx(db);
+  // From here on, whatever goes out of this computer is on the page “What left this Mac”.
+  const stopRecording = recordWhatLeaves(ctx);
   tellAboutRecoveryCode(ctx);
   const engine =
     options.model === null || options.localAi === undefined
@@ -193,14 +199,19 @@ export async function startApp(
   const model =
     localModel === null
       ? null
-      : stoppable(
-          ctx,
-          privately(
+      : withLine(
+          stoppable(
             ctx,
-            withOtherEngine(
+            withReceipts(
               ctx,
-              localModel,
-              options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch },
+              privately(
+                ctx,
+                withOtherEngine(
+                  ctx,
+                  localModel,
+                  options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch },
+                ),
+              ),
             ),
           ),
         );
@@ -213,6 +224,7 @@ export async function startApp(
     app: options.updates?.app?.path ?? null,
     mac: options.updates !== undefined && process.platform === 'darwin',
   });
+  const night = createNightWatch({ stepAside: () => model?.stepAside() });
   const release = options.updates?.app?.release;
   const background = createBackground(ctx, {
     ...(updates === undefined ? {} : { updates }),
@@ -222,6 +234,7 @@ export async function startApp(
     ...(options.onError === undefined ? {} : { onError: (_job, e) => options.onError?.(e) }),
     deps: { ...options.deps, ...(listener === undefined ? {} : { listener }) },
     workspace,
+    night,
   });
   const registry = options.registry ?? background.registry;
   const practice = createPractice({
@@ -243,6 +256,7 @@ export async function startApp(
       workspace,
       ...(updates === undefined ? {} : { updates }),
       staysOn,
+      night,
       ...(release === undefined
         ? {}
         : {
@@ -282,6 +296,7 @@ export async function startApp(
     await listen(server, at, options.portTries);
   } catch (error) {
     if (retry !== null) clearInterval(retry);
+    stopRecording();
     db.close();
     throw error;
   }
@@ -319,6 +334,7 @@ export async function startApp(
         void outside.stop();
         server.closeAllConnections();
         server.close(() => {
+          stopRecording();
           db.close();
           void (engine?.stop() ?? Promise.resolve()).then(resolve);
         });

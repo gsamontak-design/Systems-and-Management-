@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ChatModel } from '@sam/core';
+import { listUsers, setNothingLeaves, type ChatModel } from '@sam/core';
 import type { ConnectionDeps } from '../../server/src/connections.js';
 import { startApp, type RunningApp } from '../../server/src/app.js';
 import { tempDir } from '../../core/test/helpers.js';
@@ -212,6 +212,9 @@ export async function startHarness(
   await page.getByLabel('Password').fill('correct horse battery');
   await page.getByRole('button', { name: 'Create account' }).click();
   await see('Hottest leads');
+  // A new business starts with the strict switch on. Most tests are about what it refuses.
+  const me = listUsers(app.ctx)[0];
+  if (me !== undefined) setNothingLeaves(app.ctx, me, false);
   return {
     app,
     page,

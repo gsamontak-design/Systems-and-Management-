@@ -91,12 +91,21 @@ export function cashFlow(ctx: Ctx): CashFlow {
     const day = on < today ? today : on;
     if (day <= last && cents !== 0) lines.push({ on: day, label, cents, path });
   };
+  const said = new Map(
+    ctx.db
+      .prepare(
+        "SELECT contact_id, max(due_on) FROM promises WHERE by = 'them' AND what = 'pay' AND status = 'open' AND due_on >= ? GROUP BY contact_id",
+      )
+      .raw()
+      .all(today) as [string, string][],
+  );
   const payDay = (due: string, contactId: string | null) =>
     addDays(due, late.by.get(contactId ?? '') ?? late.all);
 
   const open = listInvoices(ctx, { status: 'open' });
   for (const i of open) {
-    const day = payDay(i.dueDate ?? today, i.contactId);
+    // The day they said they would pay, else when they usually do.
+    const day = said.get(i.contactId ?? '') ?? payDay(i.dueDate ?? today, i.contactId);
     // Later than usual already: hope for next week, not for today.
     add(
       day < today ? addDays(today, 7) : day,

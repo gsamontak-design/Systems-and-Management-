@@ -1,3 +1,4 @@
+import { sealedFor } from '../security/sealed.js';
 import { chatMessages, getChat } from '../channels/chat.js';
 import {
   answersAlone,
@@ -28,7 +29,9 @@ import { aiStopped } from './aiSwitch.js';
 import { asData } from './assistant.js';
 import { visitorTurn, type Turn } from './askVisitors.js';
 import { businessFacts, tidyWriting } from './guard.js';
+import { noteUnsure } from './lessons.js';
 import type { ChatModel } from './model.js';
+import { mayAnswerAlone } from './topics.js';
 import {
   askJson,
   DATA_RULE,
@@ -145,6 +148,8 @@ export async function translateChats(ctx: Ctx, model: ChatModel, chatId?: string
        WHERE m.direction = 'in' AND (m.team_text IS NULL OR (m.team_text = '' AND c.id = ?)) AND c.language IS NOT NULL
          AND c.language <> ? AND c.status = 'open' AND (? IS NULL OR c.id = ?)
          AND m.id NOT IN (SELECT message_id FROM chat_files)
+         AND NOT EXISTS (SELECT 1 FROM sealed_clients s WHERE s.ai_may_read = 0 AND (s.contact_id = c.contact_id
+           OR s.company_id = (SELECT company_id FROM contacts WHERE id = c.contact_id)))
        ORDER BY m.created_at DESC LIMIT ?`,
     )
     .all(chatId ?? null, mine, chatId ?? null, chatId ?? null, chatId === undefined ? 3 : 20) as {
@@ -352,6 +357,7 @@ function settled(ctx: Ctx, a: AiAnswer): boolean {
 
 /** Nothing in the articles: say so and offer a person; the second time in a row, get one. */
 function sayUnknown(ctx: Ctx, a: AiAnswer, turn: Turn | null = null): void {
+  noteUnsure(ctx, a.question);
   setAnswerStatus(ctx, a.id, 'no_article');
   const before = ctx.db
     .prepare(
@@ -400,7 +406,8 @@ export async function answerChats(
     }
     const settings = getAiAnswers(ctx);
     const alone = answersAlone(settings);
-    if (ai === null || !settings.on || aiStopped(ctx) !== null) {
+    const sealed = sealedFor(ctx, 'ai', { contactId: getChat(ctx, a.chatId).contactId });
+    if (ai === null || !settings.on || aiStopped(ctx) !== null || sealed) {
       answerWithoutAi(ctx, a);
       result.without++;
       continue;
@@ -430,12 +437,20 @@ export async function answerChats(
     if (!now.on || aiStopped(ctx) !== null) {
       answerWithoutAi(ctx, a);
       result.without++;
+    } else if (written !== null && answersAlone(now) && !mayAnswerAlone(ctx, written.sources)) {
+      // The owner keeps this topic for people: one is asked for, with the AI's answer ready.
+      handOver(ctx, a.chatId, 'ai');
+      saveSuggestion(ctx, a.id, written);
+      result.suggested++;
     } else if (turn !== null && answersAlone(now)) {
       takeTurn(ctx, a, turn, written);
       result.answered++;
     } else if (written === null) {
       if (answersAlone(now)) sayUnknown(ctx, a);
-      else setAnswerStatus(ctx, a.id, 'no_article');
+      else {
+        noteUnsure(ctx, a.question);
+        setAnswerStatus(ctx, a.id, 'no_article');
+      }
       result.unknown++;
     } else {
       saveSuggestion(ctx, a.id, written);

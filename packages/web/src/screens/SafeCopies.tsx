@@ -4,6 +4,7 @@ import { ActionButton } from '../kit.js';
 import { Badge, Card, Empty, ErrorNote, Field, Header, useAction, useLoad } from '../ui.js';
 import { SettingsTabs } from './Admin.js';
 import { DataFilesCard } from './DataFiles.js';
+import { OpenCopyCard } from './YourData.js';
 import { FolderPicker } from './FolderPicker.js';
 import { SampleOffer } from './Start.js';
 
@@ -442,6 +443,7 @@ export function SafeCopies({ can }: { can: Can }) {
         <>
           <AwayCard canChange={can('saveAwayBackup')} />
           {can('bringBackCopy') ? <BringBackCard /> : null}
+          {can('openCopy') ? <OpenCopyCard can={can} /> : null}
           {can('dataExport') ? <DataFilesCard /> : null}
           {can('retention') ? <RetentionCard /> : null}
           {can('startPractice') ? <PracticeCard /> : null}

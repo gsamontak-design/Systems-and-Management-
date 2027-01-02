@@ -1,3 +1,4 @@
+import { accountsIn } from '../ai/private.js';
 import { z } from 'zod';
 import { documentFacts } from '../ai/documentFacts.js';
 import type { ChatModel } from '../ai/model.js';
@@ -228,6 +229,8 @@ export interface ReadReceipt extends ReceiptFacts {
   readable: boolean;
   /** A supplier with the shop's name. */
   supplierId: string | null;
+  /** The bank account on it, for a bill. */
+  account: string | null;
 }
 
 /** Reads a receipt. Nothing is saved. */
@@ -254,6 +257,7 @@ export async function readReceipt(
     ...facts,
     readable,
     supplierId: listSuppliers(ctx).find((s) => s.name.toLowerCase() === shop)?.id ?? null,
+    account: accountsIn(lines.join('\n'))[0] ?? null,
   };
 }
 

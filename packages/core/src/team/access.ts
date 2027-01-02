@@ -96,6 +96,18 @@ function special(me: string, hidden: readonly string[]): Record<string, string> 
     ai_agent_runs: '0',
     ai_tests: '0',
     ai_memories: '0',
+    ai_drafts: '0',
+    night_findings: '0',
+    night_reads: '0',
+    morning_marks: `t.user_id = ${me}`,
+    rehearsal_items: '0',
+    ai_changes: '0',
+    ai_unsure: '0',
+    ai_receipts: '0',
+    ai_receipt_seals: '0',
+    outside_calls: '0',
+    payee_accounts: '0',
+    mail_warnings: '0',
     ai_questions: `t.user_id = ${me}`,
     sample_records: '0',
     // The business's own Google and Microsoft accounts, and what SAM wrote in its calendar.
@@ -179,8 +191,89 @@ interface ForeignKey {
   table: string;
 }
 
+/** Who a connection is covered for. */
+export type Seer = Pick<User, 'id' | 'sees' | 'team' | 'hiddenFields' | 'sealedOut'>;
+/** Somebody who sees everything; with sealed clients taken out, what an AI sees. */
+export const EVERYTHING: Seer = { id: '', sees: 'all', team: null, hiddenFields: [] };
+
+/** Tables where a sealed client shows as words, not as a link. */
+const WORDS_IN: Record<string, string> = {
+  audit_log: "t.summary || ' ' || t.details || ' ' || coalesce(t.object_id, '')",
+  pending_changes: "t.summary || ' ' || t.args",
+  ai_questions: "t.question || ' ' || t.answer || ' ' || t.changes || ' ' || t.work",
+  suppressions: 't.address',
+  record_changes: 't.record_id',
+};
+
+/**
+ * Makes temp.shut_<table> for the sealed clients and everything that hangs from them, directly
+ * or not. Returns, for each table, what a row must pass to show.
+ */
+function shutOut(
+  db: Db,
+  sealedOut: readonly string[],
+  tables: ReadonlySet<string>,
+  links: ReadonlyMap<string, ForeignKey[]>,
+): Map<string, string> {
+  const rules = new Map<string, string>();
+  if (sealedOut.length === 0) return rules;
+  const own = (kind: string) =>
+    `SELECT ${kind}_id FROM main.sealed_clients WHERE ${kind}_id IS NOT NULL AND id IN (${list([...sealedOut])})`;
+  const roots: Record<string, string> = {
+    contacts: own('contact'),
+    companies: own('company'),
+    projects: own('project'),
+  };
+  const shut = new Set(Object.keys(roots));
+  for (let before = -1; before !== shut.size;) {
+    before = shut.size;
+    for (const [t, keys] of links) {
+      if (t !== 'sealed_clients' && !ROWS_STAY.has(t) && keys.some((k) => shut.has(k.table))) {
+        shut.add(t);
+      }
+    }
+  }
+  const made = new Set<string>();
+  const make = (table: string): void => {
+    if (made.has(table)) return;
+    made.add(table);
+    const refs = (links.get(table) ?? []).filter((k) => shut.has(k.table) && k.table !== table);
+    for (const k of refs) make(k.table);
+    const where = [
+      ...(roots[table] === undefined ? [] : [`t.id IN (${roots[table]})`]),
+      ...refs.map((k) => `t.${k.from} IN (SELECT id FROM temp.shut_${k.table})`),
+    ];
+    const columns = db.pragma(`main.table_xinfo(${table})`) as Column[];
+    const id = columns.some((c) => c.name === 'id') ? 't.id' : 't.rowid';
+    db.exec(
+      `CREATE TEMP VIEW shut_${table} AS SELECT t.rowid AS row, ${id} AS id FROM main.${table} t WHERE ${where.join(' OR ')}`,
+    );
+    rules.set(table, `t.rowid NOT IN (SELECT row FROM temp.shut_${table})`);
+  };
+  for (const table of shut) make(table);
+  // Their ids, names and addresses, for logs that only hold words.
+  db.exec(`CREATE TEMP TABLE shut_words AS SELECT lower(w) AS w FROM (
+      SELECT id AS w FROM temp.shut_contacts UNION SELECT id FROM temp.shut_companies
+      UNION SELECT id FROM temp.shut_projects UNION SELECT id FROM temp.shut_deals
+      UNION SELECT id FROM temp.shut_tickets UNION SELECT id FROM temp.shut_invoices
+      UNION SELECT email FROM main.contacts WHERE id IN (SELECT id FROM temp.shut_contacts)
+      UNION SELECT phone FROM main.contacts WHERE id IN (SELECT id FROM temp.shut_contacts)
+      UNION SELECT trim(coalesce(first_name, '') || ' ' || coalesce(last_name, '')) FROM main.contacts WHERE id IN (SELECT id FROM temp.shut_contacts)
+      UNION SELECT name FROM main.companies WHERE id IN (SELECT id FROM temp.shut_companies)
+      UNION SELECT name FROM main.projects WHERE id IN (SELECT id FROM temp.shut_projects)
+    ) WHERE length(w) >= 3`);
+  for (const [table, words] of Object.entries(WORDS_IN)) {
+    if (!tables.has(table)) continue;
+    const rule = `NOT EXISTS (SELECT 1 FROM temp.shut_words s WHERE instr(lower(${words}), s.w) > 0)`;
+    rules.set(table, [rules.get(table), rule].filter(Boolean).join(' AND '));
+  }
+  // The list of what is sealed gives the names away.
+  rules.set('sealed_clients', `t.id NOT IN (${list([...sealedOut])})`);
+  return rules;
+}
+
 /** Covers the tables of an open connection with what `user` may see. */
-function cover(db: Db, user: User): void {
+function cover(db: Db, user: Seer): void {
   const people = listUsers({ db } as Ctx).filter(
     (u) => u.id === user.id || (user.sees === 'team' && user.team !== null && u.team === user.team),
   );
@@ -206,6 +299,9 @@ function cover(db: Db, user: User): void {
     [...tables].map((t) => [t, db.pragma(`main.foreign_key_list(${t})`) as ForeignKey[]]),
   );
   const all = special(quote(user.id), hidden);
+  const shut = shutOut(db, user.sealedOut ?? [], tables, links);
+  const open = (table: string, where: string) =>
+    shut.has(table) ? `(${where}) AND ${shut.get(table) ?? ''}` : where;
   const rules: Record<string, string> = everything
     ? {
         record_changes: all.record_changes ?? '0',
@@ -261,7 +357,7 @@ function cover(db: Db, user: User): void {
     }
     const id = columns.some((c) => c.name === 'id') ? 't.id' : 't.rowid';
     db.exec(
-      `CREATE TEMP VIEW seen_${table} AS SELECT t.rowid AS row, ${id} AS id FROM main.${table} t WHERE ${where}`,
+      `CREATE TEMP VIEW seen_${table} AS SELECT t.rowid AS row, ${id} AS id FROM main.${table} t WHERE ${open(table, where)}`,
     );
     busy.delete(table);
     done.add(table);
@@ -321,15 +417,18 @@ function cover(db: Db, user: User): void {
         'contact_merges',
         'enrollment_steps',
         ...Object.keys(rules),
+        ...shut.keys(),
       ])
-    : new Set([...covered, ...Object.keys(rules)].filter((t) => tables.has(t)));
+    : new Set([...covered, ...Object.keys(rules), ...shut.keys()].filter((t) => tables.has(t)));
   // Copies of whole records and filled-in texts: nothing in them says which part is hidden.
   const copies = hidden.length > 0 ? ['contact_merges', 'enrollment_steps', 'ai_agent_runs'] : [];
   // The special rules look at the views of contacts, so those come first.
   const order = [...toCover].sort((a, b) => Number(a in rules) - Number(b in rules));
   if (everything) {
     for (const t of ['contacts', 'companies', 'deals']) {
-      db.exec(`CREATE TEMP VIEW seen_${t} AS SELECT rowid AS row, id FROM main.${t}`);
+      db.exec(
+        `CREATE TEMP VIEW seen_${t} AS SELECT t.rowid AS row, t.id AS id FROM main.${t} t WHERE ${open(t, '1')}`,
+      );
     }
   }
   for (const table of order) {
@@ -337,8 +436,11 @@ function cover(db: Db, user: User): void {
       copies.includes(table) ||
       (['notes', 'call_notes'].includes(table) && hidden.includes('notes'))
         ? '0'
-        : (rules[table] ?? (everything ? '1' : `t.rowid IN (SELECT row FROM temp.seen_${table})`));
-    view(table, rule, masked(table));
+        : (rules[table] ??
+          (everything || !covered.has(table)
+            ? '1'
+            : `t.rowid IN (SELECT row FROM temp.seen_${table})`));
+    view(table, open(table, rule), masked(table));
   }
 }
 
@@ -347,16 +449,20 @@ export function isLimited(user: Pick<User, 'sees' | 'hiddenFields'>): boolean {
   return user.sees !== 'all' || user.hiddenFields.length > 0;
 }
 
+/** The same, also counting a sealed client that is kept from them. */
+export const seesPart = (user: Pick<Seer, 'sees' | 'hiddenFields' | 'sealedOut'>): boolean =>
+  isLimited(user) || (user.sealedOut ?? []).length > 0;
+
 /**
  * Runs `work` with a ctx that sees only what `user` may see. For someone who sees everything
  * it is the ctx itself. The special connection is closed when the work is done.
  */
 export async function seenBy<T>(
   ctx: Ctx,
-  user: User,
+  user: Seer,
   work: (ctx: Ctx) => T | Promise<T>,
 ): Promise<T> {
-  if (!isLimited(user)) return work(ctx);
+  if (!seesPart(user)) return work(ctx);
   const db = coveredDatabase(ctx, user);
   try {
     return await work({ ...ctx, db });
@@ -368,8 +474,8 @@ export async function seenBy<T>(
 }
 
 /** The same for work that is done at once (the MCP tools). */
-export function seenByNow<T>(ctx: Ctx, user: User, work: (ctx: Ctx) => T): T {
-  if (!isLimited(user)) return work(ctx);
+export function seenByNow<T>(ctx: Ctx, user: Seer, work: (ctx: Ctx) => T): T {
+  if (!seesPart(user)) return work(ctx);
   const db = coveredDatabase(ctx, user);
   try {
     return work({ ...ctx, db });
@@ -380,7 +486,7 @@ export function seenByNow<T>(ctx: Ctx, user: User, work: (ctx: Ctx) => T): T {
   }
 }
 
-function coveredDatabase(ctx: Ctx, user: User): Db {
+function coveredDatabase(ctx: Ctx, user: Seer): Db {
   // Without a file (tests), a copy. The app always has one.
   const db = ctx.db.memory ? new Database(ctx.db.serialize()) : openDatabase(ctx.db.name);
   try {
@@ -408,7 +514,9 @@ function hiddenIds(ctx: Ctx, limited: Ctx, ids: string[]): Set<string> {
   if (ids.length === 0) return out;
   const views = (
     limited.db
-      .prepare("SELECT name FROM temp.sqlite_master WHERE type = 'view' AND name NOT GLOB 'seen_*'")
+      .prepare(
+        "SELECT name FROM temp.sqlite_master WHERE type = 'view' AND name NOT GLOB 'seen_*' AND name NOT GLOB 'shut_*'",
+      )
       .pluck()
       .all() as string[]
   ).filter((t) => (ctx.db.pragma(`table_xinfo(${t})`) as Column[]).some((c) => c.name === 'id'));

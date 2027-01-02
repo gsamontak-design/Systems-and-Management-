@@ -1,3 +1,5 @@
+import { assertMayLeaveForAi, nothingLeaves } from './strictAi.js';
+import { forOutsideAi } from '../security/wayOut.js';
 import { z } from 'zod';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { normalizePhone } from '../crm/normalize.js';
@@ -116,7 +118,7 @@ const countSince = (ctx: Ctx, since: string, way?: WebWay) =>
 export function webStatus(ctx: Ctx): WebStatus {
   const { web, wikipedia, monthlyMax } = reachSettings(ctx);
   return {
-    on: web,
+    on: web && !nothingLeaves(ctx),
     hasKey: readSecret(ctx, BRAVE_KEY) !== null,
     wikipedia,
     monthlyMax,
@@ -388,14 +390,26 @@ async function readAnswer(
  * Looks something up. `whole` is the ordinary connection: every customer counts for what may not
  * go out, and it is where the note of what was sent is kept.
  */
-export async function lookUpWeb(
+export function lookUpWeb(
   whole: Ctx,
   model: ChatModel | null,
   input: unknown,
   deps: PublicFetchDeps = {},
 ): Promise<WebAnswer> {
+  return forOutsideAi('Looking something up on the web for the AI', () =>
+    lookUp(whole, model, input, deps),
+  );
+}
+
+async function lookUp(
+  whole: Ctx,
+  model: ChatModel | null,
+  input: unknown,
+  deps: PublicFetchDeps,
+): Promise<WebAnswer> {
   const v = parseInput(lookupSchema, input, 'question');
   assertAiOn(whole);
+  assertMayLeaveForAi(whole, 'looking something up on the web');
   const status = webStatus(whole);
   if (!status.on) {
     throw new SamError(

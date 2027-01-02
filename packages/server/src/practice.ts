@@ -47,7 +47,7 @@ export const NOT_IN_PRACTICE = new Set(
    saveLogTarget restartLogTarget testLogTarget
    connectApp refreshConnectedApp saveCalendarFeeds aiDownload getSpeechLanguage
    backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy saveRetention
-   saveDataExport exportDataNow
+   saveDataExport exportDataNow makeOpenCopy shareHandover
    updates lookForUpdate downloadUpdate setAutoUpdate updateLater startUpdateFile addUpdatePart
    installUpdate
    startPractice endPractice setAddressLookup

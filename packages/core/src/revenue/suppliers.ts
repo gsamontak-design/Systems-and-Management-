@@ -91,6 +91,12 @@ export function updateSupplier(ctx: Ctx, id: string, patch: UpdateSupplierInput)
          updated_at = ? WHERE id = ?`,
     )
     .run(next.name, next.email, next.phone, next.website, next.notes, archivedAt, at, id);
+  if (next.phone !== before.phone) {
+    // The payment shield calls the number from before (payShield.ts).
+    ctx.db
+      .prepare('UPDATE suppliers SET phone_before = ?, phone_changed_at = ? WHERE id = ?')
+      .run(before.phone, at, id);
+  }
   return getSupplier(ctx, id);
 }
 

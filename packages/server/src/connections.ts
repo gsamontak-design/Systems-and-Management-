@@ -12,6 +12,13 @@ import {
   type SmtpTransport,
 } from '@sam/channels';
 import {
+  doing,
+  findPromises,
+  nightSettings,
+  nightStep,
+  rehearseNext,
+  retestRehearsal,
+  signReceipts,
   ratesAutoUpdate,
   refreshRatesIfDue,
   autoBackup,
@@ -120,6 +127,7 @@ import {
   collectFormFiles,
   collectPortalUploads,
   latestPortalNews,
+  offerOpenCopy,
   registerReadDocument,
   type Listener,
   type BarcodeReader,
@@ -197,6 +205,7 @@ import { createHookReplies } from './hookReplies.js';
 import { pushPortal } from './portalPush.js';
 import { readersOf } from './readers.js';
 import type { Updates } from './updates.js';
+import type { NightWatch } from './nightWatch.js';
 
 /**
  * The business's own accounts (mailbox, Twilio, Stripe), the local AI's setup, and the work
@@ -519,6 +528,10 @@ const JOBS = {
   moods: { label: 'The AI’s guess at how customers feel in tickets', everyMs: 30_000 },
   updates: { label: 'Looking for a new version of SAM', everyMs: 3_600_000 },
   awake: { label: 'The morning check', everyMs: 60_000 },
+  promises: { label: 'Finding promises in emails, texts and chats', everyMs: 60_000 },
+  night: { label: 'Night work', everyMs: 5_000 },
+  rehearsal: { label: 'Rehearsing AI answers on past questions', everyMs: 5_000 },
+  receipts: { label: 'Signing the log of what the AI did', everyMs: 3_600_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
 
@@ -554,6 +567,8 @@ export function createBackground(
     workspace?: Workspace;
     /** New versions of SAM. */
     updates?: Updates;
+    /** Whether the Mac is free for night work. */
+    night?: NightWatch;
   },
 ): Background {
   const deps = options.deps ?? {};
@@ -703,6 +718,10 @@ export function createBackground(
   const active: Record<JobName, () => boolean> = {
     automations: () => true,
     awake: () => true,
+    receipts: () => true,
+    promises: () => true,
+    night: () => nightSettings(ctx).on,
+    rehearsal: () => chatModel !== null && aiStopped(ctx) === null && spare(),
     mailbox: () => listMailboxes(ctx).some((m) => readMailbox(ctx, m.id)?.imap != null),
     relay: () => getRelayConnection(ctx) !== null,
     stripe: () => stripeStatus(ctx).connected,
@@ -920,6 +939,7 @@ export function createBackground(
       checkNumbers(ctx);
       makeRenewalDeals(ctx);
       expirePoints(ctx);
+      offerOpenCopy(ctx);
       return Promise.resolve();
     },
     refusals: async () => {
@@ -1014,6 +1034,30 @@ export function createBackground(
       if (chatModel !== null) await readNextTicketMood(ctx, chatModel);
     },
     updates: () => options.updates?.daily() ?? Promise.resolve(),
+    promises: () => {
+      findPromises(ctx);
+      return Promise.resolve();
+    },
+    night: async () => {
+      const free = { power: true, quiet: true };
+      const around = (await options.night?.around()) ?? free;
+      // Somebody may sit down at the Mac while the AI reads: look again every few seconds.
+      const look = setInterval(() => void options.night?.around(), 4000);
+      try {
+        await nightStep(ctx, aiStopped(ctx) === null ? chatModel : null, around);
+      } finally {
+        clearInterval(look);
+      }
+    },
+    rehearsal: async () => {
+      if (chatModel === null) return;
+      retestRehearsal(ctx, chatModel.name);
+      await rehearseNext(ctx, chatModel);
+    },
+    receipts: () => {
+      signReceipts(ctx, { daily: true });
+      return Promise.resolve();
+    },
     awake: () => {
       noteAwake(ctx);
       const failing = (Object.keys(JOBS) as JobName[]).filter(
@@ -1038,7 +1082,7 @@ export function createBackground(
     if (s === undefined || s.busy || !active[name]()) return;
     s.busy = true;
     try {
-      await work[name]();
+      await doing(name, null, () => work[name]());
       s.lastError = null;
     } catch (error) {
       s.lastError = message(error);

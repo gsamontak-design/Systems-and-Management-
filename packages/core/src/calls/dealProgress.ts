@@ -1,3 +1,4 @@
+import { sealedFor } from '../security/sealed.js';
 import { z } from 'zod';
 import { asData } from '../ai/assistant.js';
 import { stripThinking, type ChatModel } from '../ai/model.js';
@@ -129,6 +130,7 @@ export async function noticeProgress(
   from: Pick<Proposal, 'noteId' | 'eventId' | 'contactId'> & { dealId: string; text: string },
 ): Promise<'none' | 'proposed' | 'moved'> {
   const deal = getDeal(ctx, from.dealId);
+  if (sealedFor(ctx, 'ai', deal)) return 'none';
   const { stages } = getPipeline(ctx, deal.pipelineId);
   const at = stages.findIndex((s) => s.id === deal.stageId);
   if (stages[at]?.outcome !== 'open') return 'none';

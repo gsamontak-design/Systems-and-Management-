@@ -1,3 +1,4 @@
+import { eraseFromReceipts } from '../ai/receiptLog.js';
 import { aiRecordsAbout, eraseAiRecordsAbout } from '../ai/questionLog.js';
 import { SamError } from '../errors.js';
 import { marketingSuppression, suppressErased, suppressionReason } from '../channels/consent.js';
@@ -503,6 +504,7 @@ export function eraseContact(
     }
     eraseFromAgents(ctx, inAgents);
     eraseAiRecordsAbout(ctx, namedAs(ctx, contact));
+    eraseFromReceipts(ctx, [id]);
     // The activity log keeps who did what and when, but entries about the person lose their
     // details; changes the AI asked for about them lose theirs too (and no longer wait).
     const needles = [id, ...about];

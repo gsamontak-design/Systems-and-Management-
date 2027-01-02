@@ -82,6 +82,7 @@ describe('AI helpers', () => {
       articles: [{ title: 'Refunds', slug: 'refunds' }],
       files: [],
       warnings: [],
+      unsure: null,
     });
     expect(prompt()).toContain('never quote them');
     expect(prompt()).toContain('We refund wilted flowers');

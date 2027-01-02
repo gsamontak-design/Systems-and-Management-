@@ -1,3 +1,4 @@
+import { SEALED_FROM_AI, sealedFor } from '../security/sealed.js';
 import { z } from 'zod';
 import { findTeamMember, nextLeadOwner } from '../crm/owners.js';
 import { territoryOwner } from '../crm/territories.js';
@@ -78,13 +79,33 @@ export interface ActionDefinition<P extends z.ZodType = z.ZodType> {
   check?: (ctx: Ctx, params: z.output<P>) => string | null;
 }
 
+/** Steps that hand something to another company's app or to any address. */
+const TO_OTHER_APPS =
+  /^(web_request|sheets_add_row|notion_add_page|airtable_add_record|(slack|teams|discord)_message)$/;
+
+/** A sealed client's details go to no other app, and to the AI only where the owner allows it. */
+function assertNotSealed(ac: ActionContext, name: string): void {
+  if (TO_OTHER_APPS.test(name) && sealedFor(ac.ctx, 'outside', { contactId: ac.contactId })) {
+    throw new StopRun('This client is sealed, so nothing about them goes to other apps');
+  }
+  if (name.startsWith('ai_') && sealedFor(ac.ctx, 'ai', { contactId: ac.contactId })) {
+    throw new StopRun(SEALED_FROM_AI);
+  }
+}
+
 export class ActionRegistry {
   private readonly actions = new Map<string, ActionDefinition>();
 
   register<P extends z.ZodType>(action: ActionDefinition<P>): this {
     if (this.actions.has(action.name))
       throw new Error(`Action "${action.name}" is already registered`);
-    this.actions.set(action.name, action);
+    this.actions.set(action.name, {
+      ...action,
+      run: (ac, params) => {
+        assertNotSealed(ac, action.name);
+        return action.run(ac, params as z.output<P>);
+      },
+    } as ActionDefinition);
     return this;
   }
 

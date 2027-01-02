@@ -87,7 +87,7 @@ function withoutNames(ctx: Ctx, text: string): string {
 }
 
 /** A sample without anything about anyone: names, addresses, links and numbers are blanked. */
-const anonymous = (ctx: Ctx, sample: string): string =>
+export const anonymous = (ctx: Ctx, sample: string): string =>
   withoutNames(
     ctx,
     hideNumbers(sample)

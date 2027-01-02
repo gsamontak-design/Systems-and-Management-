@@ -150,6 +150,11 @@ import {
   aiStopped,
   reachSettings,
   assertAiOn,
+  noteDraft,
+  noteSealedOpened,
+  noteSent,
+  noteUnsure,
+  setNothingLeaves,
   updateWorkflow,
   listWorkflowVersions,
   restoreWorkflowVersion,
@@ -176,6 +181,8 @@ import {
   type Session,
   type User,
   type Workspace,
+  type DraftKind,
+  type ReplyDraft,
 } from '@sam/core';
 import type { Connections } from './connections.js';
 import type { ReadFileVault } from './diskEncryption.js';
@@ -212,6 +219,7 @@ import { answerOps } from './ops/answers.js';
 import { frontDeskOps } from './ops/frontDesk.js';
 import { officeOps } from './ops/office.js';
 import { portalOps } from './ops/portal.js';
+import { yourDataOps } from './ops/yourData.js';
 import { automationDataOps } from './ops/automationData.js';
 import { businessOps } from './ops/business.js';
 import { regularOps } from './ops/regulars.js';
@@ -244,6 +252,11 @@ import { socialOps } from './ops/social.js';
 import { ownAccountOps } from './ops/ownAccounts.js';
 import { outsideOps } from './ops/outside.js';
 import { updateOps } from './ops/updates.js';
+import { trustOps } from './ops/trust.js';
+import { learningOps } from './ops/learning.js';
+import { nightOps } from './ops/night.js';
+import type { NightWatch } from './nightWatch.js';
+import { rehearsalOps } from './ops/rehearsal.js';
 import type { StaysOnSwitches } from './staysOn.js';
 import type { Updates } from './updates.js';
 import type { Outside } from './outside.js';
@@ -276,6 +289,8 @@ export interface AppOptions {
   workspace?: Workspace;
   /** New versions of SAM (only in the running app). */
   updates?: Updates;
+  /** Whether the Mac is free for night work (only in the running app). */
+  night?: NightWatch;
   /** Opening at login and staying awake (only in the running app). */
   staysOn?: StaysOnSwitches;
   /** Which SAM this is, and where to ask for help (only in the running app). */
@@ -308,6 +323,13 @@ export interface AppOptions {
 
 const COOKIE = 'sam_session';
 const OUTSIDE_COOKIE = '__Host-sam_outside';
+
+/** Keeps the AI's draft, to learn from what is sent, and counts what it could not answer. */
+function noted(c: Ctx, kind: DraftKind, id: string, r: ReplyDraft): ReplyDraft {
+  noteDraft(c, kind, id, r.draft);
+  if (r.unsure !== null) noteUnsure(c, r.unsure);
+  return r;
+}
 
 const replySchema = z
   .object({
@@ -414,6 +436,7 @@ export const OPERATIONS: Record<string, Operation> = {
   ...frontDeskOps,
   ...officeOps,
   ...portalOps,
+  ...yourDataOps,
   ...automationDataOps,
   ...automationMoreOps,
   ...emailOps,
@@ -442,6 +465,10 @@ export const OPERATIONS: Record<string, Operation> = {
   ...easeOps,
   ...smallTeamOps,
   ...logOps,
+  ...trustOps,
+  ...learningOps,
+  ...nightOps,
+  ...rehearsalOps,
   // ---- You and the business ----
   me: {
     permission: 'read',
@@ -589,7 +616,7 @@ export const OPERATIONS: Record<string, Operation> = {
   },
   replyToTicket: {
     permission: 'write',
-    run: (c, a, { user, options }) => {
+    run: async (c, a, { user, options }) => {
       const r = replySchema.safeParse(obj(a, 'reply'));
       if (!r.success) throw new SamError('VALIDATION', 'A reply needs a body');
       checkSolving(c, str(a, 'id'), r.data.status, user);
@@ -599,7 +626,7 @@ export const OPERATIONS: Record<string, Operation> = {
           throw new SamError('CONFLICT', `${newer} Nothing was sent. Look first, or send anyway.`);
         }
       }
-      return answerTicket(
+      const sent = await answerTicket(
         c,
         str(a, 'id'),
         {
@@ -613,6 +640,8 @@ export const OPERATIONS: Record<string, Operation> = {
           social: options.fetch === undefined ? {} : { fetch: options.fetch },
         },
       );
+      if (r.data.internal !== true) noteSent(c, 'ticket', str(a, 'id'), r.data.body);
+      return sent;
     },
   },
 
@@ -949,17 +978,35 @@ export const OPERATIONS: Record<string, Operation> = {
   draftTicketReply: {
     permission: 'read',
     reads: true,
-    run: (c, a, { options }) => draftTicketReply(c, model(options), str(a, 'id')),
+    run: async (c, a, { options, whole }) =>
+      noted(
+        whole ?? c,
+        'ticket',
+        str(a, 'id'),
+        await draftTicketReply(c, model(options), str(a, 'id')),
+      ),
   },
   draftChatReply: {
     permission: 'read',
     reads: true,
-    run: (c, a, { options }) => draftChatReply(c, model(options), str(a, 'id')),
+    run: async (c, a, { options, whole }) =>
+      noted(
+        whole ?? c,
+        'chat',
+        str(a, 'id'),
+        await draftChatReply(c, model(options), str(a, 'id')),
+      ),
   },
   draftMailReply: {
     permission: 'read',
     reads: true,
-    run: (c, a, { options }) => draftMailReply(c, model(options), str(a, 'id')),
+    run: async (c, a, { options, whole }) =>
+      noted(
+        whole ?? c,
+        'mail',
+        str(a, 'id'),
+        await draftMailReply(c, model(options), str(a, 'id')),
+      ),
   },
   summarizeContact: {
     permission: 'read',
@@ -1240,6 +1287,9 @@ export async function performOperation(
     assertNotOverwriting(c, user, name, args);
     return op.run(c, a, { user, options, registry, ...more, whole: acting });
   });
+  if (name === 'contact' || name === 'company' || name === 'project') {
+    noteSealedOpened(acting, name, String(args.id));
+  }
   if (op.reads !== true) {
     audit(acting, {
       action: `app.${name}`,
@@ -1271,9 +1321,9 @@ export function signedInAt(ctx: Ctx, req: IncomingMessage, door: CameBy['door'])
  * or putting other data in its place.
  */
 const ONLY_HERE = new Set(
-  `setup openOutsideDoor connectAiApp createApiKey makeAddonKey startPasskey addPasskey startPasskeyLogin passkeyLogin
+  `setup openOutsideDoor connectAiApp setNothingLeaves createApiKey makeAddonKey startPasskey addPasskey startPasskeyLogin passkeyLogin
    backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy startPractice endPractice
-   saveDataExport exportDataNow connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText
+   saveDataExport exportDataNow makeOpenCopy connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText
    saveOwnApp removeOwnApp startOwnAccount ownAccountProgress disconnectOwnAccount
    startOwnLogin finishOwnLogin updates lookForUpdate downloadUpdate setAutoUpdate updateLater
    startUpdateFile addUpdatePart installUpdate setOpenAtLogin setStayAwake`.split(/\s+/),
@@ -1296,6 +1346,7 @@ export async function handleApi(
     throw new HttpError(405, 'Use POST');
   }
   checkBrowserSafety(req, outside);
+  if (req.headers['x-sam-here'] === '1') options.night?.someoneWorks();
   if (outside && ONLY_HERE.has(name)) {
     throw new HttpError(403, 'For safety, that only works at SAM’s own computer.');
   }
@@ -1310,6 +1361,8 @@ export async function handleApi(
       name: str(args, 'name'),
       password: str(args, 'password'),
     });
+    // A new business starts with the strict switch on; the owner can turn it off.
+    setNothingLeaves(home, owner, true);
     const s = login(home, owner.email, str(args, 'password'));
     res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
     sendJson(res, 200, { user: s.user });

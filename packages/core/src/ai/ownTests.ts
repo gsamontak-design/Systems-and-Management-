@@ -1,3 +1,5 @@
+import { asSeenBy } from '../security/sealed.js';
+import { EVERYTHING, seenBy } from '../team/access.js';
 import { z } from 'zod';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
@@ -115,7 +117,9 @@ export async function runAiTest(
   options: { registry?: ActionRegistry } = {},
 ): Promise<AiTest> {
   const test = getAiTest(ctx, id);
-  const answer = await askAssistant(ctx, model, test.question, options);
+  const answer = await seenBy(ctx, asSeenBy(ctx, EVERYTHING, 'ai'), (c) =>
+    askAssistant(c, model, test.question, options),
+  );
   const text = [answer.reply, ...answer.changes.map((c) => c.summary)].join('\n');
   const missing = missingFrom(text, test.expects);
   ctx.db

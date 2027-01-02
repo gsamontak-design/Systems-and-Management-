@@ -136,6 +136,11 @@ const rank = (s: LifecycleStage) => (s === 'other' ? -1 : LIFECYCLE_STAGES.index
 
 /** Tables whose rows simply point at a contact (no one-per-contact rule), moved on merge. */
 const CONTACT_LINKS = [
+  'ai_drafts',
+  'promises',
+  'night_reads',
+  'night_findings',
+  'rehearsal_items',
   'cloud_links',
   'identities',
   'discord_people',
@@ -220,6 +225,8 @@ export function mergeContacts(ctx: Ctx, primaryId: string, duplicateId: string):
       'text_campaign_people',
       'referrals',
       'referral_partners',
+      // A sealed client stays sealed, whichever of the two was.
+      'sealed_clients',
     ]) {
       ctx.db
         .prepare(`UPDATE OR IGNORE ${table} SET contact_id = ? WHERE contact_id = ?`)
@@ -420,7 +427,7 @@ export function mergeCompanies(ctx: Ctx, primaryId: string, duplicateId: string)
       ctx.db.prepare(`UPDATE ${table} SET company_id = ? WHERE company_id = ?`).run(p.id, d.id);
     }
     ctx.db.prepare('UPDATE companies SET parent_id = ? WHERE parent_id = ?').run(p.id, d.id);
-    for (const table of ['map_places', 'company_facts', 'company_watches']) {
+    for (const table of ['map_places', 'company_facts', 'company_watches', 'sealed_clients']) {
       ctx.db
         .prepare(`UPDATE OR IGNORE ${table} SET company_id = ? WHERE company_id = ?`)
         .run(p.id, d.id);

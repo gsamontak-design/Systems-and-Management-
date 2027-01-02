@@ -16,6 +16,7 @@ import { findUserByEmail } from '../team/users.js';
 import { suppress, unsubscribe } from './consent.js';
 import { neverSaveList } from './mailboxes.js';
 import { isNeverSaved } from './neverSaved.js';
+import { warnAboutMail } from './fraudCheck.js';
 
 /**
  * Email that arrives in the business's own mailbox (read with IMAP). SAM looks for three
@@ -37,6 +38,10 @@ export interface IncomingEmail {
   at?: Date;
   /** Everyone else it went to, to keep private mail out. */
   to?: string[];
+  /** The name shown beside the address. */
+  name?: string | null;
+  /** Where an answer would go, when that is another address. */
+  answerTo?: string | null;
 }
 
 export type ReplyAction =
@@ -218,6 +223,10 @@ export function receiveEmail(
   const never = neverSaveList(ctx);
   if (!wantsOut && [mail.from, ...(mail.to ?? [])].some((a) => isNeverSaved(a, never))) {
     return { action: 'unknown_sender', contactId: null };
+  }
+
+  if (!wantsOut && !isAutoReply(mail)) {
+    warnAboutMail(ctx, mail, key, from === null ? undefined : findContactByEmail(ctx, from)?.id);
   }
 
   // Someone who only got a copy answers for themselves, never as the customer.

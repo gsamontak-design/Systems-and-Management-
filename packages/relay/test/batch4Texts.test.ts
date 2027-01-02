@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   attachFile,
   createContact,
@@ -39,6 +39,10 @@ function memorySql(): SqlLike {
     },
   };
 }
+
+// Links last 30 days from the made-up clock, so the relay's clock stands still beside it.
+beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-03T00:00:00Z') }));
+afterEach(() => vi.useRealTimers());
 
 it('hands a texted picture to the phone company, and nothing that is not a picture', async () => {
   const ctx = makeCtx();

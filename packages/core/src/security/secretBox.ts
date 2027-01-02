@@ -33,6 +33,7 @@ const SECRETS: Record<string, string> = {
   calendar_feeds: 'Private calendar links',
   away_backup_key: 'The passphrase for copies in another place',
   signing_key: 'The key that seals signed documents',
+  ai_receipts_key: 'The key that signs the AI’s log',
   network_certificate: 'The certificate for other computers',
   calendar_account: 'The calendar SAM writes to',
   zoom_account: 'Zoom',

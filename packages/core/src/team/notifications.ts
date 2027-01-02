@@ -39,6 +39,8 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `${who} filled in ${typeof p.formName === 'string' ? `“${p.formName}”` : 'a form'}`,
   'email.replied': (who) => `${who} replied to an email`,
   'mail.assigned': (_who, p) => `${text(p.by, 'Someone')} gave you an email conversation to answer`,
+  'mail.suspicious': (_who, p) =>
+    `Be careful with an email from ${text(p.from, 'somebody')}. ${text(p.why, '')}`,
   'chat.received': (who) => `${who} sent a chat message`,
   'sms.received': (who) => `${who} sent a text`,
   'whatsapp.received': (who) => `${who} sent a WhatsApp message`,
@@ -157,6 +159,8 @@ const WORDS: Record<string, (who: string, p: Record<string, unknown>) => string>
     `${text(p.name, 'A helper')} can not do the visit “${text(p.title, '')}”. Ask someone else.`,
   'helper.finished': (_who, p) =>
     `${text(p.name, 'A helper')} finished the visit “${text(p.title, '')}”`,
+  'open_copy.due': () =>
+    'It is time for the yearly copy of your business that opens without SAM: Settings, Safe copies',
   'morning.check': (_who, p) => `This morning’s check: ${text(p.says, 'look at Settings')}`,
   'schedule.changed': (_who, p) => text(p.says, 'Your plan changed'),
   'team.mentioned': (who, p) =>
@@ -186,7 +190,7 @@ export function listNotifications(
   // whoever asked; everything else to the contact's owner (or all).
   const mine = `(CASE WHEN e.type = 'team.mentioned'
       THEN EXISTS (SELECT 1 FROM json_each(e.properties, '$.userIds') WHERE value = @me)
-      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested', 'number.unusual', 'data.locked', 'pay_details.changed', 'morning.check')
+      WHEN e.type IN ('quote.approval_requested', 'marketing.approval_requested', 'change.approval_requested', 'number.unusual', 'data.locked', 'pay_details.changed', 'morning.check', 'open_copy.due')
       THEN EXISTS (SELECT 1 FROM users u LEFT JOIN roles r ON r.id = u.custom_role_id
         WHERE u.id = @me AND (u.role IN ('owner', 'admin') OR r.permissions LIKE '%"configure"%'))
       WHEN e.type IN ('quote.approval_decided', 'marketing.approval_decided', 'change.approval_decided')

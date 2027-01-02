@@ -1,5 +1,5 @@
 import { statfs } from 'node:fs/promises';
-import { totalmem } from 'node:os';
+import { cpus, totalmem } from 'node:os';
 import { GRANITE_MODELS, recommendedModel } from './setup.js';
 
 /** What this computer can do with SAM's AI, in plain words, before anything is downloaded. */
@@ -20,6 +20,9 @@ export interface ComputerCheck {
 /** The model (5.3 GB) and the spare room its download keeps free. */
 const NEEDS_FREE = 6.4 * 1024 ** 3;
 const gb = (n: number) => `${String(Math.round(n / 1024 ** 3))} GB`;
+
+/** "Apple M4, 16 GB": what a measured speed belongs to. */
+export const computerName = () => `${cpus()[0]?.model.trim() ?? 'Unknown chip'}, ${gb(totalmem())}`;
 
 export function judgeComputer(f: ComputerFacts, downloaded: boolean): ComputerCheck {
   const memory = recommendedModel(f.memoryBytes) === GRANITE_MODELS.standard;

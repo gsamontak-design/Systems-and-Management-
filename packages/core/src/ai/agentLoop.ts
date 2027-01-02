@@ -1,3 +1,5 @@
+import { asSeenBy } from '../security/sealed.js';
+import { EVERYTHING, seenByNow } from '../team/access.js';
 import type { Ctx } from '../crm/context.js';
 import { isSamError, SamError } from '../errors.js';
 import type { ActionRegistry } from '../workflows/actions.js';
@@ -199,7 +201,7 @@ export async function runLoop(o: LoopOptions): Promise<LoopResult> {
     if (tool === undefined) throw new SamError('VALIDATION', o.notAllowed(name));
     const args = checkToolArgs(tool, given) as Record<string, unknown>;
     if (tool.kind === 'read') {
-      const result = tool.run(ctx, args);
+      const result = seenByNow(ctx, asSeenBy(ctx, EVERYTHING, 'ai'), (c) => tool.run(c, args));
       seen.data.push(JSON.stringify(result).toLowerCase());
       seen.sources.add('records');
       note({ kind: 'looked', text: name });

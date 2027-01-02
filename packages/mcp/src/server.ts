@@ -2,16 +2,18 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import {
   asData,
+  asSeenBy,
   assertAiOn,
+  assertMayLeaveForAi,
   builtInActions,
   can,
   checkToolArgs,
   getPendingChange,
   hidePrivate,
-  isLimited,
   isSamError,
   SamError,
   seenByNow,
+  seesPart,
   assertSameChange,
   queueChange,
   toolbox,
@@ -74,6 +76,9 @@ export function createSamMcpServer(options: SamMcpOptions): McpServer {
     { instructions: INSTRUCTIONS, capabilities: { tools: {} } },
   );
 
+  /** That user without any sealed client: those are for no AI outside SAM. */
+  const outside = () => asSeenBy(ctx, user, 'outside');
+
   const guarded = (permission: Permission, run: () => string): CallToolResult => {
     try {
       user = options.check?.() ?? user;
@@ -82,6 +87,7 @@ export function createSamMcpServer(options: SamMcpOptions): McpServer {
       }
       // The stop button in SAM's settings covers AI apps outside it too, reading included.
       assertAiOn(ctx);
+      assertMayLeaveForAi(ctx, `a question from ${clientName}`);
       // Private numbers and fields never reach an AI outside SAM either.
       return text(hidePrivate(ctx, run()));
     } catch (error) {
@@ -115,11 +121,12 @@ export function createSamMcpServer(options: SamMcpOptions): McpServer {
       (args: unknown) =>
         guarded(permission, () => {
           if (tool.kind === 'read') {
-            return seenByNow(ctx, user, (c) => asData(tool.run(c, checkToolArgs(tool, args))));
+            return seenByNow(ctx, outside(), (c) => asData(tool.run(c, checkToolArgs(tool, args))));
           }
-          if (isLimited(user)) {
-            seenByNow(ctx, user, (c) => {
-              assertSameChange(ctx, c, registry, user, { tool: tool.name, args });
+          const asked = outside();
+          if (seesPart(asked)) {
+            seenByNow(ctx, asked, (c) => {
+              assertSameChange(ctx, c, registry, asked, { tool: tool.name, args });
             });
           }
           const change = queueChange(ctx, registry, {
