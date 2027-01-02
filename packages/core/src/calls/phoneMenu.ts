@@ -7,6 +7,22 @@ import { SamError } from '../errors.js';
 import { wallTime } from '../service/calendar.js';
 import { getSettings, type Settings } from '../settings/settings.js';
 import { audit } from '../team/audit.js';
+import { oldRelay, getRelayConnection } from '../relay/relay.js';
+import { relayCan } from '../relay/relayCan.js';
+import { teamLanguage } from '../service/articleVersions.js';
+import { getBookingPage, listBookingPages } from '../service/booking.js';
+import { listArticles } from '../service/knowledge.js';
+import { languageName } from '../util/languages.js';
+import {
+  aiCall,
+  aiCallAddress,
+  aiCallDetails,
+  ANSWER_COSTS,
+  finishAiCall,
+  needsTheTeam,
+  type PhoneAi,
+} from './aiCalls.js';
+import { CALL_LANGUAGES, callWords } from './aiCallWords.js';
 import { addMessage, addMissed, calledBack } from './missedCalls.js';
 import type { LineCall, LineNumber, NumberSetup, PhoneLine } from './phoneLine.js';
 import { dialNumber, refusedNumber } from './phoneNumbers.js';
@@ -23,7 +39,8 @@ import {
 /**
  * A phone menu for the business number: a greeting, opening hours, "press 1 for sales", who to
  * ring, and a message to leave. It runs in the business's own Twilio account, so it also answers
- * when this computer is off. It plays fixed words; it is not an AI that talks with people.
+ * when this computer is off. It plays fixed words, unless the owner
+ * also lets the AI on this computer talk with callers (aiCalls.ts).
  */
 const phones = z.array(z.string().trim().min(5).max(40)).max(5);
 const ring = z.object({ phones, together: z.boolean() }).strict();
@@ -49,6 +66,15 @@ const schema = z
     otherwise: ring,
     /** What people are asked to say when nobody answers. */
     ask: z.string().trim().min(10).max(600),
+    /** The AI that talks with callers; left out while it is off. */
+    ai: z
+      .object({
+        when: z.enum(['first', 'nobody']),
+        pageId: z.string().min(1).nullable(),
+        money: z.number().min(0.5).max(500),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type PhoneMenu = z.output<typeof schema>;
@@ -112,8 +138,26 @@ export function savePhoneMenu(ctx: Ctx, input: unknown): MenuState {
       'Set your business hours first, in Settings, or switch them off here',
     );
   }
+  if (v.ai !== undefined) checkAi(ctx, v.ai);
   keep(ctx, KEY, { ...kept(ctx), menu: v });
   return phoneMenu(ctx);
+}
+
+/** What the AI needs before it can talk with callers, said before anything goes live. */
+function checkAi(ctx: Ctx, ai: PhoneAi): void {
+  const refuse = (why: string) => new SamError('CONFLICT', why);
+  if (callWords(teamLanguage(ctx), null) === null) {
+    const names = CALL_LANGUAGES.map(languageName).join(', ');
+    throw refuse(`The AI can take calls in ${names}. Your articles are in another language.`);
+  }
+  if (getRelayConnection(ctx) === null) {
+    throw refuse('The AI needs your online relay, so that Twilio can reach it. Connect it first.');
+  }
+  if (!relayCan(ctx, 'calls')) throw oldRelay('calls for the AI');
+  if (listArticles(ctx, { status: 'published' }).length === 0) {
+    throw refuse('The AI answers only from your help articles. Publish one first.');
+  }
+  if (ai.pageId !== null) getBookingPage(ctx, ai.pageId);
 }
 
 /* ------------------------------------------------------------------ the flow at Twilio */
@@ -196,6 +240,11 @@ export function menuFlow(ctx: Ctx, menu: PhoneMenu): { states: State[] } & Recor
   const { country } = phoneSettings(ctx);
   const settings = getSettings(ctx);
   const states: State[] = [];
+  const language = teamLanguage(ctx);
+  const voice = language === 'en' ? null : (callWords(language, country)?.voice ?? null);
+  const address = menu.ai === undefined ? null : aiCallAddress(ctx);
+  /** Where a caller goes that nobody's phone rang for, or nobody answered. */
+  const nobody = address !== null && menu.ai?.when === 'nobody' ? 'ai_ask' : 'take_message';
   let row = 0;
   const add = (
     name: string,
@@ -207,7 +256,12 @@ export function menuFlow(ctx: Ctx, menu: PhoneMenu): { states: State[] } & Recor
       name,
       type,
       transitions,
-      properties: { offset: { x: 0, y: 200 * row++ }, ...properties },
+      properties: {
+        offset: { x: 0, y: 200 * row++ },
+        // Words in another language need its voice; English is Twilio's own choice.
+        ...('say' in properties && voice !== null ? { language: voice } : {}),
+        ...properties,
+      },
     });
     return name;
   };
@@ -231,11 +285,11 @@ export function menuFlow(ctx: Ctx, menu: PhoneMenu): { states: State[] } & Recor
   /** Rings a group of phones; returns where to start. Nobody answered: the message. */
   const ringing = (name: string, group: PhoneMenu['otherwise']): string => {
     const numbers = group.phones.flatMap((p) => dialNumber(p, country) ?? []);
-    if (numbers.length === 0) return 'take_message';
+    if (numbers.length === 0) return nobody;
     const steps = group.together ? [numbers.join(',')] : numbers;
     steps.forEach((to, i) => {
       const me = `${name}_${String(i + 1)}`;
-      const next = i + 1 < steps.length ? `${name}_${String(i + 2)}` : 'take_message';
+      const next = i + 1 < steps.length ? `${name}_${String(i + 2)}` : nobody;
       add(
         me,
         'connect-call-to',
@@ -270,12 +324,18 @@ export function menuFlow(ctx: Ctx, menu: PhoneMenu): { states: State[] } & Recor
   if (menu.useHours && settings !== null) {
     const open = openNow(settings, ctx.now());
     split('opening_hours', open, [['open', 'greeting']], 'closed');
-    add('closed', 'say-play', [{ event: 'audioComplete', next: 'take_message' }], {
-      say: spoken(menu.closed),
-      loop: 1,
-    });
+    add(
+      'closed',
+      'say-play',
+      [{ event: 'audioComplete', next: address === null ? 'take_message' : 'ai_ask' }],
+      {
+        say: spoken(menu.closed),
+        loop: 1,
+      },
+    );
   }
-  const other = ringing('ring', menu.otherwise);
+  const rings = ringing('ring', menu.otherwise);
+  const other = address !== null && menu.ai?.when === 'first' ? 'ai_ask' : rings;
   if (menu.options.length === 0) {
     add('greeting', 'say-play', [{ event: 'audioComplete', next: other }], {
       say: spoken(menu.greeting),
@@ -306,6 +366,23 @@ export function menuFlow(ctx: Ctx, menu: PhoneMenu): { states: State[] } & Recor
       other,
     );
   }
+  if (address !== null) {
+    // Somebody's phone rang already, or does now, but never while the business is closed.
+    const person = menu.ai?.when === 'nobody' || rings === 'take_message' ? 'take_message' : rings;
+    aiStates(address, callWords(language, country)?.voice ?? 'en-US', {
+      add,
+      split,
+      person:
+        person !== 'take_message' && menu.useHours && settings !== null
+          ? split(
+              'ai_person_hours',
+              openNow(settings, ctx.now()),
+              [['open', person]],
+              'take_message',
+            )
+          : person,
+    });
+  }
   add('take_message', 'say-play', [{ event: 'audioComplete', next: 'message' }], {
     say: spoken(menu.ask),
     loop: 1,
@@ -331,12 +408,100 @@ export function menuFlow(ctx: Ctx, menu: PhoneMenu): { states: State[] } & Recor
   };
 }
 
+/**
+ * The part where the AI talks. Twilio listens and speaks; each time it asks SAM what to say. When
+ * SAM does not answer within Twilio's ten seconds, the caller goes on as if there were no AI.
+ */
+function aiStates(
+  address: string,
+  voice: string,
+  {
+    add,
+    split,
+    person,
+  }: {
+    add: (name: string, type: string, t: State['transitions'], p: object) => string;
+    split: (n: string, input: string, m: [string, string | null][], other: string) => string;
+    person: string;
+  },
+): void {
+  const say = '{{widgets.ai_ask.parsed.say}}';
+  const speak = (name: string, next: string | null) =>
+    add(name, 'say-play', [{ event: 'audioComplete', ...(next === null ? {} : { next }) }], {
+      say,
+      language: voice,
+      loop: 1,
+    });
+  add(
+    'ai_ask',
+    'make-http-request',
+    [
+      { event: 'success', next: 'ai_next' },
+      { event: 'failed', next: person },
+    ],
+    {
+      method: 'POST',
+      url: address,
+      content_type: 'application/x-www-form-urlencoded;charset=utf-8',
+      parameters: [
+        { key: 'call', value: '{{trigger.call.CallSid}}' },
+        { key: 'from', value: '{{trigger.call.From}}' },
+        { key: 'said', value: '{{widgets.ai_listen.SpeechResult}}' },
+        { key: 'key', value: '{{widgets.ai_listen.Digits}}' },
+      ],
+    },
+  );
+  split(
+    'ai_next',
+    '{{widgets.ai_ask.parsed.next}}',
+    [
+      ['listen', 'ai_listen'],
+      ['wait', 'ai_wait'],
+      ['person', 'ai_person'],
+      ['message', 'ai_message'],
+      ['end', 'ai_end'],
+    ],
+    person,
+  );
+  add(
+    'ai_listen',
+    'gather-input-on-call',
+    [
+      { event: 'keypress', next: 'ai_ask' },
+      { event: 'speech', next: 'ai_ask' },
+      { event: 'timeout', next: 'take_message' },
+    ],
+    {
+      say,
+      language: voice,
+      gather_language: voice,
+      speech_timeout: 'auto',
+      number_of_digits: 1,
+      timeout: 6,
+      stop_gather: true,
+      loop: 1,
+    },
+  );
+  speak('ai_wait', 'ai_ask');
+  speak('ai_person', person);
+  speak('ai_message', 'take_message');
+  speak('ai_end', null);
+}
+
 /** Changes when the menu, the hours or the closed days do, so SAM can say it is out of date. */
 function fingerprint(ctx: Ctx, menu: PhoneMenu): string {
   const s = getSettings(ctx);
   const hours = menu.useHours ? [s?.businessHours, s?.closedDays, s?.timezone] : [];
   return createHash('sha256')
-    .update(JSON.stringify([menu, hours, phoneSettings(ctx).country]))
+    .update(
+      JSON.stringify([
+        menu,
+        hours,
+        phoneSettings(ctx).country,
+        ...(menu.ai === undefined ? [] : [aiCallAddress(ctx)]),
+        ...(teamLanguage(ctx) === 'en' ? [] : [teamLanguage(ctx)]),
+      ]),
+    )
     .digest('hex');
 }
 
@@ -350,6 +515,21 @@ export interface MenuPreview {
   steps: string[];
   /** Says that this is what was seen, when putting it live. */
   seen: string;
+}
+
+function aiSteps(ctx: Ctx, ai: PhoneAi): string[] {
+  const page = listBookingPages(ctx).find((p) => p.id === ai.pageId);
+  const team = teamLanguage(ctx);
+  const hello = callWords(team, null)?.hello(getSettings(ctx)?.businessName ?? 'this business');
+  return [
+    `${ai.when === 'first' ? 'Before phones ring' : 'When nobody answers'}, and while you are closed, the AI takes the call. It says: “${hello ?? ''}”`,
+    'It answers only from your published help articles. Asking for a person, an angry caller, or a second question it can’t answer goes to your team.',
+    page === undefined
+      ? 'For a booking it takes a message.'
+      : `For a booking it offers free times of “${page.title}”. It books for customers whose number and email you have, and writes the time down for others.`,
+    `After about $${String(ai.money)} in a day, by SAM’s count of ${String(ANSWER_COSTS * 100)} cents an answer, calls go on without the AI. Your Twilio bill is what counts.`,
+    'Twilio hears what callers say and turns it into text. The AI that answers stays on this computer, so it only works while SAM is open here. When it does not answer, the menu goes on without it.',
+  ];
 }
 
 const group = (r: PhoneMenu['otherwise']) =>
@@ -404,6 +584,7 @@ export async function previewPhoneMenu(ctx: Ctx, line: PhoneLine): Promise<MenuP
         : [
             'Each phone rings for 20 seconds. A phone whose own voicemail picks up counts as answered.',
           ]),
+      ...(menu.ai === undefined ? [] : aiSteps(ctx, menu.ai)),
       `When nobody answers they hear: “${menu.ask}” Then their message is recorded, for up to 3 minutes.`,
       'SAM lists missed calls to this number and fetches the messages, about once a minute while it is open.',
     ],
@@ -509,7 +690,9 @@ export async function checkIncoming(
     );
     const at = new Date(call.startedAt ?? ctx.now().toISOString());
     const caller = dialNumber(call.from, null);
+    const ai = aiCall(ctx, call.sid);
     if (answered) {
+      if (ai !== null) finishAiCall(ctx, workspace, ai);
       firstTime(ctx, call.sid);
       calledBack(
         ctx,
@@ -522,13 +705,26 @@ export async function checkIncoming(
     const recording = (await line.recordings(call.sid))[0];
     const sound = recording === undefined ? null : await line.sound(recording);
     if (recording !== undefined && sound === null) continue; // Not ready yet.
+    if (ai !== null) {
+      finishAiCall(ctx, workspace, ai);
+      if (recording === undefined && !needsTheTeam(ai)) {
+        firstTime(ctx, call.sid);
+        continue;
+      }
+    }
+    const details = [
+      ...(sound === null ? [] : ['They left a message.']),
+      ...(ai === null ? [] : [aiCallDetails(ai) ?? '']),
+    ]
+      .filter((l) => l !== '')
+      .join('\n');
     const missed = ctx.db.transaction(() =>
       firstTime(ctx, call.sid)
         ? addMissed(ctx, {
             source: 'twilio',
             number: caller,
             at,
-            ...(sound === null ? {} : { details: 'They left a message.' }),
+            ...(details === '' ? {} : { details }),
           })
         : null,
     )();

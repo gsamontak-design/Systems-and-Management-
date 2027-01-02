@@ -15,6 +15,7 @@ interface Menu {
   options: { key: string; label: string; ring: Ring }[];
   otherwise: Ring;
   ask: string;
+  ai?: { when: 'first' | 'nobody'; pageId: string | null; money: number };
 }
 interface State {
   menu: Menu;
@@ -40,9 +41,9 @@ export function PhoneMenuScreen() {
     <>
       <p className="notice">
         This is a menu with fixed steps: callers press keys, phones ring, and they can leave a
-        message. It is not a computer that talks with people. SAM fetches the messages, writes them
-        down on this Mac and makes a task of each. If a day and time to meet is in it, you find a
-        booking to approve.
+        message. SAM fetches the messages, writes them down on this Mac and makes a task of each. If
+        a day and time to meet is in it, you find a booking to approve. You can also let the AI on
+        this Mac talk with callers, below.
       </p>
       {ready ? null : (
         <p>
@@ -52,6 +53,7 @@ export function PhoneMenuScreen() {
       )}
       <MenuForm state={view.data} saved={view.reload} />
       {ready ? <Live state={view.data} changed={view.reload} /> : null}
+      <AiCalls />
     </>
   );
 }
@@ -208,6 +210,12 @@ function MenuForm({ state, saved }: { state: State; saved: () => void }) {
           }}
         />
         {text('ask', 'Said when nobody answers, before the message')}
+        <AiFields
+          ai={menu.ai}
+          onChange={(ai) => {
+            setMenu(({ ai: _old, ...rest }) => (ai === undefined ? rest : { ...rest, ai }));
+          }}
+        />
         <ErrorNote error={error} />
         <div className="row">
           <button type="submit" className="primary" disabled={busy}>
@@ -216,6 +224,133 @@ function MenuForm({ state, saved }: { state: State; saved: () => void }) {
           {ok ? <span role="status">Saved. Callers do not hear it yet.</span> : null}
         </div>
       </form>
+    </Card>
+  );
+}
+
+function AiFields({ ai, onChange }: { ai: Menu['ai']; onChange: (ai: Menu['ai']) => void }) {
+  const pages = useLoad<{ id: string; title: string; active: boolean }[]>('bookingPages');
+  const standard = { when: 'nobody', pageId: null, money: 5 } as const;
+  return (
+    <fieldset className="wide">
+      <legend>The AI answers the phone</legend>
+      <p className="muted">
+        It says at once that it is an AI, answers only from your published help articles, offers
+        free times and takes a message for everything else. Twilio hears the caller and turns it
+        into text, so that part leaves this Mac. The AI itself stays on it, and only answers while
+        SAM is open.
+      </p>
+      <div className="form-grid">
+        <Field label="When the AI takes a call">
+          <select
+            value={ai?.when ?? ''}
+            onChange={(e) => {
+              const when = e.target.value;
+              onChange(
+                when === 'first' || when === 'nobody' ? { ...(ai ?? standard), when } : undefined,
+              );
+            }}
+          >
+            <option value="">Never</option>
+            <option value="nobody">When nobody answers, or you are closed</option>
+            <option value="first">Every call, before phones ring</option>
+          </select>
+        </Field>
+        {ai === undefined ? null : (
+          <>
+            <Field label="Booking page it offers times from">
+              <select
+                value={ai.pageId ?? ''}
+                onChange={(e) => {
+                  onChange({ ...ai, pageId: e.target.value === '' ? null : e.target.value });
+                }}
+              >
+                <option value="">None, take a message</option>
+                {(pages.data ?? [])
+                  .filter((p) => p.active || p.id === ai.pageId)
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.title}
+                    </option>
+                  ))}
+              </select>
+            </Field>
+            <Field label="Most it may cost in a day, in US dollars">
+              <input
+                type="number"
+                required
+                min={0.5}
+                max={500}
+                step={0.5}
+                value={ai.money}
+                onChange={(e) => {
+                  onChange({ ...ai, money: Number(e.target.value) });
+                }}
+              />
+            </Field>
+          </>
+        )}
+      </div>
+    </fieldset>
+  );
+}
+
+interface AiCall {
+  sid: string;
+  contactId: string | null;
+  name: string | null;
+  number: string | null;
+  startedAt: string;
+  answers: number;
+  outcome: 'answered' | 'booked' | 'person' | 'message' | 'ended' | null;
+  noteId: string | null;
+}
+const ENDED: Record<string, string> = {
+  answered: 'Got an answer',
+  booked: 'Booked a time',
+  person: 'Passed to your team',
+  message: 'Left for your team',
+  ended: 'Ended by the caller',
+};
+
+/** The calls the AI took; nothing shows before the first one. */
+function AiCalls() {
+  const view = useLoad<{ today: number; calls: AiCall[] }>('aiCalls');
+  if (view.data === null || view.data.calls.length === 0) return null;
+  return (
+    <Card title="Calls the AI took">
+      <p className="muted">
+        About ${view.data.today.toFixed(2)} today, by SAM’s count. What was said is in the call
+        notes.
+      </p>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Who</th>
+              <th>How it ended</th>
+              <th>Words</th>
+            </tr>
+          </thead>
+          <tbody>
+            {view.data.calls.map((c) => (
+              <tr key={c.sid}>
+                <td>{when(c.startedAt)}</td>
+                <td>
+                  {c.contactId === null ? (
+                    (c.number ?? 'Number not shown')
+                  ) : (
+                    <a href={`#/contacts/${c.contactId}`}>{c.name ?? c.number}</a>
+                  )}
+                </td>
+                <td>{ENDED[c.outcome ?? ''] ?? 'Hung up'}</td>
+                <td>{c.noteId === null ? '' : <a href={`#/call-notes/${c.noteId}`}>Read</a>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </Card>
   );
 }

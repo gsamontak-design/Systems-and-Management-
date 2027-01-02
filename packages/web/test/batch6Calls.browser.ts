@@ -2,12 +2,16 @@ import type { Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   addCallNote,
+  createArticle,
   createContact,
   listCallNotes,
   listTasks,
   missedCalls,
   phoneSettings,
+  noteRelayCan,
+  saveAiCall,
   saveSettings,
+  setArticlePublished,
   saveSmsAccount,
 } from '@sam/core';
 import { fakeListener, fakeModel } from '../../core/test/batch3Calls.helpers.js';
@@ -285,7 +289,7 @@ describe('calls', () => {
     await h.shot('calls-timeline');
 
     await h.go('calls/menu', 'Calls');
-    await h.see('It is not a computer that talks with people.');
+    await h.see('This is a menu with fixed steps');
     await h.page.getByLabel('Outside the business hours in Settings').click();
     await button('Add a choice').click();
     await h.page.getByLabel('Press 1 for').fill('Sales');
@@ -304,6 +308,31 @@ describe('calls', () => {
     await button('Put the old setting back').click();
     await h.see('not in use');
     expect(voiceUrl).toBe('https://old.example/voice');
+
+    noteRelayCan(h.app.ctx, { can: ['calls'] });
+    // The AI can talk with callers too: what it still needs is said, then what will happen.
+    await h.page.getByLabel('When the AI takes a call').selectOption('nobody');
+    await h.page.getByLabel('Most it may cost in a day').fill('3');
+    await button('Save the menu').click();
+    await h.see('Publish one first');
+    const article = createArticle(ctx, { title: 'Opening hours', body: 'We open at 9:00.' });
+    setArticlePublished(ctx, article.id, true);
+    await button('Save the menu').click();
+    await h.see('Callers do not hear it yet.');
+    await button('Show me what will change').click();
+    await h.see('not with a person');
+    await h.see('After about $3 in a day');
+    saveAiCall(ctx, {
+      ...{ sid: sid('CA', 500), contactId: null, number: '+447700900999', noteId: null },
+      ...{ startedAt: new Date().toISOString(), endedAt: null, turns: [], answers: 2 },
+      ...{ offered: [], wish: null, outcome: 'answered' },
+    });
+    await h.go('calls', 'Calls');
+    await h.go('calls/menu', 'Calls');
+    await h.see('Got an answer');
+    await h.see('About $0.10 today');
+    await h.shot('calls-ai');
+    await narrow('calls-ai');
   }, 90_000);
 
   it('on the phone: call, say how it went, and send a recording', async () => {

@@ -5868,4 +5868,28 @@ export const migrations: readonly Migration[] = [
       DROP TABLE promises;
     `,
   },
+  {
+    version: 100,
+    name: 'ai_calls',
+    up: `
+      -- Calls the AI answered on the business's own number. What was said moves to the call note.
+      CREATE TABLE ai_calls (
+        sid TEXT PRIMARY KEY,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        number TEXT,
+        started_at TEXT NOT NULL,
+        turns TEXT NOT NULL CHECK (json_valid(turns)),
+        answers INTEGER NOT NULL DEFAULT 0,
+        offered TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(offered)),
+        wish TEXT,
+        outcome TEXT CHECK (outcome IN ('answered', 'booked', 'person', 'message', 'ended')),
+        note_id TEXT REFERENCES call_notes(id) ON DELETE SET NULL,
+        ended_at TEXT
+      ) STRICT;
+      CREATE INDEX ai_calls_contact ON ai_calls(contact_id);
+      CREATE INDEX ai_calls_started ON ai_calls(started_at);
+      CREATE INDEX ai_calls_note ON ai_calls(note_id);
+    `,
+    down: 'DROP TABLE ai_calls;',
+  },
 ];

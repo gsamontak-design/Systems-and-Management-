@@ -3047,6 +3047,7 @@ async function ownerRoute(
         'reviews',
         'helpers',
         'about',
+        'calls',
       ],
     });
   }

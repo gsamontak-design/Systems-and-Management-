@@ -5,6 +5,7 @@ import {
   relaySetupRequest,
   saveRelayConnection,
   saveSettings,
+  type ChatModel,
   type Role,
   type User,
 } from '@sam/core';
@@ -39,7 +40,9 @@ export interface Seen {
 }
 
 /** The running app and a relay of its own, all in this process. `seen` is all the relay saw. */
-export async function appWithRelay(o: { old?: boolean; newsMs?: number } = {}) {
+export async function appWithRelay(
+  o: { old?: boolean; newsMs?: number; chatModel?: ChatModel } = {},
+) {
   const site = new RelaySite({ storage: { sql: memorySql() } });
   const env: Env = {
     ADMIN_TOKEN: ADMIN,
@@ -63,6 +66,7 @@ export async function appWithRelay(o: { old?: boolean; newsMs?: number } = {}) {
     workspace: tempDir(),
     port: 0,
     model: null,
+    ...(o.chatModel === undefined ? {} : { chatModel: o.chatModel }),
     outside: {
       cards: () => [],
       idleMs: 5,

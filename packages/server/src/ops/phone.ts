@@ -1,6 +1,8 @@
 import { createTwilioPhone } from '@sam/channels';
 import {
   addMissedCall,
+  aiCallsToday,
+  listAiCalls,
   addVoiceMessage,
   callBlocker,
   callChoice,
@@ -217,10 +219,36 @@ export const phoneOps: Record<string, Operation> = {
   },
   publishPhoneMenu: {
     permission: 'configure',
-    run: (c, a, { options }) => publishPhoneMenu(c, lineOf(c, options), str(a, 'seen')),
+    run: async (c, a, { options }) => {
+      const state = await publishPhoneMenu(c, lineOf(c, options), str(a, 'seen'));
+      // Lets the relay pass calls on to the AI, or stops it; tried again by itself when it fails.
+      await options.outside?.sync().catch(() => undefined);
+      return state;
+    },
   },
   restorePhoneNumber: {
     permission: 'configure',
-    run: (c, _a, { options }) => restorePhoneNumber(c, lineOf(c, options)),
+    run: async (c, _a, { options }) => {
+      const state = await restorePhoneNumber(c, lineOf(c, options));
+      await options.outside?.sync().catch(() => undefined);
+      return state;
+    },
+  },
+  /** Calls the AI took, and what they cost today by SAM's count. */
+  aiCalls: {
+    permission: 'read',
+    reads: true,
+    run: (c) => ({
+      today: aiCallsToday(c),
+      calls: listAiCalls(c).map(({ turns: _turns, offered: _offered, ...call }) => ({
+        ...call,
+        name:
+          call.contactId === null
+            ? null
+            : [getContact(c, call.contactId).firstName, getContact(c, call.contactId).lastName]
+                .filter(Boolean)
+                .join(' ') || null,
+      })),
+    }),
   },
 };

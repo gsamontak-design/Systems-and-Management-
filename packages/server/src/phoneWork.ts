@@ -1,4 +1,5 @@
 import {
+  aiCallsToRead,
   aiStopped,
   checkIncoming,
   findSpokenMessages,
@@ -78,6 +79,17 @@ export function createPhoneWork(
           gaveUp.add(id);
           if (!isSamError(error)) throw error;
         }
+      }
+      // Calls the AI took are words already; they only need summing up.
+      const talk = aiCallsToRead(ctx).find((n) => !gaveUp.has(n));
+      const reader = talk === undefined || aiStopped(ctx) !== null ? null : o.model();
+      if (talk !== undefined && reader !== null) {
+        gaveUp.add(talk); // Once is enough, also when the AI finds nothing to say.
+        await readCallNote(ctx, { model: reader, registry: o.registry }, talk).catch(
+          (error: unknown) => {
+            if (!isSamError(error)) throw error;
+          },
+        );
       }
       messagesToTasks(ctx);
     },

@@ -74,7 +74,7 @@ export const GUIDES: Guide[] = [
       {
         path: 'calls',
         title: 'Calls',
-        text: 'Call people with your own iPhone for free, see who still waits for a call back, and go through a list one by one. A Twilio number can add recording and a phone menu.',
+        text: 'Call people with your own iPhone for free, see who still waits for a call back, and go through a list one by one. A Twilio number can add recording, a phone menu and an AI that answers callers from your help articles.',
       },
       {
         path: 'call-notes',
