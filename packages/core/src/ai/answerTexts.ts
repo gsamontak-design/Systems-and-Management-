@@ -1,3 +1,4 @@
+import { sealedFor } from '../security/sealed.js';
 import { asksForPerson, handoverWords, saysThanks } from '../channels/chatAnswers.js';
 import { suppressionReason } from '../channels/consent.js';
 import { MAX_TEXT, sendSms, type SmsTransport } from '../channels/sms.js';
@@ -112,7 +113,11 @@ export async function answerTexts(
   let ai = model;
   let problem: unknown;
   for (const a of waitingTexts(ctx)) {
-    if (settled(ctx, a) || ai === null) {
+    if (
+      settled(ctx, a) ||
+      ai === null ||
+      sealedFor(ctx, 'ai', { contactId: conversationRow(ctx, a.conversationId).contact_id })
+    ) {
       finishTextAnswer(ctx, a.id, { status: 'skipped' });
       result.left++;
       continue;

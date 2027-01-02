@@ -72,6 +72,8 @@ export interface User {
   team: string | null;
   /** Fields kept from them, such as "notes" or "contact.custom.salary". */
   hiddenFields: string[];
+  /** Sealed clients (see security/sealed.ts) they are not on the list of; left out when none. */
+  sealedOut?: string[];
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string | null;
@@ -114,11 +116,14 @@ interface UserRow {
   role_permissions?: string | null;
   role_sees?: Sees | null;
   role_hidden?: string | null;
+  sealed_out?: string;
 }
 
 /** A user with what their role allows. */
 const USER_SELECT = `SELECT u.*, r.name AS role_name, r.permissions AS role_permissions,
-    r.sees AS role_sees, r.hidden_fields AS role_hidden
+    r.sees AS role_sees, r.hidden_fields AS role_hidden,
+    (SELECT json_group_array(s.id) FROM sealed_clients s WHERE u.role <> 'owner'
+       AND NOT EXISTS (SELECT 1 FROM json_each(s.people) WHERE value = u.id)) AS sealed_out
   FROM users u LEFT JOIN roles r ON r.id = coalesce(u.custom_role_id, u.role)`;
 
 function access(r: UserRow): Pick<User, 'permissions' | 'sees' | 'hiddenFields'> {
@@ -151,6 +156,9 @@ function fromRow(r: UserRow): User {
     roleId: r.custom_role_id ?? r.role,
     roleName: r.custom_role_id == null ? r.role : (r.role_name ?? r.role),
     ...access(r),
+    ...((r.sealed_out ?? '[]') === '[]'
+      ? {}
+      : { sealedOut: JSON.parse(r.sealed_out ?? '[]') as string[] }),
     ownSees: r.sees ?? null,
     team: r.team ?? null,
     createdAt: r.created_at,

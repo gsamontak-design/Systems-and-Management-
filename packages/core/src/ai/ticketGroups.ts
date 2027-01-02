@@ -1,3 +1,4 @@
+import { sealedFor } from '../security/sealed.js';
 import { z } from 'zod';
 import { SamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
@@ -50,7 +51,7 @@ export async function findTicketGroups(
 ): Promise<{ groups: TicketGroup[]; looked: number }> {
   assertAiOn(ctx);
   const open = listTickets(ctx, { status: ['new', 'open', 'pending'], limit: 500 })
-    .items.filter((t) => t.problemId === null)
+    .items.filter((t) => t.problemId === null && !sealedFor(ctx, 'ai', t))
     .sort((a, b) => b.number - a.number)
     .slice(0, MOST);
   if (open.length < 2) return { groups: [], looked: open.length };

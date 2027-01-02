@@ -145,6 +145,7 @@ import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
 import { OtherPrograms } from './screens/OtherPrograms.js';
 import { Outside } from './screens/Outside.js';
 import { Settings } from './screens/Settings.js';
+import { SealedClients, WhatLeft } from './screens/Trust.js';
 import { PracticeBanner, SafeCopies } from './screens/SafeCopies.js';
 import { MoveNote, UpdateBanner, Updates } from './screens/Updates.js';
 import { GuidePage } from './screens/Guide.js';
@@ -509,6 +510,20 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     path: 'copies',
     label: 'Copies and old data',
     needs: 'awayBackup',
+    hidden: true,
+    group: 'settings',
+  },
+  {
+    path: 'what-left',
+    label: 'What left this Mac',
+    needs: 'whatLeft',
+    hidden: true,
+    group: 'settings',
+  },
+  {
+    path: 'sealed',
+    label: 'Sealed clients',
+    needs: 'sealedClients',
     hidden: true,
     group: 'settings',
   },
@@ -1018,6 +1033,12 @@ export function App() {
       break;
     case 'updates':
       page = <Updates can={can} />;
+      break;
+    case 'what-left':
+      page = <WhatLeft can={can} />;
+      break;
+    case 'sealed':
+      page = <SealedClients can={can} />;
       break;
     case 'copies':
       page = <SafeCopies can={can} />;

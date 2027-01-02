@@ -9,6 +9,8 @@ import { readSecret, saveSecret } from '../security/secretBox.js';
 import { audit } from '../team/audit.js';
 import { createOpenAiCompatibleModel, type ChatModel } from './model.js';
 import { reachSettings } from './reachSettings.js';
+import { nothingLeaves } from './strictAi.js';
+import { forOutsideAi } from '../security/wayOut.js';
 
 /**
  * An AI engine on another computer of the business, on the same network: for a computer with
@@ -119,7 +121,7 @@ export interface OtherEngineStatus {
 export function otherEngineStatus(ctx: Ctx): OtherEngineStatus {
   const engine = saved(ctx);
   return {
-    on: engine !== null && reachSettings(ctx).otherEngine,
+    on: engine !== null && reachSettings(ctx).otherEngine && !nothingLeaves(ctx),
     address: engine?.address ?? null,
     model: engine?.model ?? null,
   };
@@ -188,8 +190,10 @@ export function withOtherEngine(ctx: Ctx, own: ChatModel, deps: OtherEngineDeps 
   return {
     name: own.name,
     chat: async (...args) => {
-      const engine = reachSettings(ctx).otherEngine ? saved(ctx) : null;
-      return (engine === null ? own : modelAt(engine, deps)).chat(...args);
+      const engine = reachSettings(ctx).otherEngine && !nothingLeaves(ctx) ? saved(ctx) : null;
+      return engine === null
+        ? own.chat(...args)
+        : forOutsideAi('The AI on your other computer', () => modelAt(engine, deps).chat(...args));
     },
   };
 }

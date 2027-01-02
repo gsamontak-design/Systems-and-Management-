@@ -1,9 +1,10 @@
+import { asSeenBy } from '../security/sealed.js';
 import type { Ctx } from '../crm/context.js';
 import { suppressionReason } from '../channels/consent.js';
 import type { SmsTransport } from '../channels/sms.js';
 import type { ReachVia } from '../channels/teamTexts.js';
 import { isSamError } from '../errors.js';
-import { isLimited, seenBy } from '../team/access.js';
+import { seenBy, seesPart } from '../team/access.js';
 import { actorFor, can, getUser, type User } from '../team/users.js';
 import type { ActionRegistry } from '../workflows/actions.js';
 import { aiStopped } from './aiSwitch.js';
@@ -53,11 +54,11 @@ async function answerFor(
     return 'The AI in SAM is off just now, so I can’t answer.';
   }
   const mine: Ctx = { ...ctx, actor: actorFor(user) };
-  const prepared = await seenBy(mine, user, async (c) => {
+  const prepared = await seenBy(mine, asSeenBy(ctx, user, 'ai'), async (c) => {
     const answer = await askLogged(c, mine, model, question, { registry });
     const changes = answer.changes.filter((change) => {
       try {
-        if (isLimited(user)) assertSameChange(mine, c, registry, user, change);
+        if (seesPart(user)) assertSameChange(mine, c, registry, user, change);
         return true;
       } catch (error) {
         if (isSamError(error)) return false;

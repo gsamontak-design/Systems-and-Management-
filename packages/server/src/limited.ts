@@ -9,12 +9,14 @@ import {
   NOT_FOR_LIMITED,
   onlySeen,
   SamError,
+  asSeenBy,
   seenBy,
+  seesPart,
   type ActionRegistry,
   type Ctx,
   type User,
 } from '@sam/core';
-import type { Args, Operation } from './opkit.js';
+import { Download, type Args, type Operation } from './opkit.js';
 
 /**
  * Runs an operation for someone who sees only part of the records or fields. Reading happens
@@ -128,6 +130,15 @@ export const mayUse = (user: User, name: string, op: Operation): boolean =>
   (!isLimited(user) || op.reads === true || CHANGES.has(name)) &&
   !(user.hiddenFields.includes('notes') && about(name).note);
 
+/** Where the AI itself chooses which records it reads. */
+const ASKS_AI = new Set(['ask', 'askForReport']);
+
+/** Takes out, or puts back, everything at once: sealed clients would go with it. */
+const ALL_DATA = new Set(
+  `backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy startPractice
+   saveDataExport exportDataNow mergeMany`.split(/\s+/),
+);
+
 export async function runFor(
   ctx: Ctx,
   user: User,
@@ -137,9 +148,13 @@ export async function runFor(
   registry: ActionRegistry,
   run: (ctx: Ctx, args: Args) => unknown,
 ): Promise<unknown> {
-  if (!isLimited(user)) return run(ctx, args);
-  if (op.reads === true) return seenBy(ctx, user, (c) => run(c, args));
-  if (!CHANGES.has(name)) throw new SamError('FORBIDDEN', NOT_FOR_LIMITED);
+  if (op.reads === true) {
+    return seenBy(ctx, ASKS_AI.has(name) ? asSeenBy(ctx, user, 'ai') : user, (c) => run(c, args));
+  }
+  if (!seesPart(user)) return run(ctx, args);
+  if (isLimited(user) ? !CHANGES.has(name) : ALL_DATA.has(name)) {
+    throw new SamError('FORBIDDEN', NOT_FOR_LIMITED);
+  }
   const allowed = await seenBy(ctx, user, (c) => {
     if (name === 'applyChanges') {
       for (const change of Array.isArray(args.changes) ? (args.changes as Args[]) : []) {
@@ -167,6 +182,8 @@ export async function runFor(
     }
     throw error;
   }
+  // A file can't be looked through for what is hidden, so it is not handed over.
+  if (result instanceof Download) throw new SamError('FORBIDDEN', NOT_FOR_LIMITED);
   // Through JSON first: what is checked is exactly what is sent.
   const plain: unknown = result === undefined ? null : JSON.parse(JSON.stringify(result));
   return seenBy(ctx, user, (c) => onlySeen(ctx, c, user, plain));

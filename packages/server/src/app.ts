@@ -21,6 +21,7 @@ import {
   isSamError,
   privately,
   reachSettings,
+  recordWhatLeaves,
   stoppable,
   withOtherEngine,
   type ActionRegistry,
@@ -159,6 +160,8 @@ export async function startApp(
   }
   if (store !== undefined) protectSecrets(db, store);
   const ctx = createCtx(db);
+  // From here on, whatever goes out of this computer is on the page “What left this Mac”.
+  const stopRecording = recordWhatLeaves(ctx);
   tellAboutRecoveryCode(ctx);
   const engine =
     options.model === null || options.localAi === undefined
@@ -282,6 +285,7 @@ export async function startApp(
     await listen(server, at, options.portTries);
   } catch (error) {
     if (retry !== null) clearInterval(retry);
+    stopRecording();
     db.close();
     throw error;
   }
@@ -319,6 +323,7 @@ export async function startApp(
         void outside.stop();
         server.closeAllConnections();
         server.close(() => {
+          stopRecording();
           db.close();
           void (engine?.stop() ?? Promise.resolve()).then(resolve);
         });

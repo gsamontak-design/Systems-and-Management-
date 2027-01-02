@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   contactTimeline,
   createContact,
@@ -909,6 +909,10 @@ describe('landing pages on the relay', () => {
 });
 
 describe('the customer portal on the relay', () => {
+  // Links last 30 days from the made-up clock, so the relay's clock stands still beside it.
+  beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-03T00:00:00Z') }));
+  afterEach(() => vi.useRealTimers());
+
   it('shows a customer only their own tickets, encrypted at rest, and takes replies', async () => {
     const { ctx, env, base, fetchImpl, siteId, pullKey } = await connected();
     const path = base.slice(RELAY.length);

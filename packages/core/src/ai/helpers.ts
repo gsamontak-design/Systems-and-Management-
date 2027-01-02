@@ -1,3 +1,4 @@
+import { assertAiMayRead } from '../security/sealed.js';
 import { SamError } from '../errors.js';
 import { getMail } from '../channels/teamInbox.js';
 import { getContact, type Contact } from '../crm/contacts.js';
@@ -132,6 +133,7 @@ export async function draftTicketReply(
   ticketId: string,
 ): Promise<ReplyDraft> {
   const t = getTicket(ctx, ticketId);
+  assertAiMayRead(ctx, t.contactId);
   const messages = ticketMessages(ctx, t.id).slice(-20);
   const lastCustomer = [...messages].reverse().find((m) => m.kind === 'customer');
   const matches = searchArticles(ctx, `${t.subject} ${lastCustomer?.body ?? ''}`.slice(0, 500), {
@@ -290,6 +292,7 @@ export async function draftChatReply(
   chatId: string,
 ): Promise<ReplyDraft> {
   const chat = getChat(ctx, chatId);
+  assertAiMayRead(ctx, chat.contactId);
   return draftAnswer(
     ctx,
     model,
@@ -306,6 +309,7 @@ export async function draftMailReply(
   conversationId: string,
 ): Promise<ReplyDraft> {
   const { conversation, messages } = getMail(ctx, conversationId);
+  assertAiMayRead(ctx, conversation.contactId);
   return draftAnswer(
     ctx,
     model,
@@ -326,6 +330,7 @@ export async function summarizeContact(
   contactId: string,
 ): Promise<string> {
   const c = getContact(ctx, contactId);
+  assertAiMayRead(ctx, c.id);
   const written = await write(
     ctx,
     model,
@@ -379,6 +384,7 @@ export async function draftEmail(
     throw new SamError('VALIDATION', 'Say what the email is about (up to 2000 characters)');
   }
   const contact = input.contactId === undefined ? null : getContact(ctx, input.contactId);
+  assertAiMayRead(ctx, contact?.id ?? null);
   const { text, warnings } = await write(
     ctx,
     model,

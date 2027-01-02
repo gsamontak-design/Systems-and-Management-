@@ -150,6 +150,8 @@ import {
   aiStopped,
   reachSettings,
   assertAiOn,
+  noteSealedOpened,
+  setNothingLeaves,
   updateWorkflow,
   listWorkflowVersions,
   restoreWorkflowVersion,
@@ -244,6 +246,7 @@ import { socialOps } from './ops/social.js';
 import { ownAccountOps } from './ops/ownAccounts.js';
 import { outsideOps } from './ops/outside.js';
 import { updateOps } from './ops/updates.js';
+import { trustOps } from './ops/trust.js';
 import type { StaysOnSwitches } from './staysOn.js';
 import type { Updates } from './updates.js';
 import type { Outside } from './outside.js';
@@ -442,6 +445,7 @@ export const OPERATIONS: Record<string, Operation> = {
   ...easeOps,
   ...smallTeamOps,
   ...logOps,
+  ...trustOps,
   // ---- You and the business ----
   me: {
     permission: 'read',
@@ -1240,6 +1244,9 @@ export async function performOperation(
     assertNotOverwriting(c, user, name, args);
     return op.run(c, a, { user, options, registry, ...more, whole: acting });
   });
+  if (name === 'contact' || name === 'company' || name === 'project') {
+    noteSealedOpened(acting, name, String(args.id));
+  }
   if (op.reads !== true) {
     audit(acting, {
       action: `app.${name}`,
@@ -1271,7 +1278,7 @@ export function signedInAt(ctx: Ctx, req: IncomingMessage, door: CameBy['door'])
  * or putting other data in its place.
  */
 const ONLY_HERE = new Set(
-  `setup openOutsideDoor connectAiApp createApiKey makeAddonKey startPasskey addPasskey startPasskeyLogin passkeyLogin
+  `setup openOutsideDoor connectAiApp setNothingLeaves createApiKey makeAddonKey startPasskey addPasskey startPasskeyLogin passkeyLogin
    backupNow restoreBackup showRecoveryCode saveAwayBackup copyAwayNow bringBackCopy startPractice endPractice
    saveDataExport exportDataNow connectRelay changeRelay saveAiReach saveSlackChat saveOtherEngine speakToText
    saveOwnApp removeOwnApp startOwnAccount ownAccountProgress disconnectOwnAccount
@@ -1310,6 +1317,8 @@ export async function handleApi(
       name: str(args, 'name'),
       password: str(args, 'password'),
     });
+    // A new business starts with the strict switch on; the owner can turn it off.
+    setNothingLeaves(home, owner, true);
     const s = login(home, owner.email, str(args, 'password'));
     res.setHeader('Set-Cookie', sessionCookie(s.token, 14 * 86_400));
     sendJson(res, 200, { user: s.user });

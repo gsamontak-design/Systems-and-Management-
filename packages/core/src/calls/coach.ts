@@ -1,3 +1,4 @@
+import { assertAiMayRead } from '../security/sealed.js';
 import { z } from 'zod';
 import { assertAiOn } from '../ai/aiSwitch.js';
 import { asData } from '../ai/assistant.js';
@@ -36,7 +37,8 @@ const SCHEMA = {
 
 export async function coachCall(ctx: Ctx, model: ChatModel, noteId: string): Promise<CallTip[]> {
   assertAiOn(ctx);
-  const { transcript } = getCallNote(ctx, noteId);
+  const { transcript, contactId } = getCallNote(ctx, noteId);
+  assertAiMayRead(ctx, contactId);
   if (transcript === null || transcript.trim().length < 80) {
     throw new SamError('CONFLICT', 'There is too little text of this call for tips');
   }

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { z } from 'zod';
+import { forOutsideAi, noteWayOut } from '../security/wayOut.js';
 import { isSamError, SamError } from '../errors.js';
 import { publicFetch, type PublicFetchDeps } from '../security/publicFetch.js';
 
@@ -135,6 +136,8 @@ function overWeb(app: McpAddress, address: string, deps: McpDeps, signal: AbortS
 const PATH = [process.env.PATH ?? '', '/opt/homebrew/bin', '/usr/local/bin'].join(':');
 
 function overProgram(app: McpAddress, command: string, signal: AbortSignal) {
+  // What the program itself sends on can't be seen from here, so its start is on the list.
+  noteWayOut(command, `The program of the connected app ${app.name}`, true);
   // Started directly, never through a shell, and told nothing about SAM's own settings.
   const child = spawn(command, app.args, {
     shell: false,
@@ -210,7 +213,15 @@ function overProgram(app: McpAddress, command: string, signal: AbortSignal) {
 }
 
 /** Opens a session with an app, lets `work` ask its questions, and closes it. */
-export async function withMcp<T>(
+export function withMcp<T>(
+  app: McpAddress,
+  deps: McpDeps,
+  work: (ask: McpAsk) => Promise<T>,
+): Promise<T> {
+  return forOutsideAi(`The connected app ${app.name}`, () => session(app, deps, work));
+}
+
+async function session<T>(
   app: McpAddress,
   deps: McpDeps,
   work: (ask: McpAsk) => Promise<T>,

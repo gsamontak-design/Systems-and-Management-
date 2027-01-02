@@ -5617,4 +5617,38 @@ export const migrations: readonly Migration[] = [
       DROP INDEX events_type_recorded;
     `,
   },
+  {
+    version: 95,
+    name: 'what_left_and_sealed',
+    up: `
+      -- What went out of this computer, to whom and how much, added up for each hour.
+      CREATE TABLE outside_calls (
+        hour TEXT NOT NULL,
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        ai INTEGER NOT NULL CHECK (ai IN (0, 1)),
+        times INTEGER NOT NULL DEFAULT 0,
+        sent INTEGER NOT NULL DEFAULT 0,
+        received INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (hour, host, port, reason, ai)
+      ) STRICT;
+      -- Clients whose records only some people, and no outside AI, may see.
+      CREATE TABLE sealed_clients (
+        id TEXT PRIMARY KEY,
+        contact_id TEXT UNIQUE REFERENCES contacts(id) ON DELETE CASCADE,
+        company_id TEXT UNIQUE REFERENCES companies(id) ON DELETE CASCADE,
+        project_id TEXT UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+        ai_may_read INTEGER NOT NULL DEFAULT 0 CHECK (ai_may_read IN (0, 1)),
+        people TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(people)),
+        sealed_by TEXT,
+        created_at TEXT NOT NULL,
+        CHECK ((contact_id IS NOT NULL) + (company_id IS NOT NULL) + (project_id IS NOT NULL) = 1)
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE sealed_clients;
+      DROP TABLE outside_calls;
+    `,
+  },
 ];

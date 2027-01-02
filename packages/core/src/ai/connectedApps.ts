@@ -1,3 +1,4 @@
+import { assertMayLeaveForAi } from './strictAi.js';
 import { z } from 'zod';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
@@ -224,6 +225,7 @@ export async function connectApp(
 ): Promise<ConnectedApp> {
   requireOwner(by);
   assertAiOn(ctx);
+  assertMayLeaveForAi(ctx, 'using a connected app');
   const v = parseInput(appInput, input, 'app');
   if (v.command !== undefined && v.confirmed !== true) {
     throw new SamError('VALIDATION', 'Confirm that SAM may run this program on your computer');
@@ -272,6 +274,7 @@ export async function refreshApp(
 ): Promise<ConnectedApp> {
   requireOwner(by);
   assertAiOn(ctx);
+  assertMayLeaveForAi(ctx, 'using a connected app');
   const row = getRow(ctx, id);
   let error: string | null = null;
   let tools: Listed[] | null = null;
@@ -410,6 +413,7 @@ export function planAppCall(
   input: unknown,
 ): { args: Record<string, unknown>; summary: string } {
   assertAiOn(ctx);
+  assertMayLeaveForAi(ctx, 'using a connected app');
   const tool = appToolOrThrow(ctx, key);
   const args = checkedArgs(ctx, tool, input);
   return { args, summary: sentText(tool, args) };
@@ -470,6 +474,7 @@ export async function useApp(
   input: unknown,
 ): Promise<string> {
   assertAiOn(ctx);
+  assertMayLeaveForAi(ctx, 'using a connected app');
   const tool = appToolOrThrow(ctx, key);
   const args = checkedArgs(ctx, tool, input);
   // Written down before it goes, so there is always a record of what left this computer.
@@ -518,6 +523,7 @@ export async function decideAiRequest(
     throw new SamError('FORBIDDEN', `${decision.by.name} may not send things to other apps`);
   }
   assertAiOn(ctx);
+  assertMayLeaveForAi(ctx, 'using a connected app');
   finishChange(ctx, change, 'applied', null, decision.by);
   try {
     const result = await useApp(ctx, deps, change.tool, change.args);

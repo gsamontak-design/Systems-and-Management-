@@ -430,6 +430,16 @@ export const GUIDES: Guide[] = [
         text: 'Saves a person from an email or a website to SAM with one click.',
       },
       {
+        path: 'what-left',
+        title: 'What left this Mac',
+        text: 'Every connection SAM made, by day: to whom, why and how much. One switch lets nothing leave for AI, and “Prove it” runs the AI with the Wi-Fi off.',
+      },
+      {
+        path: 'sealed',
+        title: 'Sealed clients',
+        text: 'Clients no AI and no outside app may read, and whom only the people you choose can find.',
+      },
+      {
         path: 'places',
         title: 'Your places',
         text: 'For a business with more than one address: who works where, and how each place does.',

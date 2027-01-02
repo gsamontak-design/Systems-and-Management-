@@ -1,3 +1,4 @@
+import { sealedFor } from '../security/sealed.js';
 import { chatMessages, getChat } from '../channels/chat.js';
 import {
   answersAlone,
@@ -145,6 +146,8 @@ export async function translateChats(ctx: Ctx, model: ChatModel, chatId?: string
        WHERE m.direction = 'in' AND (m.team_text IS NULL OR (m.team_text = '' AND c.id = ?)) AND c.language IS NOT NULL
          AND c.language <> ? AND c.status = 'open' AND (? IS NULL OR c.id = ?)
          AND m.id NOT IN (SELECT message_id FROM chat_files)
+         AND NOT EXISTS (SELECT 1 FROM sealed_clients s WHERE s.ai_may_read = 0 AND (s.contact_id = c.contact_id
+           OR s.company_id = (SELECT company_id FROM contacts WHERE id = c.contact_id)))
        ORDER BY m.created_at DESC LIMIT ?`,
     )
     .all(chatId ?? null, mine, chatId ?? null, chatId ?? null, chatId === undefined ? 3 : 20) as {
@@ -400,7 +403,8 @@ export async function answerChats(
     }
     const settings = getAiAnswers(ctx);
     const alone = answersAlone(settings);
-    if (ai === null || !settings.on || aiStopped(ctx) !== null) {
+    const sealed = sealedFor(ctx, 'ai', { contactId: getChat(ctx, a.chatId).contactId });
+    if (ai === null || !settings.on || aiStopped(ctx) !== null || sealed) {
       answerWithoutAi(ctx, a);
       result.without++;
       continue;

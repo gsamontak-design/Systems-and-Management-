@@ -1,3 +1,4 @@
+import { sealedFor } from '../security/sealed.js';
 import { z } from 'zod';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { getContact } from '../crm/contacts.js';
@@ -263,6 +264,8 @@ function eventBody(ctx: Ctx, eventId: string, deliveryId: string): string | null
       }
     | undefined;
   if (e === undefined || e.properties === '{"erased":true}') return null;
+  // A sealed client's news goes to no other program.
+  if (sealedFor(ctx, 'outside', { contactId: e.contact_id, companyId: e.company_id })) return null;
   const c = e.contact_id === null ? null : getContact(ctx, e.contact_id);
   return JSON.stringify({
     id: deliveryId,
@@ -345,7 +348,7 @@ async function attempt(ctx: Ctx, d: DeliveryRow, deps: OutgoingWebhookDeps): Pro
   };
   const body = d.event_id === null ? null : eventBody(ctx, d.event_id, d.id);
   if (body === null) {
-    done('cancelled', { error: 'The event or the person it was about is gone' });
+    done('cancelled', { error: 'The event or the person it was about is gone, or is sealed' });
     return;
   }
   const attempts = d.attempts + 1;

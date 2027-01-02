@@ -1,3 +1,4 @@
+import { assertAiMayRead } from '../security/sealed.js';
 import { z } from 'zod';
 import { SamError } from '../errors.js';
 import { timestamp, type Ctx } from '../crm/context.js';
@@ -88,6 +89,7 @@ export async function readTicketMood(
 ): Promise<TicketHint> {
   assertAiOn(ctx);
   const t = getTicket(ctx, ticketId);
+  assertAiMayRead(ctx, t.contactId);
   const last = ticketMessages(ctx, t.id).findLast((m) => m.kind === 'customer');
   if (last === undefined) throw new SamError('CONFLICT', 'The customer has not written yet');
   const reply = await model.chat(

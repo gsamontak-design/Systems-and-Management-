@@ -4,6 +4,7 @@ import { listCustomFields, OBJECT_TABLES, OBJECT_TYPES } from '../crm/customFiel
 import { listObjects } from '../crm/customObjects.js';
 import { parseInput } from '../crm/validation.js';
 import { SamError } from '../errors.js';
+import { assertNotAboutSealed } from '../security/sealed.js';
 import { isCardNumber } from '../util/isCardNumber.js';
 import { isIban } from '../util/isIban.js';
 import type { ChatModel } from './model.js';
@@ -199,10 +200,12 @@ export function hideInTags(ctx: Ctx, tags: Record<string, string>): Record<strin
 export function privately(ctx: Ctx, model: ChatModel): ChatModel {
   return {
     name: model.name,
-    chat: (messages, options) =>
-      model.chat(
+    chat: async (messages, options) => {
+      assertNotAboutSealed(ctx, messages.map((m) => m.content).join('\n'));
+      return model.chat(
         messages.map((m) => ({ ...m, content: hidePrivate(ctx, m.content) })),
         options,
-      ),
+      );
+    },
   };
 }
