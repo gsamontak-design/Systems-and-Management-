@@ -512,6 +512,7 @@ export * from './companies/facts.js';
 export * from './companies/watch.js';
 export * from './companies/emailLaw.js';
 export * from './companies/find.js';
+export { MAP_SEARCH_URL, saveMapSearch } from './companies/openSearch.js';
 export * from './companies/onWebsite.js';
 export * from './marketing/ads.js';
 export * from './marketing/adReports.js';

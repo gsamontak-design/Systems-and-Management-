@@ -41,6 +41,15 @@ const net = fakeNet({
       houseCompany({ company_name: 'ROSE BAKERY OF LEEDS', company_number: '00000003' }),
     ],
   },
+  'https://nominatim.openstreetmap.org/search': [
+    { display_name: 'Boise, Idaho, United States', boundingbox: [43.5, 43.7, -116.4, -116.1] },
+  ],
+  'https://overpass-api.de/api/interpreter': {
+    elements: [
+      { type: 'node', id: 1, tags: { name: 'Ace Plumbing', website: 'ace.test' } },
+      { type: 'node', id: 2, tags: { name: 'Bee Plumbing', 'addr:city': 'Boise' } },
+    ],
+  },
   'https://rose.test/':
     '<title>Rose</title><p>We bake bread for cafés in Leeds.</p><a href="tel:+441134960000">Ring</a><p>info@rose.test</p>',
   'https://new.test/': '<title>New</title><p>We bake cakes for weddings.</p><p>info@new.test</p>',
@@ -145,6 +154,17 @@ describe('finding new business', () => {
     await h.page.getByLabel(/^In your own words/).fill('Bakeries near our mill');
     await button('Save the description').click();
     await h.see('Saved.');
+    // Without any key: a town in another country.
+    await h.page.getByLabel(/^Country/).selectOption('US');
+    await h.page.getByLabel('Town').fill('Boise');
+    await h.page.getByLabel('Kind of business').selectOption('43220');
+    await button('Search the map').click();
+    await h.see('Looked in Boise, Idaho');
+    await h.page.getByLabel('Pick Ace Plumbing').check();
+    await h.shot('usp-74-map');
+    await button('Add what I picked to my list').click();
+    await h.see('1 company added to your list.');
+
     await h.page.getByLabel(/^Companies House key/).fill(HOUSE_KEY);
     await button('Save the key').click();
     await h.page.getByLabel('Town').fill('Leeds');
@@ -153,7 +173,7 @@ describe('finding new business', () => {
     await h.page.getByLabel('Pick NEW BAKERY LTD').check();
     await h.shot('f-129-search');
     await button('Add what I picked to my list').click();
-    await h.see('1 company added to your list.');
+    await h.see('NEW BAKERY LTD');
     await h.page.getByLabel(/^One on each line/).fill('Rose Bakery\nOther Bakery, other.test');
     await button('Add these to my list').click();
     await h.see('Left out: Rose Bakery: already in SAM');

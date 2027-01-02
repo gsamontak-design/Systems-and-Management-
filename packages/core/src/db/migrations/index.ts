@@ -5941,4 +5941,109 @@ export const migrations: readonly Migration[] = [
     `,
     down: 'DROP TABLE partner_docs; DROP TABLE partners;',
   },
+  {
+    version: 102,
+    name: 'companies_in_more_countries',
+    up: `
+      -- Companies can also come from the French register and from OpenStreetMap.
+      ALTER TABLE company_facts RENAME TO old_company_facts;
+      CREATE TABLE company_facts (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('name', 'industry', 'postcode', 'region', 'country',
+          'address', 'phone', 'email', 'number', 'lei', 'status')),
+        value TEXT NOT NULL CHECK (value <> ''),
+        source TEXT NOT NULL CHECK (source IN ('gleif', 'companies_house', 'website', 'france', 'map')),
+        source_url TEXT NOT NULL,
+        found_at TEXT NOT NULL,
+        -- What a person took over, and when: it stays when the source says something else later.
+        taken_value TEXT,
+        taken_at TEXT,
+        UNIQUE (company_id, kind, source),
+        CHECK ((taken_value IS NULL) = (taken_at IS NULL))
+      ) STRICT;
+      INSERT INTO company_facts SELECT * FROM old_company_facts;
+      DROP TABLE old_company_facts;
+      DROP INDEX company_prospects_company;
+      ALTER TABLE company_prospects RENAME TO old_company_prospects;
+      CREATE TABLE company_prospects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (name <> ''),
+        website TEXT,
+        number TEXT,
+        address TEXT,
+        postcode TEXT,
+        country TEXT,
+        industry TEXT,
+        source TEXT NOT NULL CHECK (source IN ('companies_house', 'typed', 'france', 'map')),
+        phone TEXT,
+        -- A general address of the business, never one person's.
+        email TEXT,
+        -- What their website says: sentences with the words they come from and the page.
+        about TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(about)),
+        fits TEXT,
+        subject TEXT,
+        body TEXT,
+        note TEXT,
+        read_at TEXT,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        template_id TEXT REFERENCES email_templates(id) ON DELETE SET NULL,
+        sent_at TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO company_prospects SELECT * FROM old_company_prospects;
+      DROP TABLE old_company_prospects;
+      CREATE INDEX company_prospects_company ON company_prospects(company_id);
+    `,
+    down: `
+      ALTER TABLE company_facts RENAME TO old_company_facts;
+      CREATE TABLE company_facts (
+        id TEXT PRIMARY KEY,
+        company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('name', 'industry', 'postcode', 'region', 'country',
+          'address', 'phone', 'email', 'number', 'lei', 'status')),
+        value TEXT NOT NULL CHECK (value <> ''),
+        source TEXT NOT NULL CHECK (source IN ('gleif', 'companies_house', 'website')),
+        source_url TEXT NOT NULL,
+        found_at TEXT NOT NULL,
+        -- What a person took over, and when: it stays when the source says something else later.
+        taken_value TEXT,
+        taken_at TEXT,
+        UNIQUE (company_id, kind, source),
+        CHECK ((taken_value IS NULL) = (taken_at IS NULL))
+      ) STRICT;
+      INSERT INTO company_facts SELECT * FROM old_company_facts WHERE source NOT IN ('france', 'map');
+      DROP TABLE old_company_facts;
+      DROP INDEX company_prospects_company;
+      ALTER TABLE company_prospects RENAME TO old_company_prospects;
+      CREATE TABLE company_prospects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (name <> ''),
+        website TEXT,
+        number TEXT,
+        address TEXT,
+        postcode TEXT,
+        country TEXT,
+        industry TEXT,
+        source TEXT NOT NULL CHECK (source IN ('companies_house', 'typed')),
+        phone TEXT,
+        -- A general address of the business, never one person's.
+        email TEXT,
+        -- What their website says: sentences with the words they come from and the page.
+        about TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(about)),
+        fits TEXT,
+        subject TEXT,
+        body TEXT,
+        note TEXT,
+        read_at TEXT,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        template_id TEXT REFERENCES email_templates(id) ON DELETE SET NULL,
+        sent_at TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO company_prospects SELECT * FROM old_company_prospects WHERE source NOT IN ('france', 'map');
+      DROP TABLE old_company_prospects;
+      CREATE INDEX company_prospects_company ON company_prospects(company_id);
+    `,
+  },
 ];
