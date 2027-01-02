@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { createContact, createUser, listAudit, type ChatModel } from '@sam/core';
 import { createBackground } from '../src/connections.js';
+import { createNightWatch } from '../src/nightWatch.js';
 import { owner } from './kit.js';
 
 it('shows what left, keeps the strict switch for the owner, and seals a client', async () => {
@@ -118,4 +119,66 @@ it('rehearses in the background', async () => {
     await ok('aiTopics'),
   );
   expect((await ok<{ waiting: number }>('rehearsal')).waiting).toBe(0);
+});
+
+it('works at night, in the morning, and for the phone', async () => {
+  const model: ChatModel = {
+    name: 'fake',
+    chat: () => Promise.resolve({ content: '{"notes":[]}', toolCalls: [] }),
+  };
+  let asked = 0;
+  let clock = 0;
+  let idle = 0;
+  let aside = 0;
+  const night = createNightWatch({
+    mac: true,
+    now: () => clock,
+    stepAside: () => aside++,
+    ask: (file) => {
+      asked++;
+      if (file.endsWith('pmset')) return Promise.resolve("Now drawing from 'AC Power'");
+      return Promise.resolve(`"HIDIdleTime" = ${String(idle)}`);
+    },
+  });
+  expect(await night.around()).toEqual({ power: true, quiet: false });
+  clock = 3_600_000;
+  expect(await night.around()).toEqual({ power: true, quiet: false });
+  expect(aside).toBe(1);
+  idle = 3.6e12;
+  expect(await night.around()).toEqual({ power: true, quiet: true });
+  night.someoneWorks();
+  expect(await night.around()).toMatchObject({ quiet: false });
+  expect([asked, aside]).toEqual([4, 2]);
+  clock *= 2;
+  expect((await createNightWatch({ mac: false }).around()).quiet).toBe(false);
+
+  const { ctx, ok } = await owner({ model, night });
+  const ann = createContact(ctx, { firstName: 'Ann', email: 'a@x.example' });
+  const t = await ok('createTicket', {
+    ticket: { subject: 'Hi', body: "I'll pay on Monday.", contactId: ann.id },
+  });
+  await ok('replyToTicket', { id: t.id, reply: { body: "I'll send the quote tomorrow." } });
+  const bg = createBackground(ctx, { model: null, chatModel: model, night });
+  await bg.runJob('promises');
+  const lines = await ok<{ line: string; kind: string; button: { op?: string; args?: object } }[]>('morningList'); // prettier-ignore
+  const ask = lines.find((l) => l.button.op === 'keepPromise');
+  await ok('keepPromise', { ...ask?.button.args });
+  await ok('markMorning', { mark: { line: ask?.line, kind: ask?.kind, useful: true } });
+  const { open } = await ok<{ open: { id: string; by: string }[] }>('promises');
+  expect(open).toHaveLength(2);
+  const theirs = open.find((p) => p.by === 'them')?.id;
+  expect(await ok('promiseNote', { id: theirs })).toContain('Hi Ann,');
+  await ok('closePromise', { id: theirs, kept: true });
+
+  const settings = { on: true, from: 0, to: 23, jobs: ['duplicates', 'reading'] };
+  await ok('saveNight', { settings });
+  for (let i = 0; i < 4; i++) await bg.runJob('night');
+  const view = await ok<{ last: { read: number }; findings: unknown[] }>('nightWork');
+  expect(view.last.read).toBeGreaterThan(0);
+  expect(await ok('aiLine')).toEqual({ ahead: null, seconds: null });
+
+  const way = await ok('saveOurWay', { way: { name: 'Open the shop', steps: ['Lights on'] } });
+  expect(await ok('ourWays')).toMatchObject({ ways: [{ name: 'Open the shop' }], repeated: [] });
+  await ok('useOurWay', { id: way.id });
+  await ok('deleteOurWay', { id: way.id });
 });

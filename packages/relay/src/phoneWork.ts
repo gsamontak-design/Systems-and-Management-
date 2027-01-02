@@ -35,6 +35,19 @@ export const WORK = String.raw`
   }
   function toTab() { return go(tab); }
 
+  // ---- The morning list ----
+  function morningRow(l) {
+    var li = h('li', {}, h('strong', {}, l.title), h('small', {}, l.why));
+    async function mark(useful) { await ask('markMorning', { mark: { line: l.line, kind: l.kind, useful: useful } }); li.remove(); }
+    // Only what works on a phone has its button here; the rest is for the computer.
+    if (l.button.op) li.append(button(l.button.label, async function () {
+      if (l.button.confirm && !confirm(l.button.confirm)) return;
+      await ask(l.button.op, l.button.args); await mark(true);
+    }));
+    li.append(button('Not useful', function () { return mark(false); }));
+    return li;
+  }
+
   // ---- Visits ----
   function visitRow(v) {
     return h('li', {}, h('strong', {}, (v.atTime ? v.atTime + ' ' : '') , link(v.title, function () { return visit(v.id); })),

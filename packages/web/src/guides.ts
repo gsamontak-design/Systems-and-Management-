@@ -173,6 +173,26 @@ export const GUIDES: Guide[] = [
     ],
   },
   {
+    path: 'promises',
+    title: 'Promises',
+    about: 'What you said you would do, and what customers said they would do.',
+    steps: [
+      'SAM finds promises in emails, texts and chats by itself.',
+      'Press Yes to make a task with that day, or No promise.',
+      'When a customer is late, press Write a friendly note, read it and send it.',
+    ],
+  },
+  {
+    path: 'our-ways',
+    title: 'How we do things here',
+    about: 'The steps of work you do often, for everybody and for new people.',
+    steps: [
+      'SAM shows what you did three times or more. Press Draft the steps.',
+      'Correct them and save.',
+      'Press Make a task of it to have the steps to tick off.',
+    ],
+  },
+  {
     path: 'projects',
     title: 'Projects',
     about: 'Work with several steps for one customer, such as a job you won.',
@@ -438,6 +458,11 @@ export const GUIDES: Guide[] = [
         path: 'what-left',
         title: 'What left this Mac',
         text: 'Every connection SAM made, by day: to whom, why and how much. One switch lets nothing leave for AI, and “Prove it” runs the AI with the Wi-Fi off.',
+      },
+      {
+        path: 'night',
+        title: 'Night work',
+        text: 'What SAM reads and prepares while nobody works, and what it found.',
       },
       {
         path: 'rehearsal',

@@ -106,7 +106,7 @@ describe('what left this computer', () => {
     // Sockets are all seen. These are the other ways out, each with the only files that may use it.
     const ways: [RegExp, string[]][] = [
       [/node:(dgram|http2|worker_threads|cluster)/, []],
-      [/node:child_process/, ['ai/engine.ts', 'revenue/macPdf.ts', 'security/secretBox.ts', 'ai/mcpClient.ts', 'calls/listen.ts', 'calls/media.ts', 'service/readDocuments.ts', 'src/diskEncryption.ts', 'src/readers.ts', 'src/staysOn.ts', 'src/updates.ts']],
+      [/node:child_process/, ['ai/engine.ts', 'revenue/macPdf.ts', 'security/secretBox.ts', 'ai/mcpClient.ts', 'calls/listen.ts', 'calls/media.ts', 'service/readDocuments.ts', 'src/diskEncryption.ts', 'src/nightWatch.ts', 'src/readers.ts', 'src/staysOn.ts', 'src/updates.ts']],
       [/\b(curl|wget|osascript)\b/, ['calls/media.ts', 'inbound/robots.ts', 'revenue/macPdf.ts', 'service/readDocuments.ts']],
     ]; // prettier-ignore
     const root = fileURLToPath(new URL('../..', import.meta.url));

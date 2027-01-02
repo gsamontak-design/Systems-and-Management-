@@ -201,7 +201,10 @@ const SCRIPT = String.raw`(function () {
       var news = (await ask('notifications')).items.slice(0, 10);
       var missed = await ask('missedCalls').catch(function (e) { if (!e.message) throw e; return null; });
       var visits = await visitsPart();
-      return [h('h1', {}, 'Today'), visits,
+      var first = await ask('morningList').catch(without);
+      return [h('h1', {}, 'Today'),
+        first && first.length ? h('h2', {}, 'What matters most now') : null,
+        first && first.length ? list(first.map(morningRow)) : null, visits,
         missed && missed.waiting.length ? h('h2', {}, 'Calls to return') : null,
         missed && missed.waiting.length ? list(missed.waiting.slice(0, 20).map(function (m) {
           var who = m.contactId && { id: m.contactId, name: m.name || m.number };

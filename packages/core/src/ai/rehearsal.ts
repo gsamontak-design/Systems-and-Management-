@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { BOT_MARK } from '../channels/chatMarks.js';
 import { timestamp, type Ctx } from '../crm/context.js';
 import { notFound, parseInput } from '../crm/validation.js';
 import { isSamError, SamError } from '../errors.js';
@@ -10,6 +9,7 @@ import { guessLanguage } from '../util/languages.js';
 import { readMeta, writeMeta } from '../util/meta.js';
 import { answerInWords } from './answerChats.js';
 import type { ChatModel } from './model.js';
+import { ownWords, TALKS, type Said } from './talks.js';
 import { aiTopics, topicOf } from './topics.js';
 import { translateText, within } from './visitorTalk.js';
 
@@ -43,28 +43,6 @@ interface Run {
   basis: string;
 }
 
-interface Said {
-  id: string;
-  record: string;
-  contactId: string | null;
-  /** From the customer, from a person on the team, or from the AI. */
-  from: 'customer' | 'us' | 'ai';
-  text: string;
-  at: string;
-}
-
-const TALKS = [
-  `SELECT m.id, 'ticket:' || t.id AS record, t.contact_id AS contactId, m.body AS text, m.created_at AS at,
-     CASE m.kind WHEN 'customer' THEN 'customer' ELSE 'us' END AS "from"
-   FROM ticket_messages m JOIN tickets t ON t.id = m.ticket_id WHERE m.kind <> 'note'`,
-  `SELECT m.id, 'chat:' || c.id AS record, c.contact_id AS contactId, m.text, m.created_at AS at,
-     CASE WHEN m.direction = 'in' THEN 'customer' WHEN substr(m.text, 1, 1) = substr('${BOT_MARK}', 1, 1) THEN 'ai' ELSE 'us' END AS "from"
-   FROM chat_messages m JOIN chats c ON c.id = m.chat_id`,
-  `SELECT m.id, 'mail:' || c.id AS record, c.contact_id AS contactId, m.body AS text, m.created_at AS at,
-     CASE WHEN m.kind = 'in' THEN 'customer' WHEN m.body LIKE 'AI: %' OR m.body LIKE 'AI assistant of %' THEN 'ai' ELSE 'us' END AS "from"
-   FROM mail_messages m JOIN mail_conversations c ON c.id = m.conversation_id WHERE m.kind <> 'note' AND m.problem IS NULL`,
-];
-
 /** Questions a person answered in the period, with what was said before, the newest first. */
 function realAnswers(ctx: Ctx, from: string, to: string, most: number) {
   const found: { q: Said; question: string; before: unknown[]; real: string }[] = [];
@@ -86,11 +64,11 @@ function realAnswers(ctx: Ctx, from: string, to: string, most: number) {
       if (q !== undefined && m.from === 'us') {
         found.push({
           q,
-          question: asked.map((a) => a.text).join('\n').slice(0, 1000), // prettier-ignore
+          question: asked.map((a) => ownWords(a.text)).join('\n').slice(0, 1000), // prettier-ignore
           before: before
             .slice(-6)
             .map((b) => ({ from: b.from === 'customer' ? 'customer' : 'us', text: b.text.slice(0, 500) })), // prettier-ignore
-          real: m.text.slice(0, 4000),
+          real: ownWords(m.text).slice(0, 4000),
         });
       }
       before = [...before, ...asked, m];

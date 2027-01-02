@@ -3,6 +3,7 @@ import { boxTime, call, money, type Kpi, type Page, type Task } from '../api.js'
 import { ChatPanel, suggestionsFor } from '../assistant.js';
 import { MarketingBento } from '../bento.js';
 import { MissingRates } from '../currency.js';
+import { MorningList } from './Night.js';
 import { HomeStart } from './Start.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, useLoad } from '../ui.js';
 import { locale, say } from '../language.js';
@@ -98,6 +99,7 @@ export function Home({ can, name }: { can: (op: string) => boolean; name?: strin
         </div>
       </section>
       <HomeStart can={can} />
+      <MorningList can={can} />
       <div className="home-grid">
         {can('ask') ? (
           <section className="card ai-card home-chat" aria-label="AI chat">

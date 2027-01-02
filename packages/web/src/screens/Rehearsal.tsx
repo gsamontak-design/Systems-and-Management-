@@ -175,7 +175,7 @@ function Topics({ view, reload }: { view: View; reload: () => void }) {
         SAM suggests “on” once you marked 10 answers and more than 95 in 100 are as good as yours or
         better. This counts where the AI already answers by itself: website chat and texts.
       </p>
-      <table>
+      <table className="table">
         <thead>
           <tr>
             <th>Topic</th>
@@ -189,7 +189,9 @@ function Topics({ view, reload }: { view: View; reload: () => void }) {
             <tr key={t.topic}>
               <td>
                 {t.topic} {t.suggest && !t.on ? <Badge tone="good">Ready</Badge> : null}
-                {t.on && !t.suggest && (t.wrong > 0 || t.marked >= 10) ? <Badge tone="warn">Look again</Badge> : null}
+                {t.on && !t.suggest && (t.wrong > 0 || t.marked >= 10) ? (
+                  <Badge tone="warn">Look again</Badge>
+                ) : null}
               </td>
               <td>
                 {t.good} of {t.marked} marked

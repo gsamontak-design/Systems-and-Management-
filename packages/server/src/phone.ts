@@ -26,6 +26,9 @@ import { takeSoundPart, wholeSound } from './phoneSounds.js';
 const PHONE_OPS = new Set([
   'tasks',
   'setTaskDone',
+  'morningList',
+  'markMorning',
+  'keepPromise',
   'contacts',
   'contact',
   'search',

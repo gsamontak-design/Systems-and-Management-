@@ -24,6 +24,7 @@ import {
   recordWhatLeaves,
   stoppable,
   withOtherEngine,
+  withLine,
   withReceipts,
   type ActionRegistry,
   type ChatModel,
@@ -36,6 +37,7 @@ import type { ReadFileVault } from './diskEncryption.js';
 import { listen } from './listen.js';
 import { askAboutNewerData, askForKey } from './unlockPage.js';
 import { createStaysOn } from './staysOn.js';
+import { createNightWatch } from './nightWatch.js';
 import { createUpdates, type UpdateParts } from './updates.js';
 import { createPractice, type Practice } from './practice.js';
 import type { AppOptions } from './api.js';
@@ -197,16 +199,18 @@ export async function startApp(
   const model =
     localModel === null
       ? null
-      : stoppable(
-          ctx,
-          withReceipts(
+      : withLine(
+          stoppable(
             ctx,
-            privately(
+            withReceipts(
               ctx,
-              withOtherEngine(
+              privately(
                 ctx,
-                localModel,
-                options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch },
+                withOtherEngine(
+                  ctx,
+                  localModel,
+                  options.deps?.fetch === undefined ? {} : { fetch: options.deps.fetch },
+                ),
               ),
             ),
           ),
@@ -220,6 +224,7 @@ export async function startApp(
     app: options.updates?.app?.path ?? null,
     mac: options.updates !== undefined && process.platform === 'darwin',
   });
+  const night = createNightWatch({ stepAside: () => model?.stepAside() });
   const release = options.updates?.app?.release;
   const background = createBackground(ctx, {
     ...(updates === undefined ? {} : { updates }),
@@ -229,6 +234,7 @@ export async function startApp(
     ...(options.onError === undefined ? {} : { onError: (_job, e) => options.onError?.(e) }),
     deps: { ...options.deps, ...(listener === undefined ? {} : { listener }) },
     workspace,
+    night,
   });
   const registry = options.registry ?? background.registry;
   const practice = createPractice({
@@ -250,6 +256,7 @@ export async function startApp(
       workspace,
       ...(updates === undefined ? {} : { updates }),
       staysOn,
+      night,
       ...(release === undefined
         ? {}
         : {

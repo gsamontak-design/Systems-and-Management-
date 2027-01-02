@@ -137,6 +137,9 @@ const rank = (s: LifecycleStage) => (s === 'other' ? -1 : LIFECYCLE_STAGES.index
 /** Tables whose rows simply point at a contact (no one-per-contact rule), moved on merge. */
 const CONTACT_LINKS = [
   'ai_drafts',
+  'promises',
+  'night_reads',
+  'night_findings',
   'rehearsal_items',
   'cloud_links',
   'identities',

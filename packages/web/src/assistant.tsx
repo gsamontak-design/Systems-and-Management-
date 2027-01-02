@@ -143,6 +143,24 @@ export function Working({ work, ms }: { work: WorkStep[]; ms: number }) {
   );
 }
 
+/** When others are first, how many, and about how long that takes. */
+function LinePlace() {
+  const { data, reload } = useLoad<{ ahead: number | null; seconds: number | null }>('aiLine');
+  useEffect(() => {
+    const t = setInterval(reload, 3000);
+    return () => {
+      clearInterval(t);
+    };
+  }, [reload]);
+  if (data?.ahead == null) return null;
+  return (
+    <p className="muted small" role="status">
+      {data.ahead === 1 ? 'One answer comes' : `${String(data.ahead)} answers come`} before yours
+      {data.seconds === null ? '' : `, about ${String(Math.max(5, data.seconds))} seconds`}.
+    </p>
+  );
+}
+
 /** The axolotl's mood follows the conversation: thinking while busy, happy once changes are done. */
 function useMood(busy: boolean, turns: Turn[], typing: boolean): Mood {
   const [cheer, setCheer] = useState(false);
@@ -275,6 +293,7 @@ export function ChatPanel({
             <span />
           </div>
         ) : null}
+        {chat.busy && chat.live.text === '' ? <LinePlace /> : null}
         {chat.busy && chat.live.step !== null && chat.live.text === '' ? (
           <p className="muted small">{chat.live.step.what}…</p>
         ) : null}

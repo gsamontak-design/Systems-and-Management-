@@ -5,6 +5,8 @@ import {
   aiTopics,
   createArticle,
   createTicket,
+  findPromises,
+  nightSettings,
   rehearseNext,
   replyToTicket,
   setArticlePublished,
@@ -135,4 +137,35 @@ it('rehearses on past questions, and keeps a topic for people', async () => {
   await page.getByLabel('Delivery by itself').click();
   await expect.poll(() => aiTopics(app.ctx)).toEqual({ only: true, on: ['Delivery'] });
   await shot('usp-rehearsal');
+});
+
+it('shows what matters most, asks about promises, and sets up night work', async () => {
+  const { app, go, page, see, shot } = h;
+  const ann = createContact(app.ctx, { firstName: 'Nora', lastName: 'Bell', email: 'n@x.example' });
+  const t = createTicket(app.ctx, { subject: 'Hi', body: "I'll pay on Monday.", contactId: ann.id }); // prettier-ignore
+  replyToTicket(app.ctx, t.id, { body: "I'll send the quote tomorrow." });
+  findPromises(app.ctx);
+  await go('home', 'Home');
+  await see('Did you promise this to Nora Bell?');
+  await shot('usp-morning');
+  await page.getByRole('button', { name: 'Yes, make a task' }).click();
+  await go('promises', 'Promises');
+  await page.getByRole('button', { name: 'Write a friendly note' }).click();
+  expect(await page.getByLabel('Your note').inputValue()).toContain('Hi Nora,');
+  await shot('usp-promises');
+
+  await go('our-ways', 'How we do things here');
+  await page.getByRole('button', { name: 'Write steps' }).click();
+  await page.getByLabel('The work').fill('Open the shop');
+  await page.getByLabel('Steps, one on each line').fill('Lights on\nCount the till');
+  await page.getByRole('button', { name: 'Save the steps' }).click();
+  await page.getByRole('button', { name: 'Make a task of it' }).click();
+  await see(/is in your tasks, with its steps/);
+
+  await go('night', 'Night work');
+  await page.getByLabel('Work at night').click();
+  await expect.poll(() => nightSettings(app.ctx).on).toBe(true);
+  await see(/It starts tonight|It waits|It works now/);
+  await shot('usp-night');
+  await page.getByLabel('Work at night').click();
 });

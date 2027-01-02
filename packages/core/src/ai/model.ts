@@ -56,6 +56,10 @@ export interface ChatModel {
   /** The model's name, e.g. "granite4.2:8b". */
   name: string;
   chat: (messages: AiMessage[], options?: ChatOptions) => Promise<ChatReply>;
+  /** Where somebody is in the line for the AI (see line.ts). */
+  state?: (who: string) => { ahead: number | null; seconds: number | null };
+  /** Ends night work that is being answered now. */
+  stepAside?: () => void;
 }
 
 export interface LocalModelConfig {

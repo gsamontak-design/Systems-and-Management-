@@ -517,6 +517,28 @@ export async function draftSocialPost(
   return { text: text.trim().replace(/^"|"$/g, '').slice(0, limit), warnings };
 }
 
+/** The steps of work that comes back, from what was written down each time. */
+export async function writeSteps(
+  ctx: Ctx,
+  model: ChatModel,
+  name: string,
+  notes: string[],
+  written: string[],
+): Promise<string[]> {
+  const { text } = await write(
+    ctx,
+    model,
+    'Write how this work is done, as 3 to 10 short steps in the right order, one on each line, without numbers in front. ' +
+      'Use only what the notes say; never add a step. Leave out anything that was only true once. Never name a person.',
+    { work: name, notes },
+  );
+  const steps = text
+    .split('\n')
+    .map((l) => l.replace(/^\s*(?:\d+[.)]|[-*•])\s*/, '').trim())
+    .filter((l) => l.length > 2 && l.length <= 300);
+  return steps.length < 2 ? written : steps.slice(0, 30);
+}
+
 export interface Suggestion {
   /** Most urgent first. */
   priority: number;

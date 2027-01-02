@@ -253,6 +253,8 @@ import { outsideOps } from './ops/outside.js';
 import { updateOps } from './ops/updates.js';
 import { trustOps } from './ops/trust.js';
 import { learningOps } from './ops/learning.js';
+import { nightOps } from './ops/night.js';
+import type { NightWatch } from './nightWatch.js';
 import { rehearsalOps } from './ops/rehearsal.js';
 import type { StaysOnSwitches } from './staysOn.js';
 import type { Updates } from './updates.js';
@@ -286,6 +288,8 @@ export interface AppOptions {
   workspace?: Workspace;
   /** New versions of SAM (only in the running app). */
   updates?: Updates;
+  /** Whether the Mac is free for night work (only in the running app). */
+  night?: NightWatch;
   /** Opening at login and staying awake (only in the running app). */
   staysOn?: StaysOnSwitches;
   /** Which SAM this is, and where to ask for help (only in the running app). */
@@ -461,6 +465,7 @@ export const OPERATIONS: Record<string, Operation> = {
   ...logOps,
   ...trustOps,
   ...learningOps,
+  ...nightOps,
   ...rehearsalOps,
   // ---- You and the business ----
   me: {
@@ -1339,6 +1344,7 @@ export async function handleApi(
     throw new HttpError(405, 'Use POST');
   }
   checkBrowserSafety(req, outside);
+  if (req.headers['x-sam-here'] === '1') options.night?.someoneWorks();
   if (outside && ONLY_HERE.has(name)) {
     throw new HttpError(403, 'For safety, that only works at SAM’s own computer.');
   }

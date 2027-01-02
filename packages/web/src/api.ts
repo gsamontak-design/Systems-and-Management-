@@ -91,11 +91,22 @@ export async function callWithProgress<T, P>(
   }
 }
 
+/** When somebody last typed or clicked here: night work on the Mac waits for them. */
+let touched = 0;
+for (const e of typeof window === 'undefined' ? [] : ['pointerdown', 'keydown']) {
+  window.addEventListener(e, () => (touched = Date.now()), { passive: true });
+}
+
 const post = (op: string, args: Record<string, unknown>, headers: Record<string, string> = {}) =>
   fetch(`${API}/${op}`, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'X-SAM-Request': '1', ...headers },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-SAM-Request': '1',
+      ...(Date.now() - touched < 60_000 ? { 'X-SAM-Here': '1' } : {}),
+      ...headers,
+    },
     body: JSON.stringify(args),
   });
 

@@ -5790,4 +5790,82 @@ export const migrations: readonly Migration[] = [
     `,
     down: `DROP TABLE rehearsal_items;`,
   },
+  {
+    version: 99,
+    name: 'night_and_morning',
+    up: `
+      -- What the business promised customers, and what they promised.
+      CREATE TABLE promises (
+        id TEXT PRIMARY KEY,
+        by TEXT NOT NULL CHECK (by IN ('us', 'them')),
+        contact_id TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+        record TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        sentence TEXT NOT NULL,
+        what TEXT NOT NULL CHECK (what IN ('quote', 'invoice', 'file', 'call', 'pay', 'other')),
+        said_at TEXT NOT NULL,
+        due_on TEXT,
+        status TEXT NOT NULL CHECK (status IN ('asked', 'open', 'kept', 'no')),
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        closed_by TEXT,
+        closed_at TEXT,
+        UNIQUE (message_id, sentence)
+      ) STRICT;
+      CREATE INDEX promises_contact ON promises(contact_id);
+      CREATE INDEX promises_status ON promises(status, due_on);
+      CREATE INDEX promises_task ON promises(task_id);
+
+      -- Which customers the AI still has to read at night: 1 changed, 2 the others, 0 read.
+      CREATE TABLE night_reads (
+        contact_id TEXT PRIMARY KEY REFERENCES contacts(id) ON DELETE CASCADE,
+        waiting INTEGER NOT NULL DEFAULT 0 CHECK (waiting IN (0, 1, 2)),
+        read_at TEXT
+      ) STRICT;
+      CREATE INDEX night_reads_waiting ON night_reads(waiting) WHERE waiting > 0;
+
+      -- What night work found, with its proof. The key keeps one put away from coming back.
+      CREATE TABLE night_findings (
+        id TEXT PRIMARY KEY,
+        key TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        proof TEXT NOT NULL,
+        path TEXT NOT NULL,
+        cents INTEGER NOT NULL DEFAULT 0,
+        currency TEXT,
+        record_id TEXT,
+        found_at TEXT NOT NULL,
+        put_away_at TEXT
+      ) STRICT;
+      CREATE INDEX night_findings_contact ON night_findings(contact_id);
+      CREATE INDEX night_findings_open ON night_findings(found_at) WHERE put_away_at IS NULL;
+
+      -- What people did with a line of the morning list, so the next one is ordered better.
+      CREATE TABLE morning_marks (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        line TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        useful INTEGER NOT NULL CHECK (useful IN (0, 1)),
+        at TEXT NOT NULL,
+        PRIMARY KEY (user_id, line)
+      ) STRICT;
+
+      -- How things are done here, written down from work that repeats.
+      CREATE TABLE our_ways (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        steps TEXT NOT NULL CHECK (json_valid(steps)),
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE UNIQUE INDEX our_ways_name ON our_ways(lower(name));
+    `,
+    down: `
+      DROP TABLE our_ways;
+      DROP TABLE morning_marks;
+      DROP TABLE night_findings;
+      DROP TABLE night_reads;
+      DROP TABLE promises;
+    `,
+  },
 ];

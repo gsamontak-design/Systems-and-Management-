@@ -41,6 +41,9 @@ const work = new AsyncLocalStorage<{ job: string; who: string | null }>();
 export const doing = <T>(job: string, who: string | null, run: () => T): T =>
   work.run({ job, who }, run);
 
+/** The job and the person the work now belongs to. */
+export const currentWork = () => work.getStore();
+
 export const SELECT = 'SELECT seq, at, body, body_hash AS bodyHash, hash FROM ai_receipts';
 
 export function addReceipt(ctx: Ctx, line: Omit<ReceiptBody, 'salt' | 'job' | 'who'>): void {

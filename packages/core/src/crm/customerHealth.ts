@@ -168,6 +168,8 @@ export interface CustomerHealth extends Health {
   type: 'contact' | 'company';
   id: string;
   name: string;
+  /** Whole days since the customer was last in touch; null: nothing recorded. */
+  quietDays: number | null;
 }
 
 /** The health of one company, or of one person. */
@@ -182,7 +184,8 @@ export function customerHealth(ctx: Ctx, type: 'contact' | 'company', id: string
     const c = getContact(ctx, id);
     name = `${c.firstName ?? ''} ${c.lastName ?? ''}`.trim() || (c.email ?? c.phone ?? 'Someone');
   }
-  return { type, id, name, ...healthScore(facts(ctx, type, id)) };
+  const f = facts(ctx, type, id);
+  return { type, id, name, quietDays: f.quietDays, ...healthScore(f) };
 }
 
 /**

@@ -145,6 +145,7 @@ import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
 import { OtherPrograms } from './screens/OtherPrograms.js';
 import { Outside } from './screens/Outside.js';
 import { Settings } from './screens/Settings.js';
+import { NightWork, OurWays, Promises } from './screens/Night.js';
 import { Rehearsal } from './screens/Rehearsal.js';
 import { AiLessons } from './screens/AiLessons.js';
 import { AiReceipts } from './screens/AiReceipts.js';
@@ -333,6 +334,14 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
   { path: 'deals', label: 'Deals', needs: 'deals' },
   { path: 'renewals', label: 'Renewals', needs: 'renewals', hidden: true, group: 'deals' },
   { path: 'tasks', label: 'Tasks', needs: 'tasks' },
+  { path: 'promises', label: 'Promises', needs: 'promises', hidden: true, group: 'tasks' },
+  {
+    path: 'our-ways',
+    label: 'How we do things here',
+    needs: 'ourWays',
+    hidden: true,
+    group: 'tasks',
+  },
   { path: 'projects', label: 'Projects', needs: 'projects' },
   { path: 'tickets', label: 'Support', needs: 'tickets' },
   { path: 'inbox', label: 'Team inbox', needs: 'inbox', hidden: true, group: 'tickets' },
@@ -411,6 +420,7 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     hidden: true,
     group: 'money',
   },
+  { path: 'night', label: 'Night work', needs: 'nightWork', hidden: true, group: 'settings' },
   {
     path: 'rehearsal',
     label: 'Rehearsal',
@@ -855,6 +865,12 @@ export function App() {
     case 'tasks':
       page = <Tasks can={can} focus={id} />;
       break;
+    case 'promises':
+      page = <Promises can={can} />;
+      break;
+    case 'our-ways':
+      page = <OurWays can={can} />;
+      break;
     case 'projects':
       page = id === undefined ? <Projects can={can} /> : <ProjectPage id={id} can={can} />;
       break;
@@ -1068,6 +1084,9 @@ export function App() {
       break;
     case 'payment-shield':
       page = <PaymentShield can={can} />;
+      break;
+    case 'night':
+      page = <NightWork can={can} />;
       break;
     case 'rehearsal':
       page = <Rehearsal can={can} />;
