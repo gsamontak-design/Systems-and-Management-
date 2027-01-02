@@ -13,6 +13,8 @@ import {
 } from '@sam/channels';
 import {
   doing,
+  rehearseNext,
+  retestRehearsal,
   signReceipts,
   ratesAutoUpdate,
   refreshRatesIfDue,
@@ -521,6 +523,7 @@ const JOBS = {
   moods: { label: 'The AI’s guess at how customers feel in tickets', everyMs: 30_000 },
   updates: { label: 'Looking for a new version of SAM', everyMs: 3_600_000 },
   awake: { label: 'The morning check', everyMs: 60_000 },
+  rehearsal: { label: 'Rehearsing AI answers on past questions', everyMs: 5_000 },
   receipts: { label: 'Signing the log of what the AI did', everyMs: 3_600_000 },
 } as const;
 export type JobName = keyof typeof JOBS;
@@ -707,6 +710,7 @@ export function createBackground(
     automations: () => true,
     awake: () => true,
     receipts: () => true,
+    rehearsal: () => chatModel !== null && aiStopped(ctx) === null && spare(),
     mailbox: () => listMailboxes(ctx).some((m) => readMailbox(ctx, m.id)?.imap != null),
     relay: () => getRelayConnection(ctx) !== null,
     stripe: () => stripeStatus(ctx).connected,
@@ -1018,6 +1022,11 @@ export function createBackground(
       if (chatModel !== null) await readNextTicketMood(ctx, chatModel);
     },
     updates: () => options.updates?.daily() ?? Promise.resolve(),
+    rehearsal: async () => {
+      if (chatModel === null) return;
+      retestRehearsal(ctx, chatModel.name);
+      await rehearseNext(ctx, chatModel);
+    },
     receipts: () => {
       signReceipts(ctx, { daily: true });
       return Promise.resolve();

@@ -2,6 +2,15 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import {
   createBill,
   createContact,
+  aiTopics,
+  createArticle,
+  createTicket,
+  rehearseNext,
+  replyToTicket,
+  setArticlePublished,
+  noteDraft,
+  noteSent,
+  noteUnsure,
   createSupplier,
   listSealed,
   listUsers,
@@ -75,4 +84,55 @@ it('shows the sealed log of the AI', async () => {
   const file = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Make the report' }).click();
   expect((await file).suggestedFilename()).toBe('ai-receipts.zip');
+});
+
+it('asks "always do this?", and lets the owner correct and take along what the AI learned', async () => {
+  const { app, go, page, see, shot } = h;
+  for (const thing of ['roses', 'tulips', 'lilies']) {
+    const t = createTicket(app.ctx, { subject: 'Hi', body: `My ${thing} wilted` });
+    noteDraft(app.ctx, 'ticket', t.id, 'Hello,\nWe are sorry to hear that.\nRegards');
+    noteSent(app.ctx, 'ticket', t.id, 'Hello,\nWe are sorry to hear that.\nThe Bloom team');
+  }
+  noteUnsure(app.ctx, 'Is there parking?');
+  await go('ai-lessons', 'What the AI learned');
+  await see('End with “The Bloom team”.');
+  await shot('usp-lessons');
+  await page.getByRole('button', { name: 'Yes, always' }).click();
+  await page.getByLabel('Teach it something').fill('Offer a call.');
+  await page.getByRole('button', { name: 'Save lesson' }).click();
+  await see('Offer a call.');
+  const file = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save the file' }).click();
+  expect((await file).suggestedFilename()).toBe('my-ai.json');
+  await page.getByRole('button', { name: 'Write an article' }).click();
+  await page.locator('h1').filter({ hasText: 'Is there parking?' }).waitFor();
+});
+
+it('rehearses on past questions, and keeps a topic for people', async () => {
+  const { app, go, page, see, shot } = h;
+  const a = createArticle(app.ctx, {
+    title: 'When we deliver',
+    body: 'We deliver every weekday.',
+    category: 'Delivery',
+  });
+  setArticlePublished(app.ctx, a.id, true);
+  const t = createTicket(app.ctx, { subject: 'Hi', body: 'Do you deliver on Monday?' });
+  replyToTicket(app.ctx, t.id, { body: 'Yes, every weekday.' });
+  await go('rehearsal', 'Rehearsal');
+  await page.getByRole('button', { name: 'Start the rehearsal' }).click();
+  await see(/0 of \d+ answered/);
+  const answer = '{"found":true,"usedTexts":[1],"answer":"We deliver every weekday."}';
+  const good: ChatModel = {
+    name: 'fake',
+    chat: () => Promise.resolve({ content: answer, toolCalls: [] }),
+  };
+  while (await rehearseNext(app.ctx, good));
+  await see('We deliver every weekday.');
+  await page.getByRole('button', { name: 'As good' }).first().click();
+  await see(/1 of 1 marked/);
+  await page.getByLabel(/Only the topics I switch on here/).click();
+  await expect.poll(() => aiTopics(app.ctx).only).toBe(true);
+  await page.getByLabel('Delivery by itself').click();
+  await expect.poll(() => aiTopics(app.ctx)).toEqual({ only: true, on: ['Delivery'] });
+  await shot('usp-rehearsal');
 });

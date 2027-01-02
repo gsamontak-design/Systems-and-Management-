@@ -5717,4 +5717,77 @@ export const migrations: readonly Migration[] = [
       DROP TABLE payee_accounts;
     `,
   },
+  {
+    version: 97,
+    name: 'what_the_ai_learns',
+    up: `
+      -- What the AI drafted next to what a person sent, without names, numbers and addresses.
+      CREATE TABLE ai_drafts (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('ticket', 'chat', 'mail')),
+        record_id TEXT,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        question TEXT NOT NULL,
+        draft TEXT,
+        sent TEXT,
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX ai_drafts_record ON ai_drafts(kind, record_id);
+      CREATE INDEX ai_drafts_contact ON ai_drafts(contact_id);
+      CREATE INDEX ai_drafts_at ON ai_drafts(created_at);
+      -- How a person changed a draft, to notice when it is the same each time.
+      CREATE TABLE ai_changes (
+        draft_id TEXT NOT NULL REFERENCES ai_drafts(id) ON DELETE CASCADE,
+        what TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        PRIMARY KEY (what, draft_id)
+      ) STRICT;
+      CREATE INDEX ai_changes_draft ON ai_changes(draft_id);
+      -- Rules a person said yes to. One that is changed or deleted keeps its dates. An empty
+      -- rule is a no to "always do this?".
+      CREATE TABLE ai_lessons (
+        id TEXT PRIMARY KEY,
+        rule TEXT NOT NULL,
+        what TEXT,
+        by_name TEXT,
+        created_at TEXT NOT NULL,
+        ended_at TEXT
+      ) STRICT;
+      -- Questions the business's own texts and records don't answer.
+      CREATE TABLE ai_unsure (
+        id TEXT PRIMARY KEY,
+        question TEXT NOT NULL,
+        at TEXT NOT NULL
+      ) STRICT;
+    `,
+    down: `
+      DROP TABLE ai_unsure;
+      DROP TABLE ai_lessons;
+      DROP TABLE ai_changes;
+      DROP TABLE ai_drafts;
+    `,
+  },
+  {
+    version: 98,
+    name: 'rehearsal',
+    up: `
+      -- Questions customers really asked, answered again by the AI to compare. Never sent.
+      CREATE TABLE rehearsal_items (
+        id TEXT PRIMARY KEY,
+        record TEXT NOT NULL,
+        contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE,
+        asked_at TEXT NOT NULL,
+        question TEXT NOT NULL,
+        before TEXT NOT NULL CHECK (json_valid(before)),
+        real_answer TEXT NOT NULL,
+        answer TEXT,
+        sources TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(sources)),
+        topic TEXT,
+        status TEXT NOT NULL CHECK (status IN ('waiting', 'done')),
+        mark TEXT CHECK (mark IN ('same', 'better', 'worse', 'wrong'))
+      ) STRICT;
+      CREATE INDEX rehearsal_items_contact ON rehearsal_items(contact_id);
+    `,
+    down: `DROP TABLE rehearsal_items;`,
+  },
 ];

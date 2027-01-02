@@ -9,6 +9,7 @@ import {
   listUsers,
   markMail,
   neverSaveList,
+  noteSent,
   replyToMail,
   saveHeldMail,
   saveNeverSaveList,
@@ -27,8 +28,11 @@ export const mailOps: Record<string, Operation> = {
   mailConversation: { permission: 'read', reads: true, run: (c, a) => getMail(c, str(a, 'id')) },
   replyToMail: {
     permission: 'write',
-    run: (c, a, { options }) =>
-      replyToMail(c, emailTransport(options), str(a, 'id'), as(obj(a, 'reply'))),
+    run: async (c, a, { options }) => {
+      const sent = await replyToMail(c, emailTransport(options), str(a, 'id'), as(obj(a, 'reply')));
+      noteSent(c, 'mail', str(a, 'id'), str(obj(a, 'reply'), 'body'));
+      return sent;
+    },
   },
   addMailNote: { permission: 'write', run: (c, a) => addMailNote(c, str(a, 'id'), str(a, 'text')) },
   setMailOwner: {

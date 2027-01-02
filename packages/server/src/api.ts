@@ -150,7 +150,10 @@ import {
   aiStopped,
   reachSettings,
   assertAiOn,
+  noteDraft,
   noteSealedOpened,
+  noteSent,
+  noteUnsure,
   setNothingLeaves,
   updateWorkflow,
   listWorkflowVersions,
@@ -178,6 +181,8 @@ import {
   type Session,
   type User,
   type Workspace,
+  type DraftKind,
+  type ReplyDraft,
 } from '@sam/core';
 import type { Connections } from './connections.js';
 import type { ReadFileVault } from './diskEncryption.js';
@@ -247,6 +252,8 @@ import { ownAccountOps } from './ops/ownAccounts.js';
 import { outsideOps } from './ops/outside.js';
 import { updateOps } from './ops/updates.js';
 import { trustOps } from './ops/trust.js';
+import { learningOps } from './ops/learning.js';
+import { rehearsalOps } from './ops/rehearsal.js';
 import type { StaysOnSwitches } from './staysOn.js';
 import type { Updates } from './updates.js';
 import type { Outside } from './outside.js';
@@ -311,6 +318,13 @@ export interface AppOptions {
 
 const COOKIE = 'sam_session';
 const OUTSIDE_COOKIE = '__Host-sam_outside';
+
+/** Keeps the AI's draft, to learn from what is sent, and counts what it could not answer. */
+function noted(c: Ctx, kind: DraftKind, id: string, r: ReplyDraft): ReplyDraft {
+  noteDraft(c, kind, id, r.draft);
+  if (r.unsure !== null) noteUnsure(c, r.unsure);
+  return r;
+}
 
 const replySchema = z
   .object({
@@ -446,6 +460,8 @@ export const OPERATIONS: Record<string, Operation> = {
   ...smallTeamOps,
   ...logOps,
   ...trustOps,
+  ...learningOps,
+  ...rehearsalOps,
   // ---- You and the business ----
   me: {
     permission: 'read',
@@ -593,7 +609,7 @@ export const OPERATIONS: Record<string, Operation> = {
   },
   replyToTicket: {
     permission: 'write',
-    run: (c, a, { user, options }) => {
+    run: async (c, a, { user, options }) => {
       const r = replySchema.safeParse(obj(a, 'reply'));
       if (!r.success) throw new SamError('VALIDATION', 'A reply needs a body');
       checkSolving(c, str(a, 'id'), r.data.status, user);
@@ -603,7 +619,7 @@ export const OPERATIONS: Record<string, Operation> = {
           throw new SamError('CONFLICT', `${newer} Nothing was sent. Look first, or send anyway.`);
         }
       }
-      return answerTicket(
+      const sent = await answerTicket(
         c,
         str(a, 'id'),
         {
@@ -617,6 +633,8 @@ export const OPERATIONS: Record<string, Operation> = {
           social: options.fetch === undefined ? {} : { fetch: options.fetch },
         },
       );
+      if (r.data.internal !== true) noteSent(c, 'ticket', str(a, 'id'), r.data.body);
+      return sent;
     },
   },
 
@@ -953,17 +971,35 @@ export const OPERATIONS: Record<string, Operation> = {
   draftTicketReply: {
     permission: 'read',
     reads: true,
-    run: (c, a, { options }) => draftTicketReply(c, model(options), str(a, 'id')),
+    run: async (c, a, { options, whole }) =>
+      noted(
+        whole ?? c,
+        'ticket',
+        str(a, 'id'),
+        await draftTicketReply(c, model(options), str(a, 'id')),
+      ),
   },
   draftChatReply: {
     permission: 'read',
     reads: true,
-    run: (c, a, { options }) => draftChatReply(c, model(options), str(a, 'id')),
+    run: async (c, a, { options, whole }) =>
+      noted(
+        whole ?? c,
+        'chat',
+        str(a, 'id'),
+        await draftChatReply(c, model(options), str(a, 'id')),
+      ),
   },
   draftMailReply: {
     permission: 'read',
     reads: true,
-    run: (c, a, { options }) => draftMailReply(c, model(options), str(a, 'id')),
+    run: async (c, a, { options, whole }) =>
+      noted(
+        whole ?? c,
+        'mail',
+        str(a, 'id'),
+        await draftMailReply(c, model(options), str(a, 'id')),
+      ),
   },
   summarizeContact: {
     permission: 'read',

@@ -145,6 +145,8 @@ import { ApiKeys, Pipelines, Scoring, Webhooks } from './screens/Admin.js';
 import { OtherPrograms } from './screens/OtherPrograms.js';
 import { Outside } from './screens/Outside.js';
 import { Settings } from './screens/Settings.js';
+import { Rehearsal } from './screens/Rehearsal.js';
+import { AiLessons } from './screens/AiLessons.js';
 import { AiReceipts } from './screens/AiReceipts.js';
 import { PaymentShield } from './screens/PaymentShield.js';
 import { SealedClients, WhatLeft } from './screens/Trust.js';
@@ -408,6 +410,20 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     needs: 'paymentChecks',
     hidden: true,
     group: 'money',
+  },
+  {
+    path: 'rehearsal',
+    label: 'Rehearsal',
+    needs: 'startRehearsal',
+    hidden: true,
+    group: 'settings',
+  },
+  {
+    path: 'ai-lessons',
+    label: 'What the AI learned',
+    needs: 'aiLessons',
+    hidden: true,
+    group: 'settings',
   },
   {
     path: 'ai-receipts',
@@ -1052,6 +1068,12 @@ export function App() {
       break;
     case 'payment-shield':
       page = <PaymentShield can={can} />;
+      break;
+    case 'rehearsal':
+      page = <Rehearsal can={can} />;
+      break;
+    case 'ai-lessons':
+      page = <AiLessons can={can} />;
       break;
     case 'ai-receipts':
       page = <AiReceipts can={can} />;

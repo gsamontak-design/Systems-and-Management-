@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { createContact, createUser, listAudit, type ChatModel } from '@sam/core';
+import { createBackground } from '../src/connections.js';
 import { owner } from './kit.js';
 
 it('shows what left, keeps the strict switch for the owner, and seals a client', async () => {
@@ -53,4 +54,68 @@ it('checks a new bank account and hands out the receipts of the AI', async () =>
   createUser(ctx, { email: 'adam@x.example', name: 'Adam', password: 'a long password', role: 'admin' }); // prettier-ignore
   await ok('login', { email: 'adam@x.example', password: 'a long password' });
   expect((await call('aiReceipts', { period: {} })).status).toBe(403);
+});
+
+it('learns from answers to tickets, and turns an open question into an article', async () => {
+  const model: ChatModel = {
+    name: 'fake',
+    chat: () => Promise.resolve({ content: 'Dear you,\nWe will check.\nRegards', toolCalls: [] }),
+  };
+  const { ctx, ok, call } = await owner({ model });
+  const ann = createContact(ctx, { firstName: 'Zelda', email: 'z@x.example' });
+  for (const thing of ['clocks', 'lamps', 'chairs']) {
+    const t = await ok('createTicket', {
+      ticket: { subject: 'Hi', body: `Do you restore antique ${thing}?`, contactId: ann.id },
+    });
+    const draft = await ok<{ draft: string; unsure: string | null }>('draftTicketReply', {
+      id: t.id,
+    });
+    expect(draft.unsure).toBe(thing === 'clocks' ? `Do you restore antique clocks?` : null);
+    await ok('replyToTicket', {
+      id: t.id,
+      reply: { body: 'Dear you,\nWe will check.\nWarm wishes' },
+    });
+  }
+  interface Learned {
+    ideas: { what: string; rule: string }[];
+    examples: unknown[];
+    unsure: { ids: string[]; question: string }[];
+  }
+  const learned = await ok<Learned>('aiLessons');
+  expect(learned.ideas).toMatchObject([{ rule: 'End with “Warm wishes”.', times: 3 }]);
+  expect(learned.examples).toHaveLength(3);
+  await ok('answerLessonIdea', { what: learned.ideas[0]?.what, yes: true });
+  await ok('saveAiLesson', { rule: 'Be kind.' });
+  const lessons = await ok<{ id: string }[]>('aiLessonsBackTo', { day: '2999-01-01' });
+  await ok('deleteAiLesson', { id: lessons[1]?.id });
+  const article = await ok('articleForUnsure', { ...learned.unsure[0] });
+  expect(article).toMatchObject({ title: 'Do you restore antique clocks?', status: 'draft' });
+  await ok('clearAiUnsure', { ids: [] });
+  const file = await ok('takeAiAway', { examples: true });
+  expect(await ok('bringAi', { file })).toMatchObject({ added: 0 });
+  const { examples } = await ok<{ examples: { id: string }[] }>('aiLessons');
+  await ok('deleteAiExample', { id: examples[0]?.id });
+  expect(await ok('forgetAiCustomer', { contactId: ann.id })).toEqual({ forgotten: 2 });
+  expect((await call('bringAi', { file: {} })).status).toBe(400);
+});
+
+it('rehearses in the background', async () => {
+  const model: ChatModel = {
+    name: 'fake',
+    chat: () => Promise.resolve({ content: '{"found":false,"words":[]}', toolCalls: [] }),
+  };
+  const { ctx, ok } = await owner({ model });
+  const t = await ok('createTicket', { ticket: { subject: 'Hi', body: 'Is there parking?' } });
+  await ok('replyToTicket', { id: t.id, reply: { body: 'Yes, behind the shop.' } });
+  const days = { from: '2020-01-01', to: '2999-01-01' };
+  expect(await ok('startRehearsal', days)).toEqual({ questions: 1 });
+  const bg = createBackground(ctx, { model: null, chatModel: model });
+  await bg.runJob('rehearsal');
+  expect(await ok('rehearsal')).toMatchObject({ waiting: 0, left: 1 });
+  expect(await ok('retestRehearsal')).toBe(true);
+  await ok('stopRehearsal');
+  expect(await ok('saveAiTopics', { topics: { only: true, on: [] } })).toEqual(
+    await ok('aiTopics'),
+  );
+  expect((await ok<{ waiting: number }>('rehearsal')).waiting).toBe(0);
 });

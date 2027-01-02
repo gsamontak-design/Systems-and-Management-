@@ -37,6 +37,8 @@ export function SettingsTabs({ current, can }: { current: string; can: Can }) {
         { path: 'copies', label: say('Copies and old data'), show: can('awayBackup') },
         { path: 'updates', label: say('Updates'), show: can('updates') },
         { path: 'what-left', label: say('What left this Mac'), show: can('whatLeft') },
+        { path: 'rehearsal', label: say('Rehearsal'), show: can('startRehearsal') },
+        { path: 'ai-lessons', label: say('What the AI learned'), show: can('aiLessons') },
         { path: 'ai-receipts', label: say('AI receipts'), show: can('aiReceipts') },
         { path: 'sealed', label: say('Sealed clients'), show: can('sealedClients') },
         { path: 'places', label: say('Your places'), show: can('branches') },

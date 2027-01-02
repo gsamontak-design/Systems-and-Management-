@@ -29,7 +29,9 @@ import { aiStopped } from './aiSwitch.js';
 import { asData } from './assistant.js';
 import { visitorTurn, type Turn } from './askVisitors.js';
 import { businessFacts, tidyWriting } from './guard.js';
+import { noteUnsure } from './lessons.js';
 import type { ChatModel } from './model.js';
+import { mayAnswerAlone } from './topics.js';
 import {
   askJson,
   DATA_RULE,
@@ -355,6 +357,7 @@ function settled(ctx: Ctx, a: AiAnswer): boolean {
 
 /** Nothing in the articles: say so and offer a person; the second time in a row, get one. */
 function sayUnknown(ctx: Ctx, a: AiAnswer, turn: Turn | null = null): void {
+  noteUnsure(ctx, a.question);
   setAnswerStatus(ctx, a.id, 'no_article');
   const before = ctx.db
     .prepare(
@@ -434,12 +437,20 @@ export async function answerChats(
     if (!now.on || aiStopped(ctx) !== null) {
       answerWithoutAi(ctx, a);
       result.without++;
+    } else if (written !== null && answersAlone(now) && !mayAnswerAlone(ctx, written.sources)) {
+      // The owner keeps this topic for people: one is asked for, with the AI's answer ready.
+      handOver(ctx, a.chatId, 'ai');
+      saveSuggestion(ctx, a.id, written);
+      result.suggested++;
     } else if (turn !== null && answersAlone(now)) {
       takeTurn(ctx, a, turn, written);
       result.answered++;
     } else if (written === null) {
       if (answersAlone(now)) sayUnknown(ctx, a);
-      else setAnswerStatus(ctx, a.id, 'no_article');
+      else {
+        noteUnsure(ctx, a.question);
+        setAnswerStatus(ctx, a.id, 'no_article');
+      }
       result.unknown++;
     } else {
       saveSuggestion(ctx, a.id, written);

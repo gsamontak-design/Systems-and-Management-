@@ -80,6 +80,7 @@ import {
   publishBookingPages,
   publishHelpCentre,
   relayPublicBaseUrl,
+  noteSent,
   replyAsTeam,
   getChatBot,
   saveChatBot,
@@ -157,7 +158,12 @@ export const serviceOps: Record<string, Operation> = {
   },
   replyToChat: {
     permission: 'write',
-    run: (c, a) => replyAsTeam(c, str(a, 'id'), str(a, 'text'), optStr(a, 'teamText') ?? null),
+    run: (c, a) => {
+      const team = optStr(a, 'teamText') ?? null;
+      const reply = replyAsTeam(c, str(a, 'id'), str(a, 'text'), team);
+      noteSent(c, 'chat', str(a, 'id'), team ?? str(a, 'text'));
+      return reply;
+    },
   },
   chatBot: { permission: 'read', reads: true, run: (c) => getChatBot(c) },
   saveChatBot: { permission: 'configure', run: (c, a) => saveChatBot(c, as(a)) },

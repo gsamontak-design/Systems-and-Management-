@@ -440,6 +440,16 @@ export const GUIDES: Guide[] = [
         text: 'Every connection SAM made, by day: to whom, why and how much. One switch lets nothing leave for AI, and “Prove it” runs the AI with the Wi-Fi off.',
       },
       {
+        path: 'rehearsal',
+        title: 'Rehearsal',
+        text: 'The AI answers questions you already answered, next to your own answers. Nothing is sent.',
+      },
+      {
+        path: 'ai-lessons',
+        title: 'What the AI learned',
+        text: 'The corrections your team makes, turned into rules you say yes to, and the questions the AI was not sure about.',
+      },
+      {
         path: 'ai-receipts',
         title: 'AI receipts',
         text: 'Everything the AI did and who agreed, in a log that can’t be changed, with a report for a customer who complains.',

@@ -67,6 +67,29 @@ export interface AssistantAnswer {
   warning?: string;
 }
 
+export const NOTHING_FOUND =
+  'I am not sure: I found nothing about this in your records. Ask a colleague who knows, or write a help article so I know next time.';
+
+/** Whether a question was looked up and every place that was searched came back empty. */
+export function foundNothing(
+  question: string,
+  steps: readonly AssistantStep[],
+  changes: readonly PlannedChange[],
+): boolean {
+  const empty = (r: unknown): boolean =>
+    r === null ||
+    r === undefined ||
+    r === '' ||
+    (Array.isArray(r) ? r.length === 0 : typeof r === 'object' && Object.values(r).every(empty));
+  const read = steps.filter((s) => s.ok);
+  return (
+    question.trim().endsWith('?') &&
+    changes.length === 0 &&
+    read.length > 0 &&
+    read.every((s) => empty(s.result))
+  );
+}
+
 /** What can be shown while an answer is being made. */
 export type AskProgress =
   /** The answer so far, to show in place of what was there ('' clears it). */
@@ -376,7 +399,9 @@ export async function askAssistant(
       return finish(
         namingSent(namingFiles(reply.content || fallbackReply(changes), steps), sent),
         problems.length === 0
-          ? undefined
+          ? foundNothing(text, steps, changes)
+            ? NOTHING_FOUND
+            : undefined
           : `Check this before you use it: the answer has ${describeProblems(problems)}, which SAM could not find in your records.`,
       );
     }

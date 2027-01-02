@@ -552,3 +552,7 @@ export * from './revenue/payShield.js';
 export * from './channels/fraudCheck.js';
 export { addReceipt, doing } from './ai/receiptLog.js';
 export * from './ai/receipts.js';
+export * from './ai/lessons.js';
+export * from './ai/topics.js';
+export * from './ai/rehearsal.js';
+export * from './ai/takeAway.js';

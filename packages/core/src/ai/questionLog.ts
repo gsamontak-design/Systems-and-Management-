@@ -3,7 +3,13 @@ import { timestamp, type Ctx } from '../crm/context.js';
 import { likePattern, parseInput } from '../crm/validation.js';
 import type { Page } from '../crm/pagination.js';
 import { isSamError } from '../errors.js';
-import { askAssistant, type AssistantAnswer, type AssistantOptions } from './assistant.js';
+import {
+  askAssistant,
+  NOTHING_FOUND,
+  type AssistantAnswer,
+  type AssistantOptions,
+} from './assistant.js';
+import { noteUnsure } from './lessons.js';
 import type { ChatModel } from './model.js';
 import { hidePrivate } from './private.js';
 import { eraseFromReceipts } from './receiptLog.js';
@@ -218,6 +224,7 @@ export async function askLogged(
   try {
     const answer = await askAssistant(ctx, model, request, options);
     note(answer, answer.warning);
+    if (answer.warning === NOTHING_FOUND) noteUnsure(log, request);
     return answer;
   } catch (error) {
     note(

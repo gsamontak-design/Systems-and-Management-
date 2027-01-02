@@ -13,13 +13,16 @@ import { formatMoney } from '../revenue/money.js';
 import { searchArticles } from '../service/knowledge.js';
 import { searchFiles } from '../service/knowledgeFiles.js';
 import { getTicket, listTickets, ticketMessages } from '../service/tickets.js';
+import { sharesMeaning } from '../service/searchWords.js';
 import { getReview } from '../service/reviewAnswers.js';
 import { getSettings } from '../settings/settings.js';
 import { listUsers } from '../team/users.js';
 import { hideWords } from '../util/hideWords.js';
+import { sentences } from '../util/sentences.js';
 import { assertAiOn } from './aiSwitch.js';
 import { asData } from './assistant.js';
 import { businessFacts, checkWriting, describeProblems, writeChecked } from './guard.js';
+import { examplesFor, lessonNote } from './lessons.js';
 import { memoryNote } from './memory.js';
 import type { ChatModel } from './model.js';
 import { styleNote } from './style.js';
@@ -64,6 +67,7 @@ async function write(
           `You write for a small business in SAM, its customer app. ${RULES}`,
           memoryNote(ctx),
           styleNote(ctx),
+          lessonNote(ctx),
         ]
           .filter((part) => part !== '')
           .join('\n'),
@@ -101,6 +105,41 @@ export interface ReplyDraft {
   files: string[];
   /** Details the AI added that SAM could not find in the records: check them first. */
   warnings: string[];
+  /** The customer's question, when nothing the business wrote answers it. */
+  unsure: string | null;
+}
+
+const NOT_SURE =
+  'I am not sure: nothing in your help articles, files or earlier answers says this. Ask a colleague who knows, and check the draft.';
+
+/** What the AI can build an answer on, and whether any of it is about the question at all. */
+function known(
+  ctx: Ctx,
+  question: string,
+  texts: readonly string[],
+): { pastAnswers: { asked: string; answered: string }[]; unsure: string | null; hint: string } {
+  const pastAnswers = examplesFor(ctx, question).map((e) => ({
+    asked: e.question,
+    answered: e.sent,
+  }));
+  const asks = sentences(question).filter((s) => s.endsWith('?'));
+  const unsure =
+    asks.length > 0 &&
+    pastAnswers.length === 0 &&
+    !texts.some((t) => asks.some((q) => sharesMeaning(q, t) >= 0.5))
+      ? asks.join(' ')
+      : null;
+  return {
+    pastAnswers,
+    unsure,
+    hint:
+      (pastAnswers.length === 0
+        ? ''
+        : ' The past answers show how the team answered questions like this one: follow their manner and what they say. What stands as [name] or [number] there was taken out: never copy it.') +
+      (unsure === null
+        ? ''
+        : ' Nothing here says the answer to the question. Do not answer it and do not guess: thank them, and say that somebody from the team will check and come back to them.'),
+  };
 }
 
 /**
@@ -147,17 +186,25 @@ export async function draftTicketReply(
     2,
   );
   const contact = t.contactId === null ? null : getContact(ctx, t.contactId);
+  const own = [
+    ...matches.map((m) => `${m.article.title} ${m.article.body}`),
+    ...files.map((f) => f.text),
+    ...messages.filter((m) => m.kind !== 'customer').map((m) => m.body),
+  ];
+  const k = known(ctx, lastCustomer?.body ?? '', own);
   const written = await write(
     ctx,
     model,
     'Draft a short, kind reply to this support request from the team. Answer the latest customer message. ' +
       'Use the help articles and files if they fit. If you do not know the answer, say the team will check and come back. ' +
-      'Internal notes are for the team only: use them, but never quote them.',
+      'Internal notes are for the team only: use them, but never quote them.' +
+      k.hint,
     {
       business: getSettings(ctx)?.businessName ?? null,
       customer: contact === null ? null : nameOf(contact),
       subject: t.subject,
       files,
+      ...(k.pastAnswers.length === 0 ? {} : { pastAnswers: k.pastAnswers }),
       messages: messages.map((m) => ({ from: m.kind, text: m.body.slice(0, 3000) })),
       helpArticles: matches.map((m) => ({
         title: m.article.title,
@@ -173,7 +220,8 @@ export async function draftTicketReply(
     draft: written.text,
     articles: matches.map((m) => ({ title: m.article.title, slug: m.article.slug })),
     files: [...new Set(files.map((f) => f.file))],
-    warnings: written.warnings,
+    warnings: [...(k.unsure === null ? [] : [NOT_SURE]), ...written.warnings],
+    unsure: k.unsure,
   };
 }
 
@@ -255,11 +303,17 @@ async function draftAnswer(
     throw new SamError('CONFLICT', 'The visitor has not written anything yet');
   const matches = searchArticles(ctx, lastIn.text.slice(0, 500), { publishedOnly: true, limit: 3 });
   const files = searchFiles(ctx, lastIn.text.slice(0, 500), 'customers', 2);
+  const k = known(ctx, lastIn.text, [
+    ...matches.map((m) => `${m.article.title} ${m.article.body}`),
+    ...files.map((f) => f.text),
+    ...messages.filter((m) => m.direction !== 'in').map((m) => m.text),
+  ]);
   const written = await write(
     ctx,
     model,
-    task,
+    task + k.hint,
     {
+      ...(k.pastAnswers.length === 0 ? {} : { pastAnswers: k.pastAnswers }),
       business: getSettings(ctx)?.businessName ?? null,
       visitor,
       files,
@@ -281,7 +335,8 @@ async function draftAnswer(
     draft: written.text,
     articles: matches.map((m) => ({ title: m.article.title, slug: m.article.slug })),
     files: [...new Set(files.map((f) => f.file))],
-    warnings: written.warnings,
+    warnings: [...(k.unsure === null ? [] : [NOT_SURE]), ...written.warnings],
+    unsure: k.unsure,
   };
 }
 
