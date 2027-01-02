@@ -2,6 +2,7 @@ import {
   aiLogDays,
   aiPrivacyFields,
   aiStyle,
+  checkAiCrowd,
   checkAiSpeed,
   deleteAiTest,
   deleteMemory,
@@ -34,6 +35,11 @@ export const aiChatOps: Record<string, Operation> = {
   checkAiSpeed: {
     permission: 'configure',
     run: (c, _a, { options, registry }) => checkAiSpeed(c, modelOf(options), { registry }),
+  },
+
+  checkAiCrowd: {
+    permission: 'configure',
+    run: (c, _a, { options, registry }) => checkAiCrowd(c, modelOf(options), { registry }),
   },
 
   // ---- Things to remember ----

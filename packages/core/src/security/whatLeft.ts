@@ -33,6 +33,8 @@ const KNOWN: [RegExp, string, string][] = [
   [/(^|\.)(microsoftonline|microsoft|office|office365|outlook)\.com$/, 'Microsoft', 'The account you connected'],
   [/(^|\.)(github|githubusercontent)\.com$/, 'GitHub', 'Looking for a new version of SAM'],
 ]; // prettier-ignore
+/** Each of these is on the page of outside services (web/public/legal/services.html). */
+export const KNOWN_RECEIVERS = [...new Set(KNOWN.map(([, who]) => who))];
 const MAIL_PORTS = new Set([25, 143, 465, 587, 993, 2525]);
 
 function receiver(ctx: Ctx, host: string, port: number): { who: string; reason: string } {

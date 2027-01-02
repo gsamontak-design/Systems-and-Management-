@@ -225,3 +225,25 @@ it('shows what clients read, makes the yearly copy and the file for a buyer', as
   await page.getByRole('button', { name: 'Make a private link' }).click();
   await see(/The PDF is saved/);
 });
+
+it('times the AI for one person and for ten, and says which computer it was', async () => {
+  const { go, page, see, shot } = h;
+  await go('ai-chat', 'AI chat');
+  await page.getByRole('button', { name: 'Measure now' }).click();
+  await see('First words on the screen after that');
+  await page.getByRole('button', { name: 'Measure with ten people' }).click();
+  await see('This computer answers 10 or more people who ask in the same minute.');
+  await shot('usp-speed');
+});
+
+it('opens the legal pages from the first screen, without signing in', async () => {
+  const other = await h.phone();
+  const { url } = h.app;
+  await other.goto(url);
+  const link = other.getByRole('link', { name: 'What stays and what leaves' });
+  await other.goto(url + String(await link.getAttribute('href')));
+  await other.getByRole('heading', { name: 'What the relay sees' }).waitFor();
+  await other.screenshot({ path: '/tmp/shots/usp-legal.png', fullPage: true });
+  await other.getByRole('link', { name: 'Outside services', exact: true }).first().click();
+  await other.getByText('Hugging Face').waitFor();
+});

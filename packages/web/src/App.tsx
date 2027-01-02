@@ -1313,6 +1313,15 @@ export function App() {
   );
 }
 
+/** The pages in public/legal, which open without signing in. */
+const LEGAL = [
+  ['terms', 'Terms of use'],
+  ['privacy', 'Privacy notice'],
+  ['your-data', 'What stays and what leaves'],
+  ['data-agreement', 'Data agreement'],
+  ['services', 'Outside services'],
+] as const;
+
 function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -1404,6 +1413,16 @@ function SignIn({ setup, onDone }: { setup: boolean; onDone: () => void }) {
         </button>
         {setup ? null : <PasskeySignIn onDone={onDone} />}
         {setup ? null : <OwnSignInButtons onDone={onDone} />}
+        <p className="muted small">
+          {LEGAL.map(([page, name], i) => (
+            <span key={page}>
+              {i === 0 ? '' : ' · '}
+              <a href={`/legal/${page}.html`} target="_blank" rel="noreferrer">
+                {name}
+              </a>
+            </span>
+          ))}
+        </p>
       </form>
     </div>
   );

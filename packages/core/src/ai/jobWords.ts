@@ -6,6 +6,7 @@ const JOBS: Record<string, string> = {
   moods: 'reading how a customer feels',
   details: 'looking for new details in an email',
   agents: 'an AI agent',
+  speed: 'timing how fast it is',
   applyChanges: 'saving what the AI prepared',
   decideChange: 'saying yes or no to the AI',
 };

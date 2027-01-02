@@ -1,0 +1,94 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#1d1d1f, #f5f5f7);
+  --soft: light-dark(#5f5f64, #a8a8ad);
+  --line: light-dark(#d9d9de, #3a3a3d);
+  --page: light-dark(#fff, #161617);
+  --note: light-dark(#f5f5f7, #222224);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font:
+    17px/1.6 -apple-system,
+    system-ui,
+    'Segoe UI',
+    sans-serif;
+}
+header,
+main {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 1.25rem;
+}
+header {
+  border-bottom: 1px solid var(--line);
+}
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.1rem;
+  font-size: 0.9rem;
+}
+a {
+  color: inherit;
+}
+nav a {
+  padding: 0.3rem 0;
+  color: var(--soft);
+}
+nav a[aria-current] {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+.home {
+  font-weight: 700;
+  text-decoration: none;
+}
+h1 {
+  font-size: 2rem;
+  line-height: 1.2;
+  margin: 1.5rem 0 1rem;
+}
+h2 {
+  font-size: 1.2rem;
+  margin: 2rem 0 0.5rem;
+}
+.draft {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--note);
+  font-size: 0.95rem;
+}
+.intro {
+  font-size: 1.1rem;
+}
+mark {
+  background: none;
+  color: inherit;
+  border-bottom: 2px dashed currentcolor;
+}
+.wide {
+  overflow-x: auto;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.95rem;
+}
+th,
+td {
+  padding: 0.6rem 0.75rem 0.6rem 0;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+  vertical-align: top;
+}
+li {
+  margin: 0.35rem 0;
+}
