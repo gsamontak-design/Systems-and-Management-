@@ -10,8 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { GUIDES, type Guide } from '../src/guides.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const esc = (t: string) =>
-  t.replace(/[&<>"]/g, (c) => `&#${String(c.charCodeAt(0))};`);
+const esc = (t: string) => t.replace(/[&<>"]/g, (c) => `&#${String(c.charCodeAt(0))};`);
 
 /** The Markdown docs/compare.md uses: headings, lists, one table, bold text and links by name. */
 export function markdown(source: string): string {
@@ -179,12 +178,17 @@ export function buildWebsite(out: string, address: string | null = null): string
         .map((f) => `<url><loc>${esc(root)}/${f.replace(/index\.html$/, '')}</loc></url>`)
         .join('')}</urlset>\n`,
     );
-    writeFileSync(join(out, 'robots.txt'), `User-agent: *\nAllow: /\nSitemap: ${root}/sitemap.xml\n`);
+    writeFileSync(
+      join(out, 'robots.txt'),
+      `User-agent: *\nAllow: /\nSitemap: ${root}/sitemap.xml\n`,
+    );
   }
   return files;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const files = buildWebsite(join(here, '../../../dist-website'), process.argv[2] ?? null);
-  console.log(`${String(files.length)} pages are in dist-website. Open index.html to look.`);
+  process.stdout.write(
+    `${String(files.length)} pages are in dist-website. Open index.html to look.\n`,
+  );
 }
