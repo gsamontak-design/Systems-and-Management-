@@ -209,6 +209,9 @@ footer a {
     width: 120px;
   }
 }
-.text .wide {
-  width: min(1100px, 100vw - 36px);
+.text:has(.wide) {
+  max-width: 1100px;
+}
+.text ul {
+  max-width: 62ch;
 }
