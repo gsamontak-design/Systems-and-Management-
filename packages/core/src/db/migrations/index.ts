@@ -5892,4 +5892,53 @@ export const migrations: readonly Migration[] = [
     `,
     down: 'DROP TABLE ai_calls;',
   },
+  {
+    version: 101,
+    name: 'partners',
+    up: `
+      -- Other firms with SAM, for orders and bills without typing. Their key is a saved secret.
+      CREATE TABLE partners (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('invited', 'asked', 'waiting', 'active', 'stopped')),
+        supplier_id TEXT REFERENCES suppliers(id) ON DELETE SET NULL,
+        company_id TEXT REFERENCES companies(id) ON DELETE SET NULL,
+        url TEXT,
+        their_hook TEXT,
+        my_hook TEXT NOT NULL UNIQUE,
+        sent_n INTEGER NOT NULL DEFAULT 0,
+        heard_n INTEGER NOT NULL DEFAULT 0,
+        outbox TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(outbox)),
+        problem TEXT,
+        expires_at TEXT,
+        active_at TEXT,
+        stopped_at TEXT,
+        stopped_by TEXT CHECK (stopped_by IN ('us', 'them')),
+        created_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX partners_supplier ON partners(supplier_id);
+      CREATE INDEX partners_company ON partners(company_id);
+      CREATE TABLE partner_docs (
+        id TEXT PRIMARY KEY,
+        partner_id TEXT NOT NULL REFERENCES partners(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('order_out', 'order_in', 'invoice_out', 'invoice_in')),
+        -- The same for both: the buyer's order, or the seller's invoice.
+        ref TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('new', 'accepted', 'declined', 'cancelled')),
+        purchase_order_id TEXT REFERENCES purchase_orders(id) ON DELETE SET NULL,
+        quote_id TEXT REFERENCES quotes(id) ON DELETE SET NULL,
+        invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+        bill_id TEXT REFERENCES bills(id) ON DELETE SET NULL,
+        heard TEXT CHECK (json_valid(heard)),
+        told TEXT CHECK (json_valid(told)),
+        created_at TEXT NOT NULL,
+        UNIQUE (partner_id, kind, ref)
+      ) STRICT;
+      CREATE INDEX partner_docs_po ON partner_docs(purchase_order_id);
+      CREATE INDEX partner_docs_quote ON partner_docs(quote_id);
+      CREATE INDEX partner_docs_invoice ON partner_docs(invoice_id);
+      CREATE INDEX partner_docs_bill ON partner_docs(bill_id);
+    `,
+    down: 'DROP TABLE partner_docs; DROP TABLE partners;',
+  },
 ];

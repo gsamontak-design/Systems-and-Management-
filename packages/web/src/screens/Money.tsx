@@ -60,6 +60,7 @@ export function MoneyTabs({ current, can }: { current: string; can: Can }) {
         { path: 'purchase-orders', label: 'Purchase orders', show: can('purchaseOrders') },
         { path: 'expenses', label: 'Expenses', show: can('expenses') },
         { path: 'bills', label: 'Bills to pay', show: can('bills') },
+        { path: 'firms-with-sam', label: 'Firms with SAM', show: can('partners') },
         { path: 'payment-shield', label: 'Payment shield', show: can('paymentChecks') },
         { path: 'cash-flow', label: 'Cash flow', show: can('cashFlow') },
         { path: 'job-profit', label: 'Job profit', show: can('jobProfits') },

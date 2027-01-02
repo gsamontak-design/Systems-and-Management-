@@ -488,6 +488,7 @@ export * from './calls/phoneCalls.js';
 export * from './calls/voiceMessages.js';
 export * from './calls/callNumbers.js';
 export * from './calls/phoneMenu.js';
+export * from './revenue/partners.js';
 export * from './calls/aiCalls.js';
 export * from './calls/aiCallWords.js';
 export * from './ai/phoneTalk.js';

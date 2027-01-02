@@ -295,6 +295,11 @@ export const GUIDES: Guide[] = [
       { path: 'suppliers', title: 'Suppliers', text: 'Who you buy from.' },
       { path: 'bills', title: 'Bills to pay', text: 'What you owe, and when it is due.' },
       {
+        path: 'firms-with-sam',
+        title: 'Firms with SAM',
+        text: 'Orders, deliveries and invoices go straight to another firm that uses SAM, once you both agree.',
+      },
+      {
         path: 'payment-shield',
         title: 'Payment shield',
         text: 'New bank accounts on bills that somebody must check by phone, and emails that pretend to come from people you know.',

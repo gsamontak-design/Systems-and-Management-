@@ -104,6 +104,7 @@ import {
   parseInput,
   pullModel,
   pullRelay,
+  runPartners,
   takeTextsIn,
   sendDueTexts,
   phoneSettings,
@@ -844,6 +845,7 @@ export function createBackground(
       }
       await answerAiVisitors(ctx, sendingBox(ctx) === null ? null : email, fetchImpl);
       await publishAiDoor(ctx, fetchImpl);
+      await runPartners(ctx, deps.fetch === undefined ? {} : { fetch: deps.fetch });
     },
     stripe: async () => {
       const done = await syncStripePayments(ctx, fetchImpl);
