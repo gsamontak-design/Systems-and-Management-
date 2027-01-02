@@ -26,15 +26,32 @@ import { EMAIL_COUNTRIES } from './emailLaw.js';
 import { saveFacts } from './facts.js';
 import { KINDS_OF_BUSINESS } from './kinds.js';
 import { isGeneralAddress, readCompanySite, type CompanySite } from './ownSite.js';
+import {
+  MAP_SEARCH_URL,
+  mapSearchUrl,
+  searchFrance,
+  searchMap,
+  type OpenCompany,
+} from './openSearch.js';
 import { hasHouseKey, MOST_FOUND, searchHouse } from './registers.js';
 
 /**
- * Finding new companies: from the UK register, or a list someone types. SAM reads their website,
+ * Finding new companies: from the UK or French register, the open map of the world, or a list
+ * someone types. SAM reads their website,
  * says what they do with its source, and drafts a first message. A person reads, changes and
  * sends it, one at a time, to a general address of the business.
  */
 const MOST_ON_LIST = 500;
 const IDEA_KEY = 'good_customer';
+
+/** Where a company can be looked for, and its own page there. */
+const FOUND_IN = {
+  companies_house: (n: string) =>
+    `https://find-and-update.company-information.service.gov.uk/company/${n}`,
+  france: (n: string) => `https://annuaire-entreprises.data.gouv.fr/entreprise/${n}`,
+  map: (n: string) => `https://www.openstreetmap.org/${n}`,
+};
+export type FoundIn = keyof typeof FOUND_IN;
 
 export interface Prospect {
   id: string;
@@ -44,7 +61,7 @@ export interface Prospect {
   address: string | null;
   country: string | null;
   industry: string | null;
-  source: 'companies_house' | 'typed';
+  source: FoundIn | 'typed';
   phone: string | null;
   email: string | null;
   about: { says: string; words: string; url: string }[];
@@ -116,6 +133,8 @@ export interface FindBusiness {
   hasHouseKey: boolean;
   kinds: { id: string; name: string }[];
   countries: typeof EMAIL_COUNTRIES;
+  /** Another server for searching the map, or null for the free public one. */
+  mapServer: string | null;
   list: Prospect[];
 }
 export function findBusiness(ctx: Ctx): FindBusiness {
@@ -126,6 +145,7 @@ export function findBusiness(ctx: Ctx): FindBusiness {
       .map(([id, name]) => ({ id, name }))
       .sort((a, b) => a.name.localeCompare(b.name)),
     countries: EMAIL_COUNTRIES,
+    mapServer: mapSearchUrl(ctx) === MAP_SEARCH_URL ? null : mapSearchUrl(ctx),
     list: (
       ctx.db
         .prepare(
@@ -160,7 +180,9 @@ function whyNot(ctx: Ctx) {
   const numbers = new Set(listed.map((p) => p.number));
   const sites = new Set(listed.map((p) => p.website && normalizeDomain(p.website)));
   const taken = new Set(
-    all("SELECT value FROM company_facts WHERE kind = 'number' AND source = 'companies_house'"),
+    all(
+      "SELECT value FROM company_facts WHERE kind = 'number' AND source IN ('companies_house', 'france')",
+    ),
   );
   const person = ctx.db.prepare("SELECT 1 FROM contacts WHERE email LIKE ? ESCAPE '\\' LIMIT 1");
   const optedOut = ctx.db.prepare(
@@ -190,12 +212,8 @@ function whyNot(ctx: Ctx) {
   };
 }
 
-export interface FoundCompany {
-  number: string;
-  name: string;
-  address: string | null;
-  postcode: string | null;
-  industry: string | null;
+export interface FoundCompany extends OpenCompany {
+  source: FoundIn;
   url: string;
   /** Why it can't be picked, or null. */
   skip: string | null;
@@ -203,6 +221,9 @@ export interface FoundCompany {
 
 const searchSchema = z
   .object({
+    where: z.enum(['companies_house', 'france', 'map']).default('companies_house'),
+    /** For the map, which covers the world. */
+    country: z.string().max(2).default(''),
     kind: z
       .string()
       .refine((k) => k === '' || k in KINDS_OF_BUSINESS, 'must be one from the list')
@@ -213,29 +234,56 @@ const searchSchema = z
   .strict()
   .refine((v) => v.town !== '' || v.words !== '', 'give a town, or words from the name');
 
-/** Searches the UK register. Nothing is kept until someone picks a company. */
+/** Searches one open source. Nothing is kept until someone picks a company. */
 export async function searchBusinesses(
   ctx: Ctx,
   input: unknown,
   deps: PublicFetchDeps = {},
-): Promise<{ found: FoundCompany[]; more: boolean }> {
-  const v = parseInput(searchSchema, input, 'search');
+): Promise<{ found: FoundCompany[]; more: boolean; place: string | null }> {
+  const { where, country, ...by } = parseInput(searchSchema, input, 'search');
+  const { place, ...out } = {
+    place: null,
+    ...(where === 'map'
+      ? await searchMap(ctx, { ...by, country }, deps)
+      : where === 'france'
+        ? await searchFrance(by, deps)
+        : await inHouse(ctx, by, deps)),
+  };
+  const skip = whyNot(ctx);
+  return {
+    place,
+    found: out.found.map((c) => ({
+      ...c,
+      source: where,
+      url: FOUND_IN[where](c.number),
+      skip: skip(c),
+    })),
+    more: out.more,
+  };
+}
+
+async function inHouse(
+  ctx: Ctx,
+  by: { kind: string; town: string; words: string },
+  deps: PublicFetchDeps,
+): Promise<{ found: OpenCompany[]; more: boolean }> {
   const given = (t: string) => (t === '' ? undefined : t);
   const found = await searchHouse(
     ctx,
-    { kind: given(v.kind), town: given(v.town), words: given(v.words) },
+    { kind: given(by.kind), town: given(by.town), words: given(by.words) },
     deps,
   );
-  const skip = whyNot(ctx);
   return {
     found: found.map((r) => ({
       number: r.id,
       name: r.name,
       address: r.address,
       postcode: r.postcode,
-      industry: r.industry ?? (v.kind === '' ? null : (KINDS_OF_BUSINESS[v.kind] ?? null)),
-      url: r.url,
-      skip: skip({ name: r.name, number: r.id }),
+      country: r.country,
+      industry: r.industry ?? (by.kind === '' ? null : (KINDS_OF_BUSINESS[by.kind] ?? null)),
+      website: null,
+      phone: null,
+      email: null,
     })),
     more: found.length >= MOST_FOUND,
   };
@@ -248,11 +296,16 @@ const addSchema = z
       .array(
         z
           .object({
-            number: z.string().regex(/^[A-Z0-9]{6,10}$/i),
+            source: z.enum(['companies_house', 'france', 'map']).default('companies_house'),
+            number: z.string().regex(/^([A-Z0-9]{6,10}|(node|way|relation)\/\d{1,15})$/i),
             name: z.string().trim().min(1).max(200),
             address: optional(300),
             postcode: optional(20),
             industry: optional(100),
+            country: optional(60),
+            website: optional(500),
+            phone: optional(40),
+            email: optional(254),
           })
           .strict(),
       )
@@ -283,8 +336,9 @@ export function addProspects(ctx: Ctx, input: unknown): { added: number; skipped
   });
   const picked = v.picked.map((p) => ({
     ...p,
-    source: 'companies_house' as const,
-    country: 'United Kingdom',
+    country: p.source === 'companies_house' ? 'United Kingdom' : p.country,
+    website: p.website === null ? null : siteAddress(p.website).href,
+    email: p.email === null ? null : generalEmail(p.email),
   }));
   const all = [...picked, ...typed].filter((c) => /[\p{L}\p{N}]/u.test(c.name));
   if (all.length === 0) {
@@ -303,8 +357,10 @@ export function addProspects(ctx: Ctx, input: unknown): { added: number; skipped
   ctx.db.transaction(() => {
     const add = ctx.db.prepare(
       `INSERT INTO company_prospects
-         (id, name, website, number, address, postcode, country, industry, source, created_at)
-       VALUES (@id, @name, @website, @number, @address, @postcode, @country, @industry, @source, @at)`,
+         (id, name, website, number, address, postcode, country, industry, phone, email, source,
+          created_at)
+       VALUES (@id, @name, @website, @number, @address, @postcode, @country, @industry, @phone,
+         @email, @source, @at)`,
     );
     const seen = new Set<string>();
     const reason = whyNot(ctx);
@@ -317,12 +373,13 @@ export function addProspects(ctx: Ctx, input: unknown): { added: number; skipped
         continue;
       }
       add.run({
-        website: null,
         number: null,
         address: null,
         postcode: null,
         country: null,
         industry: null,
+        phone: null,
+        email: null,
         ...c,
         id: ctx.newId(),
         at: timestamp(ctx),
@@ -576,9 +633,12 @@ export function prospectToSam(ctx: Ctx, id: string): Prospect {
     if (r.company_id === null) {
       const { address, phone, email, website, number } = r;
       if (website !== null) saveFacts(ctx, companyId, 'website', website, { phone, email });
-      if (number !== null) {
-        const url = `https://find-and-update.company-information.service.gov.uk/company/${number}`;
-        saveFacts(ctx, companyId, 'companies_house', url, { number, address });
+      if (number !== null && r.source !== 'typed') {
+        saveFacts(ctx, companyId, r.source, FOUND_IN[r.source](number), {
+          // A place on the map is not a company number.
+          ...(r.source === 'map' ? { phone, email } : { number }),
+          address,
+        });
       }
     }
     if (r.email !== null && findContactByEmail(ctx, r.email) === null) {

@@ -25,7 +25,8 @@ import { getTicket } from './tickets.js';
 /**
  * Visits: work at the customer's place. Who goes, on which day and in what order, what was
  * done, photos, and the customer's signature under it. The order is worked out on this
- * computer, in straight lines between the places on the customer map; no map service is asked.
+ * computer, in straight lines between the places on the customer map; no map service is asked
+ * (visitDrives.ts does, when the owner gave a key for one).
  */
 export interface FieldJob {
   id: string;
@@ -238,7 +239,7 @@ function check(ctx: Ctx, v: FieldJobPatch): void {
 }
 
 /** Whether they work then: the whole visit when it has a time, or that day. */
-function worksThen(
+export function worksThen(
   ctx: Ctx,
   userId: string,
   j: { day: string; atTime?: string | null | undefined; minutes?: number | undefined },
@@ -484,6 +485,8 @@ export function setVisitOrder(ctx: Ctx, ids: string[]): FieldJob[] {
 export function planVisitOrder(
   ctx: Ctx,
   ids: string[],
+  /** How far apart two places are, in any measure. */
+  far: Parameters<typeof visitOrder>[1] = distanceKm,
 ): { jobs: FieldJob[]; kmBefore: number; km: number; withoutPlace: number } {
   const wanted = parseInput(z.array(z.string()).min(1).max(100), ids, 'visits');
   const jobs = wanted.map((x) => getFieldJob(ctx, x)).filter((j) => j.status !== 'cancelled');
@@ -497,7 +500,7 @@ export function planVisitOrder(
       lng: j.place?.lng ?? null,
       at: j.atTime,
     })),
-    distanceKm,
+    far,
   );
   const sorted = order.length === 0 ? [] : setVisitOrder(ctx, order);
   return {

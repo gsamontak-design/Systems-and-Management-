@@ -33,6 +33,9 @@ What it keeps, and for how long:
   on in SAM: each message is passed on in memory and never stored. What phones and SAM say to
   each other is sealed, so the relay can't read it. What an online AI app asks and gets does
   pass through readable.
+- Calls the AI answers (`/call`), only while the phone menu with the AI is in use: Twilio sends the
+  caller's number and what it heard, readable, and gets back what to say. Passed on in memory and
+  never stored.
 - Notifications to phones: sealed by SAM for the phone's browser and passed on at once. The
   relay keeps only the key pair it signs them with.
 - Replies to webhooks: only while the app is asking for them, in memory and never stored.

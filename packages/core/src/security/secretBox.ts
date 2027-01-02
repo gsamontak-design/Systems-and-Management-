@@ -85,13 +85,16 @@ function unseal(key: Buffer, name: string, sealed: string): string | null {
   }
 }
 
+/** The same sealing for a text that goes out, with a key of its own (revenue/partners.ts). */
+export { seal as sealText, unseal as openText };
+
 function rows(db: Db): { key: string; value: string }[] {
   const names = Object.keys(SECRETS);
   return db
     .prepare(
       `SELECT key, value FROM workspace_meta
        WHERE key LIKE 'app:%' OR key LIKE 'mailbox_account:%' OR key LIKE 'phone:%'
-         OR key LIKE 'own_app:%' OR key LIKE 'own_account:%'
+         OR key LIKE 'own_app:%' OR key LIKE 'own_account:%' OR key LIKE 'partner:%'
          OR key IN (${names.map(() => '?').join(', ')}) ORDER BY key`,
     )
     .all(...names) as { key: string; value: string }[];

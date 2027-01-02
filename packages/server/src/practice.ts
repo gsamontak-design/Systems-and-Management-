@@ -51,7 +51,7 @@ export const NOT_IN_PRACTICE = new Set(
    updates lookForUpdate downloadUpdate setAutoUpdate updateLater startUpdateFile addUpdatePart
    installUpdate
    startPractice endPractice setAddressLookup
-   saveHouseKey lookUpCompany searchBusinesses readProspect watchCompany
+   saveHouseKey saveMapKey saveMapSearch lookUpCompany searchBusinesses readProspect watchCompany
    webLookup saveWebSearchKey saveAiReach startReachPhone startReachSlack saveSlackChat saveOtherEngine
    createUser updateUser disableUser changePassword startTwoStep confirmTwoStep turnOffTwoStep
    resetTwoStep setTwoStepRequired startPasskey addPasskey removePasskey

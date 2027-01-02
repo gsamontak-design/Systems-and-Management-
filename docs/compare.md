@@ -1,20 +1,21 @@
 # SAM next to five others
 
-For the website, once SAM can be bought. Every fact about another product was read on **2 January 2027**
-on the page its link leads to. Prices are list prices without tax, and change often.
-**Check every line again by 2 April 2027**, and every three months after that. Take out a line you
-can't check.
+<!-- This becomes the website's comparison page (npm run website). Check every line again by
+2 April 2027, and every three months after that, and change the date. Take out what you can't check. -->
 
-SAM has no price yet and nobody outside has used it for real work. Say so as long as it is true.
+Every fact about another product was read on **2 January 2027** on the page its link leads to. Prices are
+list prices without tax, and change often. If something here is wrong or old, tell us and we correct it.
+
+SAM has no price yet, and nobody outside has used it for real work.
 
 ## At a glance
 
-|                       | SAM                                      | HubSpot                                                                                 | Jobber                                                  | DenchClaw                    | PlanckCRM                                                   | CabinCRM                     |
-| --------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------- | ---------------------------- | ----------------------------------------------------------- | ---------------------------- |
-| For                   | Small businesses                         | Sales, marketing and support teams                                                      | Trades that visit customers                             | People at home in a terminal | Small businesses on Apple devices                           | One person on their own Macs |
-| Where the records are | On your computer                         | In HubSpot's cloud                                                                      | In Jobber's cloud                                       | On your Mac                  | On your Mac when alone; synced through the cloud for a team | One file on your Mac         |
-| Whose AI              | Comes with SAM and runs on your computer | HubSpot's, paid by use                                                                  | Jobber's, paid as an extra                              | Needs a key from Dench       | One you connect, or an allowance in the paid plans          | One you connect              |
-| Price                 | Not decided                              | [Free for 2 people; then from $7 a person a month at the offer price, normally $20][hs] | [From $49 a month, or $29 a month paid by the year][jo] | [Free, MIT licence][de]      | [Free for one; $49 a month for 6 people][pl]                | [Once €49, €149 or €249][ca] |
+|                       | SAM                                      | HubSpot                                                                                 | Jobber                                                  | DenchClaw                         | PlanckCRM                                                   | CabinCRM                     |
+| --------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------- | --------------------------------- | ----------------------------------------------------------- | ---------------------------- |
+| For                   | Small businesses                         | Sales, marketing and support teams                                                      | Trades that visit customers                             | People who like to use a terminal | Small businesses on Apple devices                           | One person on their own Macs |
+| Where the records are | On your computer                         | In HubSpot's cloud                                                                      | In Jobber's cloud                                       | On your Mac                       | On your Mac when alone; synced through the cloud for a team | One file on your Mac         |
+| Whose AI              | Comes with SAM and runs on your computer | HubSpot's, paid by use                                                                  | Jobber's, paid as an extra                              | Needs a key from Dench            | One you connect, or an allowance in the paid plans          | One you connect              |
+| Price                 | Not decided                              | [Free for 2 people; then from $7 a person a month at the offer price, normally $20][hs] | [From $49 a month, or $29 a month paid by the year][jo] | [Free, MIT licence][de]           | [Free for one; $49 a month for 6 people][pl]                | [Once €49, €149 or €249][ca] |
 
 ## HubSpot
 
@@ -38,7 +39,6 @@ SAM has no price yet and nobody outside has used it for real work. Say so as lon
 - It has [apps for iPhone and Android][jo]. Crews can [see the job, take photos, log time and take a card
   on the phone][jot]. SAM's phone view needs your computer to be on.
 - It has an AI Receptionist for incoming calls, for [$99 a month as an extra][jo].
-- It is made for trades and has been used by them for years.
 
 **Where SAM is different**
 
@@ -70,8 +70,6 @@ SAM has no price yet and nobody outside has used it for real work. Say so as lon
 
 - PlanckCRM says it is in [private beta now][pl].
 - Its AI is [one you connect: Anthropic, OpenAI, Google or a model you host][pl]. SAM's comes with it.
-- Its customer portal is listed in the [$299 a month Business plan][pl]. (Its questions and answers on the
-  same page say something else about the portal; ask them before using this line.)
 
 ## CabinCRM
 

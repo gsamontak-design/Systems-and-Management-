@@ -47,14 +47,21 @@ interface All {
   hasHouseKey: boolean;
   kinds: { id: string; name: string }[];
   countries: Country[];
+  mapServer: string | null;
   list: Prospect[];
 }
+type Where = 'companies_house' | 'france' | 'map';
 interface Found {
+  source: Where;
   number: string;
   name: string;
   address: string | null;
   postcode: string | null;
   industry: string | null;
+  country: string | null;
+  website: string | null;
+  phone: string | null;
+  email: string | null;
   url: string;
   skip: string | null;
 }
@@ -75,10 +82,8 @@ export function NewBusiness({ can }: { can: Can }) {
       ) : (
         <>
           {can('saveGoodCustomer') ? <GoodCustomer key={d.idea} idea={d.idea} /> : null}
+          {can('searchBusinesses') ? <SearchCard all={d} can={can} changed={data.reload} /> : null}
           {can('saveHouseKey') ? <HouseKeyCard hasKey={d.hasHouseKey} saved={data.reload} /> : null}
-          {can('searchBusinesses') && d.hasHouseKey ? (
-            <SearchCard kinds={d.kinds} added={data.reload} />
-          ) : null}
           {can('addProspects') ? <TypedCard added={data.reload} /> : null}
           <Card title={`Your list (${String(d.list.length)})`}>
             {d.list.length === 0 ? (
@@ -160,31 +165,87 @@ function AddedNote({ result }: { result: { added: number; skipped: string[] } | 
   );
 }
 
-function SearchCard({ kinds, added }: { kinds: All['kinds']; added: () => void }) {
+const PLACES: Record<Where, { name: string; about: string }> = {
+  map: {
+    name: 'Any country, on the open map',
+    about:
+      'The town goes to OpenStreetMap, and the kind of business and the words you type to its free search. Volunteers make this map, so some businesses are missing, and it allows ten searches a day.',
+  },
+  companies_house: {
+    name: 'United Kingdom, in Companies House',
+    about:
+      'Only the kind of business, the town and the words you type go to Companies House. It lists UK companies only, at their registered address, which can be their accountant’s.',
+  },
+  france: {
+    name: 'France, in the French register',
+    about:
+      'Only the kind of business, the town and the words you type go to the French register. It lists firms in France, and SAM leaves out people in business alone.',
+  },
+};
+
+function SearchCard({ all, can, changed }: { all: All; can: Can; changed: () => void }) {
+  const { kinds, countries, hasHouseKey } = all;
+  const [chosen, setChosen] = useState<Where | null>(null);
+  const [country, setCountry] = useState('');
+  const where = chosen ?? (hasHouseKey ? 'companies_house' : 'map');
   const [kind, setKind] = useState('');
   const [town, setTown] = useState('');
   const [words, setWords] = useState('');
-  const [found, setFound] = useState<{ found: Found[]; more: boolean } | null>(null);
+  const [found, setFound] = useState<{
+    found: Found[];
+    more: boolean;
+    place: string | null;
+  } | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [result, setResult] = useState<{ added: number; skipped: string[] } | null>(null);
   const action = useAction();
   return (
-    <Card title="Search the UK register">
-      <p className="muted">
-        Only the kind of business, the town and the words you type go to Companies House. It lists
-        UK companies only, at their registered address, which can be their accountant’s.
-      </p>
+    <Card title="Search for companies">
+      <p className="muted">{PLACES[where].about}</p>
       <form
         className="form-grid"
         onSubmit={(e) => {
           e.preventDefault();
           void action.run(async () => {
-            setFound(await call('searchBusinesses', { kind, town, words }));
+            setFound(await call('searchBusinesses', { where, country, kind, town, words }));
             setPicked([]);
             setResult(null);
           });
         }}
       >
+        <Field label="Where to look">
+          <select
+            value={where}
+            onChange={(e) => {
+              setChosen(e.target.value as Where);
+              setFound(null);
+            }}
+          >
+            {Object.entries(PLACES).map(([id, p]) => (
+              <option key={id} value={id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {where === 'map' ? (
+          <Field label="Country">
+            <select
+              required
+              value={country}
+              onChange={(e) => {
+                setCountry(e.target.value);
+              }}
+            >
+              <option value="">Choose…</option>
+              {countries.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : null}
         <Field label="Kind of business">
           <select
             value={kind}
@@ -203,6 +264,7 @@ function SearchCard({ kinds, added }: { kinds: All['kinds']; added: () => void }
         <Field label="Town">
           <input
             value={town}
+            required={where === 'map'}
             maxLength={100}
             onChange={(e) => {
               setTown(e.target.value);
@@ -219,12 +281,31 @@ function SearchCard({ kinds, added }: { kinds: All['kinds']; added: () => void }
           />
         </Field>
         <div className="row">
-          <button type="submit" disabled={action.busy}>
-            Search the register
+          <button
+            type="submit"
+            disabled={action.busy || (where === 'companies_house' && !hasHouseKey)}
+          >
+            {action.busy
+              ? 'Searching…'
+              : where === 'map'
+                ? 'Search the map'
+                : 'Search the register'}
           </button>
+          {where === 'companies_house' && !hasHouseKey ? (
+            <span className="muted small">Save your free key below first.</span>
+          ) : null}
         </div>
       </form>
       <ErrorNote error={action.error} />
+      {found?.place == null ? null : (
+        <p className="muted small">
+          Looked in {found.place}. Map data ©{' '}
+          <Outside href="https://www.openstreetmap.org/copyright">
+            OpenStreetMap contributors
+          </Outside>
+          .
+        </p>
+      )}
       {found === null ? null : found.found.length === 0 ? (
         <Empty>Nothing was found. Try another town or kind.</Empty>
       ) : (
@@ -251,6 +332,7 @@ function SearchCard({ kinds, added }: { kinds: All['kinds']; added: () => void }
                     <span className="muted small">
                       {[f.industry, f.address, f.postcode].filter((x) => x !== null).join(', ')}
                     </span>{' '}
+                    {f.website === null ? null : <Outside href={f.website}>Website</Outside>}{' '}
                     {f.skip === null ? null : <Badge>{f.skip}</Badge>}
                   </span>
                 </label>
@@ -268,16 +350,10 @@ function SearchCard({ kinds, added }: { kinds: All['kinds']; added: () => void }
               void action.run(async () => {
                 const chosen = found.found
                   .filter((f) => picked.includes(f.number))
-                  .map(({ number, name, address, postcode, industry }) => ({
-                    number,
-                    name,
-                    address,
-                    postcode,
-                    industry,
-                  }));
+                  .map(({ url: _, skip: __, ...company }) => company);
                 setResult(await call('addProspects', { picked: chosen }));
                 setFound(null);
-                added();
+                changed();
               });
             }}
           >
@@ -286,7 +362,51 @@ function SearchCard({ kinds, added }: { kinds: All['kinds']; added: () => void }
         </>
       )}
       <AddedNote result={result} />
+      {where === 'map' && can('saveMapSearch') ? (
+        <MapServer key={all.mapServer} url={all.mapServer} saved={changed} />
+      ) : null}
     </Card>
+  );
+}
+
+/** The free search is shared with the whole world: a busy firm can pay for one of its own. */
+function MapServer({ url, saved }: { url: string | null; saved: () => void }) {
+  const [typed, setTyped] = useState(url ?? '');
+  const action = useAction();
+  return (
+    <details>
+      <summary>Use a map search of your own</summary>
+      <form
+        className="web-check"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void action.run(async () => {
+            await call('saveMapSearch', { url: typed.trim() });
+            saved();
+          });
+        }}
+      >
+        <p className="muted small">
+          For more than ten searches a day. It must be a service of the kind called Overpass, which
+          some map companies sell. Leave it empty to use the free one.
+        </p>
+        <Field label="Its web address">
+          <input
+            type="url"
+            value={typed}
+            maxLength={500}
+            placeholder="https://"
+            onChange={(e) => {
+              setTyped(e.target.value);
+            }}
+          />
+        </Field>
+        <button type="submit" disabled={action.busy || typed === (url ?? '')}>
+          Save the address
+        </button>
+        <ErrorNote error={action.error} />
+      </form>
+    </details>
   );
 }
 

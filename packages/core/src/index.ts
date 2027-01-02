@@ -72,6 +72,14 @@ export * from './service/ticketTogether.js';
 export * from './service/callerChecks.js';
 export * from './service/majorProblems.js';
 export * from './service/fieldJobs.js';
+export {
+  hasMapKey,
+  planVisitDrives,
+  saveMapKey,
+  visitDrives,
+  visitTimes,
+  type VisitDrive,
+} from './service/visitDrives.js';
 export * from './service/visitWork.js';
 export * from './service/visitMessages.js';
 export * from './revenue/textDocuments.js';
@@ -488,6 +496,10 @@ export * from './calls/phoneCalls.js';
 export * from './calls/voiceMessages.js';
 export * from './calls/callNumbers.js';
 export * from './calls/phoneMenu.js';
+export * from './revenue/partners.js';
+export * from './calls/aiCalls.js';
+export * from './calls/aiCallWords.js';
+export * from './ai/phoneTalk.js';
 export * from './channels/teamTexts.js';
 export * from './moves/move.js';
 export * from './start/packs.js';
@@ -508,6 +520,7 @@ export * from './companies/facts.js';
 export * from './companies/watch.js';
 export * from './companies/emailLaw.js';
 export * from './companies/find.js';
+export { MAP_SEARCH_URL, saveMapSearch } from './companies/openSearch.js';
 export * from './companies/onWebsite.js';
 export * from './marketing/ads.js';
 export * from './marketing/adReports.js';

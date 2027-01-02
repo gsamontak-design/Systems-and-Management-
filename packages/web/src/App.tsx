@@ -150,6 +150,7 @@ import { ForABuyer, WhatClientsSee } from './screens/YourData.js';
 import { Rehearsal } from './screens/Rehearsal.js';
 import { AiLessons } from './screens/AiLessons.js';
 import { AiReceipts } from './screens/AiReceipts.js';
+import { Partners } from './screens/Partners.js';
 import { PaymentShield } from './screens/PaymentShield.js';
 import { SealedClients, WhatLeft } from './screens/Trust.js';
 import { PracticeBanner, SafeCopies } from './screens/SafeCopies.js';
@@ -414,6 +415,13 @@ const MENU: { path: string; label: string; needs: string; hidden?: boolean; grou
     group: 'money',
   },
   { path: 'bills', label: 'Bills to pay', needs: 'bills', hidden: true, group: 'money' },
+  {
+    path: 'firms-with-sam',
+    label: 'Firms with SAM',
+    needs: 'partnerWork',
+    hidden: true,
+    group: 'money',
+  },
   {
     path: 'payment-shield',
     label: 'Payment shield',
@@ -906,6 +914,9 @@ export function App() {
       break;
     case 'bills':
       page = <Bills can={can} />;
+      break;
+    case 'firms-with-sam':
+      page = <Partners can={can} />;
       break;
     case 'prepaid':
       page = <PrepaidPage can={can} />;

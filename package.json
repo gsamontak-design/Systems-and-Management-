@@ -25,6 +25,7 @@
     "test:browser": "vitest run --config vitest.browser.config.ts",
     "eval:ai": "tsc -b packages/core && node --experimental-strip-types --no-warnings scripts/ai-eval.ts",
     "bundle": "npm run build && node --experimental-strip-types --no-warnings scripts/bundle-app.ts",
+    "website": "node --experimental-strip-types --no-warnings packages/web/website/build.ts",
     "package:mac": "bash scripts/package-mac.sh",
     "release:key": "tsc -b packages/core && node --experimental-strip-types --no-warnings scripts/release-mac.ts key",
     "release:mac": "bash scripts/package-mac.sh && node --experimental-strip-types --no-warnings scripts/release-mac.ts",

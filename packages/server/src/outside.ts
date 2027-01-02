@@ -15,6 +15,7 @@ import {
   networkCertificate,
   oldRelay,
   phonesToTell,
+  phoneAi,
   phoneTold,
   relayPublicBaseUrl,
   SamError,
@@ -23,6 +24,7 @@ import {
 import type { AppOptions } from './api.js';
 import { answerAi, type Answer, type PassedOn } from './outsideAi.js';
 import { answerPhone, newsFor } from './phone.js';
+import { createCallAnswers } from './phoneAi.js';
 
 /**
  * What runs while the owner lets people in from outside: an encrypted listener on one network
@@ -73,12 +75,13 @@ const BUSY_MS = 700;
 const BUSY_FOR_MS = 60_000;
 const NEWS_MS = 30_000;
 const TIMEOUT_MS = 20_000;
+const DOOR_OF = { phone: 'phones', ai: 'ai', call: 'calls' } as const;
 
 const asksSchema = z.object({
   asks: z.array(
     z.object({
       id: z.string(),
-      to: z.enum(['phone', 'ai']),
+      to: z.enum(['phone', 'ai', 'call']),
       method: z.string(),
       path: z.string(),
       query: z.string(),
@@ -179,7 +182,7 @@ export function createOutside(options: {
 
   // ---- The relay ----
   let relayProblem: string | null = null;
-  /** What the relay was last told to let through: `${url} ${phones} ${ai}`. */
+  /** What the relay was last told to let through: `${url} ${phones} ${ai} ${calls}`. */
   let told: string | null = null;
   let timer: NodeJS.Timeout | null = null;
   let busyUntil = 0;
@@ -188,7 +191,10 @@ export function createOutside(options: {
   const wanted = () => ({
     phones: getDoor(ctx, 'phones').open,
     ai: getDoor(ctx, 'ai').open,
+    calls: phoneAi(ctx) !== null,
   });
+  const closed = ({ phones, ai, calls }: ReturnType<typeof wanted>) => !phones && !ai && !calls;
+  const answerCall = createCallAnswers(ctx, () => options.app().model ?? null);
 
   async function relay(method: string, path: string, body?: unknown): Promise<Response> {
     const c = getRelayConnection(ctx);
@@ -209,24 +215,28 @@ export function createOutside(options: {
   async function tell(): Promise<void> {
     const want = wanted();
     const c = getRelayConnection(ctx);
-    const now = `${c?.url ?? ''}/${c?.siteId ?? ''} ${String(want.phones)} ${String(want.ai)}`;
-    if (told === now || (told === null && !want.phones && !want.ai)) return;
+    const now = `${c?.url ?? ''}/${c?.siteId ?? ''} ${String(want.phones)} ${String(want.ai)} ${String(want.calls)}`;
+    if (told === now || (told === null && closed(want))) return;
     const res = await relay('PUT', '', want);
     if (res.status === 404) throw oldRelay('phones and online AI apps');
     if (!res.ok) throw new SamError('CONFLICT', `Your relay answered ${String(res.status)}`);
-    told = want.phones || want.ai ? now : null;
+    told = closed(want) ? null : now;
   }
 
-  async function answerOne(ask: PassedOn & { id: string; to: 'phone' | 'ai' }): Promise<void> {
+  async function answerOne(
+    ask: PassedOn & { id: string; to: 'phone' | 'ai' | 'call' },
+  ): Promise<void> {
     const app = options.app();
     let a: Answer;
     try {
       const c = getRelayConnection(ctx);
-      if (c === null || !wanted()[ask.to === 'phone' ? 'phones' : 'ai']) return;
+      if (c === null || !wanted()[DOOR_OF[ask.to]]) return;
       a =
         ask.to === 'phone'
           ? { status: 200, headers: {}, body: await answerPhone(ctx, app, ask.path, ask.body) }
-          : await answerAi(ctx, app, relayPublicBaseUrl(c), ask);
+          : ask.to === 'ai'
+            ? await answerAi(ctx, app, relayPublicBaseUrl(c), ask)
+            : await answerCall(ask);
     } catch (error) {
       // To a phone only whether it is still connected; the words would not be sealed.
       const gone = isSamError(error);
@@ -269,14 +279,18 @@ export function createOutside(options: {
 
   async function round(): Promise<void> {
     await tell();
-    const { phones, ai } = wanted();
-    if (!phones && !ai) return;
+    const want = wanted();
+    if (closed(want)) return;
     const res = await relay('GET', '/next');
     if (!res.ok) throw new SamError('CONFLICT', `Your relay answered ${String(res.status)}`);
     const { asks } = asksSchema.parse(await res.json());
     if (asks.length > 0) busyUntil = Date.now() + BUSY_FOR_MS;
-    await Promise.all(asks.map(answerOne));
-    if (phones && Date.now() - newsAt >= (options.newsMs ?? NEWS_MS)) {
+    // A caller's answer may take a few seconds, and another call must not wait for it.
+    for (const a of asks) {
+      if (a.to === 'call') answerOne(a).catch((error: unknown) => options.onError?.(error));
+    }
+    await Promise.all(asks.filter((a) => a.to !== 'call').map(answerOne));
+    if (want.phones && Date.now() - newsAt >= (options.newsMs ?? NEWS_MS)) {
       newsAt = Date.now();
       await tellPhones();
     }
@@ -284,9 +298,8 @@ export function createOutside(options: {
   }
 
   function next(): void {
-    const { phones, ai } = wanted();
     // Goes on until the relay knows that everything is closed.
-    if (stopped || timer !== null || (!phones && !ai && told === null)) return;
+    if (stopped || timer !== null || (closed(wanted()) && told === null)) return;
     // shortcut: asks every few seconds; a websocket to the relay when that is too slow.
     const idle = options.idleMs ?? IDLE_MS;
     const wait = Date.now() < busyUntil ? Math.min(BUSY_MS, idle) : idle;

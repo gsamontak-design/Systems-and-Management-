@@ -261,7 +261,7 @@ const pageSchema = z
   .strict();
 export type BookingPageInput = z.input<typeof pageSchema>;
 
-const DEFAULT_HOURS: BusinessHours = { days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00' };
+export const DEFAULT_HOURS: BusinessHours = { days: [1, 2, 3, 4, 5], start: '09:00', end: '17:00' };
 
 export function getBookingPage(ctx: Ctx, idOrSlug: string): BookingPage {
   const row = ctx.db
@@ -565,7 +565,7 @@ export interface Slot {
   hosts?: string[];
 }
 
-const minutesOf = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+export const minutesOf = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 
 /** A busy time; a booking also says which page and time it has a place in. */
 type Busy = BusyBlock & { place?: string; pageId?: string | null; hostId?: string | null };

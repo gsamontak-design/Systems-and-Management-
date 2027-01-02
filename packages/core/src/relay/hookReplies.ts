@@ -82,7 +82,8 @@ export async function answerRelayHook(
   if (conn === null) return;
   let reply: WebhookReply | null = null;
   try {
-    reply = await webhookReply(ctx, registry, receiveRelayHook(ctx, conn.siteId, item));
+    const event = receiveRelayHook(ctx, conn.siteId, item);
+    if (event !== null) reply = await webhookReply(ctx, registry, event);
   } finally {
     // Also after a problem, so nobody waits for nothing. Why is told to the owner, not to them.
     await relay(ctx, fetchImpl, '/answer', { id: item.id, reply });

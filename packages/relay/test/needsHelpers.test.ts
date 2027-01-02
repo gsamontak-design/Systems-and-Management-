@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import {
   askHelper,
   collectHelperPhotos,
@@ -20,6 +20,11 @@ import {
 } from '@sam/core';
 import { helperChecks, helperHtml, type HelperView } from '../src/helperPage.js';
 import { connected } from './batch4Forms.helpers.js';
+
+// The records here are from December 2026: on the real clock their dates would run out.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2027-01-02T00:00:00Z') });
+});
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',

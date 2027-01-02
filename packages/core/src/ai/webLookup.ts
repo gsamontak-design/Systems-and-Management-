@@ -204,13 +204,25 @@ async function readPage(address: string, deps: PublicFetchDeps): Promise<Read> {
 }
 
 /** Asks a fixed service for JSON. A refusal says its number in `details.status`. */
-export async function askService(url: URL, headers: Record<string, string>, deps: PublicFetchDeps) {
+export async function askService(
+  url: URL,
+  headers: Record<string, string>,
+  deps: PublicFetchDeps,
+  /** Sent along as JSON, where the question does not fit in the address. */
+  question?: object,
+) {
   let res: Response;
   try {
     res = await publicFetch(
       url,
       {
-        headers: { 'User-Agent': AGENT, Accept: 'application/json', ...headers },
+        headers: {
+          'User-Agent': AGENT,
+          Accept: 'application/json',
+          ...(question === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...headers,
+        },
+        ...(question === undefined ? {} : { method: 'POST', body: JSON.stringify(question) }),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       },
       deps,

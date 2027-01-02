@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { boxTime, call, day as dayWords } from '../api.js';
+import { locale } from '../language.js';
 import { ActionButton, SpecForm } from '../kit.js';
 import { useTeam } from '../owners.js';
 import { Badge, Card, Empty, ErrorNote, Header, Loading, useAction, useLoad } from '../ui.js';
@@ -34,7 +35,7 @@ const time = (m: number | null) =>
     ? ''
     : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(Math.round(m % 60)).padStart(2, '0')}`;
 const weekday = (day: string) =>
-  new Date(`${day}T12:00:00Z`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }); // prettier-ignore
+  new Date(`${day}T12:00:00Z`).toLocaleDateString(locale(), { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }); // prettier-ignore
 
 /** Everybody's bookings, visits, shifts and time off next to each other; drag to move or give. */
 export function TeamWeekPage({ can }: { can: Can }) {

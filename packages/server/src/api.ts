@@ -227,6 +227,7 @@ import { emailOps } from './ops/email.js';
 import { emailMarketingOps } from './ops/emailMarketing.js';
 import { mailOps } from './ops/mail.js';
 import { phoneOps } from './ops/phone.js';
+import { partnerOps } from './ops/partners.js';
 import { callOps } from './ops/calls.js';
 import { workOps } from './ops/work.js';
 import { safetyOps } from './ops/safety.js';
@@ -444,6 +445,7 @@ export const OPERATIONS: Record<string, Operation> = {
   ...mailOps,
   ...callOps,
   ...phoneOps,
+  ...partnerOps,
   ...workOps,
   ...businessOps,
   ...regularOps,

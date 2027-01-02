@@ -119,6 +119,7 @@ export function exportContactData(
     callNotes: exportCallNotes(ctx, id),
     calls: of('phone_calls'),
     missedCalls: of('missed_calls'),
+    aiCalls: of('ai_calls'),
     callChoices: of('call_choices')[0] ?? null,
     callLists: rows(
       ctx,
@@ -482,10 +483,13 @@ export function eraseContact(
       suppressErased(ctx, 'sms', contact.phone);
       suppressErased(ctx, 'whatsapp', contact.phone);
       run('DELETE FROM text_held WHERE phone = ?', contact.phone);
+      const number = dialNumber(contact.phone, phoneSettings(ctx).country);
+      run('DELETE FROM missed_calls WHERE number = ?', number);
       run(
-        'DELETE FROM missed_calls WHERE number = ?',
-        dialNumber(contact.phone, phoneSettings(ctx).country),
+        'DELETE FROM call_notes WHERE id IN (SELECT note_id FROM ai_calls WHERE number = ?)',
+        number,
       );
+      run('DELETE FROM ai_calls WHERE number = ?', number);
     }
     // What was paid to a partner stays in the numbers; their code may have their name in it.
     run(

@@ -11,17 +11,15 @@ import {
   removeProspect,
   saveGoodCustomer,
   saveHouseKey,
+  saveMapSearch,
   searchBusinesses,
   sendFirstMessage,
   takeCompanyFacts,
   updateProspect,
   watchCompany,
 } from '@sam/core';
-import { num, optStr, str, type Operation } from '../opkit.js';
+import { num, optStr, str, type Operation, network } from '../opkit.js';
 import { emailTransport } from './marketing.js';
-
-const network = (options: { fetch?: typeof fetch }) =>
-  options.fetch === undefined ? {} : { fetch: options.fetch };
 
 /** Facts about companies from open sources, watching them, finding new ones, and who visited. */
 export const companyOps: Record<string, Operation> = {
@@ -39,6 +37,8 @@ export const companyOps: Record<string, Operation> = {
   },
   /** The business's own free key for the UK register; an empty one forgets it. */
   saveHouseKey: { permission: 'configure', run: (c, a) => saveHouseKey(c, a.key ?? '') },
+  /** Another server for searching the open map; an empty address goes back to the free one. */
+  saveMapSearch: { permission: 'configure', run: (c, a) => saveMapSearch(c, a.url ?? '') },
   companyWatch: { permission: 'read', reads: true, run: (c, a) => companyWatch(c, str(a, 'id')) },
   watchCompany: { permission: 'write', run: (c, a) => watchCompany(c, a) },
   companiesOnWebsite: {

@@ -183,6 +183,7 @@ const CONTACT_LINKS = [
   'shop_baskets',
   'phone_calls',
   'missed_calls',
+  'ai_calls',
   'booking_waits',
   'booking_cards',
   'offer_sales',

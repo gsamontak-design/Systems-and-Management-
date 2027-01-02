@@ -13,6 +13,7 @@ import {
   type Page,
   type PriceList,
 } from '../api.js';
+import { say } from '../language.js';
 import { ActionButton, DATE_RANGES, SpecForm, Tabs, opt, type FieldSpec } from '../kit.js';
 import {
   Badge,
@@ -79,7 +80,7 @@ export function ContactTabs({ current, can }: { current: string; can: Can }) {
         { path: 'health', label: 'Customer health', show: can('customersHealth') },
         { path: 'map', label: 'Map', show: can('customerMap') },
         { path: 'restore', label: 'Bring back', show: can('restoreRecords') },
-      ]}
+      ].map((tab) => ({ ...tab, label: say(tab.label) }))}
     />
   );
 }

@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   addNote,
   applyChanges,
@@ -96,15 +96,22 @@ function fakeEnv(): Env {
   };
 }
 
+afterEach(() => vi.useRealTimers());
+
 describe('a whole business day', () => {
   it('runs from a campaign click to a paid invoice and an answered ticket, with nothing broken', async () => {
     // ---- Setting up (once) ----------------------------------------------------------------
     const ctx = makeCtx();
     const env = fakeEnv();
-    const visit = (path: string, init?: RequestInit) =>
-      worker.fetch(new Request(`${RELAY}${path}`, init), env);
+    // The relay reads the computer's clock: keep it at the florist's day, or links look expired.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const reach = (req: Request) => {
+      vi.setSystemTime(ctx.now());
+      return worker.fetch(req, env);
+    };
+    const visit = (path: string, init?: RequestInit) => reach(new Request(`${RELAY}${path}`, init));
     const relayFetch = ((input: string | URL | Request, init?: RequestInit) =>
-      worker.fetch(new Request(input, init), env)) as typeof fetch;
+      reach(new Request(input, init))) as typeof fetch;
     saveSettings(ctx, {
       businessName: 'Bloom',
       fromName: 'Bloom',

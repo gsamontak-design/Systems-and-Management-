@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as core from '@sam/core';
 import {
   createContact,
@@ -19,6 +19,11 @@ import * as twin from '../src/quoteChoices.js';
 import { MAX_TRACKING_ITEMS, type SqlLike, type SqlValue } from '../src/store.js';
 import worker, { RelaySite, type Env } from '../src/worker.js';
 import { makeCtx } from '../../core/test/helpers.js';
+
+// The records here are from December 2026: on the real clock their dates would run out.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2027-01-02T00:00:00Z') });
+});
 
 const ADMIN = 'admin-token-that-is-long-enough-1234567890';
 const RELAY = 'https://relay.example';

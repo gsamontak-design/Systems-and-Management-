@@ -20,10 +20,12 @@ import {
  * Missing details of a company, from open registers and its own website. What was found stands
  * next to what SAM has, with its source and date; only what a person takes over counts.
  */
-export type FactSource = Register | 'website';
+export type FactSource = Register | 'website' | 'france' | 'map';
 const SOURCE_NAMES: Record<FactSource, string> = {
   ...REGISTER_NAMES,
   website: 'Their own website',
+  france: 'The French register',
+  map: 'OpenStreetMap',
 };
 
 const KINDS = {

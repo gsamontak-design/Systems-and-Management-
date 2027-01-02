@@ -13,6 +13,7 @@ import type { SamEvent } from '../events/events.js';
 import { SamError, isSamError } from '../errors.js';
 import type { Ctx } from '../crm/context.js';
 import { parseInput } from '../crm/validation.js';
+import { isPartnerHook, receiveFromPartner } from '../revenue/partners.js';
 import { getSettings } from '../settings/settings.js';
 import { readSecret, saveSecret, secretMayReturn } from '../security/secretBox.js';
 import { workspaceSecret } from '../security/secrets.js';
@@ -212,8 +213,11 @@ function itemTime(ctx: Ctx, siteId: string, item: RelayItem): { at: Date; key: s
   return { at, key: `relay:${siteId}:${String(item.id)}` };
 }
 
-/** A webhook that came through the relay, as the event it is (the same one when repeated). */
-export function receiveRelayHook(ctx: Ctx, siteId: string, item: RelayItem): SamEvent {
+/**
+ * A webhook that came through the relay, as the event it is (the same one when repeated); null
+ * when it is another SAM talking to this one.
+ */
+export function receiveRelayHook(ctx: Ctx, siteId: string, item: RelayItem): SamEvent | null {
   const { at, key } = itemTime(ctx, siteId, item);
   const hook = parseJson(openSealed(ctx, parseJson(item.data))) as {
     hookId: string;
@@ -221,6 +225,10 @@ export function receiveRelayHook(ctx: Ctx, siteId: string, item: RelayItem): Sam
     signature: string | null;
     delivery: string | null;
   };
+  if (isPartnerHook(ctx, hook.hookId)) {
+    receiveFromPartner(ctx, hook.hookId, hook.body);
+    return null;
+  }
   return receiveWebhook(ctx, {
     hookId: hook.hookId,
     body: hook.body,

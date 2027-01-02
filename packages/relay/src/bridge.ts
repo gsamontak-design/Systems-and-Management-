@@ -5,13 +5,14 @@ import { isOwner, json, type SiteRequest } from './site.js';
 
 /**
  * Passes messages between the client's app and its people outside: their paired phones and
- * the online AI apps they let in. The app asks for what is waiting and answers it; nothing
+ * the online AI apps they let in, and calls its AI answers on the business's own number (Twilio
+ * asks what to say). The app asks for what is waiting and answers it; nothing
  * is kept, in memory only while someone waits, and nothing is passed on until the app has
  * said that its owner switched it on. What phones send is sealed: the relay can't read it.
  */
 interface Ask {
   id: string;
-  to: 'phone' | 'ai';
+  to: 'phone' | 'ai' | 'call';
   method: string;
   path: string;
   query: string;
@@ -49,7 +50,13 @@ export class Bridge {
   async answer(req: SiteRequest): Promise<Response | null> {
     const { request, scope, path, store } = req;
     if (scope === 'owner' && /^\/outside(?:\/|$)/.test(path)) return this.owner(req);
-    const to = /^\/phone(?:\/|$)/.test(path) ? 'phone' : path.startsWith('/connect/') ? 'ai' : null;
+    const to = /^\/phone(?:\/|$)/.test(path)
+      ? 'phone'
+      : path.startsWith('/connect/')
+        ? 'ai'
+        : path.startsWith('/call/')
+          ? 'call'
+          : null;
     if (scope !== 'public' || to === null || store.getConfig() === null) return null;
     // Switched off, it looks as if it had never been here.
     if (store.choice(`outside_${to}`) !== 'yes') return null;
@@ -66,9 +73,10 @@ export class Bridge {
     }
     if (to === 'phone' && (method !== 'POST' || path !== '/phone/ask'))
       return fail(404, 'Not found');
+    if (to === 'call' && method !== 'POST') return fail(404, 'Not found');
     const allowed = await store.allowVisitor(
       request.headers.get('cf-connecting-ip'),
-      to === 'phone' ? 'phone' : 'connect',
+      to === 'ai' ? 'connect' : to,
       req.now(),
     );
     if (!allowed) return fail(429, 'Too many requests; try again later', { 'Retry-After': '600' });
@@ -129,7 +137,9 @@ export class Bridge {
       }
       store.setChoice('outside_phone', body.phones ? 'yes' : 'no');
       store.setChoice('outside_ai', body.ai ? 'yes' : 'no');
-      const open = { phone: body.phones, ai: body.ai };
+      // An app from before calls says nothing about them.
+      store.setChoice('outside_call', body.calls === true ? 'yes' : 'no');
+      const open = { phone: body.phones, ai: body.ai, call: body.calls === true };
       for (const w of [...this.waiting.values()]) {
         if (!open[w.ask.to]) w.done(fail(404, 'Not found'));
       }

@@ -40,10 +40,11 @@ export function LanguageCard() {
       <p className="muted">
         Only you see this. The translations were made by a computer and no speaker has checked them
         yet. The menu, signing in, Home, Contacts, Deals, Tasks, Money (invoices, quotes, payments),
-        Support (tickets, inbox, chats, help centre), Bookings, the marketing calendar, marketing
-        emails and the first page of Settings are translated. Other screens, some cards, and
-        messages about something that went wrong are still in English. What you and your customers
-        wrote is never translated.
+        Support (tickets, inbox, chats, help centre), Bookings, visits, calls, stock, orders,
+        expenses, projects, time, the team’s week, the map, the marketing calendar, marketing emails
+        and the first page of Settings are translated. Other screens, some cards, and messages about
+        something that went wrong are still in English. What you and your customers wrote is never
+        translated.
       </p>
       <ErrorNote error={error} />
     </Card>

@@ -74,7 +74,7 @@ export const GUIDES: Guide[] = [
       {
         path: 'calls',
         title: 'Calls',
-        text: 'Call people with your own iPhone for free, see who still waits for a call back, and go through a list one by one. A Twilio number can add recording and a phone menu.',
+        text: 'Call people with your own iPhone for free, see who still waits for a call back, and go through a list one by one. A Twilio number can add recording, a phone menu and an AI that answers callers from your help articles.',
       },
       {
         path: 'call-notes',
@@ -294,6 +294,11 @@ export const GUIDES: Guide[] = [
       { path: 'stock', title: 'Stock', text: 'How many you have, and when to order more.' },
       { path: 'suppliers', title: 'Suppliers', text: 'Who you buy from.' },
       { path: 'bills', title: 'Bills to pay', text: 'What you owe, and when it is due.' },
+      {
+        path: 'firms-with-sam',
+        title: 'Firms with SAM',
+        text: 'Orders, deliveries and invoices go straight to another firm that uses SAM, once you both agree.',
+      },
       {
         path: 'payment-shield',
         title: 'Payment shield',

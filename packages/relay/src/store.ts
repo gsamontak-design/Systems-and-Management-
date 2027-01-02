@@ -179,6 +179,8 @@ export const VISITOR_LIMITS = {
   // A person's own phone, and the online AI apps the team lets in (see bridge.ts).
   phone: 1200,
   connect: 3000,
+  // Twilio asks for every call, from a few addresses of its own.
+  call: 3000,
 } as const;
 
 export interface LandingPageData {
@@ -261,6 +263,7 @@ type Choice =
   | 'help_language'
   | 'outside_phone'
   | 'outside_ai'
+  | 'outside_call'
   | 'push_key'
   | 'withdraw'
   | 'reviews';
